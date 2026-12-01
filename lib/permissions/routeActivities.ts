@@ -88,6 +88,7 @@ export const ROUTE_ACTIVITIES: Record<string, ActivityRef> = {
   '/api/transaction-log': 'reports_financial.audit',
   '/api/transaction-log/download': { GET: 'file_utilities.export' },
   '/api/qb-import': 'file_utilities.import',
+  '/api/conversion': 'file_utilities.import',
   '/api/import': ['banking.bank_feeds', 'file_utilities.import'],
   '/api/import/rebuild': 'file_utilities.integrity',
   '/api/export/[list]': 'file_utilities.export',

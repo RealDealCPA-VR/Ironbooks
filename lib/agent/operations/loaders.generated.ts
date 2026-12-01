@@ -174,6 +174,7 @@ export const ROUTE_LOADERS: Record<string, () => Promise<object>> = {
   '/api/company/setup-interview': () => import('@/app/api/company/setup-interview/route'),
   '/api/condense': () => import('@/app/api/condense/route'),
   '/api/condense/archives': () => import('@/app/api/condense/archives/route'),
+  '/api/conversion': () => import('@/app/api/conversion/route'),
   '/api/credit-memos': () => import('@/app/api/credit-memos/route'),
   '/api/credit-memos/[id]': () => import('@/app/api/credit-memos/[id]/route'),
   '/api/currencies': () => import('@/app/api/currencies/route'),

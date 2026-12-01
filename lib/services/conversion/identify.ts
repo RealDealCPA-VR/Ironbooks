@@ -1,0 +1,232 @@
+/**
+ * Conversion Assistant, phase 1: say what each dropped QuickBooks file is
+ * (_vr_tmp/CONVERSION-ASSISTANT-PLAN.md). Nothing is written; this only reads the file.
+ *
+ * For every file: its kind (lists IIF, General Ledger, Trial Balance, Account List, Open
+ * Invoices, Unpaid Bills, or unknown), the dates it covers, the basis when the report prints it,
+ * and problems in plain words with the exact way to export it again. Built on the importers' own
+ * readers (qbGlFiles, qbGlParse, openItemsImport), so what is recognised here is what imports.
+ */
+import { ServiceError } from '../_base';
+import { isGlHeaderCells, loadGrid, type GridRow, type GridSheet } from '../qbGlFiles';
+import { parsePeriodLabel, parseReferenceSheets } from '../qbGlParse';
+import { parseOpenItemsGrid } from '../openItemsImport';
+
+export type ConversionFileKind =
+  | 'iif-lists'
+  | 'general-ledger'
+  | 'trial-balance'
+  | 'account-list'
+  | 'open-invoices'
+  | 'unpaid-bills'
+  | 'unknown';
+
+export interface IdentifiedFile {
+  name: string;
+  kind: ConversionFileKind;
+  /** What the person sees: "Trial Balance as of Dec 31, 2025". */
+  label: string;
+  /** Report period or as-of date (ISO), when the report prints one. */
+  dates: { start?: string; end?: string; asOf?: string };
+  basis: 'accrual' | 'cash' | null;
+  /** IIF: the list sections found (ACCNT, CUST, VEND, INVITEM, CLASS, EMP, …). */
+  iifSections?: string[];
+  /** Rows / accounts / items found, for the review page. */
+  count: number;
+  /** Problems that stop this file being used, each with the fix. */
+  problems: string[];
+}
+
+/** Exact QuickBooks Desktop menu paths, used in the problems' fixes. */
+export const QB_EXPORT_PATHS: Record<Exclude<ConversionFileKind, 'unknown'>, string> = {
+  'iif-lists': 'File → Utilities → Export → Lists to IIF Files',
+  'general-ledger': 'Reports → Accountant & Taxes → General Ledger',
+  'trial-balance': 'Reports → Accountant & Taxes → Trial Balance',
+  'account-list': 'Reports → List → Account Listing',
+  'open-invoices': 'Reports → Customers & Receivables → Open Invoices',
+  'unpaid-bills': 'Reports → Vendors & Payables → Unpaid Bills Detail',
+};
+
+const LABELS: Record<ConversionFileKind, string> = {
+  'iif-lists': 'QuickBooks lists (IIF)',
+  'general-ledger': 'General Ledger',
+  'trial-balance': 'Trial Balance',
+  'account-list': 'Account Listing',
+  'open-invoices': 'Open Invoices',
+  'unpaid-bills': 'Unpaid Bills',
+  unknown: 'Not recognised',
+};
+
+const IIF_LIST_NAMES: Record<string, string> = {
+  ACCNT: 'chart of accounts',
+  CUST: 'customers',
+  VEND: 'vendors',
+  INVITEM: 'items',
+  CLASS: 'classes',
+  EMP: 'employees',
+  OTHERNAME: 'other names',
+  TERMS: 'terms',
+  TRNS: 'transactions',
+};
+
+function fmtDate(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+}
+
+/** The report's title block: the text of the first rows, before the column headings. */
+function titleText(rows: GridRow[]): string {
+  return rows
+    .slice(0, 8)
+    .map((r) => r.cells.join(' '))
+    .join(' ')
+    .replace(/\s+/g, ' ');
+}
+
+function basisOf(title: string): 'accrual' | 'cash' | null {
+  if (/\bcash basis\b/i.test(title)) return 'cash';
+  if (/\baccrual basis\b/i.test(title)) return 'accrual';
+  return null;
+}
+
+function asOfOf(title: string): string | undefined {
+  const m = /as of ([A-Za-z]+ \d{1,2}, \d{4})/i.exec(title);
+  if (!m) return undefined;
+  const p = parsePeriodLabel(`${m[1]} through ${m[1]}`);
+  return p?.end;
+}
+
+function identifyIif(name: string, text: string): IdentifiedFile {
+  const sections = [...new Set(text.split(/\r?\n/).filter((l) => l.startsWith('!')).map((l) => l.slice(1).split('\t')[0].trim().toUpperCase()))]
+    .filter((s) => s && !s.startsWith('END'));
+  const lists = sections.filter((s) => IIF_LIST_NAMES[s]).map((s) => IIF_LIST_NAMES[s]);
+  const rows = text.split(/\r?\n/).filter((l) => l && !l.startsWith('!')).length;
+  const problems = lists.length ? [] : [`This IIF file has no QuickBooks lists. Export them with ${QB_EXPORT_PATHS['iif-lists']}.`];
+  return {
+    name,
+    kind: lists.length ? 'iif-lists' : 'unknown',
+    label: lists.length ? `QuickBooks lists: ${lists.join(', ')}` : LABELS.unknown,
+    dates: {},
+    basis: null,
+    iifSections: sections,
+    count: rows,
+    problems,
+  };
+}
+
+/** Which report a grid is, trying the most specific shape first. */
+function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
+  const rows = sheets.flatMap((s) => s.rows);
+  const title = titleText(rows);
+  const basis = basisOf(title);
+  const period = parsePeriodLabel(title) ?? undefined;
+  const asOf = asOfOf(title);
+  const base = { name, basis, dates: { ...period, ...(asOf ? { asOf } : {}) } };
+  const cashProblem = (kind: Exclude<ConversionFileKind, 'unknown'>) =>
+    basis === 'cash'
+      ? [`This report is on a cash basis. Run it again on an accrual basis (Customize Report → Report Basis: Accrual), then export it: ${QB_EXPORT_PATHS[kind]}.`]
+      : [];
+
+  // Open Invoices / Unpaid Bills: an Open Balance column.
+  const hasOpenBalance = rows.some((r) => r.cells.some((c) => /^open bal(ance)?$/i.test(c.trim())));
+  if (hasOpenBalance) {
+    try {
+      const parsed = parseOpenItemsGrid(rows);
+      const kind = parsed.side === 'ar' ? 'open-invoices' : 'unpaid-bills';
+      return {
+        ...base,
+        kind,
+        label: `${LABELS[kind]}${asOf ? ` as of ${fmtDate(asOf)}` : ''}`,
+        count: parsed.items.length,
+        problems: parsed.items.length ? [] : [`No open ${kind === 'open-invoices' ? 'invoices' : 'bills'} were found in this report.`],
+      };
+    } catch {
+      // not a usable open-items report: fall through
+    }
+  }
+
+  // General Ledger: QuickBooks' GL column headings.
+  if (rows.some((r) => isGlHeaderCells(r.cells))) {
+    const problems = cashProblem('general-ledger');
+    if (!period?.start) {
+      problems.push(
+        `The report's dates were not found. Export the General Ledger with its title block (Customize Report → Header/Footer: show Date Range): ${QB_EXPORT_PATHS['general-ledger']}.`,
+      );
+    }
+    return {
+      ...base,
+      kind: 'general-ledger',
+      label: `General Ledger${period?.start && period.end ? `, ${fmtDate(period.start)} to ${fmtDate(period.end)}` : ''}`,
+      count: rows.length,
+      problems,
+    };
+  }
+
+  // Trial Balance / Account Listing.
+  try {
+    const ref = parseReferenceSheets(sheets);
+    if (ref.accounts.length) {
+      if (ref.kind === 'trial-balance') {
+        const tbAsOf = ref.asOf ?? asOf;
+        const problems = cashProblem('trial-balance');
+        if (!tbAsOf) problems.push(`The Trial Balance date was not found. Export it with its title block: ${QB_EXPORT_PATHS['trial-balance']}.`);
+        return {
+          ...base,
+          dates: { ...base.dates, ...(tbAsOf ? { asOf: tbAsOf } : {}) },
+          kind: 'trial-balance',
+          label: `Trial Balance${tbAsOf ? ` as of ${fmtDate(tbAsOf)}` : ''}`,
+          count: ref.accounts.length,
+          problems,
+        };
+      }
+      return { ...base, kind: 'account-list', label: LABELS['account-list'], count: ref.accounts.length, problems: [] };
+    }
+  } catch {
+    // not a reference report
+  }
+
+  return {
+    ...base,
+    kind: 'unknown',
+    label: LABELS.unknown,
+    count: rows.length,
+    problems: [
+      'This file is not one of the QuickBooks reports the conversion uses. Export a Trial Balance, Open Invoices, Unpaid Bills, a General Ledger or your lists (IIF) from QuickBooks.',
+    ],
+  };
+}
+
+/** Say what one dropped file is. Never throws for a bad file: the reason goes in `problems`. */
+export async function identifyFile(file: { name: string; bytes: Uint8Array }): Promise<IdentifiedFile> {
+  const { name, bytes } = file;
+  const unknown = (problem: string): IdentifiedFile => ({
+    name,
+    kind: 'unknown',
+    label: LABELS.unknown,
+    dates: {},
+    basis: null,
+    count: 0,
+    problems: [problem],
+  });
+  if (/\.(qbw|qbb|qbm|qbx|tlg|nd)$/i.test(name)) {
+    return unknown(
+      "This is QuickBooks' own company file or backup, which only QuickBooks can open. In QuickBooks, export the reports on the checklist instead.",
+    );
+  }
+  if (bytes.length === 0) return unknown('The file is empty.');
+  try {
+    const grid = await loadGrid(bytes, name);
+    if (grid.kind === 'iif') return identifyIif(name, grid.text ?? '');
+    return identifyGrid(name, grid.sheets);
+  } catch (err) {
+    if (err instanceof ServiceError) return unknown(err.message);
+    throw err;
+  }
+}
+
+/** Every dropped file, in the order given. */
+export async function identifyFiles(files: Array<{ name: string; bytes: Uint8Array }>): Promise<IdentifiedFile[]> {
+  const out: IdentifiedFile[] = [];
+  for (const f of files) out.push(await identifyFile(f));
+  return out;
+}

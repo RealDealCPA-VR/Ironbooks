@@ -208,6 +208,10 @@ const DOCUMENT_SIDE: Record<string, 'ar' | 'ap' | 'either' | 'none' | 'import'> 
   condense: 'import',
   iif: 'import',
   qbgl: 'import',
+  // Conversion Assistant "Start fresh" (conversion/trialBalanceOpening.ts): the Trial Balance's
+  // A/R and A/P totals, unnamed like the GL import's opening entry; the open invoices and bills
+  // imported next carry the names.
+  qbtb: 'import',
   // wave2 payroll/QB migration (openItemsImport.ts): the conversion offset that moves an
   // already-imported GL control balance onto the open documents — an import artifact, unnamed
   // by design (the documents carry the per-name detail).

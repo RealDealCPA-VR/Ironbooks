@@ -16,17 +16,18 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 
 <a id="migrate-from-quickbooks"></a>
 
-Migrate from QuickBooks brings your books over in three steps: lists first, then history, then open invoices and bills.
+Start fresh from QuickBooks in one go: export four files from QuickBooks, drop them all on Migrate from QuickBooks, rehearse, then convert. Your lists, your balances on the day before you start, and every open invoice and unpaid bill come over.
 
 **Where:** **Setup › Migrate from QuickBooks** (`/qb-import`)
 
 1. Open Migrate from QuickBooks (File > Migrate from QuickBooks…, or "Convert from QuickBooks…" on the start screen). → **Setup › Migrate from QuickBooks** (`/qb-import`)
-2. Step 1 · Chart of accounts and lists (IIF / CSV / Excel) — start here: export your lists from QuickBooks as IIF and import them.
-3. Step 2 · History from your General Ledger: import a QuickBooks General Ledger report as PDF, Excel or CSV. It is checked to the penny against the trial balance before anything is saved.
-4. Step 3 · Open invoices and unpaid bills: import them as real documents, so you can receive payments and pay bills on day one.
-5. Payroll mid-year? Enter what was already paid this year in Payroll setup. → **Accounting › Payroll Setup** (`/employees/setup`)
+2. In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start, and the Open Invoices and Unpaid Bills reports for the same day.
+3. Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again.
+4. Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen. Then click Convert: it is all of it or none.
+5. Need every past transaction instead? Open "Import one file at a time (advanced)" and import the General Ledger history there.
+6. Payroll mid-year? Enter what was already paid this year in Payroll setup. → **Accounting › Payroll Setup** (`/employees/setup`)
 
-> Good to know: Do the steps in order: history needs the accounts from Step 1.
+> Good to know: One file at a time (advanced): do the steps in order; history needs the accounts from Step 1.
 >
 > Good to know: Try the whole move on a copy first with "Try it on a copy".
 

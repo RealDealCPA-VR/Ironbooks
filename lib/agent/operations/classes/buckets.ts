@@ -35,7 +35,7 @@ export const CLASS_BUCKETS = {
   ],
   documents: [
     'attachments', 'receipts', 'form-templates', 'letters', 'email', 'ai', 'errors', 'command-bar', 'import',
-    'qb-import', 'product-info',
+    'qb-import', 'conversion', 'product-info',
   ],
   company: [
     'company', 'preferences', 'doc-numbers', 'network-policy', 'accountant', 'accountant-copy', 'fiscal-periods',

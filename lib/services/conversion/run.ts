@@ -1,0 +1,178 @@
+/**
+ * Conversion Assistant, phase 3: plan and run a whole "Start fresh" conversion from the files the
+ * person dropped (_vr_tmp/CONVERSION-ASSISTANT-PLAN.md).
+ *
+ *   planConversion(files)        what each file is (identify.ts) and the steps, in order, with
+ *                                anything missing or wrong. Writes nothing.
+ *   runConversion(ctx, files)    every step inside ONE database transaction: all of it or none.
+ *                                `rehearse: true` does the complete conversion and rolls it back,
+ *                                so the person sees exactly what it would do before anything is
+ *                                saved (this replaces a post-run Undo: restoring a backup makes a
+ *                                new company, it does not roll this one back).
+ *
+ * Start fresh, in order: the lists IIF (chart of accounts replaces the one in the file, then
+ * customers, vendors, items…) → the Trial Balance as one opening entry (trialBalanceOpening.ts)
+ * → open invoices → unpaid bills, both with `alreadyInGl: true` so they offset the A/R and A/P
+ * balances the Trial Balance brought instead of adding to them.
+ */
+import { type ServiceContext, ServiceError, inTransaction, validation } from '../_base';
+import { importIIF, type ImportCounts } from '../qbImport';
+import { importOpenItems, type OpenItemsResult } from '../openItemsImport';
+import { identifyFiles, type ConversionFileKind, type IdentifiedFile } from './identify';
+import { runTbOpening, type TbOpeningResult } from './trialBalanceOpening';
+
+export type ConversionPath = 'start-fresh';
+
+export interface ConversionFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
+export type ConversionStepKey = 'lists' | 'opening' | 'open-invoices' | 'unpaid-bills';
+
+export interface ConversionStep {
+  key: ConversionStepKey;
+  label: string;
+  file: string;
+}
+
+export interface ConversionPlan {
+  path: ConversionPath;
+  files: IdentifiedFile[];
+  steps: ConversionStep[];
+  /** The day the opening balances are dated (the Trial Balance's "As of"); Ironbooks starts the day after. */
+  balancesAsOf: string | null;
+  /** Anything that stops the conversion, each with what to do. */
+  problems: string[];
+  /** Worth knowing, does not stop it. */
+  notes: string[];
+}
+
+export interface ConversionStepResult {
+  key: ConversionStepKey;
+  label: string;
+  file: string;
+  summary: string;
+  lists?: ImportCounts;
+  opening?: TbOpeningResult;
+  openItems?: OpenItemsResult;
+}
+
+export interface ConversionResult {
+  plan: ConversionPlan;
+  rehearsal: boolean;
+  steps: ConversionStepResult[];
+}
+
+const STEP_OF: Partial<Record<ConversionFileKind, { key: ConversionStepKey; label: string }>> = {
+  'iif-lists': { key: 'lists', label: 'Chart of accounts and lists' },
+  'trial-balance': { key: 'opening', label: 'Opening balances from the Trial Balance' },
+  'open-invoices': { key: 'open-invoices', label: 'Open invoices' },
+  'unpaid-bills': { key: 'unpaid-bills', label: 'Unpaid bills' },
+};
+const ORDER: ConversionStepKey[] = ['lists', 'opening', 'open-invoices', 'unpaid-bills'];
+
+/** What the files are and the steps they make, in order. Writes nothing. */
+export async function planConversion(files: ConversionFile[], path: ConversionPath = 'start-fresh'): Promise<ConversionPlan> {
+  const identified = await identifyFiles(files);
+  const problems: string[] = [];
+  const notes: string[] = [];
+  const steps: ConversionStep[] = [];
+  for (const f of identified) {
+    for (const p of f.problems) problems.push(`${f.name}: ${p}`);
+    const step = STEP_OF[f.kind];
+    if (!step) {
+      if (f.kind === 'general-ledger') notes.push(`${f.name}: a General Ledger is not needed to start fresh; it is left out.`);
+      else if (f.kind === 'account-list') notes.push(`${f.name}: an Account Listing is not needed when the lists IIF has the chart of accounts; it is left out.`);
+      continue;
+    }
+    if (steps.some((s) => s.key === step.key)) {
+      problems.push(`Two files are both "${step.label}" (${steps.find((s) => s.key === step.key)!.file} and ${f.name}). Keep one.`);
+      continue;
+    }
+    steps.push({ ...step, file: f.name });
+  }
+  steps.sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key));
+
+  const tb = identified.find((f) => f.kind === 'trial-balance');
+  const balancesAsOf = tb?.dates.asOf ?? null;
+  if (!tb) problems.push('Add the Trial Balance as of the day before you start in Ironbooks (Reports → Accountant & Taxes → Trial Balance).');
+  if (!steps.some((s) => s.key === 'lists')) {
+    notes.push('No lists IIF: the Trial Balance is matched to the chart of accounts already in this company file.');
+  }
+  for (const kind of ['open-invoices', 'unpaid-bills'] as const) {
+    const f = identified.find((x) => x.kind === kind);
+    if (f && balancesAsOf && f.dates.asOf && f.dates.asOf !== balancesAsOf) {
+      problems.push(`${f.name} is as of ${f.dates.asOf}, the Trial Balance as of ${balancesAsOf}. Export both as of the same day.`);
+    }
+  }
+  if (tb && !identified.some((f) => f.kind === 'open-invoices')) {
+    notes.push('No Open Invoices report: any A/R balance comes in as one total, without the invoices behind it.');
+  }
+  if (tb && !identified.some((f) => f.kind === 'unpaid-bills')) {
+    notes.push('No Unpaid Bills report: any A/P balance comes in as one total, without the bills behind it.');
+  }
+  return { path, files: identified, steps, balancesAsOf, problems, notes };
+}
+
+class Rehearsal extends Error {
+  constructor(readonly steps: ConversionStepResult[]) {
+    super('rehearsal');
+  }
+}
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+
+/**
+ * Run the whole conversion in one transaction (all of it or none). Refused while the plan has
+ * problems. `accounts`: choices for Trial Balance lines the chart had no match for.
+ */
+export async function runConversion(
+  ctx: ServiceContext,
+  files: ConversionFile[],
+  opts: { path?: ConversionPath; rehearse?: boolean; accounts?: Record<string, string> } = {},
+): Promise<ConversionResult> {
+  const plan = await planConversion(files, opts.path ?? 'start-fresh');
+  if (plan.problems.length) throw validation(plan.problems.join(' '));
+  const fileOf = (name: string) => files.find((f) => f.name === name)!;
+  const work = async (tx: ServiceContext): Promise<ConversionStepResult[]> => {
+    const out: ConversionStepResult[] = [];
+    for (const step of plan.steps) {
+      const file = fileOf(step.file);
+      const base = { key: step.key, label: step.label, file: step.file };
+      if (step.key === 'lists') {
+        const lists = await importIIF(tx, Buffer.from(file.bytes).toString('utf8'), { replaceStarterChart: true });
+        out.push({
+          ...base,
+          lists,
+          summary: `${lists.accounts} accounts, ${lists.customers} customers, ${lists.vendors} vendors, ${lists.items} items`,
+        });
+      } else if (step.key === 'opening') {
+        const opening = await runTbOpening(tx, { file, accounts: opts.accounts });
+        out.push({
+          ...base,
+          opening,
+          summary: opening.posted ? `${opening.preview.toPost} account balances as of ${opening.preview.asOf}` : 'Already in the books: nothing to post',
+        });
+      } else {
+        const side = step.key === 'open-invoices' ? 'ar' : 'ap';
+        const openItems = await importOpenItems(tx, { file: { name: file.name, data: b64(file.bytes) }, side, alreadyInGl: true });
+        const n = side === 'ar' ? openItems.invoices : openItems.bills;
+        out.push({ ...base, openItems, summary: `${n} ${side === 'ar' ? 'invoices' : 'bills'}${openItems.credits ? `, ${openItems.credits} credits` : ''}` });
+      }
+    }
+    return out;
+  };
+  try {
+    const steps = await inTransaction(ctx, async (tx) => {
+      const done = await work(tx);
+      if (opts.rehearse) throw new Rehearsal(done);
+      return done;
+    });
+    return { plan, rehearsal: false, steps };
+  } catch (err) {
+    if (err instanceof Rehearsal) return { plan, rehearsal: true, steps: err.steps };
+    if (err instanceof ServiceError) throw err;
+    throw err;
+  }
+}

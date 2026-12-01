@@ -303,7 +303,7 @@ export interface GlPreview {
   existingEntries: GlExistingEntries[];
 }
 
-async function loadExistingAccounts(ctx: ServiceContext): Promise<ExistingAccount[]> {
+export async function loadExistingAccounts(ctx: ServiceContext): Promise<ExistingAccount[]> {
   const rows = await ctx.db
     .select({
       id: accounts.id,
@@ -376,8 +376,8 @@ function namesCompatible(a: Set<string>, b: Set<string>): boolean {
  * A number alone never matches: QB's '6000 · Rent' must not land in a starter chart's
  * '6000 Advertising'.
  */
-function suggestMatch(
-  a: GlAccountView,
+export function suggestMatch(
+  a: Pick<GlAccountView, 'number' | 'name' | 'fullName'>,
   bkType: string,
   existing: ExistingAccount[],
 ): GlPreviewAccount['match'] {

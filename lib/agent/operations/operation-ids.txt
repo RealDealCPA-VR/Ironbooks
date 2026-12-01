@@ -244,6 +244,7 @@ POST /api/company/setup-interview -> company.setup-interview.apply
 POST /api/condense -> condense
 GET /api/condense/archives -> condense.archives
 POST /api/condense/archives -> condense.archives.post
+POST /api/conversion -> conversion.run
 GET /api/credit-memos -> credit-memos.list
 POST /api/credit-memos -> credit-memos.create
 GET /api/credit-memos/[id] -> credit-memos.get

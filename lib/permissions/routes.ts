@@ -291,6 +291,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/transaction-log/export': r('reports_financial', 'GET'),
   '/api/transaction-log/download': r('file_utilities', 'GET:create'),
   '/api/qb-import/gl': r('file_utilities', 'GET POST'),
+  // Conversion Assistant: Start fresh from QuickBooks in one go (plan / opening / rehearse / run).
+  '/api/conversion': r('file_utilities', 'POST'),
   '/api/qb-import/open-items': r('file_utilities', 'GET POST'),
   '/api/integrity': r('file_utilities', 'GET'),
   // Bank statement / bank feed files (OFX, QBO, CSV, Excel, PDF or scanned statements) only stage

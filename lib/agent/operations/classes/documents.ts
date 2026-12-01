@@ -509,6 +509,15 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
     why: 'QuickBooks cutover: action "import" creates the open invoices, credit memos, bills and vendor credits. Action "preview" is its own preview and saves nothing.',
   },
 
+  // conversion: the Conversion Assistant (Start fresh from QuickBooks in one go)
+  'POST /api/conversion': {
+    class: 'file',
+    id: 'conversion.run',
+    describe: 'Convert from QuickBooks: start fresh ({action})',
+    dryRun: 'preview',
+    why: 'QuickBooks conversion in one go: chart and lists, the Trial Balance as opening balances, open invoices and bills. Its own "plan", "opening" and "rehearse" actions show what it would do and save nothing; "run" does it all or none. Owner or Admin only, with nobody else working in the company.',
+  },
+
   // product-info: the Product Information window
   'GET /api/product-info': { class: 'read', describe: 'Show product and company file information' },
 };

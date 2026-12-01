@@ -1,0 +1,25 @@
+/**
+ * Request schema for POST /api/conversion (Conversion Assistant, lib/services/conversion).
+ */
+import { z } from 'zod';
+
+const zUpload = z.object({
+  name: z.string().max(255),
+  /** base64 file bytes */
+  data: z.string().min(1, 'file is empty'),
+});
+
+export const conversionSchema = z.object({
+  /**
+   * plan     what each file is and the steps (writes nothing)
+   * opening  the Trial Balance's lines and the account each one matched (writes nothing)
+   * rehearse the whole conversion, then rolled back
+   * run      the whole conversion, all of it or none
+   */
+  action: z.enum(['plan', 'opening', 'rehearse', 'run']),
+  files: z.array(zUpload).min(1, 'add at least one file').max(12),
+  /** Trial Balance lines the chart had no match for: { [line key]: account id }. */
+  accounts: z.record(z.string().max(64)).optional(),
+});
+
+export type ConversionRequest = z.infer<typeof conversionSchema>;

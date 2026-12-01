@@ -1282,6 +1282,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['id'], bodyDoc: 'POST /api/condense/archives — body { id }: restore that archive copy over the current' },
     },
   },
+  '/api/conversion': {
+    file: 'app/api/conversion/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/conversion#conversionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/credit-memos': {
     file: 'app/api/credit-memos/route.ts',
     params: [],

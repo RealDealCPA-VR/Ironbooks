@@ -3768,7 +3768,7 @@
       "id": "migrate-from-quickbooks",
       "area": "quickbooks",
       "title": "How do I move my books from QuickBooks Desktop?",
-      "summary": "Migrate from QuickBooks brings your books over in three steps: lists first, then history, then open invoices and bills.",
+      "summary": "Start fresh from QuickBooks in one go: export four files from QuickBooks, drop them all on Migrate from QuickBooks, rehearse, then convert. Your lists, your balances on the day before you start, and every open invoice and unpaid bill come over.",
       "go": {
         "label": "Migrate from QuickBooks",
         "href": "/qb-import",
@@ -3783,13 +3783,16 @@
           }
         },
         {
-          "text": "Step 1 · Chart of accounts and lists (IIF / CSV / Excel) — start here: export your lists from QuickBooks as IIF and import them."
+          "text": "In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start, and the Open Invoices and Unpaid Bills reports for the same day."
         },
         {
-          "text": "Step 2 · History from your General Ledger: import a QuickBooks General Ledger report as PDF, Excel or CSV. It is checked to the penny against the trial balance before anything is saved."
+          "text": "Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again."
         },
         {
-          "text": "Step 3 · Open invoices and unpaid bills: import them as real documents, so you can receive payments and pay bills on day one."
+          "text": "Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen. Then click Convert: it is all of it or none."
+        },
+        {
+          "text": "Need every past transaction instead? Open \"Import one file at a time (advanced)\" and import the General Ledger history there."
         },
         {
           "text": "Payroll mid-year? Enter what was already paid this year in Payroll setup.",
@@ -3800,7 +3803,7 @@
         }
       ],
       "notes": [
-        "Do the steps in order: history needs the accounts from Step 1.",
+        "One file at a time (advanced): do the steps in order; history needs the accounts from Step 1.",
         "Try the whole move on a copy first with \"Try it on a copy\"."
       ],
       "asks": [
