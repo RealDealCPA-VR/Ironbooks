@@ -25,6 +25,7 @@ import { getCompany } from '@/lib/services/company';
 import { buildStatementPdf } from '@/lib/pdf/forms';
 import { ServiceError } from '@/lib/services/_base';
 import { renderOpenItemStatementPdf } from '../openItemPdf';
+import { loadBrand } from '@/lib/services/branding';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 
 function errorResponse(err: unknown) {
@@ -68,6 +69,7 @@ export async function GET(req: NextRequest) {
 
     const company = await getCompany(ctx);
     const companyName = company?.name ?? 'Your Company';
+    const brand = await loadBrand(ctx); // read once for the whole batch
     const today = new Date().toISOString().slice(0, 10);
 
     // Render each customer's statement PDF.
@@ -75,7 +77,7 @@ export async function GET(req: NextRequest) {
     for (const entry of entries) {
       const bytes =
         entry.format === 'open_item'
-          ? await renderOpenItemStatementPdf(entry.statement, companyName)
+          ? await renderOpenItemStatementPdf(entry.statement, companyName, brand)
           : await buildStatementPdf(ctx, entry.statement);
       rendered.push({ name: `statement-${safeName(entry.displayName)}.pdf`, bytes });
     }

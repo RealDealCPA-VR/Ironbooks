@@ -13,6 +13,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { getCompany } from '@/lib/services/company';
+import { loadBrand } from '@/lib/services/branding';
 import { ServiceError } from '@/lib/services/_base';
 import { buildXlsx, type XlsxCell } from '@/lib/export/xlsx';
 import { buildReportPdf } from '@/lib/export/reportPdf';
@@ -68,8 +69,9 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const company = await getCompany(ctx);
+    const [company, brand] = await Promise.all([getCompany(ctx), loadBrand(ctx)]);
     const bytes = await buildReportPdf({
+      brand,
       title: body.title,
       company: company?.name ?? undefined,
       subtitle: body.subtitle,

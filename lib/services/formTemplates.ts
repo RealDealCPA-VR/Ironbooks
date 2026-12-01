@@ -17,6 +17,8 @@ import type { FormLogo } from '@/lib/pdf/template';
 import { type ServiceContext, inTransaction, notFound, validation, writeAudit } from './_base';
 import { assertWrite } from './rbac';
 import { deleteAttachment, getAttachmentFile, saveAttachment } from './attachments';
+import { type Brand, loadBrand } from './branding';
+import { LOGO_MESSAGES, checkLogoUpload } from '@/lib/pdf/logoFile';
 
 export type FormTemplateRow = typeof formTemplates.$inferSelect;
 
@@ -216,8 +218,6 @@ async function releaseLogo(ctx: ServiceContext, attachmentId: string): Promise<v
   }
 }
 
-const LOGO_MAX_BYTES = 2 * 1024 * 1024;
-
 /** Upload (or replace) a template's logo. PNG or JPEG, up to 2 MB, stored in the company file. */
 export async function setFormTemplateLogo(
   ctx: ServiceContext,
@@ -226,21 +226,13 @@ export async function setFormTemplateLogo(
 ): Promise<FormTemplateView> {
   assertWrite(ctx); // view-only members change nothing (checked before any write or file save)
   const row = await loadRow(ctx, id);
-  const mime = (input.mimeType || '').toLowerCase();
-  if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/jpg') {
-    throw validation('The logo must be a PNG or JPEG image.');
-  }
-  const bytes = Buffer.from(input.base64 || '', 'base64');
-  if (bytes.length === 0) throw validation('The logo file is empty.');
-  if (bytes.length > LOGO_MAX_BYTES) throw validation('The logo must be 2 MB or smaller.');
-  const isPng = bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-  const isJpg = bytes[0] === 0xff && bytes[1] === 0xd8;
-  if (!isPng && !isJpg) throw validation('The logo file is not a readable PNG or JPEG image.');
+  const checked = checkLogoUpload(input);
+  if (typeof checked === 'string') throw validation(LOGO_MESSAGES[checked]);
   const saved = await saveAttachment(ctx, {
     entityType: 'form_template',
     entityId: id,
-    filename: input.filename || (isPng ? 'logo.png' : 'logo.jpg'),
-    mimeType: isPng ? 'image/png' : 'image/jpeg',
+    filename: input.filename || checked.defaultName,
+    mimeType: checked.mimeType,
     base64: input.base64,
   });
   const [updated] = await ctx.db
@@ -296,8 +288,24 @@ async function loadLogo(ctx: ServiceContext, attachmentId: string | null): Promi
 }
 
 /**
+ * Fill a template in from the company brand (Preferences > Company > Branding): the brand logo
+ * where the template has none, the brand color where the template still has the form's stock
+ * color, and the tagline where the template has no header text of its own. A template the user
+ * gave its own logo, color or header text keeps them.
+ */
+export function applyBrand(formType: FormType, resolved: ResolvedFormTemplate, brand: Brand): ResolvedFormTemplate {
+  const design = { ...resolved.design };
+  if (brand.color && design.accentColor.toLowerCase() === defaultDesign(formType).accentColor.toLowerCase()) {
+    design.accentColor = brand.color;
+  }
+  if (brand.tagline && !design.headerText.trim()) design.headerText = brand.tagline;
+  return { ...resolved, design, logo: resolved.logo ?? brand.logo };
+}
+
+/**
  * The template a form prints with: `templateId` when given (must be this company's template of
  * the same form type), else the form's default template, else the built-in standard layout.
+ * Whichever it is, the company brand fills in what the template leaves open (applyBrand).
  */
 export async function resolveFormTemplate(
   ctx: ServiceContext,
@@ -321,11 +329,13 @@ export async function resolveFormTemplate(
         ),
       );
   }
-  if (!row) return { templateId: null, name: 'Standard', design: defaultDesign(formType), logo: null };
-  return {
-    templateId: row.id,
-    name: row.name,
-    design: normalizeDesign(formType, row.design),
-    logo: await loadLogo(ctx, row.logoAttachmentId),
-  };
+  const resolved: ResolvedFormTemplate = row
+    ? {
+        templateId: row.id,
+        name: row.name,
+        design: normalizeDesign(formType, row.design),
+        logo: await loadLogo(ctx, row.logoAttachmentId),
+      }
+    : { templateId: null, name: 'Standard', design: defaultDesign(formType), logo: null };
+  return applyBrand(formType, resolved, await loadBrand(ctx));
 }

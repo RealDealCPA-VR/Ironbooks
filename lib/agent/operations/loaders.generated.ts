@@ -166,6 +166,8 @@ export const ROUTE_LOADERS: Record<string, () => Promise<object>> = {
   '/api/company-file/save': () => import('@/app/api/company-file/save/route'),
   '/api/company-file/save-as': () => import('@/app/api/company-file/save-as/route'),
   '/api/company-file/status': () => import('@/app/api/company-file/status/route'),
+  '/api/company/branding': () => import('@/app/api/company/branding/route'),
+  '/api/company/branding/logo': () => import('@/app/api/company/branding/logo/route'),
   '/api/company/closing-date': () => import('@/app/api/company/closing-date/route'),
   '/api/company/multi-currency': () => import('@/app/api/company/multi-currency/route'),
   '/api/company/setup-interview': () => import('@/app/api/company/setup-interview/route'),

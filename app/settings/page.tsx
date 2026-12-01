@@ -54,6 +54,7 @@ import {
 } from 'lucide-react';
 import PreferencePane from './PreferencePane';
 import EmailServerSetup from './EmailServerSetup';
+import BrandingCard from './BrandingCard';
 import FinanceChargePreference from './FinanceChargePreference';
 import { canDoActivity, useMe } from '@/lib/usePermissions';
 import { AppearanceControls } from '@/components/AppearancePicker';
@@ -612,6 +613,7 @@ export default function SettingsPage() {
 
             {/* ── Company ─────────────────────────────────────────────────── */}
             {tab === 'company' && (
+              <>
               <Card className="p-8">
                 <h2 className="text-lg font-bold text-navy mb-1">Company Information</h2>
                 <p className="text-sm text-navy/50 mb-6">
@@ -695,6 +697,9 @@ export default function SettingsPage() {
                   </div>
                 </form>
               </Card>
+              {/* Logo, brand color and tagline printed on forms, statements, checks and reports. */}
+              <BrandingCard canEdit={canDoActivity(me, 'company.preferences', 'modify')} />
+              </>
             )}
 
             {/* ── Accounting ──────────────────────────────────────────────── */}

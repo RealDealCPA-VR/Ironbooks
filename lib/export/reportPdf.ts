@@ -7,7 +7,7 @@
  * optional emphasized totals rows, page numbers, and a generated-at footer.
  * Supports portrait and landscape US Letter.
  */
-import { PDFDocument, PDFFont, PDFPage, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFFont, PDFImage, PDFPage, StandardFonts, rgb, type RGB } from 'pdf-lib';
 import { stampSandbox } from '@/lib/pdf/sandboxStamp';
 
 export interface PdfColumn {
@@ -30,6 +30,28 @@ export interface ReportPdfInput {
   totals?: PdfCell[][];
   /** Landscape US Letter (792x612) instead of portrait (612x792). */
   landscape?: boolean;
+  /**
+   * The company brand (lib/services/branding.ts loadBrand): its logo prints at the top right of
+   * the first page, and the title and heading rule take its color. Omitted or empty: the plain
+   * report, exactly as before.
+   */
+  brand?: ReportBrand | null;
+}
+
+export interface ReportBrand {
+  logo?: { bytes: Uint8Array; mimeType: string } | null;
+  /** '#rrggbb' */
+  color?: string | null;
+}
+
+/** Largest size the logo prints at, in points (about 1.9 x 0.6 inches). */
+const LOGO_MAX_W = 136;
+const LOGO_MAX_H = 44;
+
+function brandColor(hex: string | null | undefined): RGB | null {
+  if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return null;
+  const n = parseInt(hex.slice(1), 16);
+  return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
 }
 
 const LETTER: [number, number] = [612, 792];
@@ -146,6 +168,18 @@ export async function buildReportPdf(input: ReportPdfInput): Promise<Uint8Array>
   let page: PDFPage = doc.addPage([pw, ph]);
   let y = ph - MARGIN;
 
+  // Brand: an unreadable logo is left off rather than failing the report.
+  const accent = brandColor(input.brand?.color) ?? NAVY;
+  let logo: PDFImage | null = null;
+  const logoFile = input.brand?.logo;
+  if (logoFile && logoFile.bytes.length > 0) {
+    try {
+      logo = /png/i.test(logoFile.mimeType) ? await doc.embedPng(logoFile.bytes) : await doc.embedJpg(logoFile.bytes);
+    } catch {
+      logo = null;
+    }
+  }
+
   const drawColumnHeaders = () => {
     input.columns.forEach((col, i) => {
       const text = fitText(col.header, bold, HEADER_FONT_SIZE, widths[i] - 6);
@@ -158,7 +192,7 @@ export async function buildReportPdf(input: ReportPdfInput): Promise<Uint8Array>
       start: { x: MARGIN, y },
       end: { x: pw - MARGIN, y },
       thickness: 0.8,
-      color: NAVY,
+      color: accent,
     });
     y -= ROW_HEIGHT - 4;
   };
@@ -170,22 +204,36 @@ export async function buildReportPdf(input: ReportPdfInput): Promise<Uint8Array>
   };
 
   // --- First-page report header -------------------------------------------
+  // The logo sits at the top right; the heading text keeps clear of it.
+  const headerTop = y;
+  let logoBottom = y;
+  let headingWidth = available;
+  if (logo) {
+    const scale = Math.min(LOGO_MAX_W / logo.width, LOGO_MAX_H / logo.height, 1);
+    const w = logo.width * scale;
+    const h = logo.height * scale;
+    page.drawImage(logo, { x: pw - MARGIN - w, y: headerTop + 10 - h, width: w, height: h });
+    logoBottom = headerTop + 10 - h;
+    headingWidth = available - w - 16;
+  }
   if (input.company) {
-    page.drawText(fitText(input.company, bold, 10, available), {
+    page.drawText(fitText(input.company, bold, 10, headingWidth), {
       x: MARGIN, y, size: 10, font: bold, color: GRAY,
     });
     y -= 16;
   }
-  page.drawText(fitText(input.title, bold, 16, available), {
-    x: MARGIN, y, size: 16, font: bold, color: NAVY,
+  page.drawText(fitText(input.title, bold, 16, headingWidth), {
+    x: MARGIN, y, size: 16, font: bold, color: accent,
   });
   y -= 16;
   if (input.subtitle) {
-    page.drawText(fitText(input.subtitle, font, 9.5, available), {
+    page.drawText(fitText(input.subtitle, font, 9.5, headingWidth), {
       x: MARGIN, y, size: 9.5, font, color: GRAY,
     });
     y -= 14;
   }
+  // A tall logo beside a short heading: the table starts below both.
+  y = Math.min(y, logoBottom - 6);
   y -= 8;
   drawColumnHeaders();
 

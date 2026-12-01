@@ -33,6 +33,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { getCompany } from '@/lib/services/company';
 import { companyLetterhead } from '@/lib/pdf/forms';
+import { loadBrand } from '@/lib/services/branding';
 import {
   checkPrintData,
   getCheckPrintSettings,
@@ -70,7 +71,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: 'Company not found', code: 'NOT_FOUND' }, { status: 404 });
     }
     const letterhead = await companyLetterhead(ctx);
-    const companyInfo = { name: company.name, addressLines: letterhead.addressLines };
+    // The brand logo heads each voucher stub and sits beside the name on blank check stock.
+    const companyInfo = { name: company.name, addressLines: letterhead.addressLines, logo: (await loadBrand(ctx)).logo };
     const settings = await getCheckPrintSettings(ctx);
 
     const render: CheckRenderSettings = {

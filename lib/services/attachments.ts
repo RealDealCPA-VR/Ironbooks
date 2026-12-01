@@ -260,8 +260,16 @@ function isFilingType(t: string): t is keyof typeof FILING_TABLES {
   return Object.prototype.hasOwnProperty.call(FILING_TABLES, t);
 }
 
+/**
+ * The company's brand logo (lib/services/branding.ts): filed to the company itself. It prints on
+ * every form, statement, check stub and report, so any member may VIEW it; changing it needs
+ * Preferences, like the company name and address it prints beside.
+ */
+export const BRAND_LOGO_ENTITY = 'company_brand';
+
 /** The area guarding a document filed to `entityType` (unfiled / free-form: Lists). */
 export function attachmentArea(entityType: string | null | undefined, action: Action): Area | null {
+  if (entityType === BRAND_LOGO_ENTITY) return action === 'view' ? null : 'company';
   if (!entityType || !isFilingType(entityType)) return 'lists';
   const area = RECORD_AREAS[entityType];
   if (area === null) return action === 'view' ? null : 'company';
@@ -274,6 +282,7 @@ export function attachmentArea(entityType: string | null | undefined, action: Ac
  * template logos: Form Templates), not every activity of the area.
  */
 function attachmentRef(entityType: string | null | undefined, action: Action): AccessRef | null {
+  if (entityType === BRAND_LOGO_ENTITY) return action === 'view' ? null : 'company.preferences';
   if (!entityType || !isFilingType(entityType)) return 'lists.doc_center';
   const area = RECORD_AREAS[entityType];
   if (area === null) return action === 'view' ? null : 'company.templates';

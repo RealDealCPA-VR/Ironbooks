@@ -33,6 +33,7 @@ import { Money } from '@/lib/money';
 import { buildXlsxWorkbook, type XlsxCell, type XlsxSheetInput } from '@/lib/export/xlsx';
 import { buildReportPdf } from '@/lib/export/reportPdf';
 import { notFound, type ServiceContext } from './_base';
+import { loadBrand } from './branding';
 import { balanceSheet, trialBalance } from './reports';
 import { endOfToday } from './reportEngine';
 import { generalLedger, lineMemoFor } from './journal';
@@ -282,12 +283,14 @@ export async function buildShareableLedgerPdf(ctx: ServiceContext): Promise<Shar
   // As of today (end of day), like the Balance Sheet report: never post-dated entries.
   const bs = await balanceSheet(ctx, endOfToday());
   const subtitle = `Shareable ledger summary · exported ${iso(data.exportedAt)}`;
+  const brand = await loadBrand(ctx);
 
   const parts: Uint8Array[] = [];
   parts.push(
     await buildReportPdf({
       title: 'Company Summary',
       company: data.company.name,
+      brand,
       subtitle,
       columns: [{ header: 'Field' }, { header: 'Value' }],
       rows: data.sheets[0].rows.map((r) => [String(r[0] ?? ''), String(r[1] ?? '')]),
@@ -297,6 +300,7 @@ export async function buildShareableLedgerPdf(ctx: ServiceContext): Promise<Shar
     await buildReportPdf({
       title: 'Trial Balance',
       company: data.company.name,
+      brand,
       subtitle: `As of ${iso(data.exportedAt)}${data.tb.balanced ? '' : ' — OUT OF BALANCE'}`,
       columns: [{ header: 'Code' }, { header: 'Account' }, { header: 'Type' }, { header: 'Debit', numeric: true }, { header: 'Credit', numeric: true }],
       rows: data.tb.rows.map((r) => [r.code, r.name, r.type, r.debit, r.credit]),
@@ -312,6 +316,7 @@ export async function buildShareableLedgerPdf(ctx: ServiceContext): Promise<Shar
     await buildReportPdf({
       title: 'Balance Sheet',
       company: data.company.name,
+      brand,
       subtitle: `As of ${iso(data.exportedAt)}${bs.balanced ? '' : ' — OUT OF BALANCE'}`,
       columns: [{ header: 'Code' }, { header: 'Account' }, { header: 'Amount', numeric: true }],
       rows: [

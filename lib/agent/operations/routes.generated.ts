@@ -1220,6 +1220,23 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/company/branding': {
+    file: 'app/api/company/branding/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+      PATCH: { bodySchema: '@/lib/validation/prefs#updateBrandingSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/company/branding/logo': {
+    file: 'app/api/company/branding/logo/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'file', serverContext: true, sessionGate: false },
+      POST: { bodySchema: '@/lib/validation/prefs#uploadFileSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/company/closing-date': {
     file: 'app/api/company/closing-date/route.ts',
     params: [],

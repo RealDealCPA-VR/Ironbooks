@@ -6,7 +6,7 @@
  * Letter portrait, purple statement accent. Adds the QB aging summary footer
  * (Current / 1-30 / 31-60 / 61-90 / 90+).
  */
-import { PDFDocument, StandardFonts, rgb, PageSizes } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, PageSizes, type PDFImage } from 'pdf-lib';
 import type { OpenItemStatement } from '@/lib/services/statements';
 import { stampSandbox } from '@/lib/pdf/sandboxStamp';
 
@@ -42,14 +42,38 @@ const COLOR_NAVY = rgb(0.09, 0.13, 0.27);
 const COLOR_LIGHT = rgb(0.9, 0.92, 0.95);
 const COLOR_BLACK = rgb(0, 0, 0);
 const COLOR_GRAY = rgb(0.45, 0.45, 0.5);
-const COLOR_PURPLE = rgb(0.45, 0.15, 0.75);
+const STOCK_PURPLE = rgb(0.45, 0.15, 0.75);
 const COLOR_RED = rgb(0.75, 0.15, 0.15);
+
+/** The company brand (lib/services/branding.ts loadBrand): logo above the name, accent color. */
+export interface StatementBrand {
+  logo?: { bytes: Uint8Array; mimeType: string } | null;
+  color?: string | null;
+}
 
 export async function renderOpenItemStatementPdf(
   data: OpenItemStatement,
   companyName: string,
+  brand?: StatementBrand | null,
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
+  // Brand color in place of the stock purple; an unreadable logo is left off.
+  let COLOR_PURPLE = STOCK_PURPLE;
+  let COLOR_BAND = rgb(0.93, 0.88, 1.0); // the Total Due band: a light tint of the accent
+  if (brand?.color && /^#[0-9a-fA-F]{6}$/.test(brand.color)) {
+    const n = parseInt(brand.color.slice(1), 16);
+    const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => v / 255);
+    COLOR_PURPLE = rgb(ch[0], ch[1], ch[2]);
+    COLOR_BAND = rgb(ch[0] * 0.12 + 0.88, ch[1] * 0.12 + 0.88, ch[2] * 0.12 + 0.88);
+  }
+  let logo: PDFImage | null = null;
+  if (brand?.logo && brand.logo.bytes.length > 0) {
+    try {
+      logo = /png/i.test(brand.logo.mimeType) ? await pdfDoc.embedPng(brand.logo.bytes) : await pdfDoc.embedJpg(brand.logo.bytes);
+    } catch {
+      logo = null;
+    }
+  }
   const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
@@ -65,6 +89,13 @@ export async function renderOpenItemStatementPdf(
   }
 
   // ---- Header ----
+  // The logo sits above the company name; the title stays level with the name.
+  if (logo) {
+    const scale = Math.min(110 / logo.width, 56 / logo.height, 1);
+    const h = logo.height * scale;
+    page.drawImage(logo, { x: MARGIN_L, y: cursor + 18 - h, width: logo.width * scale, height: h });
+    cursor -= h + 6;
+  }
   page.drawText(trunc(companyName, 40), { x: MARGIN_L, y: cursor, font: bold, size: 22, color: COLOR_NAVY });
   drawRight('STATEMENT (OPEN ITEM)', MARGIN_R, cursor, bold, 16, COLOR_PURPLE);
   cursor -= 22;
@@ -149,7 +180,7 @@ export async function renderOpenItemStatementPdf(
   cursor -= 4;
   page.drawLine({ start: { x: MARGIN_L, y: cursor }, end: { x: MARGIN_R, y: cursor }, thickness: 1.5, color: COLOR_NAVY });
   cursor -= 16;
-  page.drawRectangle({ x: MARGIN_L - 4, y: cursor - 4, width: CONTENT_W + 8, height: 22, color: rgb(0.93, 0.88, 1.0) });
+  page.drawRectangle({ x: MARGIN_L - 4, y: cursor - 4, width: CONTENT_W + 8, height: 22, color: COLOR_BAND });
   page.drawText('TOTAL DUE', { x: COL_DATE, y: cursor + 2, font: bold, size: 10, color: COLOR_PURPLE });
   drawRight(fmt(data.totalDue), COL_BAL, cursor + 2, bold, 12, COLOR_PURPLE);
   cursor -= 34;

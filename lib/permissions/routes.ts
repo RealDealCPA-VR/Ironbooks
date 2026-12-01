@@ -106,6 +106,9 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/companies/select': kind('self', 'POST'),
   '/api/company': { GET: 'member', ...r('company', 'PATCH') },
   '/api/company/closing-date': r('closing', 'GET PATCH'),
+  // Company branding (logo, color, tagline): any member reads it (forms print with it).
+  '/api/company/branding': { GET: 'member', ...r('company', 'PATCH:modify') },
+  '/api/company/branding/logo': { GET: 'member', ...r('company', 'POST:modify DELETE:modify') },
   '/api/company/multi-currency': { GET: 'member' }, // gapsb A2: Multiple Currencies status / lock
   // P1 setup: EasyStep interview (apply answers / skip) for the active company.
   '/api/company/setup-interview': { GET: 'member', ...r('company', 'POST:modify') },

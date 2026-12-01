@@ -83,7 +83,7 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
   '/invoices': {
     title: 'Invoices',
     what: 'Bill a customer who will pay you later. Saving an invoice records the sale and what the customer owes you.',
-    first: 'Click "New invoice", pick the customer, add what you sold and save.',
+    first: 'Click "New Invoice", pick the customer, add what you sold and save. "Save & Print" also opens it as a PDF to print.',
     qb: 'Create Invoices',
   },
   '/invoices/batch': {
@@ -421,7 +421,7 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
   },
   '/settings': {
     title: 'Preferences',
-    what: 'Settings for the whole company and just for you, such as features you use, the menu style and the mail server that sends your forms (Send Forms).',
+    what: 'Settings for the whole company and just for you, such as company details, branding (the logo and color on your forms and reports), the features you use and the mail server for Send Forms.',
     first: 'Open a category on the left, change what you need and save. Each category has a My Preferences and a Company Preferences tab.',
     qb: 'Edit > Preferences',
   },

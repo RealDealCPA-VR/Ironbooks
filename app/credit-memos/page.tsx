@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useMemo, useState, useCallback } from 'react';
 import { NameField } from '@/components/NameField';
+import { ItemQuickAddModal, NEW_ITEM_OPTION, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import { RotateCcw, Plus, PlusCircle, MinusCircle, Pencil } from 'lucide-react';
 import {
   AmountInput,
@@ -256,12 +257,14 @@ interface NewMemoModalProps {
   customers: Customer[];
   /** Quick Add put a new customer on the list. */
   onCustomerAdded?: (c: Customer) => void;
+  /** Quick Add put a new item on the Item List. */
+  onItemAdded?: (item: Item) => void;
   items: Item[];
   taxRates: TaxRate[];
   onCreated: () => void;
 }
 
-function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, items, taxRates, onCreated, nav = null }: NewMemoModalProps) {
+function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, items, onItemAdded, taxRates, onCreated, nav = null }: NewMemoModalProps) {
   // Class list and jobs for the Class and Customer:Job fields.
   const [classes, setClasses] = useState<ClassRow[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -389,15 +392,21 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
   }
 
   /** Selecting an item pre-fills description/rate/taxable like the invoice modal. */
-  function selectItem(idx: number, itemId: string) {
-    const item = itemMap.get(itemId);
+  function selectItem(idx: number, itemId: string, known?: Item) {
+    // "Add a new item…" at the foot of the list: the line keeps what it had until the item exists.
+    if (itemId === NEW_ITEM_OPTION) {
+      setItemAsk({ idx });
+      return;
+    }
+    // `known`: an item just added, which the form's list does not hold yet.
+    const item = known ?? itemMap.get(itemId);
     if (!item) {
       updateLine(idx, { itemId: '' });
       return;
     }
     updateLine(idx, {
       itemId,
-      description: lines[idx].description || item.name,
+      description: lines[idx]?.description || item.name,
       // The base price shows at once; the customer's price level / price rules replace it below.
       rate: item.salesPrice ?? '',
       rateManual: false,
@@ -449,6 +458,23 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
 
   function addLine() {
     setLines((prev) => [...prev, { ...EMPTY_LINE }]);
+  }
+
+  // Quick Add: an item that is not on the Item List yet, set up without leaving the credit memo.
+  /** The line the new item is for (null = the first blank line). */
+  const [itemAsk, setItemAsk] = useState<{ idx: number | null } | null>(null);
+  function placeNewItem(created: QuickAddedItem) {
+    onItemAdded?.(created);
+    const ask = itemAsk;
+    setItemAsk(null);
+    const blank = lines.findIndex((l) => !l.itemId && !l.description && !l.quantity && !l.rate);
+    const idx = ask && ask.idx !== null && lines[ask.idx] ? ask.idx : blank;
+    if (idx >= 0) {
+      selectItem(idx, created.id, created);
+      return;
+    }
+    setLines((prev) => [...prev, { ...EMPTY_LINE }]);
+    selectItem(lines.length, created.id, created); // the row just added (updates apply in order)
   }
 
   // Advanced Inventory: sites/bins + scan-to-add.
@@ -675,6 +701,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
             <Label className="mb-0">Line Items</Label>
             <div className="flex items-center gap-3">
               <BarcodeScanInput onItem={addScannedItem} />
+              <NewItemLink onClick={() => setItemAsk({ idx: null })} />
               <button
                 type="button"
                 onClick={addLine}
@@ -684,6 +711,17 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
               </button>
             </div>
           </div>
+
+          {/* Nothing on the Item List yet: offer to set the first item up right here. */}
+          {items.length === 0 && <NoItemsPrompt what="credit memo" onSetUp={() => setItemAsk({ idx: null })} />}
+          <ItemQuickAddModal
+            open={itemAsk !== null}
+            name=""
+            firstItem={items.length === 0}
+            salesTaxOn={salesTaxOn}
+            onClose={() => setItemAsk(null)}
+            onCreated={placeNewItem}
+          />
 
           <div className="rounded-lg border border-slate-200 overflow-hidden" onKeyDown={grid.onKeyDown}>
             <div className={`grid ${lineGridCols} gap-2 bg-slate-50 px-3 py-2 text-xs font-semibold text-navy/60 border-b border-slate-200`}>
@@ -713,6 +751,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
                     {items.map((it) => (
                       <option key={it.id} value={it.id}>{it.name}</option>
                     ))}
+                    <option value={NEW_ITEM_OPTION}>+ Add a new item…</option>
                   </Select>
                   <Input
                     placeholder="Description"
@@ -1326,6 +1365,7 @@ function CreditMemosPageContent() {
         customers={customers}
         onCustomerAdded={(c) => setCustomers((prev) => [...prev, c])}
         items={items}
+        onItemAdded={(it) => setItems((prev) => (prev.some((x) => x.id === it.id) ? prev : [...prev, it]))}
         taxRates={taxRates}
         onCreated={fetchData}
       />

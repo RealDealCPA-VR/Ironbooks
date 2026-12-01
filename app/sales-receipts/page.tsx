@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { Receipt, Plus, Trash2, PlusCircle, MinusCircle, Pencil } from 'lucide-react';
+import { ItemQuickAddModal, NEW_ITEM_OPTION, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import {
   AmountInput,
   Button,
@@ -240,6 +241,8 @@ interface NewReceiptModalProps {
   onClose: () => void;
   customers: Customer[];
   items: Item[];
+  /** Quick Add put a new item on the Item List. */
+  onItemAdded?: (item: Item) => void;
   accounts: Account[];
   taxRates: TaxRate[];
   onCreated: () => void;
@@ -253,6 +256,7 @@ function NewReceiptModal({
   onClose,
   customers,
   items,
+  onItemAdded,
   accounts,
   taxRates,
   onCreated,
@@ -455,8 +459,31 @@ function NewReceiptModal({
     });
   }
 
-  function handleItemSelect(idx: number, itemId: string) {
-    const item = items.find((i) => i.id === itemId);
+  // Quick Add: an item that is not on the Item List yet, set up without leaving the receipt.
+  /** The line the new item is for (null = the first blank line). */
+  const [itemAsk, setItemAsk] = useState<{ idx: number | null } | null>(null);
+  function placeNewItem(created: QuickAddedItem) {
+    onItemAdded?.(created);
+    const ask = itemAsk;
+    setItemAsk(null);
+    const blank = lines.findIndex((l) => !l.itemId && !l.description && !l.quantity && !l.rate);
+    const idx = ask && ask.idx !== null && lines[ask.idx] ? ask.idx : blank;
+    if (idx >= 0) {
+      handleItemSelect(idx, created.id, created);
+      return;
+    }
+    setLines((prev) => [...prev, { ...EMPTY_LINE }]);
+    handleItemSelect(lines.length, created.id, created); // the row just added (updates apply in order)
+  }
+
+  /** `known`: an item just added, which the form's list does not hold yet. */
+  function handleItemSelect(idx: number, itemId: string, known?: Item) {
+    // "Add a new item…" at the foot of the list: the line keeps what it had until the item exists.
+    if (itemId === NEW_ITEM_OPTION) {
+      setItemAsk({ idx });
+      return;
+    }
+    const item = known ?? items.find((i) => i.id === itemId);
     // B9: the item's Sales Tax Code (else Tax / Non by its taxable flag).
     const code = item ? itemLineTaxCode(item, taxCodes) : null;
     setLines((prev) => {
@@ -734,6 +761,7 @@ function NewReceiptModal({
             <Label className="mb-0">Line Items</Label>
             <div className="flex items-center gap-3">
               <BarcodeScanInput onItem={addScannedItem} />
+              <NewItemLink onClick={() => setItemAsk({ idx: null })} />
               <button
                 type="button"
                 onClick={addLine}
@@ -743,6 +771,17 @@ function NewReceiptModal({
               </button>
             </div>
           </div>
+
+          {/* Nothing on the Item List yet: offer to set the first item up right here. */}
+          {items.length === 0 && <NoItemsPrompt what="sales receipt" onSetUp={() => setItemAsk({ idx: null })} />}
+          <ItemQuickAddModal
+            open={itemAsk !== null}
+            name=""
+            firstItem={items.length === 0}
+            salesTaxOn={prefs.company.salesTaxEnabled}
+            onClose={() => setItemAsk(null)}
+            onCreated={placeNewItem}
+          />
 
           <div className="rounded-lg border border-slate-200 overflow-hidden" onKeyDown={grid.onKeyDown}>
             {/* Header row */}
@@ -770,6 +809,7 @@ function NewReceiptModal({
                   {items.map((i) => (
                     <option key={i.id} value={i.id}>{i.name}</option>
                   ))}
+                  <option value={NEW_ITEM_OPTION}>+ Add a new item…</option>
                 </Select>
                 <Input
                   placeholder="Description"
@@ -1138,6 +1178,7 @@ function SalesReceiptsPageContent() {
         prefill={editTarget ? null : prefill}
         customers={customers}
         items={items}
+        onItemAdded={(it) => setItems((prev) => (prev.some((x) => x.id === it.id) ? prev : [...prev, it]))}
         accounts={accounts}
         taxRates={taxRates}
         onCreated={fetchData}

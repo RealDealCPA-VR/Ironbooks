@@ -166,6 +166,7 @@ export const SCHEMA_LOADERS: Record<string, () => Promise<unknown>> = {
   '@/lib/validation/prefs#prepareLettersSchema': () => import('@/lib/validation/prefs').then((m) => m.prepareLettersSchema),
   '@/lib/validation/prefs#previewFormTemplateSchema': () => import('@/lib/validation/prefs').then((m) => m.previewFormTemplateSchema),
   '@/lib/validation/prefs#updateAttachmentSchema': () => import('@/lib/validation/prefs').then((m) => m.updateAttachmentSchema),
+  '@/lib/validation/prefs#updateBrandingSchema': () => import('@/lib/validation/prefs').then((m) => m.updateBrandingSchema),
   '@/lib/validation/prefs#updateFormTemplateSchema': () => import('@/lib/validation/prefs').then((m) => m.updateFormTemplateSchema),
   '@/lib/validation/prefs#updateLeadSchema': () => import('@/lib/validation/prefs').then((m) => m.updateLeadSchema),
   '@/lib/validation/prefs#updateLetterTemplateSchema': () => import('@/lib/validation/prefs').then((m) => m.updateLetterTemplateSchema),

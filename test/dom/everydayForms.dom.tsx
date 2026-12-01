@@ -152,7 +152,7 @@ domTest('Invoice: a new date moves the terms due date; an Item not on the list i
     await setField(field('Line 1 item'), 'Consultng', 'the line item');
     await click(button('Save & Close', dialog() ?? document), 'Save & Close');
     await until(
-      () => textOf().includes("Item 'Consultng' isn't on the Item List. Pick it from the list or clear the Item box."),
+      () => textOf().includes("Item 'Consultng' isn't on the Item List. Add it as a new item, pick one from the list, or clear the Item box."),
       'the unknown item is refused',
     );
     equal(sent(calls, 'PATCH', `/api/invoices/${INV}`).length, 0, 'nothing is saved');

@@ -35,7 +35,7 @@ Invoices, payments, estimates, statements, sales tax.
 - [How do I invoice many customers the same thing?](./customers-and-sales.md#batch-invoice)
 - [How do I charge late fees or interest?](./customers-and-sales.md#late-fees)
 - [How do I set up, charge and pay sales tax?](./customers-and-sales.md#sales-tax)
-- [How do I put my logo on invoices or change how they look?](./customers-and-sales.md#invoice-template)
+- [How do I put my logo and branding on invoices, statements and reports?](./customers-and-sales.md#invoice-template)
 
 ## [Vendors & purchases](./vendors-and-purchases.md)
 

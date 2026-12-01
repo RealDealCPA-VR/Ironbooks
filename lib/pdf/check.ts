@@ -45,7 +45,7 @@
  *   - renderChecksPdf renders a whole batch into one PDF.
  */
 
-import { PDFDocument, StandardFonts, rgb, PageSizes, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, PageSizes, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
 import { stampSandbox } from './sandboxStamp';
 import { pdfSafe } from './template';
 import { Money } from '@/lib/money';
@@ -207,8 +207,12 @@ export function voucherRows(lines: VoucherLine[], capacity: number): { rows: Vou
 }
 
 export interface CheckPdfData extends CheckRenderSettings {
-  /** Payer / company name — printed top-left as the drawer. */
-  company: { name: string; addressLines?: string[] };
+  /**
+   * Payer / company name — printed top-left as the drawer. `logo` (the company brand logo, PNG or
+   * JPEG) prints beside the name on blank check stock and at the head of each voucher stub; never
+   * on the face of a pre-printed check, where the printer's own artwork already is.
+   */
+  company: { name: string; addressLines?: string[]; logo?: { bytes: Uint8Array; mimeType: string } | null };
   /** Name of the payee (individual or vendor). */
   payee: string;
   /** Payee mailing address lines (printed only when the layout shows the address block). */
@@ -350,6 +354,17 @@ export async function renderChecksPdf(checks: CheckPdfData[], settings: CheckRen
     position: settings.position,
     firstSheetRemaining: settings.firstSheetRemaining,
   });
+  // The company logo is embedded once for the whole run (every check is the same company's).
+  let logo: PDFImage | null = null;
+  const logoFile = checks.find((c) => c.company.logo && c.company.logo.bytes.length > 0)?.company.logo;
+  if (logoFile) {
+    try {
+      logo = /png/i.test(logoFile.mimeType) ? await pdfDoc.embedPng(logoFile.bytes) : await pdfDoc.embedJpg(logoFile.bytes);
+    } catch {
+      logo = null; // unreadable logo: print without it rather than fail the check run
+    }
+  }
+
   const pages: ReturnType<typeof pdfDoc.addPage>[] = [];
   for (let i = 0; i < checks.length; i++) {
     const { sheet: s, slot } = plan[i];
@@ -362,6 +377,7 @@ export async function renderChecksPdf(checks: CheckPdfData[], settings: CheckRen
     drawCheck({
       page: pages[s],
       fonts,
+      logo: checks[i].company.logo ? logo : null,
       data: checks[i],
       style,
       stock,
@@ -382,6 +398,8 @@ type Fonts = { regular: PDFFont; bold: PDFFont; oblique: PDFFont };
 interface DrawArgs {
   page: PDFPage;
   fonts: Fonts;
+  /** The company logo, already embedded (null = none). */
+  logo: PDFImage | null;
   data: CheckPdfData;
   style: CheckStyle;
   stock: CheckStock;
@@ -396,7 +414,7 @@ interface DrawArgs {
 }
 
 function drawCheck(a: DrawArgs) {
-  const { page, fonts, data, style, stock, layout: L, pageH, checkH, slotTop } = a;
+  const { page, fonts, logo, data, style, stock, layout: L, pageH, checkH, slotTop } = a;
   const { regular, bold, oblique } = fonts;
   const checkLeft = style === 'wallet' ? WALLET_STUB_WIDTH_IN : 0;
   const checkW = checkWidthIn(style);
@@ -434,7 +452,15 @@ function drawCheck(a: DrawArgs) {
     const VL = PAGE_ML;
     const MR = PAGE_MR;
     let vy = top;
-    text('VOUCHER', VL, vy, { font: bold, size: 10, color: C_NAVY });
+    // The stub goes to the payee with the check: the company logo heads it.
+    let labelX = VL;
+    if (logo) {
+      const scale = Math.min(72 / logo.width, 18 / logo.height, 1);
+      const w = logo.width * scale;
+      page.drawImage(logo, { x: VL, y: vy - 4, width: w, height: logo.height * scale });
+      labelX = VL + w + 8;
+    }
+    text('VOUCHER', labelX, vy, { font: bold, size: 10, color: C_NAVY });
     const headRight =
       `${data.payee}` + (hasNumber(data.checkNumber) ? `  —  Check #${data.checkNumber}` : '') + `  —  ${data.date}`;
     text(headRight, MR, vy, { size: 8, color: C_GRAY, rightAlign: true });
@@ -553,8 +579,17 @@ function drawCheck(a: DrawArgs) {
     opacity: 0,
   });
 
-  // Company (drawer) — always on blank stock, nothing is pre-printed.
-  block([data.company.name, ...companyAddress], { ...L.company, size: Math.max(6, L.company.size - 2) }, {
+  // Company (drawer) — always on blank stock, nothing is pre-printed. The logo sits where the
+  // name starts and the name moves right of it (at most 0.5" tall, 1.1" wide).
+  let companyX = L.company.x;
+  if (logo) {
+    const scale = Math.min((1.1 * IN) / logo.width, (0.5 * IN) / logo.height, 1);
+    const w = logo.width * scale;
+    const h = logo.height * scale;
+    page.drawImage(logo, { x: px(L.company.x), y: py(L.company.y) + L.company.size + 2 - h, width: w, height: h });
+    companyX = L.company.x + w / IN + 0.1;
+  }
+  block([data.company.name, ...companyAddress], { ...L.company, x: companyX, size: Math.max(6, L.company.size - 2) }, {
     font: bold,
     size: L.company.size + 2,
   });

@@ -18,7 +18,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I invoice many customers the same thing?](#batch-invoice)
 - [How do I charge late fees or interest?](#late-fees)
 - [How do I set up, charge and pay sales tax?](#sales-tax)
-- [How do I put my logo on invoices or change how they look?](#invoice-template)
+- [How do I put my logo and branding on invoices, statements and reports?](#invoice-template)
 
 ---
 
@@ -32,10 +32,16 @@ Use Invoices to bill a customer who will pay you later. Saving the invoice recor
 
 1. Open Invoices and click "New Invoice" (Ctrl+I). → **Sales › Invoices** (`/invoices?new=1`)
 2. Pick the customer, then add a line for each thing you sold: the item, quantity and rate.
-3. Check the date, terms and total, then save. The amount now shows as owed by the customer.
-4. To email or print it, save it marked to be emailed or printed, then use Print & Send Forms. → **Print & Send Forms** (`/invoices/send-forms`)
+3. Selling something that is not on your Item List yet? Type its name on the line and click "Add it as a new item", or click "New item". Enter its price and click "Add item": it fills in the line and stays on your Item List.
+4. Check the date, terms and total, then click "Save & Close". The amount now shows as owed by the customer.
+5. To mail it, click "Save & Print" instead: the invoice is saved and opens as a PDF you can print.
+6. To email it, or to print many at once, save it marked to be emailed or printed, then use Print & Send Forms. → **Print & Send Forms** (`/invoices/send-forms`)
 
 > Good to know: Paid on the spot? Use a Sales Receipt instead: no invoice is needed.
+>
+> Good to know: With no items set up yet, the invoice offers "Set up an item" above the lines.
+>
+> Good to know: Your logo and brand color print on the invoice once you add them in Preferences > Company > Branding.
 
 *In the app: Help & Glossary → "How do I create an invoice?", or ask Ask AI.*
 
@@ -140,6 +146,8 @@ Print & Send Forms holds everything marked "To be emailed" or "To be printed", s
 3. Under "To be emailed", tick the forms and click "Send selected". Under "To be printed", tick them and click "Print selected".
 
 > Good to know: The name and address your forms are sent from, and "Bcc me", are in My Preferences.
+>
+> Good to know: One invoice to mail right now? "Save & Print" on the invoice saves it and opens it as a PDF to print. "PDF" on the invoice list opens one you saved earlier.
 
 *In the app: Help & Glossary → "How do I email or print invoices and other forms?", or ask Ask AI.*
 
@@ -202,17 +210,26 @@ Add a sales tax item for each rate you charge and the agency it is paid to. Invo
 
 *In the app: Help & Glossary → "How do I set up, charge and pay sales tax?", or ask Ask AI.*
 
-## How do I put my logo on invoices or change how they look?
+## How do I put my logo and branding on invoices, statements and reports?
 
 <a id="invoice-template"></a>
 
-Form Templates sets the logo, colors and fields on your invoices and other printed forms.
+Add your logo, brand color and tagline once under Branding in Preferences. They then print on every invoice and other sales form, purchase orders, statements, the voucher stub of the checks you pay bills with, and financial reports.
 
-**Where:** **Setup › Form Templates** (`/templates`)
+**Where:** **Setup › Preferences** (`/settings`)
 
-1. Open Form Templates. → **Setup › Form Templates** (`/templates`)
-2. Pick the form, add your logo, choose the colors and the fields to show, then save.
+1. Open Preferences. The Company category opens first; scroll down to "Branding". → **Setup › Preferences** (`/settings`)
+2. Click "Add logo" and pick a PNG or JPEG image (up to 2 MB). It is saved at once.
+3. Pick a "Brand color", type a "Tagline" if you want one, and click "Save Branding".
+4. Click "Preview on an invoice" to see a sample invoice with your branding.
+5. To change which fields and columns one kind of form shows, or to give it a different logo or color, open Form Templates. → **Setup › Form Templates** (`/templates`)
 
-*In the app: Help & Glossary → "How do I put my logo on invoices or change how they look?", or ask Ask AI.*
+> Good to know: A form template that has its own logo or its own color keeps them. Your branding fills in wherever a template has none.
+>
+> Good to know: The logo stays inside your company file. Nothing is uploaded anywhere.
+>
+> Good to know: On checks, the logo prints on the voucher stub and on blank check paper. Pre-printed check paper already carries its own artwork, so nothing is added to the face of the check.
+
+*In the app: Help & Glossary → "How do I put my logo and branding on invoices, statements and reports?", or ask Ask AI.*
 
 [← All guides](./README.md)

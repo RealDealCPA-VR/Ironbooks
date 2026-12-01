@@ -172,6 +172,8 @@ interface NewOrderModalProps {
   onClose: () => void;
   customers: Customer[];
   items: PricedLineItem[];
+  /** Quick Add put a new item on the Item List. */
+  onItemAdded: (item: PricedLineItem) => void;
   taxRates: TaxRate[];
   onCreated: () => void;
   /** salesar: the saved order's Void / Delete buttons (Ctrl+D), drawn in the footer. */
@@ -180,7 +182,7 @@ interface NewOrderModalProps {
 
 type EditableLine = PricedLineValue & { id?: string; invoiced?: number };
 
-function NewOrderModal({ open, editing, onClose, customers, items, taxRates, onCreated, nav = null, footerExtra = null }: NewOrderModalProps) {
+function NewOrderModal({ open, editing, onClose, customers, items, onItemAdded, taxRates, onCreated, nav = null, footerExtra = null }: NewOrderModalProps) {
   const [customerId, setCustomerId] = useState('');
   const [taxRateId, setTaxRateId] = useState('');
   const docNumber = useDocNumber('sales_order', open, editing ? docNo(editing.refNumber, editing.orderNumber) : null);
@@ -470,6 +472,9 @@ function NewOrderModal({ open, editing, onClose, customers, items, taxRates, onC
           )}
           <PricedLinesEditor
             items={items}
+            onItemAdded={onItemAdded}
+            salesTaxOn={salesTaxOn}
+            formName="sales order"
             lines={lines}
             onChange={setLines}
             header={{ customerId: customerId || null, date }}
@@ -983,6 +988,7 @@ function SalesOrdersPageContent() {
         }}
         customers={customers}
         items={items}
+        onItemAdded={(it) => setItems((prev) => (prev.some((x) => x.id === it.id) ? prev : [...prev, it]))}
         taxRates={taxRates}
         onCreated={fetchData}
         footerExtra={

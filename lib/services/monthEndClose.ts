@@ -64,6 +64,7 @@ import {
 import { assertWrite } from './rbac';
 import { requireEffectivePermission } from './access';
 import { getClosingDateSettings, getCompany, getPreferences, setClosingDate } from './company';
+import { loadBrand } from './branding';
 import { listUndepositedPayments } from './deposits';
 import { agingSummary, daysBetween } from './reportsAging';
 import { payrollLiabilityBalances } from './payrollReports';
@@ -1331,6 +1332,7 @@ export async function buildMonthEndReportPack(ctx: ServiceContext, periodEndInpu
     ? await reconciliationSummary(ctx, periodStart, periodEnd)
     : [[RECON_NO_ACCESS, '', '', '', '', '', '', '']];
 
+  const brand = await loadBrand(ctx); // the company logo and color head every section
   const coverTitle = 'Month-End Report Pack';
   const sections = [coverTitle, ...std.map((r) => r.title), reconTitle];
   const parts: Uint8Array[] = [];
@@ -1338,6 +1340,7 @@ export async function buildMonthEndReportPack(ctx: ServiceContext, periodEndInpu
     await buildReportPdf({
       title: coverTitle,
       company: company.name,
+      brand,
       subtitle: `Period ${prettyDay(periodStart)} - ${prettyDay(periodEnd)}. ${
         closing.closingDate && closing.closingDate >= periodEnd
           ? `Books closed through ${prettyDay(closing.closingDate)}.`
@@ -1356,6 +1359,7 @@ export async function buildMonthEndReportPack(ctx: ServiceContext, periodEndInpu
       await buildReportPdf({
         title: r.title,
         company: company.name,
+        brand,
         subtitle: r.subtitle,
         columns: t.columns,
         rows: t.rows,
@@ -1367,6 +1371,7 @@ export async function buildMonthEndReportPack(ctx: ServiceContext, periodEndInpu
     await buildReportPdf({
       title: reconTitle,
       company: company.name,
+      brand,
       subtitle: `Bank and credit card statements ending ${prettyDay(periodStart)} - ${prettyDay(periodEnd)}`,
       columns: [
         { header: 'Account' },

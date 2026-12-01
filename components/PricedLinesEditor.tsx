@@ -4,14 +4,19 @@
  * picking an item fills its description and asks the server pricing engine for the price
  * (price rules / price levels / customer prices); the rate field shows which rule applied and
  * can be typed over (a manual override that later quotes never replace).
+ *
+ * With `onItemAdded`, an item that is not on the Item List can be set up without leaving the
+ * form (components/ItemQuickAddModal.tsx): typing a new name and leaving the Item box offers it,
+ * "New item" does it at any time, and an empty Item List says so above the lines.
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { AmountInput, Button, Input, useGridKeys } from '@/components/ui';
 import { formatCurrency, Money } from '@/lib/money';
 import { usePriceQuotes, samePrice, type QuoteHeader } from '@/lib/usePriceQuotes';
 import { PriceSourceBadge } from '@/components/PriceSourceBadge';
 import { TypeaheadSelect } from '@/components/TypeaheadSelect';
+import { ItemQuickAddModal, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import type { TypeaheadChoice } from '@/lib/typeahead';
 import { LineTaxCodeCell } from '@/components/sales/FormLists';
 import { type CustomerTaxStatus, type TaxCodeEntry, itemLineTaxCode } from '@/lib/salesFormListsClient';
@@ -57,6 +62,9 @@ export function PricedLinesEditor({
   classes,
   taxCodes,
   customerTax = null,
+  onItemAdded,
+  salesTaxOn = true,
+  formName = 'form',
 }: {
   items: PricedLineItem[];
   lines: PricedLineValue[];
@@ -73,6 +81,15 @@ export function PricedLinesEditor({
   taxCodes?: TaxCodeEntry[];
   /** The customer's tax status (a non-taxable customer's lines show its non-taxable code). */
   customerTax?: CustomerTaxStatus | null;
+  /**
+   * Quick Add: called with an item just added to the Item List (the form adds it to `items`).
+   * Given, the editor offers to set up an item that is not on the list; left out, it does not.
+   */
+  onItemAdded?: (item: PricedLineItem) => void;
+  /** Sales tax is on for this company (the quick add asks whether the new item is taxed). */
+  salesTaxOn?: boolean;
+  /** What the form is called in the empty-list prompt ("estimate", "sales order"). */
+  formName?: string;
 }) {
   const latest = useRef(lines);
   latest.current = lines;
@@ -104,20 +121,38 @@ export function PricedLinesEditor({
     next[idx] = { ...next[idx], ...p };
     onChange(next);
   }
-  function pickItem(idx: number, itemId: string) {
-    const it = byId.get(itemId);
+  /** What picking `it` (undefined = "no item") puts on a line. */
+  function lineForItem(line: PricedLineValue, itemId: string, it: PricedLineItem | undefined): PricedLineValue {
     // The item's Sales Tax Code (else Tax / Non by its taxable flag) when the code list is used.
     const code = it && taxCodes ? itemLineTaxCode(it, taxCodes) : null;
-    patch(idx, {
+    return {
+      ...line,
       itemId,
-      description: it ? (it.description || it.name) : latest.current[idx].description,
-      rate: it ? (it.salesPrice ?? '0') : latest.current[idx].rate,
-      taxable: code ? code.taxable : it ? it.taxable !== false : latest.current[idx].taxable,
+      description: it ? (it.description || it.name) : line.description,
+      rate: it ? (it.salesPrice ?? '0') : line.rate,
+      taxable: code ? code.taxable : it ? it.taxable !== false : line.taxable,
       ...(code ? { salesTaxCodeId: code.salesTaxCodeId } : {}),
       rateManual: false,
-    });
+    };
+  }
+  function pickItem(idx: number, itemId: string) {
+    patch(idx, lineForItem(latest.current[idx], itemId, byId.get(itemId)));
   }
   const addLine = () => onChange([...latest.current, emptyPricedLine()]);
+
+  // Quick Add: the line the new item is for (null = the first blank line) and the name typed.
+  const [itemAsk, setItemAsk] = useState<{ idx: number | null; name: string } | null>(null);
+  function placeNewItem(created: QuickAddedItem) {
+    const item: PricedLineItem = { ...created, isActive: true };
+    onItemAdded?.(item); // the form's list first, so the picker can show the new name
+    const ask = itemAsk;
+    setItemAsk(null);
+    const rows = latest.current;
+    const blank = rows.findIndex((l) => !l.itemId && !l.description.trim() && !l.rate);
+    const idx = ask && ask.idx !== null && rows[ask.idx] ? ask.idx : blank;
+    if (idx >= 0) patch(idx, lineForItem(rows[idx], item.id, item));
+    else onChange([...rows, lineForItem(emptyPricedLine(), item.id, item)]);
+  }
   const removeLine = (idx: number) => {
     if (latest.current.length > 1) onChange(latest.current.filter((_, i) => i !== idx));
   };
@@ -125,6 +160,9 @@ export function PricedLinesEditor({
 
   return (
     <div onKeyDown={grid.onKeyDown}>
+      {onItemAdded && sellable.length === 0 && (
+        <NoItemsPrompt what={formName} onSetUp={() => setItemAsk({ idx: null, name: '' })} />
+      )}
       <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-navy/50 mb-2">
         <div className="col-span-3">Item</div>
         <div className={showTaxable ? 'col-span-3' : 'col-span-4'}>Description</div>
@@ -151,6 +189,8 @@ export function PricedLinesEditor({
                 value={line.itemId}
                 onChange={(id) => pickItem(idx, id)}
                 choices={itemChoices}
+                // A name that is not on the Item List: offer to add it (Quick Add).
+                onUnknown={onItemAdded ? (text) => setItemAsk({ idx, name: text }) : undefined}
               />
             </div>
             <div className={showTaxable ? 'col-span-3' : 'col-span-4'}>
@@ -231,9 +271,22 @@ export function PricedLinesEditor({
           </div>
         );
       })}
-      <Button variant="ghost" size="sm" type="button" onClick={addLine} className="mt-1 text-electric">
-        <Plus className="h-3.5 w-3.5" /> Add Line
-      </Button>
+      <div className="mt-1 flex items-center gap-4">
+        <Button variant="ghost" size="sm" type="button" onClick={addLine} className="text-electric">
+          <Plus className="h-3.5 w-3.5" /> Add Line
+        </Button>
+        {onItemAdded && <NewItemLink onClick={() => setItemAsk({ idx: null, name: '' })} />}
+      </div>
+      {onItemAdded && (
+        <ItemQuickAddModal
+          open={itemAsk !== null}
+          name={itemAsk?.name ?? ''}
+          firstItem={sellable.length === 0}
+          salesTaxOn={salesTaxOn}
+          onClose={() => setItemAsk(null)}
+          onCreated={placeNewItem}
+        />
+      )}
     </div>
   );
 }

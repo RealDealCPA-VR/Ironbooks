@@ -230,6 +230,11 @@ GET /api/company-file/info -> company-file.info
 POST /api/company-file/save -> company-file.save
 POST /api/company-file/save-as -> company-file.save-as
 GET /api/company-file/status -> company-file.status
+GET /api/company/branding -> company.branding
+PATCH /api/company/branding -> company.branding.update
+GET /api/company/branding/logo -> company.branding.logo
+POST /api/company/branding/logo -> company.branding.logo.set
+DELETE /api/company/branding/logo -> company.branding.logo.delete
 GET /api/company/closing-date -> company.closing-date
 PATCH /api/company/closing-date -> company.closing-date.update
 GET /api/company/multi-currency -> company.multi-currency

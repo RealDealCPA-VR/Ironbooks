@@ -164,13 +164,19 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Open Invoices and click "New Invoice" (Ctrl+I).', link: L('New Invoice', '/invoices?new=1') },
       { text: 'Pick the customer, then add a line for each thing you sold: the item, quantity and rate.' },
-      { text: 'Check the date, terms and total, then save. The amount now shows as owed by the customer.' },
-      { text: 'To email or print it, save it marked to be emailed or printed, then use Print & Send Forms.', link: L('Print & Send Forms', '/invoices/send-forms') },
+      { text: 'Selling something that is not on your Item List yet? Type its name on the line and click "Add it as a new item", or click "New item". Enter its price and click "Add item": it fills in the line and stays on your Item List.' },
+      { text: 'Check the date, terms and total, then click "Save & Close". The amount now shows as owed by the customer.' },
+      { text: 'To mail it, click "Save & Print" instead: the invoice is saved and opens as a PDF you can print.' },
+      { text: 'To email it, or to print many at once, save it marked to be emailed or printed, then use Print & Send Forms.', link: L('Print & Send Forms', '/invoices/send-forms') },
     ],
     go: L('New Invoice', '/invoices?new=1'),
-    asks: ['create an invoice', 'make an invoice', 'bill a customer', 'send an invoice', 'invoice a customer', 'charge a customer', 'customer owes me'],
-    keywords: 'sales a/r receivable bill client',
-    notes: ['Paid on the spot? Use a Sales Receipt instead: no invoice is needed.'],
+    asks: ['create an invoice', 'make an invoice', 'bill a customer', 'send an invoice', 'invoice a customer', 'charge a customer', 'customer owes me', 'print an invoice to mail', 'item is not on the list', 'i have no items for my invoice'],
+    keywords: 'sales a/r receivable bill client quick add item not found save and print mail',
+    notes: [
+      'Paid on the spot? Use a Sales Receipt instead: no invoice is needed.',
+      'With no items set up yet, the invoice offers "Set up an item" above the lines.',
+      'Your logo and brand color print on the invoice once you add them in Preferences > Company > Branding.',
+    ],
   },
   {
     id: 'got-paid',
@@ -272,7 +278,10 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Print & Send Forms', '/invoices/send-forms'),
     asks: ['email an invoice', 'print an invoice', 'send forms', 'email invoices to customers', 'set up email', 'print many invoices'],
     keywords: 'smtp mail send batch print queue',
-    notes: ['The name and address your forms are sent from, and "Bcc me", are in My Preferences.'],
+    notes: [
+      'The name and address your forms are sent from, and "Bcc me", are in My Preferences.',
+      'One invoice to mail right now? "Save & Print" on the invoice saves it and opens it as a PDF to print. "PDF" on the invoice list opens one you saved earlier.',
+    ],
   },
   {
     id: 'add-customer',
@@ -334,15 +343,35 @@ export const KB_ARTICLES: KbArticle[] = [
   {
     id: 'invoice-template',
     area: 'sales',
-    title: 'How do I put my logo on invoices or change how they look?',
-    summary: 'Form Templates sets the logo, colors and fields on your invoices and other printed forms.',
+    title: 'How do I put my logo and branding on invoices, statements and reports?',
+    summary:
+      'Add your logo, brand color and tagline once under Branding in Preferences. They then print on every invoice and other sales form, purchase orders, statements, the voucher stub of the checks you pay bills with, and financial reports.',
     steps: [
-      { text: 'Open Form Templates.', link: L('Form Templates', '/templates') },
-      { text: 'Pick the form, add your logo, choose the colors and the fields to show, then save.' },
+      { text: 'Open Preferences. The Company category opens first; scroll down to "Branding".', link: L('Preferences', '/settings') },
+      { text: 'Click "Add logo" and pick a PNG or JPEG image (up to 2 MB). It is saved at once.' },
+      { text: 'Pick a "Brand color", type a "Tagline" if you want one, and click "Save Branding".' },
+      { text: 'Click "Preview on an invoice" to see a sample invoice with your branding.' },
+      { text: 'To change which fields and columns one kind of form shows, or to give it a different logo or color, open Form Templates.', link: L('Form Templates', '/templates') },
     ],
-    go: L('Form Templates', '/templates'),
-    asks: ['add my logo to invoices', 'change the invoice layout', 'customize invoice', 'invoice design', 'invoice template'],
-    keywords: 'layout designer logo colors fields',
+    go: L('Preferences', '/settings'),
+    asks: [
+      'add my logo to invoices',
+      'change the invoice layout',
+      'customize invoice',
+      'invoice design',
+      'invoice template',
+      'add my branding',
+      'put my logo on statements',
+      'put my logo on reports',
+      'change the color of my invoices',
+      'company logo',
+    ],
+    keywords: 'layout designer logo colors fields brand branding letterhead tagline financials checks bill pay',
+    notes: [
+      'A form template that has its own logo or its own color keeps them. Your branding fills in wherever a template has none.',
+      'The logo stays inside your company file. Nothing is uploaded anywhere.',
+      'On checks, the logo prints on the voucher stub and on blank check paper. Pre-printed check paper already carries its own artwork, so nothing is added to the face of the check.',
+    ],
   },
 
   // -------------------------------------------------------------------------
@@ -907,6 +936,10 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Items', '/items'),
     asks: ['add an item', 'add a product', 'add a service', 'new item', 'set a price', 'item list'],
     keywords: 'product service inventory part price',
+    notes: [
+      'You can also add a service or product without leaving an invoice, estimate, sales order, sales receipt or credit memo: click "New item" on the form, enter its price and click "Add item".',
+      'On an invoice, estimate or sales order, typing a name that is not on your Item List offers to add it. On a sales receipt or credit memo, choose "+ Add a new item…" at the foot of the item list.',
+    ],
   },
   {
     id: 'adjust-inventory',

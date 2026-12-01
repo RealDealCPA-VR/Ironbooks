@@ -61,6 +61,40 @@ export const COMPANY_CLASSES: ClassificationMap = {
     needsSecret: ['closing_password'],
     sensitiveFields: ['password', 'currentPassword'],
   },
+  'GET /api/company/branding': {
+    class: 'read',
+    describe: 'Read the company branding: whether it has a logo, the brand color and the tagline',
+  },
+  'PATCH /api/company/branding': {
+    class: 'settings',
+    describe: 'Change the company brand color or tagline',
+    why: 'Company branding is a company setting: it changes how every form, statement and report prints.',
+  },
+  'GET /api/company/branding/logo': {
+    class: 'read',
+    describe: 'Show the company logo image',
+    availability: 'person_only',
+    output: 'file',
+    why:
+      'The picture the pages of the app draw (Preferences > Branding, the top of a printed report). A picture ' +
+      'cannot be read for protected data the way text, a PDF or a spreadsheet is, so it is not handed to an agent: ' +
+      'an agent learns whether the company has a logo from GET /api/company/branding, and sets one with POST.',
+  },
+  'POST /api/company/branding/logo': {
+    class: 'settings',
+    id: 'company.branding.logo.set',
+    describe: 'Set the company logo to {filename}',
+    effects: ['file'],
+    dryRun: 'none',
+    why: 'Changes the company branding (a company setting). Writes the new logo file and deletes the old one from disk at once, so a rolled-back preview cannot undo it.',
+  },
+  'DELETE /api/company/branding/logo': {
+    class: 'remove',
+    describe: 'Remove the company logo',
+    effects: ['file'],
+    dryRun: 'none',
+    why: 'The logo file is deleted from disk at once, so even a rolled-back preview would delete it.',
+  },
   'GET /api/company/multi-currency': {
     class: 'read',
     describe: 'Read whether Multiple Currencies is on and whether it is locked',

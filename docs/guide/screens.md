@@ -17,7 +17,7 @@ All 131 screens the menus and the help know about, grouped as in the **Advanced*
 
 | Screen | Path | QuickBooks name | What it is for | First step |
 |---|---|---|---|---|
-| Invoices (Simple menu: Create Invoice) | `/invoices` | Create Invoices | Bill a customer who will pay you later. Saving an invoice records the sale and what the customer owes you. | Click "New invoice", pick the customer, add what you sold and save. |
+| Invoices (Simple menu: Create Invoice) | `/invoices` | Create Invoices | Bill a customer who will pay you later. Saving an invoice records the sale and what the customer owes you. | Click "New Invoice", pick the customer, add what you sold and save. "Save & Print" also opens it as a PDF to print. |
 | Sales Receipts | `/sales-receipts` | Enter Sales Receipts | Record a sale that was paid on the spot (cash, card or check), so no invoice is needed. | Click "New sales receipt", pick the customer, add what you sold and how they paid. |
 | Estimates | `/estimates` | Create Estimates | A price quote for a customer. It does not change your books until you turn it into an invoice. | Click "New estimate", add the work or items, then send it to the customer. |
 | Sales Orders | `/sales-orders` | Create Sales Orders | Track an order a customer placed that you will deliver and invoice later. It does not change your books by itself. | Click "New sales order", add the items, and invoice it when you ship. |
@@ -167,7 +167,7 @@ All 131 screens the menus and the help know about, grouped as in the **Advanced*
 | Change My Password | `/change-password` | Change Your Password | Choose a new password for signing in, following the password rules an Admin set under Users & Roles. When your password expires, you come here first. | Type your current password, then the new one twice, and click Change password. |
 | Privacy & Network | `/privacy` | Privacy |  |  |
 | Multi-user | `/multi-user` | Multi-user mode |  |  |
-| Preferences | `/settings` | Edit > Preferences | Settings for the whole company and just for you, such as features you use, the menu style and the mail server that sends your forms (Send Forms). | Open a category on the left, change what you need and save. Each category has a My Preferences and a Company Preferences tab. |
+| Preferences | `/settings` | Edit > Preferences | Settings for the whole company and just for you, such as company details, branding (the logo and color on your forms and reports), the features you use and the mail server for Send Forms. | Open a category on the left, change what you need and save. Each category has a My Preferences and a Company Preferences tab. |
 | My Preferences | `/my-preferences` | Edit > Preferences > My Preferences | Your own settings, open to every user: the name and email address your forms are sent from, Bcc me, menus and more. | Pick a category on the left, change what you need and save. Only you are affected. |
 | System Accounts | `/system-accounts` | Accounts Ironbooks posts to (A/P, Inventory, COGS, Sales Tax, Payroll) | The accounts Ironbooks posts to on its own: Accounts Payable, Inventory, Cost of Goods Sold, Sales Tax and Payroll Liabilities. A converted QuickBooks file may number them differently. | Check the account each line posts to. If one is wrong, choose the right account and click Save. |
 | Setup Interview | `/onboarding` | EasyStep Interview | Answer a few questions about your company and the app turns on only the features you use. | Fill in your company details, pick your tax form, then choose the features. You can skip any time. |

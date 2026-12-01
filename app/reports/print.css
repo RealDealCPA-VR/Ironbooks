@@ -4,7 +4,24 @@
  * palette, toolbars, filter forms, buttons) so window.print() yields a clean
  * paper report.
  */
+/* The company logo (ReportBrandMark): never on screen, top right on paper. */
+.report-brand-mark {
+  display: none;
+}
+
 @media print {
+  .report-brand-mark {
+    display: block;
+    text-align: right;
+    margin: 0 0 8px;
+  }
+
+  .report-brand-mark img {
+    display: inline-block;
+    max-height: 56px;
+    max-width: 180px;
+  }
+
   body {
     background: #fff !important;
   }

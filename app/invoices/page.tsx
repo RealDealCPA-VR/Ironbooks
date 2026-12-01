@@ -1,7 +1,7 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import { FileText, Plus, Trash2, PlusCircle, MinusCircle, Download, Mail, Package, Pencil, Send } from 'lucide-react';
+import { FileText, Plus, Trash2, PlusCircle, MinusCircle, Download, Mail, Package, Pencil, Printer, Send } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -26,6 +26,7 @@ import {
 } from '@/components/ui';
 import { Help } from '@/components/Help';
 import { NameField } from '@/components/NameField';
+import { ItemQuickAddModal, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
 import { formatCurrency } from '@/lib/money';
@@ -317,7 +318,7 @@ function lineKind(l: { itemType: ItemType | null }): LineKind {
 function unknownItemMessage(l: { itemName: string; itemId: string | null }): string | null {
   const typed = l.itemName.trim();
   if (!typed || l.itemId) return null;
-  return `Item '${typed}' isn't on the Item List. Pick it from the list or clear the Item box.`;
+  return `Item '${typed}' isn't on the Item List. Add it as a new item, pick one from the list, or clear the Item box.`;
 }
 
 const KIND_BADGES: Partial<Record<ItemType, { label: string; tone: 'info' | 'success' | 'warning' | 'danger' | 'neutral' }>> = {
@@ -428,6 +429,13 @@ interface InvoiceModalProps {
   /** Quick Add put a new customer on the list. */
   onCustomerAdded?: (c: Customer) => void;
   items: Item[];
+  /** Quick Add put a new item on the Item List. */
+  onItemAdded?: (item: Item) => void;
+  /**
+   * Save & Print saved the invoice but the print window could not be opened (a browser that holds
+   * back pop-ups): the page offers the PDF with a button of its own.
+   */
+  onPrintBlocked?: (invoiceId: string, number: string) => void;
   taxRates: TaxRate[];
   classes: ClassRow[];
   jobs: Job[];
@@ -448,6 +456,8 @@ function InvoiceModal({
   customers,
   onCustomerAdded,
   items,
+  onItemAdded,
+  onPrintBlocked,
   taxRates,
   classes,
   jobs,
@@ -907,34 +917,83 @@ function InvoiceModal({
   function handleItemInput(idx: number, value: string) {
     const match = items.find((it) => it.name.toLowerCase() === value.trim().toLowerCase());
     if (match) {
-      if (match.type === 'bundle') {
-        // Replace this row with the bundle's component lines.
-        void expandBundle(idx, match);
-        return;
-      }
-      const isSpecial =
-        match.type === 'discount' || match.type === 'subtotal' ||
-        match.type === 'payment' || match.type === 'sales_tax';
-      // The item's Sales Tax Code (B9): its own code, else Tax / Non by its taxable flag;
-      // subtotal / payment / sales tax items carry none and are never taxed.
-      const code = itemLineTaxCode(match, taxCodes);
-      updateLine(idx, {
-        itemName: match.name,
-        itemId: match.id,
-        itemType: match.type,
-        unitOfMeasure: match.unitOfMeasure,
-        description: match.description ?? match.name,
-        rate: match.type === 'subtotal' ? '' : (match.salesPrice ?? ''),
-        taxable: isSpecial ? match.type === 'discount' && code.taxable : code.taxable,
-        salesTaxCodeId: code.salesTaxCodeId,
-        quantity: match.type === 'subtotal' ? '' : lines[idx].quantity || '1',
-        discountPercent: false,
-        rateManual: false,
-      });
+      applyItem(idx, match);
     } else {
       // No item match — stays a manual description line (itemId null).
       updateLine(idx, { itemName: value, itemId: null, itemType: null, unitOfMeasure: null });
     }
+  }
+
+  /** Put an item on a line: name, description, price, tax code. A bundle expands into its parts. */
+  function applyItem(idx: number, match: Item) {
+    if (match.type === 'bundle') {
+      // Replace this row with the bundle's component lines.
+      void expandBundle(idx, match);
+      return;
+    }
+    const isSpecial =
+      match.type === 'discount' || match.type === 'subtotal' ||
+      match.type === 'payment' || match.type === 'sales_tax';
+    // The item's Sales Tax Code (B9): its own code, else Tax / Non by its taxable flag;
+    // subtotal / payment / sales tax items carry none and are never taxed.
+    const code = itemLineTaxCode(match, taxCodes);
+    updateLine(idx, {
+      itemName: match.name,
+      itemId: match.id,
+      itemType: match.type,
+      unitOfMeasure: match.unitOfMeasure,
+      description: match.description ?? match.name,
+      rate: match.type === 'subtotal' ? '' : (match.salesPrice ?? ''),
+      taxable: isSpecial ? match.type === 'discount' && code.taxable : code.taxable,
+      salesTaxCodeId: code.salesTaxCodeId,
+      quantity: match.type === 'subtotal' ? '' : lines[idx]?.quantity || '1',
+      discountPercent: false,
+      rateManual: false,
+    });
+  }
+
+  // Quick Add (QB "Item Not Found"): an Item typed that is not on the Item List, or an empty
+  // Item List, offers to set the item up without leaving the invoice.
+  /** The line the new item is for (null = the first blank line), and the name typed. */
+  const [itemAsk, setItemAsk] = useState<{ idx: number | null; name: string } | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+
+  // A closed invoice asks nothing (the form stays mounted while closed).
+  useEffect(() => {
+    if (!open) setItemAsk(null);
+  }, [open]);
+
+  /** Leaving the Item box with a name that is not on the list: offer to add it. */
+  function offerUnknownItem(idx: number) {
+    // After the click that took focus away has run: Cancel / Close on the invoice itself asks nothing.
+    window.setTimeout(() => {
+      const row = linesRef.current[idx];
+      if (!openRef.current || !row || row.itemId) return;
+      const typed = row.itemName.trim();
+      if (typed) setItemAsk((cur) => cur ?? { idx, name: typed });
+    }, 150);
+  }
+
+  /** The item just added goes on the Item List and onto its line (or the first blank line). */
+  function placeNewItem(created: QuickAddedItem) {
+    const item: Item = { ...created };
+    onItemAdded?.(item);
+    const ask = itemAsk;
+    setItemAsk(null);
+    if (ask && ask.idx !== null && lines[ask.idx]) {
+      applyItem(ask.idx, item);
+      return;
+    }
+    const blank = lines.findIndex((l) => !l.itemId && !l.itemName && !l.description && !l.quantity && !l.rate);
+    if (blank >= 0) {
+      applyItem(blank, item);
+      return;
+    }
+    setLines((prev) => [...prev, { ...EMPTY_LINE, jobId: headerJobId }]);
+    applyItem(lines.length, item); // runs on the row just added (state updates apply in order)
   }
 
   function addLine() {
@@ -1085,6 +1144,9 @@ function InvoiceModal({
     }
   }
 
+  /** Save & Print was pressed: once the invoice is saved, open it as a PDF to print. */
+  const printAfterSave = useRef(false);
+
   /** Save the invoice. Throws on failure (the fix presenter shows it). */
   async function send(payload: InvoiceBody) {
     setSaving(true);
@@ -1092,8 +1154,13 @@ function InvoiceModal({
       // Over the customer's credit limit / past the estimate: the server's CREDIT_LIMIT and
       // PROGRESS_OVERBILL warnings carry "Save anyway" fixes (overrideCreditLimit /
       // allowOverBilling, both audited), shown in the Fix panel like every other error.
-      if (editing) await api.patch(`/api/invoices/${editing.id}`, payload);
-      else await api.post('/api/invoices', payload);
+      type SavedInvoice = { id?: string; refNumber?: string | null; invoiceNumber?: number | null };
+      const saved = editing
+        ? await api.patch<SavedInvoice>(`/api/invoices/${editing.id}`, payload)
+        : await api.post<SavedInvoice>('/api/invoices', payload);
+      // Save & Print: the saved invoice opens as a PDF, ready to print and mail.
+      const printId = printAfterSave.current ? (editing?.id ?? saved?.id ?? null) : null;
+      printAfterSave.current = false;
       // Smart default date: the date this new invoice was saved with (a "move the date" fix included).
       if (!editing) smart.rememberDate(typeof payload.date === 'string' ? payload.date : date);
       const shownNumber = (payload.refNumber as string | undefined) || editing?.refNumber || editing?.invoiceNumber;
@@ -1101,6 +1168,10 @@ function InvoiceModal({
         toast(`Invoice #${shownNumber} updated.`, 'success');
       } else {
         toast(saveAsPending ? 'Pending invoice saved (not posted).' : 'Invoice created.', 'success');
+      }
+      if (printId && !openInvoicePdf(printId)) {
+        // The window was held back (a browser pop-up blocker): offer the PDF on a button instead.
+        onPrintBlocked?.(printId, String(shownNumber ?? saved?.refNumber ?? saved?.invoiceNumber ?? ''));
       }
       fixer.clear();
       onSaved();
@@ -1298,7 +1369,25 @@ function InvoiceModal({
           />
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
           <SaveAndNewButton disabled={saving} />
-          <Button onClick={() => handleSubmit()} loading={saving}>
+          <Button
+            variant="secondary"
+            data-shortcut="print"
+            disabled={saving}
+            title="Save this invoice and open it as a PDF to print and mail"
+            onClick={() => {
+              printAfterSave.current = true;
+              void handleSubmit();
+            }}
+          >
+            <Printer className="h-4 w-4" /> Save &amp; Print
+          </Button>
+          <Button
+            onClick={() => {
+              printAfterSave.current = false;
+              void handleSubmit();
+            }}
+            loading={saving}
+          >
             {saveAsPending && !editing ? 'Save Pending' : 'Save & Close'}
           </Button>
         </>
@@ -1489,6 +1578,7 @@ function InvoiceModal({
             <Label className="mb-0">Line Items</Label>
             <div className="flex items-center gap-3">
               <BarcodeScanInput onItem={addScannedItem} />
+              <NewItemLink onClick={() => setItemAsk({ idx: null, name: '' })} />
               <button
                 type="button"
                 onClick={addLine}
@@ -1504,6 +1594,9 @@ function InvoiceModal({
             .map((k) => (
               <FieldError key={k} formId="inv" name={k} errors={fieldErrors} />
             ))}
+
+          {/* Nothing on the Item List yet: offer to set the first item up right here. */}
+          {items.length === 0 && <NoItemsPrompt what="invoice" onSetUp={() => setItemAsk({ idx: null, name: '' })} />}
 
           {/* Find-as-you-type item options shared by all line rows */}
           <datalist id="inv-item-options">
@@ -1541,6 +1634,14 @@ function InvoiceModal({
                     list="inv-item-options"
                     value={line.itemName}
                     onChange={(e) => handleItemInput(idx, e.target.value)}
+                    onBlur={(e) => {
+                      // Leaving for another field offers to add the name. Leaving by pressing a
+                      // button (Save, Cancel, Close) does not: that button's own answer comes
+                      // first, and the line still says how to add the item.
+                      const to = e.relatedTarget as HTMLElement | null;
+                      if (to?.closest('button')) return;
+                      if (!line.itemId && line.itemName.trim()) offerUnknownItem(idx);
+                    }}
                     aria-label={`Line ${idx + 1} item`}
                     {...fieldA11y('inv', `line-${idx}-item`, fieldErrors)}
                     className={line.itemId ? 'border-electric/50' : undefined}
@@ -1603,6 +1704,19 @@ function InvoiceModal({
                     {formatCurrency((totals.amounts[idx] ?? 0).toFixed(2))}
                   </span>
                 </div>
+                {/* A name that is not on the Item List: add it without leaving the invoice. */}
+                {!line.itemId && line.itemName.trim() && (
+                  <div className="flex items-center gap-2 text-xs text-navy/60">
+                    <span>&ldquo;{line.itemName.trim()}&rdquo; isn&apos;t on your Item List.</span>
+                    <button
+                      type="button"
+                      onClick={() => setItemAsk({ idx, name: line.itemName.trim() })}
+                      className="font-semibold text-electric hover:underline"
+                    >
+                      Add it as a new item
+                    </button>
+                  </div>
+                )}
                 {/* Advanced Inventory: site / bin / serial / lot for inventory items */}
                 {kind === 'income' && line.itemId && (
                   <InventoryLineFields
@@ -1891,8 +2005,24 @@ function InvoiceModal({
         <AttachmentPanel className="mt-4" entityType="invoice" entityId={editing?.id} />
       )}
     </Modal>
+    <ItemQuickAddModal
+      open={itemAsk !== null}
+      name={itemAsk?.name ?? ''}
+      firstItem={items.length === 0}
+      salesTaxOn={prefs.company.salesTaxEnabled}
+      onClose={() => setItemAsk(null)}
+      onCreated={placeNewItem}
+    />
     </>
   );
+}
+
+/**
+ * Open a saved invoice as a PDF in its own window (the viewer there prints it). False when the
+ * window could not be opened (a browser that blocks pop-ups).
+ */
+function openInvoicePdf(id: string): boolean {
+  return window.open(`/api/invoices/${id}/pdf`, '_blank') !== null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1925,6 +2055,9 @@ function InvoicesPageContent() {
   const [postTarget, setPostTarget] = useState<Invoice | null>(null);
   const postLimit = useCreditLimitConfirm();
   const [posting, setPosting] = useState(false);
+
+  /** Save & Print saved an invoice whose print window was held back: offered again on a button. */
+  const [printReady, setPrintReady] = useState<{ id: string; number: string } | null>(null);
 
   // Email state
   const [emailConfigured, setEmailConfigured] = useState(true);
@@ -2211,8 +2344,8 @@ function InvoicesPageContent() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => window.open(`/api/invoices/${inv.id}/pdf`, '_blank')}
-                        title="View PDF"
+                        onClick={() => openInvoicePdf(inv.id)}
+                        title="Open as a PDF to print or save"
                       >
                         <Download className="h-3.5 w-3.5" /> PDF
                       </Button>
@@ -2321,6 +2454,8 @@ function InvoicesPageContent() {
         customers={customers}
         onCustomerAdded={(c) => setCustomers((prev) => [...prev, c])}
         items={items}
+        onItemAdded={(it) => setItems((prev) => (prev.some((p) => p.id === it.id) ? prev : [...prev, it]))}
+        onPrintBlocked={(id, number) => setPrintReady({ id, number })}
         taxRates={taxRates}
         classes={classes}
         jobs={jobs}
@@ -2367,6 +2502,35 @@ function InvoicesPageContent() {
         onConfirm={handlePost}
         onClose={() => setPostTarget(null)}
       />
+
+      {/* Save & Print, when the browser held the print window back: one click opens the PDF. */}
+      <Modal
+        open={!!printReady}
+        onClose={() => setPrintReady(null)}
+        title={`Invoice${printReady?.number ? ` #${printReady.number}` : ''} is saved`}
+        confirmChanges={false}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPrintReady(null)}>
+              Not now
+            </Button>
+            <Button
+              data-shortcut="print"
+              onClick={() => {
+                if (printReady) openInvoicePdf(printReady.id);
+                setPrintReady(null);
+              }}
+            >
+              <Printer className="h-4 w-4" /> Open to print
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-navy/70">
+          Your browser held back the print window. Open the invoice as a PDF to print it for mailing. You can
+          also print it later with <span className="font-semibold">PDF</span> on the invoice list.
+        </p>
+      </Modal>
 
       {/* Email Invoice Modal */}
       <Modal

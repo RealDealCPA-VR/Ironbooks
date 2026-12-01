@@ -101,6 +101,19 @@ export const uploadFileSchema = z.object({
   base64: z.string().min(1, 'file content is required'),
 });
 
+/** PATCH /api/company/branding: the brand color and tagline (the logo is uploaded on its own). */
+export const updateBrandingSchema = z.object({
+  color: z
+    .union([z.string().regex(/^#[0-9a-fA-F]{6}$/, 'color must look like #1f4e79'), z.literal('')])
+    .nullish()
+    .describe('Brand color as a six-digit hex color such as "#1f4e79"; blank or null goes back to the standard colors.'),
+  tagline: z
+    .string()
+    .max(120, 'The tagline can be at most 120 characters.')
+    .nullish()
+    .describe('A short line printed under the company name on forms; blank removes it.'),
+});
+
 export const previewFormTemplateSchema = z.object({
   formType: formTypeSchema,
   design: zDesign.optional(),

@@ -217,11 +217,14 @@ function EstimateFormBody({
   taxCodes,
   customerTax,
   messages,
+  onItemAdded,
 }: {
   form: EstimateForm;
   customers: Customer[];
   taxRates: TaxRate[];
   items: PricedLineItem[];
+  /** Quick Add put a new item on the Item List. */
+  onItemAdded: (item: PricedLineItem) => void;
   classes: Array<{ id: string; name: string }>;
   onChange: (field: keyof EstimateForm, value: string) => void;
   onLinesChange: (lines: EstimateLineForm[]) => void;
@@ -315,6 +318,9 @@ function EstimateFormBody({
         <Label>Line Items *</Label>
         <PricedLinesEditor
           items={items}
+          onItemAdded={onItemAdded}
+          salesTaxOn={salesTaxOn}
+          formName="estimate"
           lines={form.lines}
           onChange={onLinesChange}
           header={{ customerId: form.customerId || null, date: form.date }}
@@ -1053,6 +1059,7 @@ function EstimatesPageContent() {
           customers={customers}
           taxRates={taxRates}
           items={items}
+          onItemAdded={(it) => setItems((prev) => (prev.some((x) => x.id === it.id) ? prev : [...prev, it]))}
           classes={classList}
           onChange={handleFormChange}
           onLinesChange={(lines) => setAddForm((prev) => ({ ...prev, lines }))}

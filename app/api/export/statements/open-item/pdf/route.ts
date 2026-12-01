@@ -9,6 +9,7 @@ import { openItemStatement } from '@/lib/services/statements';
 import { getCompany } from '@/lib/services/company';
 import { ServiceError } from '@/lib/services/_base';
 import { renderOpenItemStatementPdf } from '../../openItemPdf';
+import { loadBrand } from '@/lib/services/branding';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 import { parseDateInput } from '@/lib/validation/helpers';
 
@@ -42,7 +43,7 @@ export async function GET(req: NextRequest) {
     const ctx = await getServerContext();
     const statement = await openItemStatement(ctx, customerId, asOf);
     const company = await getCompany(ctx);
-    const pdfBytes = await renderOpenItemStatementPdf(statement, company?.name ?? 'Your Company');
+    const pdfBytes = await renderOpenItemStatementPdf(statement, company?.name ?? 'Your Company', await loadBrand(ctx));
 
     const buffer = pdfBytes.buffer.slice(
       pdfBytes.byteOffset,

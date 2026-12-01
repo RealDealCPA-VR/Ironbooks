@@ -26,6 +26,10 @@ Items are the products and services you buy and sell. Each item knows its price 
 2. Choose the kind: Service, Inventory (a product you keep in stock), Non-Inventory, Bundle (group), Other Charge or Discount. Then enter the name, Sales Price and income account.
 3. Pick the item on invoices, sales receipts, purchase orders and bills.
 
+> Good to know: You can also add a service or product without leaving an invoice, estimate, sales order, sales receipt or credit memo: click "New item" on the form, enter its price and click "Add item".
+>
+> Good to know: On an invoice, estimate or sales order, typing a name that is not on your Item List offers to add it. On a sales receipt or credit memo, choose "+ Add a new item…" at the foot of the item list.
+
 *In the app: Help & Glossary → "How do I add a product or service I sell?", or ask Ask AI.*
 
 ## How do I correct inventory after a count?
