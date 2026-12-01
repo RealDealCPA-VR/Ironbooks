@@ -492,7 +492,7 @@ QuickBooks: Payroll Item Detail · Menu: Reports › Payroll Item Reports
 
 ### Report Center · `/reports`
 
-QuickBooks: Report Center · Menu: Reports › Report Center · Guides: `find-a-report`
+QuickBooks: Report Center · Menu: Reports › Report Center · Guides: `find-a-report`, `report-column-widths`
 
 - **UI:** `app/reports/page.tsx`
 

@@ -10,6 +10,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I create a new company?](#create-company)
 - [What is the company file, and how do I open it?](#company-file)
 - [How do I find a screen or a task quickly?](#find-a-screen)
+- [How do I find a customer, vendor, item or account in a long drop-down list?](#search-a-list)
 - [Where are all the other screens? (Simple and All menus)](#simple-advanced-menu)
 - [How do I turn a feature on or off (payroll, inventory, sales tax…)?](#turn-features-on)
 - [What should I work on first each day?](#what-to-do-first)
@@ -79,6 +80,20 @@ Press Ctrl+K anywhere and type what you want to do in plain words, such as "I go
 4. Still stuck? Open Help & Glossary, or click Ask AI in the top bar and ask in your own words. → **Help & Glossary** (`/help`)
 
 *In the app: Help & Glossary → "How do I find a screen or a task quickly?", or ask Ask AI.*
+
+## How do I find a customer, vendor, item or account in a long drop-down list?
+
+<a id="search-a-list"></a>
+
+Every long drop-down list has a search box. Click the list, or click into it and start typing, and type any part of the name: "heater" finds "Water heater flush", "office sup" finds "6300 Office Supplies".
+
+1. Click the drop-down list (or Tab to it and type a letter). A search box opens under it.
+2. Type part of the name or the account number. Several words work in any order.
+3. Press Enter, or click the entry, to choose it. Tab chooses it and moves to the next field. Esc closes the box and leaves the list as it was.
+
+> Good to know: Short lists (fewer than 8 entries) stay plain drop-downs. On transaction lines you can also type a few letters and press Tab, as in QuickBooks.
+
+*In the app: Help & Glossary → "How do I find a customer, vendor, item or account in a long drop-down list?", or ask Ask AI.*
 
 ## Where are all the other screens? (Simple and All menus)
 

@@ -89,6 +89,21 @@ export const KB_ARTICLES: KbArticle[] = [
     keywords: 'ctrl k command palette search navigate shortcut',
   },
   {
+    id: 'search-a-list',
+    area: 'start',
+    title: 'How do I find a customer, vendor, item or account in a long drop-down list?',
+    summary:
+      'Every long drop-down list has a search box. Click the list, or click into it and start typing, and type any part of the name: "heater" finds "Water heater flush", "office sup" finds "6300 Office Supplies".',
+    steps: [
+      { text: 'Click the drop-down list (or Tab to it and type a letter). A search box opens under it.' },
+      { text: 'Type part of the name or the account number. Several words work in any order.' },
+      { text: 'Press Enter, or click the entry, to choose it. Tab chooses it and moves to the next field. Esc closes the box and leaves the list as it was.' },
+    ],
+    asks: ['search a drop down', 'cannot find the customer in the list', 'scroll to find a vendor', 'search the item list', 'find an account in the list', 'type to search', 'dropdown search'],
+    keywords: 'drop-down dropdown select list search filter type ahead customer vendor item account employee',
+    notes: ['Short lists (fewer than 8 entries) stay plain drop-downs. On transaction lines you can also type a few letters and press Tab, as in QuickBooks.'],
+  },
+  {
     id: 'simple-advanced-menu',
     area: 'start',
     title: 'Where are all the other screens? (Simple and All menus)',
@@ -1031,6 +1046,21 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Report Center', '/reports'),
     asks: ['find a report', 'where is the report', 'list of reports', 'custom report', 'save a report', 'memorize a report'],
     keywords: 'report center memorized builder',
+  },
+  {
+    id: 'report-column-widths',
+    area: 'reports',
+    title: 'How do I make a report column wider or narrower?',
+    summary:
+      'Drag the right edge of the column heading, as in QuickBooks. The report remembers the widths on this computer the next time you open it, and prints them as shown.',
+    steps: [
+      { text: 'Open the report and point at the right edge of a column heading: the cursor turns into a two-way arrow.' },
+      { text: 'Drag right to widen the column or left to narrow it. Text that no longer fits ends in "…".' },
+      { text: 'To go back to automatic widths, double-click the same edge.' },
+    ],
+    go: L('Report Center', '/reports'),
+    asks: ['resize a column', 'make a column wider', 'column width', 'change column size', 'column too narrow', 'report columns cut off'],
+    keywords: 'resize column width drag report heading narrow wide',
   },
   {
     id: 'find-transaction',

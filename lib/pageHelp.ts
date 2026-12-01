@@ -342,7 +342,7 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
   '/reports': {
     title: 'Report Center',
     what: 'Every report in one place: profit, what you own and owe, sales, spending, taxes and more.',
-    first: 'Start with Profit & Loss and Balance Sheet; click any report to open it.',
+    first: 'Start with Profit & Loss and Balance Sheet; click any report to open it. In a report, drag a column heading’s edge to resize it.',
     qb: 'Report Center',
   },
   '/reports/profit-loss': {

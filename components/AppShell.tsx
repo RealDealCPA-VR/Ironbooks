@@ -33,6 +33,7 @@ import UndoToast from './UndoToast';
 import ReceiptDropZone from './ReceiptDropZone'; // receipt capture: drop a receipt anywhere
 import { BackupIndicator, BackupWarningBanner } from './BackupStatus'; // team backups
 import FormShortcuts from './FormShortcuts';
+import SelectSearch from './SelectSearch'; // type to search any long drop-down list
 import KeyboardCommands from './KeyboardCommands';
 import PageRefresh from './PageRefresh';
 import ProductInfo from './ProductInfo';
@@ -906,6 +907,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <UndoToast />
       <ReceiptDropZone enabled={canDo(me, 'lists', 'create')} />
       <FormShortcuts />
+      <SelectSearch />
       <KeyboardCommands />
       <ProductInfo />
       <WindowList />

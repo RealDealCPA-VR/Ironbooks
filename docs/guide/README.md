@@ -14,6 +14,7 @@ Install, make or open a company, find your way around.
 - [How do I create a new company?](./getting-started.md#create-company)
 - [What is the company file, and how do I open it?](./getting-started.md#company-file)
 - [How do I find a screen or a task quickly?](./getting-started.md#find-a-screen)
+- [How do I find a customer, vendor, item or account in a long drop-down list?](./getting-started.md#search-a-list)
 - [Where are all the other screens? (Simple and All menus)](./getting-started.md#simple-advanced-menu)
 - [How do I turn a feature on or off (payroll, inventory, sales tax…)?](./getting-started.md#turn-features-on)
 - [What should I work on first each day?](./getting-started.md#what-to-do-first)
@@ -108,6 +109,7 @@ Profit & Loss, Balance Sheet, aging, finding transactions.
 
 - [How do I see whether I made money?](./reports.md#profit-and-loss)
 - [Where is the report I need?](./reports.md#find-a-report)
+- [How do I make a report column wider or narrower?](./reports.md#report-column-widths)
 - [How do I find a transaction?](./reports.md#find-transaction)
 - [How do I see what I owe vendors?](./reports.md#bills-i-owe)
 - [How do I see what a number on a report is made of?](./reports.md#why-number-changed)

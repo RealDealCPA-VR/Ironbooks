@@ -8,6 +8,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 
 - [How do I see whether I made money?](#profit-and-loss)
 - [Where is the report I need?](#find-a-report)
+- [How do I make a report column wider or narrower?](#report-column-widths)
 - [How do I find a transaction?](#find-transaction)
 - [How do I see what I owe vendors?](#bills-i-owe)
 - [How do I see what a number on a report is made of?](#why-number-changed)
@@ -45,6 +46,20 @@ The Report Center lists every report: profit, what you own and owe, sales, spend
 4. Nothing fits? Build your own in Report Builder. → **Reports › Report Builder** (`/reports/builder`)
 
 *In the app: Help & Glossary → "Where is the report I need?", or ask Ask AI.*
+
+## How do I make a report column wider or narrower?
+
+<a id="report-column-widths"></a>
+
+Drag the right edge of the column heading, as in QuickBooks. The report remembers the widths on this computer the next time you open it, and prints them as shown.
+
+**Where:** **Reports › Report Center** (`/reports`)
+
+1. Open the report and point at the right edge of a column heading: the cursor turns into a two-way arrow.
+2. Drag right to widen the column or left to narrow it. Text that no longer fits ends in "…".
+3. To go back to automatic widths, double-click the same edge.
+
+*In the app: Help & Glossary → "How do I make a report column wider or narrower?", or ask Ask AI.*
 
 ## How do I find a transaction?
 

@@ -89,7 +89,7 @@ All 131 screens the menus and the help know about, grouped as in the **Advanced*
 
 | Screen | Path | QuickBooks name | What it is for | First step |
 |---|---|---|---|---|
-| Report Center | `/reports` | Report Center | Every report in one place: profit, what you own and owe, sales, spending, taxes and more. | Start with Profit & Loss and Balance Sheet; click any report to open it. |
+| Report Center | `/reports` | Report Center | Every report in one place: profit, what you own and owe, sales, spending, taxes and more. | Start with Profit & Loss and Balance Sheet; click any report to open it. In a report, drag a column heading’s edge to resize it. |
 | Report Builder | `/reports/builder` | Custom Reports |  |  |
 | Profit & Loss | `/reports/profit-loss` | Profit & Loss Standard | Money in minus money out for a period: did the business make or lose money? | Choose the dates at the top; click any amount to see the transactions behind it. |
 | Balance Sheet | `/reports/balance-sheet` | Balance Sheet Standard | What the business owns, what it owes, and what is left over for the owners, on one date. | Pick the date at the top; click any amount to see the details. |
