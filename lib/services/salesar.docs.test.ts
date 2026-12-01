@@ -444,9 +444,11 @@ describe('2. Memorized estimates, sales orders and bill credits', () => {
     expect(est.taxAmount).toBe('5.00');
     expect(est.total).toBe('255.00');
     expect(est.status).toBe('draft');
-    // The schedule moved on (caught up past today, quarter by quarter from June 1).
+    // The schedule moved on (caught up past today, quarter by quarter from June 1). Dates are stored
+    // at UTC midnight of the company's calendar day, so compare against that, not the wall clock:
+    // on the evening before a quarter starts (US time zones) the next run is already past Date.now().
     const next = (await getTemplate(ctx, tpl.id)).nextRunDate!;
-    expect(next.getTime()).toBeGreaterThan(Date.now());
+    expect(next.getTime()).toBeGreaterThan((await companyToday(ctx)).getTime());
     expect(ymd(next)!.slice(5)).toMatch(/^(03|06|09|12)-01$/);
   });
 
