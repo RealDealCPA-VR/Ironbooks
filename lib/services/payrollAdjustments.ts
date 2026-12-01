@@ -48,6 +48,7 @@ import {
   validation,
   writeAudit,
 } from './_base';
+import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { postJournalEntry, voidJournalEntry, type PostingLine } from './posting';
 import { assertPeriodOpen, recordClosingDateException, type PeriodCheck } from './fiscalPeriods';
 import { getEmployee, payrollDefaultAccounts } from './payroll';
@@ -98,11 +99,8 @@ const KINDS: AdjustmentLineKind[] = ['earning', 'tax', 'deduction', 'employer_co
 const UNDEPOSITED_FUNDS_CODE = '1050';
 
 async function accountIdByCode(ctx: ServiceContext, code: string): Promise<string | null> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
-  return row?.id ?? null;
+  // System numbers (1050, 6500, 6510…) resolve by kind on a converted chart (accountRoles.ts).
+  return systemAccountIdByCodeOrNull(ctx, code);
 }
 
 /**

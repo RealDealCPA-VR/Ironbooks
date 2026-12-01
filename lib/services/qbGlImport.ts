@@ -34,6 +34,7 @@ import {
   vendors as vendorsTable,
 } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
+import { qbAccountTypeLabel } from '@/lib/accountTypes';
 import { withPlannerStats } from '@/lib/db/plannerStats';
 import { type ServiceContext, ServiceError, inTransaction, validation, writeAudit } from './_base';
 import { retrainModel } from './aiCategorizer';
@@ -317,24 +318,81 @@ async function loadExistingAccounts(ctx: ServiceContext): Promise<ExistingAccoun
   return rows.map((r) => ({ ...r, type: String(r.type), subtype: String(r.subtype) }));
 }
 
-/** Suggest an existing account for a QB account: same number+name, else same name and type. */
+/** Comparable account name: lowercase words, no separators ('Payroll · Wages' = 'payroll wages'). */
+function nameKey(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9&]+/g, ' ')
+    .trim();
+}
+
+/** '42155 Payroll' → { number: '42155', name: 'Payroll' } (a number typed into the name). */
+function leadingNumber(s: string): { number: string; name: string } | null {
+  const m = /^(\d[\d.\-]*)\s*[-–·•:]?\s+(\S.*)$/.exec(s.trim());
+  return m ? { number: m[1], name: m[2].trim() } : null;
+}
+
+/** Every way an account can be written: its name, its number, and a number typed into its name. */
+function accountForms(number: string | undefined, name: string, fullName?: string) {
+  const numbers = new Set<string>();
+  const names = new Set<string>();
+  const add = (n: string | undefined, nm: string) => {
+    if (n) numbers.add(n.trim().toLowerCase());
+    const k = nameKey(nm);
+    if (k) names.add(k);
+  };
+  add(number, name);
+  const lead = leadingNumber(name);
+  if (lead) add(lead.number, lead.name);
+  if (fullName) {
+    const k = nameKey(fullName);
+    if (k) names.add(k);
+  }
+  return { numbers, names };
+}
+
+/** One name is the other with words added ('payroll' / 'payroll expenses'), never a stray letter. */
+function namesCompatible(a: Set<string>, b: Set<string>): boolean {
+  for (const x of a) {
+    for (const y of b) {
+      if (x === y) return true;
+      const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+      if (short.length >= 4 && (` ${long} `.includes(` ${short} `))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Suggest an existing account for a QB account. The chart already in the file (usually the
+ * client's own chart, imported first) is the authority, so a match does not need the GL's
+ * guessed type to agree — the type is only a guess from the number, the name and the usage, and
+ * a number like 42155 on a Payroll account would otherwise read as Income and miss.
+ *
+ *   1. same number and the same name                         ('42155 · Payroll' = 42155 Payroll)
+ *   2. same number and a compatible name                     (42155 Payroll ≈ 42155 Payroll Expenses)
+ *   3. same name: the one with the guessed type, else the only one with that name
+ *
+ * A number alone never matches: QB's '6000 · Rent' must not land in a starter chart's
+ * '6000 Advertising'.
+ */
 function suggestMatch(
   a: GlAccountView,
   bkType: string,
   existing: ExistingAccount[],
 ): GlPreviewAccount['match'] {
-  const lname = a.name.trim().toLowerCase();
-  const fullLower = a.fullName.toLowerCase();
-  if (a.number) {
-    const byNum = existing.find((e) => e.code === a.number && e.name.trim().toLowerCase() === lname);
-    if (byNum) return { accountId: byNum.id, code: byNum.code, name: byNum.name, reason: 'same number and name' };
-  }
-  const byName = existing.filter(
-    (e) => (e.name.trim().toLowerCase() === lname || e.name.trim().toLowerCase() === fullLower) && e.type === bkType,
-  );
-  if (byName.length === 1) {
-    return { accountId: byName[0].id, code: byName[0].code, name: byName[0].name, reason: 'same name and type' };
-  }
+  const gl = accountForms(a.number, a.name, a.fullName);
+  const forms = existing.map((e) => ({ e, ...accountForms(e.code, e.name) }));
+  const hit = (e: ExistingAccount, reason: string) => ({ accountId: e.id, code: e.code, name: e.name, reason });
+  const sameNumber = forms.filter((f) => [...gl.numbers].some((n) => f.numbers.has(n)));
+  const exactNum = sameNumber.filter((f) => [...gl.names].some((n) => f.names.has(n)));
+  if (exactNum.length === 1) return hit(exactNum[0].e, 'same number and name');
+  const looseNum = sameNumber.filter((f) => namesCompatible(gl.names, f.names));
+  if (looseNum.length === 1) return hit(looseNum[0].e, 'same account number');
+  const byName = forms.filter((f) => [...gl.names].some((n) => f.names.has(n)));
+  const byNameType = byName.filter((f) => f.e.type === bkType);
+  if (byNameType.length === 1) return hit(byNameType[0].e, 'same name and type');
+  if (byName.length === 1) return hit(byName[0].e, 'same name');
   return null;
 }
 
@@ -355,15 +413,17 @@ async function prepare(ctx: ServiceContext, input: GlImportInput): Promise<Prepa
       typeOverrides[key] = c.qbType;
     }
   }
-  const analysis = analyzeGl(report, {
-    reference,
-    typeOverrides,
-    periodStart: input.periodStart ?? null,
-    periodEnd: input.periodEnd ?? null,
-  });
+  const analyse = () =>
+    analyzeGl(report, {
+      reference,
+      typeOverrides,
+      periodStart: input.periodStart ?? null,
+      periodEnd: input.periodEnd ?? null,
+    });
+  let analysis = analyse();
   const existing = await loadExistingAccounts(ctx);
   const existingIds = new Set(existing.map((e) => e.id));
-  const mapped = analysis.accounts.map((a) => {
+  const pick = (a: GlAccountView) => {
     const bk = toBookkeeperType(a.qbType, a.name);
     const match = suggestMatch(a, bk.type, existing);
     const chosen = choices[a.key]?.mapTo;
@@ -373,6 +433,36 @@ async function prepare(ctx: ServiceContext, input: GlImportInput): Promise<Prepa
       if (!existingIds.has(chosen)) throw validation(`"${a.fullName}" is mapped to an account that doesn't exist.`);
       mapTo = chosen;
     }
+    return { match, mapTo };
+  };
+  // An account that lands on one already in the chart takes that account's type, unless the
+  // user or a QuickBooks Account List / Trial Balance said otherwise: the chart is the client's
+  // own, the GL's type was only a guess. Re-analyse with those types so balance signs and the
+  // proof follow them, and the account no longer asks to be checked.
+  const firstPicks = new Map(analysis.accounts.map((a) => [a.key, pick(a)]));
+  const fromChart = new Map<string, ExistingAccount>();
+  for (const a of analysis.accounts) {
+    const mapTo = firstPicks.get(a.key)!.mapTo;
+    if (mapTo === 'new' || typeOverrides[a.key] || a.typeSource === 'reference') continue;
+    const target = existing.find((e) => e.id === mapTo)!;
+    const label = qbAccountTypeLabel(target);
+    if (!(QB_ACCOUNT_TYPES as readonly string[]).includes(label)) continue;
+    fromChart.set(a.key, target);
+    if (label !== a.qbType) typeOverrides[a.key] = label as QbAccountType;
+  }
+  if (Object.keys(typeOverrides).some((k) => fromChart.has(k))) analysis = analyse();
+  const mapped = analysis.accounts.map((a0) => {
+    const chart = fromChart.get(a0.key);
+    const a: GlAccountView = chart
+      ? {
+          ...a0,
+          typeSource: 'reference',
+          confidence: 'exact',
+          typeReason: `From your chart of accounts: ${[chart.code, chart.name].filter(Boolean).join(' ')}`,
+        }
+      : a0;
+    const { match, mapTo } = firstPicks.get(a.key) ?? pick(a);
+    const bk = chart ? { type: chart.type, subtype: chart.subtype } : toBookkeeperType(a.qbType, a.name);
     return { ...a, bkType: bk.type, bkSubtype: bk.subtype, match, mapTo };
   });
   for (const a of mapped) {

@@ -453,7 +453,8 @@
       "notes": [
         "Paid on the spot? Use a Sales Receipt instead: no invoice is needed.",
         "With no items set up yet, the invoice offers \"Set up an item\" above the lines.",
-        "Your logo and brand color print on the invoice once you add them in Preferences > Company > Branding."
+        "Your logo and brand color print on the invoice once you add them in Preferences > Company > Branding.",
+        "Invoicing from a document (a purchase order, an invoice made elsewhere)? Drag it onto the new invoice: it is attached when you save, and \"Fill the invoice from it\" fills in the customer, number and lines for you to check."
       ],
       "asks": [
         "create an invoice",
@@ -1042,6 +1043,9 @@
           }
         },
         {
+          "text": "Have the bill as a PDF or photo? Drag it onto the new bill (or click \"Choose a file\"). It is read on this computer, and by your AI when you have one set up, and fills in the vendor, bill #, dates and lines. Check them and save: the file is attached to the bill."
+        },
+        {
           "text": "When you pay: open Pay Bills, tick the bills, choose the bank account and payment date, then pay.",
           "link": {
             "label": "Pay Bills",
@@ -1067,7 +1071,9 @@
         "i owe a vendor",
         "vendor invoice",
         "pay my bills",
-        "pay a supplier"
+        "pay a supplier",
+        "scan a bill",
+        "drag and drop a bill"
       ],
       "links": [
         "/bills",
@@ -4231,7 +4237,7 @@
       "simpleLabel": "Enter Bill",
       "quickbooks": "Enter Bills",
       "what": "Record a bill you received and will pay later, so you know what you owe each vendor.",
-      "first": "Click \"New bill\", pick the vendor, the amount and what it was for."
+      "first": "Click \"New bill\" and pick the vendor, amount and account, or drag the bill (PDF or photo) onto it to fill it in."
     },
     {
       "path": "/pay-bills",

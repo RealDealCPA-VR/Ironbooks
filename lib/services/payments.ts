@@ -46,6 +46,7 @@ import {
   validation,
   writeAudit,
 } from './_base';
+import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertNotControlAccount, postJournalEntry, postPaymentCreditFxPlugs, voidJournalEntry, type PostingLine } from './posting';
 import { armReconciledRepost, confirmReconciledRepost } from './reconciledEdits';
 import { paymentCreditEvents, unappliedAsOf } from './customerCredits'; // p1 fx
@@ -183,20 +184,16 @@ export interface PaymentCreditFromPaymentInput {
 
 /** Resolve the Undeposited Funds account id for the company (code 1050). */
 async function getUndepositedFundsId(ctx: ServiceContext): Promise<string> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, '1050')));
+  const id = await systemAccountIdByCodeOrNull(ctx, '1050');
+  const row = id ? { id } : null;
   if (!row) throw new ServiceError('NOT_FOUND', 'Undeposited Funds account (1050) not found.');
   return row.id;
 }
 
 /** Resolve the A/R account id for the company (code 1200). */
 async function getArAccountId(ctx: ServiceContext): Promise<string> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, '1200')));
+  const id = await systemAccountIdByCodeOrNull(ctx, '1200');
+  const row = id ? { id } : null;
   if (!row) throw new ServiceError('NOT_FOUND', 'Accounts Receivable account (1200) not found.');
   return row.id;
 }
@@ -218,11 +215,9 @@ async function getOrCreateAccount(
   code: string,
   def: { name: string; type: string; subtype: string },
 ): Promise<string> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
-  if (row) return row.id;
+  // A system number (1050 Undeposited Funds, 1200 A/R…) resolves by kind on a converted chart.
+  const found = await systemAccountIdByCodeOrNull(ctx, code);
+  if (found) return found;
   const [created] = await ctx.db
     .insert(accounts)
     .values({

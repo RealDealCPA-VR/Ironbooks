@@ -196,7 +196,8 @@ function iso(y: number, m: number, d: number): string | null {
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-function datesInLine(line: string, order: 'mdy' | 'dmy'): Array<{ iso: string; ambiguous: boolean }> {
+/** Every date printed on a line, as ISO days (also used by lib/documents/parse.ts for due dates). */
+export function datesInLine(line: string, order: 'mdy' | 'dmy'): Array<{ iso: string; ambiguous: boolean }> {
   const out: Array<{ iso: string; ambiguous: boolean }> = [];
   const push = (v: string | null, ambiguous = false) => {
     if (v) out.push({ iso: v, ambiguous });

@@ -73,7 +73,10 @@ import { fetchDueDateForTerms, useTermsChoices, withCurrentTerms } from '@/lib/t
 import { TransactionNav } from '@/components/TransactionNav';
 import { canEditInvoice } from './listActions';
 import MemorizeButton from '@/components/MemorizeButton';
-import AttachmentPanel from '@/components/AttachmentPanel';
+import AttachmentPanel, { uploadFiles } from '@/components/AttachmentPanel';
+// Drag a document onto a new invoice: attach it, and fill the invoice from it on request.
+import DocumentDropZone, { type DocumentReading } from '@/components/DocumentDropZone';
+import { matchTermsChoice } from '@/lib/documents/parse';
 import { recallNote, useSmartDefaults } from '@/lib/useSmartDefaults';
 import { type SmartLine, fillRecalledItems, invoiceFieldsFromRecall, lineClassOverride } from '@/lib/smartDefaults';
 // cmdbar: forms accept a prefill from the Ctrl+K command bar.
@@ -512,6 +515,12 @@ function InvoiceModal({
   }, [items]);
   const [saving, setSaving] = useState(false);
   const [saveAsPending, setSaveAsPending] = useState(false);
+  /** A document dropped on a NEW invoice: attached to the invoice once saved. */
+  const [docFile, setDocFile] = useState<File | null>(null);
+  /** Terms / due date the document gave: the customer's own terms (and recall) leave them alone. */
+  const docHeaderRef = useRef<{ terms: string | null; dueDate: string | null } | null>(null);
+  /** Shown under Customer:Job after the form was filled from a dropped document. */
+  const [docNote, setDocNote] = useState('');
   const [customValues, setCustomValues] = useState<Record<string, string>>({});
 
   // Billable time & costs (create mode only).
@@ -687,6 +696,9 @@ function InvoiceModal({
       }
     }
     startJobAppliedRef.current = false;
+    setDocFile(null);
+    docHeaderRef.current = null;
+    setDocNote('');
     setRecallText('');
     recalledTaxRef.current = null;
     setBillables(null);
@@ -716,6 +728,8 @@ function InvoiceModal({
   // New invoice: due date follows the customer's terms (else the default terms preference).
   useEffect(() => {
     if (!open || editing || !customerId || !date) return;
+    // Terms or a due date read off a dropped document win over the customer's terms.
+    if (docHeaderRef.current?.terms || docHeaderRef.current?.dueDate) return;
     const cust = customers.find((c) => c.id === customerId);
     const custTerms = cust?.terms || prefs.company.defaultCustomerTerms;
     setTerms(custTerms ?? '');
@@ -745,7 +759,7 @@ function InvoiceModal({
     void recall(customerId).then((d) => {
       if (!live || !d) return;
       const h = d.header;
-      if (h.terms) {
+      if (h.terms && !(docHeaderRef.current?.terms || docHeaderRef.current?.dueDate)) {
         const t = h.terms;
         setTerms(t);
         termsRef.current = t;
@@ -834,6 +848,57 @@ function InvoiceModal({
       cancelled = true;
     };
   }, [open, customerId, editing]);
+
+  /**
+   * "Fill the invoice from it" on a dropped document (components/DocumentDropZone.tsx): customer
+   * (when it matches one on the list), number, dates, terms and lines (items matched by name, the
+   * document's own rates kept). Nothing is saved; the person checks it and saves as usual.
+   */
+  function applyDocument(r: DocumentReading) {
+    if (editing) return;
+    const cust = r.match ? customers.find((c) => c.id === r.match!.id) : undefined;
+    const readTerms = matchTermsChoice(r.terms, termsChoices);
+    docHeaderRef.current = readTerms || r.dueDate ? { terms: readTerms?.value ?? null, dueDate: r.dueDate } : null;
+    if (cust && cust.id !== customerId) {
+      if (headerJobId) setHeaderJobId('');
+      setCustomerId(cust.id);
+    }
+    if (r.number) setRefNumber(r.number.slice(0, 40));
+    if (readTerms) {
+      setTerms(readTerms.value);
+      termsRef.current = readTerms.value;
+    }
+    if (r.dueDate) {
+      setDueDate(r.dueDate);
+      dueTyped.current = true;
+    } else if (readTerms) {
+      dueTyped.current = false;
+    }
+    if (r.date) handleDateChange(r.date);
+    else if (readTerms && !r.dueDate) handleTermsChange(readTerms.value);
+    if (r.lines.length) {
+      setLines(
+        r.lines.map((l) => {
+          const item = l.itemId ? items.find((it) => it.id === l.itemId) : undefined;
+          const quantity = l.quantity ?? '1';
+          const rate = l.rate ?? (l.quantity ? '' : l.amount);
+          return {
+            ...EMPTY_LINE,
+            ...(item ? { itemName: item.name, itemId: item.id, itemType: item.type, unitOfMeasure: item.unitOfMeasure } : {}),
+            description: l.description,
+            quantity,
+            rate,
+            ...filledLineTaxCode(item ?? null, taxCodes),
+            jobId: headerJobId && (!cust || cust.id === customerId) ? headerJobId : '',
+            // The document's own price: automatic prices must not replace it.
+            rateManual: true,
+          };
+        }),
+      );
+    }
+    const who = cust ? '' : r.partyName ? ` Customer read: "${r.partyName}" (pick it or add it).` : ' Pick the customer.';
+    setDocNote(`Filled in from ${r.filename}.${who}`);
+  }
 
   function updateLine(idx: number, patch: Partial<LineRow>) {
     setLines((prev) => {
@@ -1158,6 +1223,11 @@ function InvoiceModal({
       const saved = editing
         ? await api.patch<SavedInvoice>(`/api/invoices/${editing.id}`, payload)
         : await api.post<SavedInvoice>('/api/invoices', payload);
+      // The document dropped on the form goes onto the new invoice (Doc Center attachment).
+      if (!editing && docFile && saved?.id) {
+        await uploadFiles([docFile], { entityType: 'invoice', entityId: saved.id });
+        setDocFile(null);
+      }
       // Save & Print: the saved invoice opens as a PDF, ready to print and mail.
       const printId = printAfterSave.current ? (editing?.id ?? saved?.id ?? null) : null;
       printAfterSave.current = false;
@@ -1411,6 +1481,9 @@ function InvoiceModal({
           </div>
         )}
 
+        {!editing && (
+          <DocumentDropZone kind="invoice" file={docFile} onFileChange={setDocFile} onRead={applyDocument} disabled={saving} />
+        )}
         {/* Customer */}
         <div>
           <Label htmlFor="inv-customer" required>Customer:Job</Label>
@@ -1442,6 +1515,7 @@ function InvoiceModal({
           />
           <FieldError formId="inv" name="customer" errors={fieldErrors} />
           {recallText && <p className="mt-1 text-xs text-electric" role="status">{recallText}</p>}
+          {docNote && <p className="mt-1 text-xs text-electric" role="status">{docNote}</p>}
         </div>
 
         {/* Invoice number (QB "Invoice #"): pre-filled with the next number, letters allowed */}

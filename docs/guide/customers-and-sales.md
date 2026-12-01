@@ -42,6 +42,8 @@ Use Invoices to bill a customer who will pay you later. Saving the invoice recor
 > Good to know: With no items set up yet, the invoice offers "Set up an item" above the lines.
 >
 > Good to know: Your logo and brand color print on the invoice once you add them in Preferences > Company > Branding.
+>
+> Good to know: Invoicing from a document (a purchase order, an invoice made elsewhere)? Drag it onto the new invoice: it is attached when you save, and "Fill the invoice from it" fills in the customer, number and lines for you to check.
 
 *In the app: Help & Glossary → "How do I create an invoice?", or ask Ask AI.*
 

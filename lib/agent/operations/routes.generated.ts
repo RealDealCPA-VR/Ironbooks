@@ -961,6 +961,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/bills/read-document': {
+    file: 'app/api/bills/read-document/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: null, querySchema: null, body: 'multipart', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['bytes', 'filename', 'ok', 'response'] },
+    },
+  },
   '/api/bills/to-pay': {
     file: 'app/api/bills/to-pay/route.ts',
     params: [],
@@ -2052,6 +2059,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/invoices/read-document': {
+    file: 'app/api/invoices/read-document/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: null, querySchema: null, body: 'multipart', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['bytes', 'filename', 'ok', 'response'] },
     },
   },
   '/api/invoices/retainage': {

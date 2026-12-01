@@ -37,6 +37,7 @@ import {
   validation,
   writeAudit,
 } from './_base';
+import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { postJournalEntry } from './posting';
 import { allocateDocNumber, docRef } from './docNumbers';
 
@@ -409,11 +410,9 @@ async function getOrCreateAccountByCode(
   code: string,
   def: { name: string; type: string; subtype: string },
 ): Promise<string> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
-  if (row) return row.id;
+  // A system number (1050 Undeposited Funds, 1200 A/R…) resolves by kind on a converted chart.
+  const found = await systemAccountIdByCodeOrNull(ctx, code);
+  if (found) return found;
   const [created] = await ctx.db
     .insert(accounts)
     .values({

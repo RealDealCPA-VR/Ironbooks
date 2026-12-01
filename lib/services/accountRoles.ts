@@ -221,18 +221,116 @@ export async function systemAccountIdOrNull(ctx: ServiceContext, role: AccountRo
 }
 
 /**
+ * The other system numbers the posting services use, by KIND, for a chart that replaced
+ * Ironbooks' starter chart (a client's QuickBooks chart numbers its A/R 11000, not 1200).
+ * `byKind`: any account of that kind will do (a distinct subtype); otherwise it must also carry
+ * the usual name (4000 is only the fallback income account, never "whatever income comes first").
+ */
+const NUMBER_KINDS: Record<string, { fits: (a: KindShape) => boolean; named: (a: KindShape) => boolean; byKind: boolean }> = {
+  '1000': {
+    fits: (a) => a.type === 'asset' && a.subtype === 'checking',
+    named: (a) => /checking|operating/i.test(a.name),
+    byKind: true,
+  },
+  '1050': {
+    fits: (a) => a.type === 'asset' && (a.subtype === 'undeposited_funds' || /undeposited/i.test(a.name)),
+    named: (a) => /undeposited/i.test(a.name),
+    byKind: true,
+  },
+  '1200': {
+    fits: (a) => a.type === 'asset' && a.subtype === 'accounts_receivable',
+    named: (a) => /^(accounts receivable|a\/r)\b/i.test(a.name.trim()),
+    byKind: true,
+  },
+  '3900': {
+    fits: (a) => a.type === 'equity' && (a.subtype === 'retained_earnings' || /^retained earnings$/i.test(a.name.trim())),
+    named: (a) => /^retained earnings$/i.test(a.name.trim()),
+    byKind: true,
+  },
+  '4000': {
+    fits: (a) => a.type === 'revenue' && a.subtype !== 'other_income',
+    named: (a) => /^(sales|sales income|income|revenue|merchandise sales)$/i.test(a.name.trim()),
+    byKind: false,
+  },
+  '6500': {
+    fits: (a) => a.type === 'expense' && a.subtype === 'payroll',
+    named: (a) => /^(payroll expenses?|wages|salaries( (and|&) wages)?|gross wages)$/i.test(a.name.trim()),
+    byKind: false,
+  },
+  '6510': {
+    fits: (a) => a.type === 'expense',
+    named: (a) => /^payroll tax(es)?( expenses?)?$/i.test(a.name.trim()),
+    byKind: false,
+  },
+};
+
+interface KindShape {
+  id: string;
+  code: string;
+  name: string;
+  type: string;
+  subtype: string;
+  isActive: boolean;
+}
+
+/**
+ * A non-role system number: the account with that number when it is that kind of account (on
+ * Ironbooks' own chart: one query, nothing changes); else the account of that kind (active first,
+ * the usual name first, then the lowest number); else whatever holds the number (older
+ * behaviour). Null when there is none.
+ */
+async function systemNumberAccountId(ctx: ServiceContext, code: string): Promise<string | null> {
+  const [row] = await ctx.db
+    .select({
+      id: accounts.id,
+      code: accounts.code,
+      name: accounts.name,
+      type: accounts.type,
+      subtype: accounts.subtype,
+      isActive: accounts.isActive,
+    })
+    .from(accounts)
+    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
+  const kind = NUMBER_KINDS[code];
+  const shape = (r: typeof row): KindShape => ({ ...r, type: String(r.type), subtype: String(r.subtype) });
+  if (row && (!kind || kind.fits(shape(row)))) return row.id;
+  if (kind) {
+    const rows = (
+      await ctx.db
+        .select({
+          id: accounts.id,
+          code: accounts.code,
+          name: accounts.name,
+          type: accounts.type,
+          subtype: accounts.subtype,
+          isActive: accounts.isActive,
+        })
+        .from(accounts)
+        .where(eq(accounts.companyId, ctx.companyId))
+    ).map(shape);
+    const fitting = rows.filter((r) => kind.fits(r) && (kind.byKind || kind.named(r)));
+    if (fitting.length) {
+      const rank = (r: KindShape) => (r.isActive ? 0 : 2) + (kind.named(r) ? 0 : 1);
+      const best = [...fitting].sort(
+        (a, b) => rank(a) - rank(b) || a.code.localeCompare(b.code, undefined, { numeric: true }),
+      )[0];
+      return best.id;
+    }
+  }
+  return row?.id ?? null;
+}
+
+/**
  * What the posting services' accountIdByCode(ctx, code) helpers call: a system number resolves
- * by its role, any other number is looked up as before. Throws NOT_FOUND like they did.
+ * by its role (or, for the other system numbers, by kind when the number is not that kind of
+ * account any more), any other number is looked up as before. Throws NOT_FOUND like they did.
  */
 export async function systemAccountIdByCode(ctx: ServiceContext, code: string): Promise<string> {
   const role = roleForCode(code);
   if (role) return systemAccountId(ctx, role);
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
-  if (!row) throw notFound(`Account with code ${code}`);
-  return row.id;
+  const id = await systemNumberAccountId(ctx, code);
+  if (!id) throw notFound(`Account with code ${code}`);
+  return id;
 }
 
 /** systemAccountIdByCode without the NOT_FOUND (null when there is no such account). */

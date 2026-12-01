@@ -64,6 +64,7 @@ import {
   validation,
   writeAudit,
 } from './_base';
+import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry, type PostingLine } from './posting';
 import { planPostedEdit, retitleEntry } from './postedEdit';
 import { carryReconciledLines, prepareReconciledRepost } from './reconciledEdits';
@@ -205,12 +206,10 @@ async function assertReceivedFrom(
 
 /** Resolve the Undeposited Funds account id by code 1050, scoped to company. */
 async function getUFAccountId(ctx: ServiceContext): Promise<string> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, '1050')));
-  if (!row) throw new ServiceError('NOT_FOUND', 'Undeposited Funds account (1050) not found.');
-  return row.id;
+  // By kind on a converted chart (accountRoles.ts): its Undeposited Funds may not be 1050.
+  const id = await systemAccountIdByCodeOrNull(ctx, '1050');
+  if (!id) throw new ServiceError('NOT_FOUND', 'Undeposited Funds account (1050) not found.');
+  return id;
 }
 
 /**

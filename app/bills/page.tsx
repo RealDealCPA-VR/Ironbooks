@@ -66,7 +66,10 @@ import type Decimal from 'decimal.js';
 import { billItemLineAmount, sumLineAmounts, typedLineAmount } from '@/lib/purchaseLineMath';
 import { recallNote, useSmartDefaults } from '@/lib/useSmartDefaults';
 import { billRowFromRecall, lineClassOverride } from '@/lib/smartDefaults';
-import AttachmentPanel from '@/components/AttachmentPanel';
+import AttachmentPanel, { uploadFiles } from '@/components/AttachmentPanel';
+// Drag a vendor's bill onto a new bill: read it (OCR + AI) and fill the form for review.
+import DocumentDropZone, { type DocumentReading } from '@/components/DocumentDropZone';
+import { matchTermsChoice } from '@/lib/documents/parse';
 // cmdbar: forms accept a prefill from the Ctrl+K command bar.
 import { usePrefill } from '@/lib/commands/usePrefill';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
@@ -322,6 +325,8 @@ function BillsPageContent() {
   const dueTyped = useRef(false);
   /** Shown under the vendor picker after accounts were pre-filled (QB vendor pre-fill). */
   const [prefillNote, setPrefillNote] = useState('');
+  /** A bill file dropped on a NEW bill: read to fill the form, attached to the bill once saved. */
+  const [docFile, setDocFile] = useState<File | null>(null);
 
   // Advanced Inventory (sites / bins / serial & lot) for item lines.
   const adv = useAdvancedInventory(modalOpen);
@@ -433,8 +438,54 @@ function BillsPageContent() {
     setExchangeRate('');
     setLines([emptyLine()]);
     setPrefillNote('');
+    setDocFile(null);
     setModalOpen(true);
     setLoadCount((n) => n + 1);
+  }
+
+  /**
+   * A dropped bill was read (components/DocumentDropZone.tsx): fill the NEW bill for review —
+   * vendor (when it matches one on the list), bill #, dates, terms and lines with the suggested
+   * account. Nothing is saved; the person checks it and saves as usual.
+   */
+  function applyDocument(r: DocumentReading) {
+    if (editingId) return;
+    const vendor = r.match ? vendors.find((v) => v.id === r.match!.id) : undefined;
+    if (vendor) {
+      setVendorId(vendor.id);
+      vendorRef.current = vendor.id;
+    }
+    if (r.number) setBillNumber(r.number.slice(0, 60));
+    const billDate = r.date ?? date;
+    if (r.date) setDate(r.date);
+    const readTerms = matchTermsChoice(r.terms, termsChoices);
+    const termsValue = readTerms?.value ?? vendor?.terms ?? terms;
+    if (readTerms || vendor) setTerms(termsValue ?? '');
+    if (r.dueDate) {
+      setDueDate(r.dueDate);
+      dueTyped.current = true;
+    } else {
+      dueTyped.current = false;
+      const ref = termsValue || prefs.company.defaultVendorTerms;
+      void fetchDueDateForTerms(billDate, ref).then((due) => {
+        if (due && !dueTyped.current) setDueDate(due);
+      });
+    }
+    if (r.lines.length) {
+      setLines(
+        r.lines.map((l) => ({ ...emptyLine('expense'), accountId: l.accountId ?? '', amount: l.amount, description: l.description })),
+      );
+    }
+    const who = vendor ? '' : r.partyName ? ` Vendor read: "${r.partyName}" (pick it or add it).` : ' Pick the vendor.';
+    const acct =
+      r.accountSource === 'ai'
+        ? ' Account suggested by your AI.'
+        : r.accountSource !== 'none'
+          ? ` Account ${PREFILL_SOURCE_LABEL[r.accountSource]}.`
+          : r.lines.length
+            ? ' Choose the account for each line.'
+            : '';
+    setPrefillNote(`Filled in from ${r.filename}.${who}${acct}`);
   }
 
   /**
@@ -718,7 +769,14 @@ function BillsPageContent() {
   async function send(body: BillBody) {
     setSubmitting(true);
     try {
-      await (editingId ? api.patch(`/api/bills/${editingId}`, body) : api.post('/api/bills', body));
+      const saved = await (editingId
+        ? api.patch<{ id?: string }>(`/api/bills/${editingId}`, body)
+        : api.post<{ id?: string }>('/api/bills', body));
+      // The bill file dropped on the form goes onto the new bill (Doc Center attachment).
+      if (!editingId && docFile && saved?.id) {
+        await uploadFiles([docFile], { entityType: 'bill', entityId: saved.id });
+        setDocFile(null);
+      }
       // Smart default date: the date this new bill was saved with (a "move the date" fix included).
       if (!editingId) smart.rememberDate(typeof body.date === 'string' ? body.date : date);
       toast(editingId ? 'Bill updated.' : 'Bill created.', 'success');
@@ -989,6 +1047,9 @@ function BillsPageContent() {
               Saving re-posts the bill&apos;s journal entry on the new date and re-receives any
               inventory item lines. Editing is only possible while no payments or credits are applied.
             </p>
+          )}
+          {!editingId && (
+            <DocumentDropZone kind="bill" file={docFile} onFileChange={setDocFile} onRead={applyDocument} disabled={submitting} />
           )}
           {/* Vendor */}
           <div>

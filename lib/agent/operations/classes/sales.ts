@@ -135,6 +135,14 @@ export const SALES_CLASSES: ClassificationMap = {
     amountField: 'total',
   },
   'GET /api/invoices/[id]': { class: 'read', describe: 'Show invoice {id}' },
+  'POST /api/invoices/read-document': {
+    class: 'outside',
+    describe: "Read a document file to fill in an invoice (offline OCR, then the company's AI)",
+    body: 'multipart',
+    effects: ['network'],
+    dryRun: 'none',
+    why: "Nothing is saved: the answer only pre-fills the form. But the text read off the file can be sent to the company's AI (local or, when the routing policy allows it, a cloud model, redacted and counted against the daily cloud limit), and with a vision model set under Receipts the picture goes to that local model, which may be on another computer on the network or tailnet (lib/services/documentCapture.ts). Classed by that send; a rolled-back preview would already send, so there is no dry run.",
+  },
   'PUT /api/invoices/[id]': {
     class: 'change',
     describe: 'Edit invoice {id}',

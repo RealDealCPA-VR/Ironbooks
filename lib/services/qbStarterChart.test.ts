@@ -13,6 +13,12 @@ import { createCompany } from './company';
 import { importIIF, importAccountsCSV } from './qbImport';
 import { postJournalEntry } from './posting';
 import { iifTypeFor } from './qbStarterChart';
+import { resolveSystemAccount, systemAccountIdByCode } from './accountRoles';
+import { createCustomer } from './customers';
+import { createVendor } from './vendors';
+import { createInvoice } from './invoices';
+import { createBill } from './bills';
+import { invoices, bills, journalEntryLines } from '@/lib/db/schema';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-qbstarterchart');
 let db: DB;
@@ -24,9 +30,14 @@ async function newCompany(): Promise<ServiceContext> {
   return { db, companyId: company.id, userId };
 }
 
+/** The chart as the Chart of Accounts shows it (active accounts). */
 async function chart(ctx: ServiceContext) {
+  return (await allAccounts(ctx)).filter((r) => r.isActive);
+}
+
+async function allAccounts(ctx: ServiceContext) {
   return db
-    .select({ id: accounts.id, code: accounts.code, name: accounts.name, parentId: accounts.parentId })
+    .select({ id: accounts.id, code: accounts.code, name: accounts.name, parentId: accounts.parentId, isActive: accounts.isActive })
     .from(accounts)
     .where(eq(accounts.companyId, ctx.companyId));
 }
@@ -63,7 +74,7 @@ describe('replace the starter chart on a QuickBooks chart import', () => {
     fs.rmSync(TEST_DIR, { recursive: true, force: true });
   });
 
-  it('IIF: the QuickBooks chart replaces the starter chart; system accounts keep their numbers', async () => {
+  it('IIF: the QuickBooks chart replaces the starter chart, numbers and all', async () => {
     const ctx = await newCompany();
     const counts = await importIIF(ctx, QB_CHART, { replaceStarterChart: true });
     const rows = await chart(ctx);
@@ -82,9 +93,13 @@ describe('replace the starter chart on a QuickBooks chart import', () => {
     ]) {
       expect(names).toContain(qb);
     }
-    // System starters merged with their QuickBooks counterpart: renamed, same number, no duplicate.
-    expect(byCode.get('1200')?.name).toBe('Accounts Receivable - Trade');
-    expect(byCode.get('5000')?.name).toBe('Job Materials');
+    // System starters merged with their QuickBooks counterpart: QuickBooks' name AND number, no duplicate.
+    expect(byCode.get('11000')?.name).toBe('Accounts Receivable - Trade');
+    expect(byCode.get('50100')?.name).toBe('Job Materials');
+    expect(byCode.get('12000')?.name).toBe('Undeposited Funds');
+    expect(byCode.get('20000')?.name).toBe('Accounts Payable');
+    expect(byCode.get('32000')?.name).toBe('Retained Earnings');
+    expect(byCode.get('64900')?.name).toBe('Office Supplies');
     expect(names.filter((x) => x === 'Accounts Receivable - Trade')).toHaveLength(1);
     expect(names).not.toContain('Accounts Receivable');
     expect(names).not.toContain('Cost of Goods Sold');
@@ -97,11 +112,14 @@ describe('replace the starter chart on a QuickBooks chart import', () => {
     for (const gone of ['Checking', 'Savings', "Owner's Equity", 'Advertising & Marketing', 'Service Income', 'Rent', 'Credit Card']) {
       expect(names).not.toContain(gone);
     }
-    // …except the ones Ironbooks posts to by number.
-    for (const code of ['1050', '1200', '1300', '2000', '2200', '2300', '3900', '4000', '5000', '6500']) {
-      expect(byCode.has(code)).toBe(true);
+    // Nothing of the starter chart is left in the chart: every number is the client's.
+    for (const r of rows) expect(r.code).toMatch(/^[0-9]{5}$/);
+    // The system accounts the client has no counterpart for stay in the file, inactive.
+    const all = await allAccounts(ctx);
+    for (const name of ['Inventory Asset', 'Sales Tax Payable', 'Payroll Liabilities', 'Sales Income', 'Payroll Expense']) {
+      expect(all.find((r) => r.name === name)?.isActive).toBe(false);
     }
-    expect(counts.issues.some((i) => /starter accounts .* were removed/.test(i.message ?? ''))).toBe(true);
+    expect(counts.issues.some((i) => /that your imported chart doesn't have were removed/.test(i.message ?? ''))).toBe(true);
   });
 
   it('IIF: QuickBooks alias type codes (ARACCNT, EXPENSE) merge the same way', async () => {
@@ -112,7 +130,7 @@ describe('replace the starter chart on a QuickBooks chart import', () => {
       { replaceStarterChart: true },
     );
     const rows = await chart(ctx);
-    expect(rows.find((r) => r.code === '1200')?.name).toBe('A/R Clients');
+    expect(rows.find((r) => r.code === '1200')?.name).toBe('A/R Clients'); // no number in the file: keeps 1200
     expect(rows.filter((r) => r.name === 'A/R Clients')).toHaveLength(1);
     // No bank account in the file: 1000 Checking stays (the company still needs one to start).
     expect(rows.some((r) => r.code === '1000' && r.name === 'Checking')).toBe(true);
@@ -165,11 +183,69 @@ describe('replace the starter chart on a QuickBooks chart import', () => {
     const names = rows.map((r) => r.name);
     expect(names).toContain('Operating Account');
     expect(names).toContain('Consulting Revenue');
-    expect(rows.find((r) => r.code === '2000')?.name).toBe('Trade Payables');
+    expect(rows.find((r) => r.code === '20000')?.name).toBe('Trade Payables');
+    expect(rows.find((r) => r.code === '11000')?.name).toBe('Accounts Receivable');
     expect(names.filter((x) => x === 'Accounts Receivable')).toHaveLength(1);
     for (const gone of ['Checking', 'Rent', 'Advertising & Marketing', "Owner's Equity"]) {
       expect(names).not.toContain(gone);
     }
+  });
+
+  it('a chart that reuses Ironbooks’ numbers keeps them; A/R and A/P still post to the right accounts', async () => {
+    const ctx = await newCompany();
+    const csv = [
+      'Account,Type,Number',
+      'Operating,Bank,1000',
+      'Prepaid Insurance,Other Current Asset,1200',
+      'Loan from Owner,Long Term Liability,2000',
+      'Accrued Wages,Other Current Liability,2200',
+      'Consulting Income,Income,4000',
+      'Rent,Expense,6500',
+      '',
+    ].join('\n');
+    await importAccountsCSV(ctx, csv, { name: 'Account', type: 'Type', code: 'Number' }, { replaceStarterChart: true });
+    const rows = await chart(ctx);
+    const byCode = new Map(rows.map((r) => [r.code, r]));
+    // The client's numbers are the client's accounts.
+    expect(byCode.get('1000')?.name).toBe('Operating');
+    expect(byCode.get('1200')?.name).toBe('Prepaid Insurance');
+    expect(byCode.get('2000')?.name).toBe('Loan from Owner');
+    expect(byCode.get('2200')?.name).toBe('Accrued Wages');
+    expect(byCode.get('4000')?.name).toBe('Consulting Income');
+    expect(byCode.get('6500')?.name).toBe('Rent');
+    expect(rows.filter((r) => r.name === 'Rent')).toHaveLength(1);
+    expect(rows.map((r) => r.name)).not.toContain('Checking');
+
+    // The system accounts the chart has no counterpart for: found by kind / pinned, never the
+    // client's account that took their old number.
+    const all = await allAccounts(ctx);
+    const named = (n: string) => all.find((r) => r.name === n)!;
+    expect(await systemAccountIdByCode(ctx, '1200')).toBe(named('Accounts Receivable').id);
+    expect(await systemAccountIdByCode(ctx, '1050')).toBe(named('Undeposited Funds').id);
+    expect(await systemAccountIdByCode(ctx, '6500')).toBe(named('Payroll Expense').id);
+    expect((await resolveSystemAccount(ctx, 'accounts_payable')).account?.id).toBe(named('Accounts Payable').id);
+    expect((await resolveSystemAccount(ctx, 'sales_tax_payable')).account?.id).toBe(named('Sales Tax Payable').id);
+
+    const customerId = (await createCustomer(ctx, { displayName: 'Replace Co Customer' })).id;
+    const inv = await createInvoice(ctx, {
+      customerId,
+      date: new Date('2026-05-04'),
+      lines: [{ accountId: byCode.get('4000')!.id, description: 'Work', quantity: 1, rate: '100.00', taxable: false }],
+    });
+    const [invRow] = await db.select().from(invoices).where(eq(invoices.id, inv.id));
+    const invLines = await db.select().from(journalEntryLines).where(eq(journalEntryLines.journalEntryId, invRow.postedEntryId!));
+    expect(invLines.find((l) => Number(l.debit ?? 0) > 0)?.accountId).toBe(named('Accounts Receivable').id);
+
+    const vendorId = (await createVendor(ctx, { displayName: 'Replace Co Landlord' })).id;
+    const bill = await createBill(ctx, {
+      vendorId,
+      date: new Date('2026-05-04'),
+      lines: [{ accountId: byCode.get('6500')!.id, description: 'May rent', amount: '900.00' }],
+    } as never);
+    const [billRow] = await db.select().from(bills).where(eq(bills.id, (bill as { id: string }).id));
+    const billLines = await db.select().from(journalEntryLines).where(eq(journalEntryLines.journalEntryId, billRow.postedEntryId!));
+    expect(billLines.find((l) => Number(l.credit ?? 0) > 0)?.accountId).toBe(named('Accounts Payable').id);
+    expect(billLines.some((l) => l.accountId === byCode.get('2000')!.id)).toBe(false);
   });
 
   it('iifTypeFor maps Ironbooks types back to QuickBooks type codes', () => {

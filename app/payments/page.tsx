@@ -30,7 +30,7 @@ import { todayISO } from '@/lib/dates';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
-import { isCustomerRefundSourceAccount, isDepositTargetAccount } from '@/lib/accountTypes';
+import { isCustomerRefundSourceAccount, isDepositTargetAccount, isUndepositedFunds } from '@/lib/accountTypes';
 // wave2 prefs: Payments > auto-apply / auto-calculate / Undeposited Funds; date warnings
 import { usePreferences } from '@/lib/usePreferences';
 import { confirmTransactionDate } from '@/lib/formPrefs';
@@ -1144,7 +1144,7 @@ function ReceivePaymentModal({
                 {prefs.company.useUndepositedFunds ? 'Undeposited Funds (deposit later)' : 'Select a bank account…'}
               </option>
               {depositAccounts
-                .filter((a) => a.code !== '1050')
+                .filter((a) => a.code !== '1050' && !isUndepositedFunds(a))
                 .map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.code} — {a.name}

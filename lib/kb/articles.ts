@@ -176,6 +176,7 @@ export const KB_ARTICLES: KbArticle[] = [
       'Paid on the spot? Use a Sales Receipt instead: no invoice is needed.',
       'With no items set up yet, the invoice offers "Set up an item" above the lines.',
       'Your logo and brand color print on the invoice once you add them in Preferences > Company > Branding.',
+      'Invoicing from a document (a purchase order, an invoice made elsewhere)? Drag it onto the new invoice: it is attached when you save, and "Fill the invoice from it" fills in the customer, number and lines for you to check.',
     ],
   },
   {
@@ -384,12 +385,13 @@ export const KB_ARTICLES: KbArticle[] = [
     summary: 'Two ways, depending on when you pay. Pay later: enter the bill now and pay it from Pay Bills. Pay now: write a check.',
     steps: [
       { text: 'Pay later: open Enter Bills, click "New Bill", pick the vendor, the amount and what it was for.', link: L('Enter Bills', '/bills') },
+      { text: 'Have the bill as a PDF or photo? Drag it onto the new bill (or click "Choose a file"). It is read on this computer, and by your AI when you have one set up, and fills in the vendor, bill #, dates and lines. Check them and save: the file is attached to the bill.' },
       { text: 'When you pay: open Pay Bills, tick the bills, choose the bank account and payment date, then pay.', link: L('Pay Bills', '/pay-bills') },
       { text: 'Pay now (check, debit card or cash): use Write Checks instead.', link: L('Write Checks', '/expenses?new=1') },
     ],
     go: L('Enter Bills', '/bills'),
-    asks: ['enter a bill', 'pay a bill', 'pay a vendor', 'got a bill', 'i owe a vendor', 'vendor invoice', 'pay my bills', 'pay a supplier'],
-    keywords: 'a/p payable supplier due',
+    asks: ['enter a bill', 'pay a bill', 'pay a vendor', 'got a bill', 'i owe a vendor', 'vendor invoice', 'pay my bills', 'pay a supplier', 'scan a bill', 'drag and drop a bill'],
+    keywords: 'a/p payable supplier due pdf photo ocr scan drop upload read',
     notes: ['A bill entered in Enter Bills must be paid in Pay Bills, not with Write Checks, or the vendor still shows as owed.'],
   },
   {

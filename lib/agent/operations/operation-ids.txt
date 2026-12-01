@@ -181,6 +181,7 @@ GET /api/bills/[id] -> bills.get
 PATCH /api/bills/[id] -> bills.update
 DELETE /api/bills/[id] -> bills.delete
 GET /api/bills/duplicate-number -> bills.duplicate-number
+POST /api/bills/read-document -> bills.read-document
 GET /api/bills/to-pay -> bills.to-pay
 GET /api/budgets -> budgets.list
 POST /api/budgets -> budgets.create
@@ -404,6 +405,7 @@ GET /api/invoices/[id]/pdf -> invoices.pdf
 POST /api/invoices/[id]/post -> invoices.post-draft
 POST /api/invoices/batch -> invoices.batch
 GET /api/invoices/custom-fields -> invoices.custom-fields
+POST /api/invoices/read-document -> invoices.read-document
 GET /api/invoices/retainage -> invoices.retainage
 POST /api/invoices/retainage -> invoices.retainage.bill
 GET /api/invoices/statement-charges -> invoices.statement-charges.list

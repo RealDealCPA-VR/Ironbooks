@@ -29,7 +29,7 @@
  * restoring stock), re-creates the lines, and re-posts — all inside ONE
  * transaction — preserving invoiceNumber and createdAt.
  */
-import { systemAccountIdByCode } from './accountRoles';
+import { systemAccountIdByCode, systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertAccountantDatesOpen, assertAccountantMayBillCosts } from './accountantCopy/guard';
 import { hasAccountantCost, keptSaleCosts, withKeptSaleCostQueue } from './accountantCopy/inventoryCost';
 import { and, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
@@ -399,11 +399,9 @@ async function getOrCreateAccountByCode(
   code: string,
   def: { name: string; type: string; subtype: string },
 ): Promise<string> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
-  if (row) return row.id;
+  // A system number (1050 Undeposited Funds, 1200 A/R…) resolves by kind on a converted chart.
+  const found = await systemAccountIdByCodeOrNull(ctx, code);
+  if (found) return found;
   const [created] = await ctx.db
     .insert(accounts)
     .values({ companyId: ctx.companyId, code, name: def.name, type: def.type as never, subtype: def.subtype as never })

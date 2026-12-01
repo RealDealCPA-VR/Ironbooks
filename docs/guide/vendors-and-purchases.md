@@ -27,8 +27,9 @@ Two ways, depending on when you pay. Pay later: enter the bill now and pay it fr
 **Where:** **Purchases › Enter Bills** (`/bills`)
 
 1. Pay later: open Enter Bills, click "New Bill", pick the vendor, the amount and what it was for. → **Purchases › Enter Bills** (`/bills`)
-2. When you pay: open Pay Bills, tick the bills, choose the bank account and payment date, then pay. → **Purchases › Pay Bills** (`/pay-bills`)
-3. Pay now (check, debit card or cash): use Write Checks instead. → **Purchases › Write Checks** (`/expenses?new=1`)
+2. Have the bill as a PDF or photo? Drag it onto the new bill (or click "Choose a file"). It is read on this computer, and by your AI when you have one set up, and fills in the vendor, bill #, dates and lines. Check them and save: the file is attached to the bill.
+3. When you pay: open Pay Bills, tick the bills, choose the bank account and payment date, then pay. → **Purchases › Pay Bills** (`/pay-bills`)
+4. Pay now (check, debit card or cash): use Write Checks instead. → **Purchases › Write Checks** (`/expenses?new=1`)
 
 > Good to know: A bill entered in Enter Bills must be paid in Pay Bills, not with Write Checks, or the vendor still shows as owed.
 

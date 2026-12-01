@@ -127,6 +127,14 @@ export const PURCHASES_CLASSES: ClassificationMap = {
     class: 'read',
     describe: 'Check whether vendor {vendorId} already has bill number {billNumber}',
   },
+  'POST /api/bills/read-document': {
+    class: 'outside',
+    describe: "Read a vendor bill file to fill in Enter Bills (offline OCR, then the company's AI)",
+    body: 'multipart',
+    effects: ['network'],
+    dryRun: 'none',
+    why: "Nothing is saved: the answer only pre-fills the form. But the text read off the file can be sent to the company's AI (local or, when the routing policy allows it, a cloud model, redacted and counted against the daily cloud limit), and with a vision model set under Receipts the picture goes to that local model, which may be on another computer on the network or tailnet (lib/services/documentCapture.ts). Classed by that send; a rolled-back preview would already send, so there is no dry run.",
+  },
   'GET /api/bills/to-pay': {
     class: 'read',
     describe: 'List open bills to pay',

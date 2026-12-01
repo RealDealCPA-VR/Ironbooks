@@ -23,7 +23,7 @@
  * The default deposit account is 1050 Undeposited Funds so counter sales sit
  * with received payments until the bookkeeper makes a bank deposit.
  */
-import { systemAccountIdByCode } from './accountRoles';
+import { systemAccountIdByCode, systemAccountIdByCodeOrNull } from './accountRoles';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { assertSalesTaxAllowed } from '@/lib/featureGate';
 import { Money, allocate, toAmountString } from '@/lib/money';
@@ -164,11 +164,9 @@ async function getOrCreateAccountByCode(
   code: string,
   def: { name: string; type: string; subtype: string },
 ): Promise<string> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
-  if (row) return row.id;
+  // A system number (1050 Undeposited Funds, 1200 A/R…) resolves by kind on a converted chart.
+  const found = await systemAccountIdByCodeOrNull(ctx, code);
+  if (found) return found;
   const [created] = await ctx.db
     .insert(accounts)
     .values({

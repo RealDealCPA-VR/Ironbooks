@@ -395,6 +395,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/pricing/quote': r('customers', 'POST:view'), // advisory price lookup for sales forms
   '/api/invoices': r('customers', 'GET POST'),
   '/api/invoices/[id]': r('customers', 'GET PUT PATCH DELETE'),
+  // Drop a document on Create Invoices: read it to fill the form (nothing saved; Create Invoices: Create).
+  '/api/invoices/read-document': r('customers', 'POST:create'),
   '/api/invoices/[id]/email': r('customers', 'POST:print'),
   '/api/invoices/[id]/packing-slip': r('customers', 'GET:print'),
   '/api/invoices/[id]/pdf': r('customers', 'GET:print'),
@@ -456,6 +458,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/bills/[id]': r('vendors', 'GET PATCH DELETE'),
   '/api/bills/to-pay': r('vendors', 'GET'), // wave2 purchases: Pay Bills due/discount filters
   '/api/bills/duplicate-number': r('vendors', 'GET'), // wave2 purchases: duplicate ref warning
+  // Drop a bill on Enter Bills: read it (OCR + AI) to fill the form (nothing saved; Enter Bills: Create).
+  '/api/bills/read-document': r('vendors', 'POST:create'),
   '/api/bill-payments': r('vendors', 'GET POST'),
   '/api/bill-payments/[id]': r('vendors', 'GET PATCH DELETE'),
   '/api/bill-payments/journal-items': r('vendors', 'GET POST:modify'),

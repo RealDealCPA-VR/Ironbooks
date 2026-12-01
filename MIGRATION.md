@@ -95,15 +95,17 @@ Order matters: each step references records created by the previous one.
    If you do that, skip step 8 below for those accounts.
 2. **Chart of Accounts** — *Migrate from QuickBooks → Step 1 (Chart of accounts and
    lists — start here)*: the QuickBooks IIF file (`!ACCNT` sections), or a CSV / Excel
-   list. Import it **before anything else**. **"Replace Ironbooks' starter chart of
-   accounts"** (ticked by default) makes your chart *the* chart: the starter accounts it
-   doesn't have are removed (only ones never used — anything with a transaction, a
-   sub-account or a Preferences setting stays and is listed in the results), and the
-   accounts Ironbooks posts to by number (A/R 1200, A/P 2000, Undeposited Funds 1050,
-   Inventory Asset 1300, Sales Tax Payable 2200, Payroll Liabilities 2300, Retained
-   Earnings 3900, Sales Income 4000, Cost of Goods Sold 5000, Payroll Expense 6500) stay
-   and take your QuickBooks name when the file has exactly one counterpart, so nothing
-   is doubled. 1000 Checking goes only when your file has a bank account. Verify account
+   list. Import it **before anything else**. **"Replace the chart of accounts in this
+   company file with this one"** (ticked by default) makes your chart *the* chart, with
+   your names and numbers: accounts already in the file that your chart doesn't have are
+   removed (only ones never used — anything with a transaction, a sub-account or a
+   Preferences setting stays and is listed in the results), and any account sitting on a
+   number your chart uses moves aside (`4000` → `4000-2`). The accounts Ironbooks posts to
+   on its own (A/R, A/P, Undeposited Funds, Inventory Asset, Sales Tax Payable, Payroll
+   Liabilities, Retained Earnings, Sales Income, Cost of Goods Sold, Payroll Expense)
+   become your matching account — its name and its number — when the file has exactly
+   one counterpart, so nothing is doubled; the ones your chart has no counterpart for are
+   kept inactive. 1000 Checking goes only when your file has a bank account. Verify account
    types/subtypes after import; A/R and A/P accounts must keep their special
    subtypes. **Account balances:** QuickBooks' list export carries each account's
    *current* balance. By default none of them are posted (each one is listed in the

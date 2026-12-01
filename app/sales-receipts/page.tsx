@@ -41,7 +41,7 @@ import {
   useAdvancedInventory,
 } from '@/components/inventory/AdvancedInventory';
 import { formatDate } from '@/lib/format';
-import { isDepositTargetAccount } from '@/lib/accountTypes';
+import { isDepositTargetAccount, isUndepositedFunds } from '@/lib/accountTypes';
 import { usePriceQuotes, samePrice } from '@/lib/usePriceQuotes';
 import { PriceSourceBadge } from '@/components/PriceSourceBadge';
 import {
@@ -265,7 +265,7 @@ function NewReceiptModal({
 }: NewReceiptModalProps) {
   // QB lists bank, Undeposited Funds and other current assets in "Deposit to" — never A/R.
   const depositAccounts = accounts.filter((a) => isDepositTargetAccount(a));
-  const undepositedFunds = depositAccounts.find((a) => a.code === '1050');
+  const undepositedFunds = depositAccounts.find((a) => isUndepositedFunds(a)) ?? depositAccounts.find((a) => a.code === '1050');
   const prefs = usePreferences();
   // Preferences > Payments: Undeposited Funds, or the Checking default deposit account.
   const defaultDepositId = (() => {

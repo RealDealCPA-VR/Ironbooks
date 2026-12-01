@@ -77,7 +77,7 @@ import { createItem, type CreateItemInput, type ItemType } from './items';
 import { createItemWithOpeningStock, planOpeningStock, type OpeningStockInput } from './lists/openingStock';
 import { setBom } from './assemblies';
 import { createJob } from './jobs';
-import { iifTypeFor, mergeStarterChart, removeUnusedStarterAccounts } from './qbStarterChart';
+import { finishChartReplace, iifTypeFor, prepareChartReplace } from './qbStarterChart';
 import { createEmployee, updateEmployee } from './payroll';
 import { assertBalanced, postJournalEntry, type PostingLine } from './posting';
 import { controlSideOfAccount, customerKey, customerKeyIndex, loadQbNameResolver, type QbNameRole } from './qbNameResolver';
@@ -1625,9 +1625,10 @@ export interface ImportIifOptions {
    */
   openingBalanceDate?: string | Date;
   /**
-   * Replace Ironbooks' starter chart of accounts with the file's chart (lib/services/qbStarterChart.ts):
-   * system starter accounts take their QuickBooks counterpart's name, and the starter accounts the
-   * file doesn't bring and that were never used are deleted. Only when the file has accounts.
+   * Replace the company's chart of accounts with the file's chart (lib/services/qbStarterChart.ts):
+   * the file's names and numbers win, system accounts take their counterpart's name and number, and
+   * the accounts the file doesn't bring that were never used are deleted (system ones made
+   * inactive). Only when the file has accounts.
    */
   replaceStarterChart?: boolean;
 }
@@ -1676,17 +1677,17 @@ async function importIIFRows(
   const ownExport = /^ironbooks$/i.test(parsed.producer ?? '');
   const postOpening =
     !glImported && (opts.postOpeningBalances ?? (parsed.transactions.length > 0 || ownExport));
-  // Replace the starter chart: system starter accounts take their QuickBooks counterpart's name
-  // first, so the accounts below use them instead of creating duplicates.
+  // Replace the chart: accounts already there take their counterpart's name and number first,
+  // so the accounts below use them instead of creating duplicates.
   const replaceStarter = opts.replaceStarterChart === true && parsed.accounts.length > 0;
   // Canonical QuickBooks type codes (the file may use aliases such as ARACCNT or EXPENSE).
   const starterChart = replaceStarter
     ? parsed.accounts.map((a) => {
         const t = mapIifType(a.accntType, a.name);
-        return { name: a.name, accntType: iifTypeFor(t.type, t.subtype) };
+        return { name: a.name, accntType: iifTypeFor(t.type, t.subtype), number: a.accnum?.trim() || undefined };
       })
     : [];
-  const starterMatched = replaceStarter ? await mergeStarterChart(ctx, starterChart, counts) : null;
+  const starterPlan = replaceStarter ? await prepareChartReplace(ctx, starterChart, counts) : null;
   const lookup = await loadAccountLookup(ctx);
   // Opening balances (OBAMOUNT) are dated as the user chose, else the day before the file's first
   // transaction (QB has no opening-balance date in the IIF), or today when it has none.
@@ -1800,7 +1801,7 @@ async function importIIFRows(
 
   // Last, once nothing else in the file can still refer to them: the starter accounts the file
   // didn't bring and that were never used are removed.
-  if (starterMatched) await removeUnusedStarterAccounts(ctx, starterChart, starterMatched, counts);
+  if (starterPlan) await finishChartReplace(ctx, starterChart, starterPlan, counts);
 
   return counts;
 }
@@ -3366,10 +3367,14 @@ async function importAccountRows(
         .map((r) => {
           const t = resolveCsvAccountType(col('type', r), col('subtype', r));
           const parent = col('parent', r);
-          return { name: parent ? `${parent}:${col('name', r)}` : col('name', r), accntType: iifTypeFor(t.type, t.subtype) };
+          return {
+            name: parent ? `${parent}:${col('name', r)}` : col('name', r),
+            accntType: iifTypeFor(t.type, t.subtype),
+            number: col('code', r) || undefined,
+          };
         })
     : [];
-  const starterMatched = chartRows.length ? await mergeStarterChart(ctx, chartRows, counts) : null;
+  const starterPlan = chartRows.length ? await prepareChartReplace(ctx, chartRows, counts) : null;
   const lookup = await loadAccountLookup(ctx);
   for (const row of ordered) {
     const fullName = col('name', row);
@@ -3396,7 +3401,7 @@ async function importAccountRows(
     {
       const parentRow = parentId ? [...lookup.byPath.values()].find((r) => r.id === parentId) : null;
       const existing = lookup.byPath.get(normPath(parentRow ? `${parentRow.path}:${name}` : name));
-      if (existing && (!col('code', row) || starterMatched?.has(existing.id))) {
+      if (existing && (!col('code', row) || starterPlan?.matched.has(existing.id))) {
         counts.skipped++;
         counts.issues.push({ entity: 'account', name: fullName, code: existing.code, reason: 'duplicate', message: `Account "${fullName}" already exists.` });
         continue;
@@ -3415,7 +3420,7 @@ async function importAccountRows(
       addToLookup(lookup, { id: created.id, type, subtype, code: created.code, name, path: parent ? `${parent.path}:${name}` : name });
     }
   }
-  if (starterMatched) await removeUnusedStarterAccounts(ctx, chartRows, starterMatched, counts);
+  if (starterPlan) await finishChartReplace(ctx, chartRows, starterPlan, counts);
   return counts;
 }
 

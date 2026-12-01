@@ -403,12 +403,13 @@ export function ListImport() {
               onChange={(e) => setReplaceStarter(e.target.checked)}
             />
             <span>
-              Replace Ironbooks&apos; starter chart of accounts with your QuickBooks chart.{' '}
+              Replace the chart of accounts in this company file with this one.{' '}
               <span className="text-navy/60">
-                Starter accounts your chart doesn&apos;t have are removed (only ones never used). The accounts
-                Ironbooks posts to on its own — A/R, A/P, Undeposited Funds, Inventory, Sales Tax Payable, Payroll
-                Liabilities, Retained Earnings, Sales, Cost of Goods Sold, Payroll Expense — stay and take your
-                QuickBooks names, so nothing is doubled.
+                Your chart comes in with its own names and numbers. Accounts already here that your chart doesn&apos;t
+                have are removed (only ones never used). The accounts Ironbooks posts to on its own — A/R, A/P,
+                Undeposited Funds, Inventory, Sales Tax Payable, Payroll Liabilities, Retained Earnings, Sales, Cost of
+                Goods Sold, Payroll Expense — become your matching account (its name and number); any your chart
+                doesn&apos;t have are kept inactive, out of the way.
               </span>
             </span>
           </label>

@@ -179,7 +179,7 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
   '/bills': {
     title: 'Enter Bills',
     what: 'Record a bill you received and will pay later, so you know what you owe each vendor.',
-    first: 'Click "New bill", pick the vendor, the amount and what it was for.',
+    first: 'Click "New bill" and pick the vendor, amount and account, or drag the bill (PDF or photo) onto it to fill it in.',
     qb: 'Enter Bills',
   },
   '/pay-bills': {
