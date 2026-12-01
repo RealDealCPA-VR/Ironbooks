@@ -217,7 +217,7 @@ export default function SelectSearch() {
           }}
           onKeyDown={onKeyDown}
           placeholder={`Type to search ${open.entries.length} entries…`}
-          className="w-full bg-transparent text-sm text-navy outline-none placeholder:text-navy/40"
+          className="w-full rounded bg-transparent px-1 text-sm text-navy outline-none placeholder:text-navy/40 focus-visible:ring-2 focus-visible:ring-electric/40"
           autoComplete="off"
           spellCheck={false}
         />
