@@ -9,11 +9,15 @@
  *      what is wrong with it and how to export it again (action "plan").
  *   3. Trial Balance lines the chart has no match for: choose the account (action "opening").
  *   4. Rehearse (the whole conversion, then rolled back), then Convert (all of it or none).
+ *      Both end with the report card (ReportCardView): Ironbooks against QuickBooks, to the
+ *      penny. Convert saves it; Reports > Conversion Report Card opens it again, to sign and print.
  */
 import * as React from 'react';
 import { CheckCircle2, Circle, FileUp, Loader2 } from 'lucide-react';
 import { Badge, Button, Select } from '@/components/ui';
+import Link from 'next/link';
 import { api, ApiError } from '@/lib/client';
+import { ReportCardView } from './ReportCardView';
 import type { ConversionPlan, ConversionResult } from '@/lib/services/conversion/run';
 import type { TbOpeningPreview } from '@/lib/services/conversion/trialBalanceOpening';
 import type { ConversionFileKind } from '@/lib/services/conversion/identify';
@@ -148,9 +152,19 @@ export function ConversionAssistant() {
             </li>
           ))}
         </ul>
+        {done.card && <ReportCardView card={done.card} />}
         <p className="text-sm text-navy/60">
-          Check the Trial Balance and the A/R and A/P aging against QuickBooks as of {done.plan.balancesAsOf}, then
-          start entering from the next day.
+          {done.runId ? (
+            <>
+              This report card is saved with the company.{' '}
+              <Link href={`/reports/conversion-report-card?id=${done.runId}`} className="font-medium text-electric underline">
+                Open it to sign and print
+              </Link>
+              . Then start entering from the day after {done.plan.balancesAsOf}.
+            </>
+          ) : (
+            <>Start entering from the day after {done.plan.balancesAsOf}.</>
+          )}
         </p>
       </div>
     );
@@ -319,6 +333,11 @@ export function ConversionAssistant() {
                 </li>
               ))}
             </ul>
+            {rehearsal.card && (
+              <div className="mt-3">
+                <ReportCardView card={rehearsal.card} rehearsal />
+              </div>
+            )}
           </div>
         )}
         {error && (

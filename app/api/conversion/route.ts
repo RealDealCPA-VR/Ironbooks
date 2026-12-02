@@ -8,7 +8,12 @@
  * plan     → ConversionPlan: what each file is, the steps in order, problems and notes.
  * opening  → TbOpeningPreview of the Trial Balance among the files (lines, matches, unmatched).
  * rehearse → ConversionResult with rehearsal: true; the whole conversion is done and rolled back.
- * run      → ConversionResult; all of it or none.
+ * run      → ConversionResult; all of it or none. The report card is saved with the run.
+ * sign-off → { action: 'sign-off', id, name }: "Reviewed by" on a saved run's report card.
+ *
+ * GET                    → { runs }: past conversions, newest first.
+ * GET ?id=…              → the run with its report card (lib/services/conversion/reportCard.ts).
+ * GET ?id=…&format=pdf   → the report card as a PDF.
  *
  * Like the other QuickBooks imports (File > Utilities > Import): Owner or Admin, and rehearse /
  * run need nobody else working in the company (they hold the company file while they run).
@@ -21,7 +26,8 @@ import { planConversion, runConversion } from '@/lib/services/conversion/run';
 import { previewTbOpening } from '@/lib/services/conversion/trialBalanceOpening';
 import { identifyFiles } from '@/lib/services/conversion/identify';
 import { zodErrorBody } from '@/lib/validation/helpers';
-import { conversionSchema } from '@/lib/validation/conversion';
+import { conversionSchema, conversionSignOffSchema } from '@/lib/validation/conversion';
+import { conversionReportCardPdf, getConversionRun, listConversionRuns, signOffConversionRun } from '@/lib/services/conversion/reportCard';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 
 export const dynamic = 'force-dynamic';
@@ -36,10 +42,39 @@ function errorResponse(err: unknown) {
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function GET(req: NextRequest) {
+  try {
+    const ctx = await getServerContext();
+    const id = req.nextUrl.searchParams.get('id');
+    if (!id) return NextResponse.json({ runs: await listConversionRuns(ctx) });
+    if (!UUID.test(id)) throw validation('That is not a conversion report card.');
+    if (req.nextUrl.searchParams.get('format') === 'pdf') {
+      const pdf = await conversionReportCardPdf(ctx, id);
+      return new NextResponse(Buffer.from(pdf.bytes), {
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `inline; filename="${pdf.filename}"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    return NextResponse.json(await getConversionRun(ctx, id));
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getServerContext();
     const body = await req.json().catch(() => ({}));
+    if ((body as { action?: unknown } | null)?.action === 'sign-off') {
+      const signOff = conversionSignOffSchema.safeParse(body);
+      if (!signOff.success) return NextResponse.json(zodErrorBody(signOff.error), { status: 400 });
+      return NextResponse.json(await signOffConversionRun(ctx, signOff.data.id, signOff.data.name));
+    }
     const parsed = conversionSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
     const { action, accounts } = parsed.data;

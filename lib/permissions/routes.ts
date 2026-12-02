@@ -292,7 +292,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/transaction-log/download': r('file_utilities', 'GET:create'),
   '/api/qb-import/gl': r('file_utilities', 'GET POST'),
   // Conversion Assistant: Start fresh from QuickBooks in one go (plan / opening / rehearse / run).
-  '/api/conversion': r('file_utilities', 'POST'),
+  '/api/conversion': r('file_utilities', 'GET POST'),
   '/api/qb-import/open-items': r('file_utilities', 'GET POST'),
   '/api/integrity': r('file_utilities', 'GET'),
   // Bank statement / bank feed files (OFX, QBO, CSV, Excel, PDF or scanned statements) only stage
@@ -906,6 +906,8 @@ export const PAGE_AREAS: Record<string, Area | Area[]> = {
   '/reports/closing-date-exceptions': 'closing',
   '/reports/voided-deleted': 'reports_financial',
   '/reports/reconciliation': 'accounting',
+  // The saved report card of a QuickBooks conversion (Conversion Assistant): part of the import.
+  '/reports/conversion-report-card': 'file_utilities',
   // wave2 reports. The standard report viewer, memorized reports and graphs host reports from
   // several areas; their APIs check each report's own area (runStandardReport / graph kind).
   // reports: the std viewer also hosts the Sales Tax and Closing Date Exception reports.

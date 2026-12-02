@@ -74,7 +74,7 @@ import {
   billingRateLevelItems, billingRateLevels, customerMessages, customerTypes, entityNotes,
   formTemplates, itemReceiptBillLines, jobTypes, leads, letterTemplates, listSeeds,
   memorizedReportGroups, otherNames, payRuns, paymentMethods, paymentTerms, payrollItems,
-  priceLevelItems, priceLevels, priceRules, qbGlImports, receiptScans, reportSchedules, commentedReports,
+  priceLevelItems, priceLevels, priceRules, qbGlImports, conversionRuns, receiptScans, reportSchedules, commentedReports,
   salesTaxCodes, shipViaMethods, todoItems, todos, uomSetUnits, uomSets, vehicles, vendorTypes,
   // salesar: Billing Groups (C6)
   billingGroupMembers, billingGroups,
@@ -1195,6 +1195,7 @@ const COMPANY_TABLES: CompanyTableSpec[] = [
   { name: 'reportSchedules', table: reportSchedules, joins: [], companyCol: reportSchedules.companyId },
   { name: 'commentedReports', table: commentedReports, joins: [], companyCol: commentedReports.companyId },
   { name: 'qbGlImports', table: qbGlImports, joins: [], companyCol: qbGlImports.companyId },
+  { name: 'conversionRuns', table: conversionRuns, joins: [], companyCol: conversionRuns.companyId },
   { name: 'receiptScans', table: receiptScans, joins: [], companyCol: receiptScans.companyId },
 ];
 

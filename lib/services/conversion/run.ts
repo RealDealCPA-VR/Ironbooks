@@ -14,12 +14,17 @@
  * customers, vendors, items…) → the Trial Balance as one opening entry (trialBalanceOpening.ts)
  * → open invoices → unpaid bills, both with `alreadyInGl: true` so they offset the A/R and A/P
  * balances the Trial Balance brought instead of adding to them.
+ *
+ * Last, still inside the transaction, the report card (reportCard.ts) compares the books with the
+ * QuickBooks files. A rehearsal returns it; a real run also saves it with the run
+ * (conversion_runs), so the proof stays with the company.
  */
 import { type ServiceContext, ServiceError, inTransaction, validation } from '../_base';
 import { importIIF, type ImportCounts } from '../qbImport';
 import { importOpenItems, type OpenItemsResult } from '../openItemsImport';
 import { identifyFiles, type ConversionFileKind, type IdentifiedFile } from './identify';
 import { runTbOpening, type TbOpeningResult } from './trialBalanceOpening';
+import { buildReportCard, saveConversionRun, type ReportCard } from './reportCard';
 
 export type ConversionPath = 'start-fresh';
 
@@ -62,6 +67,10 @@ export interface ConversionResult {
   plan: ConversionPlan;
   rehearsal: boolean;
   steps: ConversionStepResult[];
+  /** Ironbooks against QuickBooks once every step is done (reportCard.ts). */
+  card: ReportCard;
+  /** The saved run (conversion_runs); null for a rehearsal, which saves nothing. */
+  runId: string | null;
 }
 
 const STEP_OF: Partial<Record<ConversionFileKind, { key: ConversionStepKey; label: string }>> = {
@@ -116,7 +125,10 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
 }
 
 class Rehearsal extends Error {
-  constructor(readonly steps: ConversionStepResult[]) {
+  constructor(
+    readonly steps: ConversionStepResult[],
+    readonly card: ReportCard,
+  ) {
     super('rehearsal');
   }
 }
@@ -164,14 +176,16 @@ export async function runConversion(
     return out;
   };
   try {
-    const steps = await inTransaction(ctx, async (tx) => {
-      const done = await work(tx);
-      if (opts.rehearse) throw new Rehearsal(done);
-      return done;
+    const saved = await inTransaction(ctx, async (tx) => {
+      const steps = await work(tx);
+      const card = await buildReportCard(tx, { files, plan, steps, accounts: opts.accounts });
+      if (opts.rehearse) throw new Rehearsal(steps, card);
+      const runId = await saveConversionRun(tx, { files, plan, steps, card });
+      return { steps, card, runId };
     });
-    return { plan, rehearsal: false, steps };
+    return { plan, rehearsal: false, ...saved };
   } catch (err) {
-    if (err instanceof Rehearsal) return { plan, rehearsal: true, steps: err.steps };
+    if (err instanceof Rehearsal) return { plan, rehearsal: true, steps: err.steps, card: err.card, runId: null };
     if (err instanceof ServiceError) throw err;
     throw err;
   }

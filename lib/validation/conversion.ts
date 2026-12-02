@@ -23,3 +23,10 @@ export const conversionSchema = z.object({
 });
 
 export type ConversionRequest = z.infer<typeof conversionSchema>;
+
+/** POST /api/conversion { action: 'sign-off' }: "Reviewed by" on a saved conversion's report card. */
+export const conversionSignOffSchema = z.object({
+  action: z.literal('sign-off'),
+  id: z.string().uuid(),
+  name: z.string().trim().min(1, "type the reviewer's name").max(120),
+});

@@ -449,6 +449,7 @@ export const PAGE_ACTIVITIES: Record<string, ActivityKey | ActivityKey[]> = {
   '/reports/sales-tax': 'sales_tax.reports',
   '/reports/closing-date-exceptions': 'closing.closing_date',
   '/reports/reconciliation': 'accounting.reconcile',
+  '/reports/conversion-report-card': 'file_utilities.import',
 };
 
 const asList = (v: One | null | undefined): ActivityKey[] => (v == null ? [] : Array.isArray(v) ? v : [v]);

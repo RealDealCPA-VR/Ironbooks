@@ -167,6 +167,7 @@ export const AUDIT_ENTITY_REFS: Record<string, AccessRef> = {
   condense: 'file_utilities.condense',
   file_import: 'file_utilities.import',
   qb_gl_import: 'file_utilities.import',
+  conversion_run: 'file_utilities.import',
   qb_open_item_document: 'file_utilities.import',
   qb_open_item_total: 'file_utilities.import',
   accountant_copy: 'file_utilities.accountants_copy',

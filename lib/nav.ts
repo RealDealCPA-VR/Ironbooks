@@ -181,6 +181,7 @@ export const navGroups: NavGroup[] = [
       { icon: Percent, label: 'Sales Tax Liability', path: '/reports/sales-tax', qb: 'Sales Tax Liability', keywords: 'sales tax owed' }, // wave2 accountant
       { icon: Network, label: 'Combined company reports', path: '/reports/consolidated', qb: 'Combine Reports from Multiple Companies', keywords: 'consolidated' },
       { icon: Bookmark, label: 'Saved reports', path: '/reports/memorized', qb: 'Memorized Reports', keywords: 'memorized' },
+      { icon: ClipboardCheck, label: 'Conversion Report Card', path: '/reports/conversion-report-card', qb: 'Conversion proof', keywords: 'quickbooks conversion migrate proof tie out trial balance report card' },
       { icon: MessageSquare, label: 'Commented reports', path: '/reports/commented', qb: 'Commented Reports', keywords: 'comment notes report' }, // reports
       { icon: LineChart, label: 'Graphs', path: '/reports/graphs', qb: 'Graphs', keywords: 'chart' },
       { icon: Grid3x3, label: 'Advanced Reporting', path: '/reports/pivot', qb: 'Advanced Reporting', keywords: 'pivot' },

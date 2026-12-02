@@ -84,7 +84,7 @@ async function readTrialBalance(file: TbOpeningInput['file']) {
 }
 
 /** Debit-positive balance of each account on `asOf`, from every posted entry. */
-async function balancesOn(ctx: ServiceContext, asOf: string): Promise<Map<string, Decimal>> {
+export async function balancesOn(ctx: ServiceContext, asOf: string): Promise<Map<string, Decimal>> {
   const rows = await ctx.db
     .select({
       accountId: journalEntryLines.accountId,

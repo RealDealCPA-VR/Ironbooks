@@ -1286,7 +1286,8 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/conversion/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: '@/lib/validation/conversion#conversionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'pdf', serverContext: true, sessionGate: false },
+      POST: { bodySchema: null, bodySchemaCandidates: ['@/lib/validation/conversion#conversionSignOffSchema', '@/lib/validation/conversion#conversionSchema'], querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/credit-memos': {

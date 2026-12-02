@@ -34,6 +34,7 @@ Coming from QuickBooks Desktop? Find the screen you know on the left. In Ironboo
 | Collections Center | Collect overdue payments | Sales › Collect overdue payments | `/collections-center` |
 | Combine Reports from Multiple Companies | Combined company reports | Reports › Combined company reports | `/reports/consolidated` |
 | Commented Reports | Commented reports | Reports › Commented reports | `/reports/commented` |
+| Conversion proof | Conversion Report Card | Reports › Conversion Report Card | `/reports/conversion-report-card` |
 | Create Credit Memos/Refunds | Credit Memos | Sales › Credit Memos | `/credit-memos` |
 | Create Estimates | Estimates | Sales › Estimates | `/estimates` |
 | Create Invoices | Invoices | Sales › Invoices | `/invoices` |

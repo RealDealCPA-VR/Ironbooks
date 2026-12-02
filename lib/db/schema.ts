@@ -1948,6 +1948,31 @@ export const qbGlImports = pgTable('qb_gl_imports', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+// ---- Conversion Assistant ----
+/**
+ * One row per completed QuickBooks conversion (lib/services/conversion/run.ts): the files it was
+ * made from, the steps, and the report card shown when it finished (reportCard.ts), with who
+ * reviewed it. The card holds account numbers and names, never ids (drizzle/0098).
+ */
+export const conversionRuns = pgTable('conversion_runs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').references(() => companies.id).notNull(),
+  /** 'start-fresh' */
+  path: varchar('path', { length: 24 }).notNull().default('start-fresh'),
+  /** 'YYYY-MM-DD': the day the opening balances are dated. */
+  balancesAsOf: varchar('balances_as_of', { length: 10 }).notNull(),
+  /** Every check on the report card tied out to the penny. */
+  matches: boolean('matches').notNull().default(false),
+  files: jsonb('files').$type<Array<{ name: string; kind: string; label: string; sha256: string }>>().notNull().default([]),
+  steps: jsonb('steps').$type<Array<{ key: string; label: string; file: string; summary: string }>>().notNull().default([]),
+  card: jsonb('card').$type<Record<string, unknown>>().notNull(),
+  /** "Reviewed by" as typed by the person who checked the card against QuickBooks. */
+  signedOffName: varchar('signed_off_name', { length: 120 }),
+  signedOffAt: timestamp('signed_off_at'),
+  createdBy: uuid('created_by').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 // ---- team inventory ----
 // Advanced Inventory (QB Desktop Enterprise parity): inventory sites, bins, serial/lot
 // tracking, inventory transfers, per-site reorder points and landed cost.

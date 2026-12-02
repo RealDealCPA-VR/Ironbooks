@@ -72,6 +72,7 @@ export const SCHEMA_LOADERS: Record<string, () => Promise<unknown>> = {
   '@/lib/validation/company#setClosingDateSchema': () => import('@/lib/validation/company').then((m) => m.setClosingDateSchema),
   '@/lib/validation/company#updateCompanyBodySchema': () => import('@/lib/validation/company').then((m) => m.updateCompanyBodySchema),
   '@/lib/validation/conversion#conversionSchema': () => import('@/lib/validation/conversion').then((m) => m.conversionSchema),
+  '@/lib/validation/conversion#conversionSignOffSchema': () => import('@/lib/validation/conversion').then((m) => m.conversionSignOffSchema),
   '@/lib/validation/creditMemos#createCreditMemoSchema': () => import('@/lib/validation/creditMemos').then((m) => m.createCreditMemoSchema),
   '@/lib/validation/creditMemos#creditMemoActionSchema': () => import('@/lib/validation/creditMemos').then((m) => m.creditMemoActionSchema),
   '@/lib/validation/currencies#fxAdjustmentSchema': () => import('@/lib/validation/currencies').then((m) => m.fxAdjustmentSchema),

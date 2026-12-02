@@ -1,11 +1,14 @@
 // The Conversion Assistant screen (app/qb-import/ConversionAssistant.tsx) in a real browser window
 // (test/conversionAssistant.dom.test.ts), against a stubbed /api/conversion: dropped files are
 // recognised and tick the checklist, a file with a problem says so, an unmatched Trial Balance
-// line needs an account, Convert waits for a rehearsal, and Convert shows the result.
+// line needs an account, Convert waits for a rehearsal, and Convert shows the result. Rehearse and
+// Convert both end with the report card (Ironbooks against QuickBooks); the saved card opens under
+// Reports (app/reports/conversion-report-card/page.tsx), where the reviewer signs it off.
 import * as React from 'react';
 import { ConversionAssistant } from '@/app/qb-import/ConversionAssistant';
+import ConversionReportCardPage from '@/app/reports/conversion-report-card/page';
 import { chooseSelectValue } from '@/lib/selectSearch';
-import { $, $$, button, check, click, domTest, equal, mount, runDomTests, settle, stubFetch, textOf, until, type FetchCall } from './kit';
+import { $, $$, button, check, click, domTest, equal, focus, mount, runDomTests, settle, stubFetch, textOf, typeText, until, type FetchCall } from './kit';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const RENT = id(1);
@@ -37,6 +40,51 @@ const steps = [
   { key: 'open-invoices', label: 'Open invoices', file: 'Open Invoices.csv', summary: '4 invoices' },
 ];
 
+const RUN = id(77);
+
+const sub = (side: 'ar' | 'ap', amount: string) => ({
+  side,
+  title: side === 'ar' ? 'Accounts receivable' : 'Accounts payable',
+  reportName: side === 'ar' ? 'Open Invoices' : 'Unpaid Bills',
+  quickbooksTrialBalance: amount,
+  quickbooksReport: amount,
+  ironbooksAccount: amount,
+  ironbooksDocuments: amount,
+  ties: true,
+  note: null,
+});
+
+/** A report card: every check ties, or (different) the checking account is 25.00 short. */
+function card(different = false) {
+  const checking = {
+    label: '10100 · Checking',
+    account: '10100 Checking',
+    quickbooks: '500.00',
+    ironbooks: different ? '475.00' : '500.00',
+    difference: different ? '-25.00' : '0.00',
+  };
+  const rent = { label: 'Office Rent', account: '6400 Rent', quickbooks: '900.00', ironbooks: '900.00', difference: '0.00' };
+  return {
+    version: 1,
+    asOf: '2025-12-31',
+    matches: !different,
+    differences: different ? ['10100 · Checking: QuickBooks 500.00, Ironbooks 475.00 (10100 Checking), a difference of -25.00.'] : [],
+    trialBalance: {
+      lines: [checking, rent],
+      quickbooksDebits: '1400.00',
+      quickbooksCredits: '1400.00',
+      ironbooksDebits: different ? '1375.00' : '1400.00',
+      ironbooksCredits: '1400.00',
+      differences: different ? 1 : 0,
+    },
+    banks: [checking],
+    receivables: sub('ar', '300.00'),
+    payables: sub('ap', '0.00'),
+    counts: { accounts: 12, customers: 4, vendors: 0, items: 0, employees: 0, openInvoices: 4, openBills: 0 },
+    skipped: [],
+  };
+}
+
 let actions: string[] = [];
 
 function stub() {
@@ -60,7 +108,7 @@ function stub() {
           problems: [],
         };
       }
-      return { plan: plan(b.files.map((f) => f.name)), rehearsal: b.action === 'rehearse', steps };
+      return { plan: plan(b.files.map((f) => f.name)), rehearsal: b.action === 'rehearse', steps, card: card(), runId: b.action === 'run' ? RUN : null };
     },
   });
 }
@@ -93,8 +141,12 @@ domTest('Dropped files are recognised; an unmatched line needs an account; rehea
   await click(button('Rehearse'), 'Rehearse');
   await until(() => $('[data-testid="conversion-rehearsal"]'), 'the rehearsal result');
   check(textOf().includes('12 account balances as of 2025-12-31'), 'what Convert would do');
+  check(textOf().includes('Ironbooks would match QuickBooks to the penny as of 2025-12-31'), 'the rehearsal ends with the report card');
+  check(textOf().includes('12 accounts, 4 customers'), 'the card counts what would be in the books');
   await click(button('Convert'), 'Convert');
-  await until(() => $('[data-testid="conversion-done"]'), 'the result');
+  const done = await until(() => $('[data-testid="conversion-done"]'), 'the result');
+  check(textOf(done).includes('Ironbooks matches QuickBooks to the penny as of 2025-12-31'), 'the result is the report card');
+  equal($<HTMLAnchorElement>('a', done)?.getAttribute('href'), `/reports/conversion-report-card?id=${RUN}`, 'a link to the saved card');
   equal(JSON.stringify(actions), JSON.stringify(['plan', 'opening', 'rehearse', 'run']), 'plan, opening, rehearse, run');
 });
 
@@ -105,6 +157,42 @@ domTest('A file that is not a QuickBooks report says so, and blocks the conversi
   await until(() => textOf().includes('Needs a new export') || null, 'the problem file');
   check(textOf().includes('not one of the QuickBooks reports'), 'the reason shows');
   check(button('Rehearse')?.disabled, 'nothing can run while a file has a problem');
+});
+
+domTest('The saved report card lists each difference, and the reviewer signs it off', async () => {
+  let signedBy: string | null = null;
+  const run = () => ({
+    id: RUN,
+    path: 'start-fresh',
+    balancesAsOf: '2025-12-31',
+    matches: false,
+    createdAt: '2026-01-02T15:00:00.000Z',
+    signedOffName: signedBy,
+    signedOffAt: signedBy ? '2026-01-03T15:00:00.000Z' : null,
+    files: [],
+    steps,
+    card: card(true),
+  });
+  const calls = stubFetch({
+    'GET /api/conversion': (call: FetchCall) => (call.path.includes('id=') ? run() : { runs: [run()] }),
+    'POST /api/conversion': (call: FetchCall) => {
+      signedBy = (call.body as { name: string }).name;
+      return run();
+    },
+  });
+  await mount(<ConversionReportCardPage />);
+  await until(() => $('[data-testid="conversion-report-card"]'), 'the card');
+  check(textOf().includes('1 difference between Ironbooks and QuickBooks as of 2025-12-31'), 'the verdict');
+  check(textOf().includes('a difference of -25.00'), 'the difference, in words');
+  equal($$('[aria-label="Trial Balance, line by line"] tbody tr').length, 2, 'every Trial Balance line is printed');
+  check($<HTMLAnchorElement>('a[download]')?.getAttribute('href')?.endsWith(`id=${RUN}&format=pdf`), 'the PDF link');
+  check(button('Sign off')?.disabled, 'Sign off waits for a name');
+  await focus($('[aria-label="Reviewed by"]'), 'the Reviewed by box');
+  await typeText('Dana Reyes');
+  await click(button('Sign off'), 'Sign off');
+  await until(() => textOf($('[data-testid="conversion-sign-off"]')).includes('Reviewed by Dana Reyes') || null, 'the signed line');
+  const post = calls.find((c) => c.method === 'POST');
+  equal(JSON.stringify(post?.body), JSON.stringify({ action: 'sign-off', id: RUN, name: 'Dana Reyes' }), 'what was sent');
 });
 
 void runDomTests();

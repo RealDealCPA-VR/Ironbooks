@@ -363,6 +363,12 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
     first: 'On any report click "Comment on report", click the amounts to explain, then save. Open one here to change or export it.',
     qb: 'Commented Reports',
   },
+  '/reports/conversion-report-card': {
+    title: 'Conversion Report Card',
+    what: 'The proof that Ironbooks matches QuickBooks after a conversion: the Trial Balance line by line, A/R and A/P against the open invoices and bills, and each bank and credit card balance.',
+    first: 'Compare it with QuickBooks, type your name under "Reviewed by", click "Sign off", then print it or download the PDF.',
+    qb: 'Conversion proof',
+  },
   '/reports/drilldown': {
     title: "What's behind this number",
     what: 'Every transaction that adds up to the amount you clicked on a report, using the same dates, basis and filters as the report.',

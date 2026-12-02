@@ -3789,7 +3789,14 @@
           "text": "Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again."
         },
         {
-          "text": "Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen. Then click Convert: it is all of it or none."
+          "text": "Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none."
+        },
+        {
+          "text": "The report card is saved with the company. Open it, compare it with QuickBooks, type your name under \"Reviewed by\" and click \"Sign off\", then click \"Print\" or \"Download PDF\" for the client file.",
+          "link": {
+            "label": "Conversion Report Card",
+            "href": "/reports/conversion-report-card"
+          }
         },
         {
           "text": "Need every past transaction instead? Open \"Import one file at a time (advanced)\" and import the General Ledger history there."
@@ -3813,10 +3820,13 @@
         "migrate my qbw",
         "import iif",
         "switch from quickbooks",
-        "import general ledger"
+        "import general ledger",
+        "does ironbooks match quickbooks after converting",
+        "conversion report card"
       ],
       "links": [
         "/qb-import",
+        "/reports/conversion-report-card",
         "/employees/setup"
       ]
     },
@@ -4716,6 +4726,15 @@
       "group": "Reports",
       "menu": "Reports › Saved reports",
       "quickbooks": "Memorized Reports"
+    },
+    {
+      "path": "/reports/conversion-report-card",
+      "label": "Conversion Report Card",
+      "group": "Reports",
+      "menu": "Reports › Conversion Report Card",
+      "quickbooks": "Conversion proof",
+      "what": "The proof that Ironbooks matches QuickBooks after a conversion: the Trial Balance line by line, A/R and A/P against the open invoices and bills, and each bank and credit card balance.",
+      "first": "Compare it with QuickBooks, type your name under \"Reviewed by\", click \"Sign off\", then print it or download the PDF."
     },
     {
       "path": "/reports/commented",

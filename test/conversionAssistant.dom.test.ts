@@ -10,6 +10,7 @@ describe('Conversion Assistant screen', () => {
     expectAllPassed(await runDomFile('test/dom/conversionAssistant.dom.tsx'), [
       'Dropped files are recognised; an unmatched line needs an account; rehearse, then convert',
       'A file that is not a QuickBooks report says so, and blocks the conversion',
+      'The saved report card lists each difference, and the reviewer signs it off',
     ]);
   }, 180_000);
 });
