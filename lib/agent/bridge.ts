@@ -2097,7 +2097,9 @@ async function versionsOf(db: DB, companyId: string, ids: readonly string[]): Pr
 //    date the run works out from today); a date it fills in as today because the input gave none
 //    ('<today>', so a request that waits past midnight is not stale for that alone). The run's own
 //    clock (a moment from the start of its transaction to the end) wherever it shows. A time of a
-//    record that was there before, from before the run, stays as it is, under any key.
+//    record that was there before, from before the run, stays as it is, under any key, however
+//    soon before the run it was written (keyMoment: the slack around the run's span is only for
+//    what the run wrote).
 
 /** A whole value that is a moment (an ISO date and time). */
 const MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/;
@@ -2105,7 +2107,11 @@ const MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\
 /** A moment's zone, when it gives one (a database timestamp without a zone is UTC wall time here). */
 const MOMENT_ZONE = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
 
-/** Slack on each side of the run's own time span, for the two clocks (database and app). */
+/**
+ * Slack on each side of the run's own time span, for the two clocks (database and app) and for a
+ * time the run worked out just before its transaction began. Only for a moment the run wrote: on a
+ * record that was there before, a moment the run did not write there gets none (keyMoment).
+ */
 const RUN_SPAN_SLACK_MS = 1000;
 
 /**
@@ -2265,6 +2271,12 @@ interface KeyRules {
   taken: ReadonlySet<string>;
   /** The run's own time span (milliseconds since 1970): from its transaction's start to now. */
   span: { from: number; to: number };
+  /**
+   * Set while the values of a record that was there before the run are read: the moments
+   * (milliseconds since 1970) the run itself wrote on that record (wroteOnRecords). Not set for
+   * what the run made, an entry or an effect: every moment there is of the run's own writing.
+   */
+  wrote?: ReadonlySet<number>;
   /** The run's today, as the services may write it (this computer's day, the UTC day, the company's). */
   today: ReadonlySet<string>;
   /** The days the input gives (a date the agent sent is the input's, never the run's today). */
@@ -2328,10 +2340,22 @@ function keyDay(day: string, rules: KeyRules): string {
  * happened, never what it did, wherever it shows); on something the run made (`made`), its day only
  * (a date it works out from today agrees all day, and a date it copies from elsewhere still
  * counts), read through keyDay; on a record that was there before, as it is.
+ *
+ * The span has a slack on each side (RUN_SPAN_SLACK_MS). On a record that was there before
+ * (`rules.wrote` is set) the slack is only for a moment the run wrote on that record: a time the
+ * record already held is from before the run, however close. Read as the run's own, a record
+ * written under a second before the agent asked would give a key that no later run gives again
+ * (the approver's dry run reads that time as it is), and the person approving would be told the
+ * books changed when they did not. Inside the span itself a moment is the run's own either way: a
+ * record changed twice in one run shows, in the old values of its second audit row, a time the run
+ * wrote that no audit row's new values need hold.
  */
 function keyMoment(s: string, rules: KeyRules, made: boolean): string {
   const ms = momentMs(s);
-  if (Number.isFinite(ms) && ms >= rules.span.from - RUN_SPAN_SLACK_MS && ms <= rules.span.to + RUN_SPAN_SLACK_MS) return '<time>';
+  if (Number.isFinite(ms)) {
+    const slack = rules.wrote && !rules.wrote.has(ms) ? 0 : RUN_SPAN_SLACK_MS;
+    if (ms >= rules.span.from - slack && ms <= rules.span.to + slack) return '<time>';
+  }
   if (!made) return s;
   return keyDay(Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : s.slice(0, 10), rules);
 }
@@ -2389,6 +2413,43 @@ function keyValue(v: unknown, rules: KeyRules, own = false, key = '', depth = 0)
     return out;
   }
   return v;
+}
+
+/** Every moment a value holds as a whole text, at any depth, in milliseconds since 1970. */
+function momentsIn(v: unknown, into: Set<number>, depth = 0): void {
+  if (typeof v === 'string') {
+    const t = v.trim();
+    const ms = MOMENT.test(t) ? momentMs(t) : NaN;
+    if (Number.isFinite(ms)) into.add(ms);
+  } else if (depth <= 32 && Array.isArray(v)) {
+    for (const item of v) momentsIn(item, into, depth + 1);
+  } else if (depth <= 32 && isObject(v)) {
+    for (const item of Object.values(v)) momentsIn(item, into, depth + 1);
+  }
+}
+
+/**
+ * The moments the run itself wrote on each record that was there before it, by the record's id
+ * (lower case): those an audit row's new values hold and that same row's old values do not. A time
+ * the record held already shows in the old values (and again in the new values of a row that
+ * carries the whole record), so it is not one of these. The audit rows come in no order of the
+ * work, so a record changed twice is read as a whole: what its first change wrote counts in the
+ * old values of its second.
+ */
+function wroteOnRecords(audit: readonly AuditRow[], made: ReadonlyMap<string, unknown>): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  for (const r of audit) {
+    const id = r.entity_id.toLowerCase();
+    if (made.has(id)) continue;
+    const had = new Set<number>();
+    momentsIn(r.old_values, had);
+    const has = new Set<number>();
+    momentsIn(r.new_values, has);
+    const wrote = out.get(id) ?? new Set<number>();
+    for (const ms of has) if (!had.has(ms)) wrote.add(ms);
+    out.set(id, wrote);
+  }
+  return out;
 }
 
 /** Every id (lower case) a value holds, whole or inside a text. */
@@ -2978,20 +3039,23 @@ function stalenessKeyOf(parts: {
   // The records written: their values, and the version each record that already existed had
   // before the run (the earliest its audit rows show: a record changed twice shows its in-run
   // version on the second row). A record the run made is written by its kinds, never its id. On a
-  // record that already existed, a number the run gave it in place of none is its own.
+  // record that already existed, a number the run gave it in place of none is its own, and a
+  // time it held from before the run is read as it is (wroteOnRecords, keyMoment).
   const records: string[] = [];
   const firstVersion = new Map<string, string>();
+  const wrote = wroteOnRecords(parts.audit, rules.made);
   for (const r of parts.audit) {
     const id = r.entity_id.toLowerCase();
     const own = rules.made.get(id);
     const after = own === undefined ? withTakenOnExisting(r.new_values, id, parts.takenOnRecords) : r.new_values;
+    const reading: KeyRules = own === undefined ? { ...rules, wrote: wrote.get(id) ?? new Set<number>() } : rules;
     records.push(
       stableJson({
         action: r.action,
         kind: r.entity_type,
         id: own ?? id,
-        before: keyValue(withoutActors(r.old_values), rules, own !== undefined),
-        after: keyValue(withoutActors(after), rules, own !== undefined),
+        before: keyValue(withoutActors(r.old_values), reading, own !== undefined),
+        after: keyValue(withoutActors(after), reading, own !== undefined),
       }),
     );
     const v = own !== undefined ? null : versionIn(r.old_values);

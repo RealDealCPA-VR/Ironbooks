@@ -52,6 +52,13 @@
  * it posted, what differs and any notes, under a summary of how much of the registry the cases
  * cover.
  *
+ * Set PARITY_APPROVER_WAIT_MS (2500, say) to have every case's approver's dry run wait that long
+ * after the agent's, as a person does before saying yes: a fixture writes its record just before
+ * the agent's dry run, and a key that read that record's times as the run's own (the slack around
+ * the run's span, lib/agent/bridge.ts keyMoment) agreed only while the approver's run came within
+ * the same second. Not set in the usual run (it adds that wait to each of some 370 cases);
+ * lib/agent/bridge.test.ts holds the test of that rule that does not depend on the machine's speed.
+ *
  * Only the request the bridge runs in (next/headers) and the time limits (longer, so a busy
  * machine does not turn a slow run into a difference) are replaced, changesInTransaction is
  * wrapped to read what the preview leaves out (above), and the checks of the harness itself put
@@ -625,7 +632,10 @@ function sameAmount(a: string | null, b: string | null): boolean {
   return Money.eq(Money.abs(a), Money.abs(b));
 }
 
-async function parityOf(operation: Operation, input: OperationInput): Promise<Found> {
+/** PARITY_APPROVER_WAIT_MS: how long each case's approver's dry run waits after the agent's (0: not at all). */
+const APPROVER_WAIT_MS = Math.max(0, Number(process.env.PARITY_APPROVER_WAIT_MS) || 0);
+
+async function parityOf(operation: Operation, input: OperationInput, approverWaitMs = 0): Promise<Found> {
   const differences: string[] = [];
   const notes: string[] = [];
   let summary = '';
@@ -654,6 +664,7 @@ async function parityOf(operation: Operation, input: OperationInput): Promise<Fo
 
   // 1b. The dry run an approval makes, as the approving person (tested on its own, below): it keeps
   // nothing either, and its key is the one the request stored, or the person is asked twice.
+  if (approverWaitMs > 0) await new Promise((r) => setTimeout(r, approverWaitMs));
   const asApprover = await runOperation(approver, operation, input, 'dry_run', approverActor());
   differences.push(...fingerprintDifferences(fp0, await fingerprint(), "the approver's dry run"));
   const approverKey =
@@ -1149,7 +1160,7 @@ function caseRun(c: ParityCase): Promise<Found> {
   let found = caseRuns.get(name);
   if (!found) {
     found = (async () => {
-      const result = await parityOf(op(c.operation), await c.input(world));
+      const result = await parityOf(op(c.operation), await c.input(world), APPROVER_WAIT_MS);
       report.push({ name, ...result });
       return result;
     })();

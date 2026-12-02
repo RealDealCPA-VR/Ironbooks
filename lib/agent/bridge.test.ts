@@ -2606,6 +2606,54 @@ describe('the staleness key leaves out what the run assigns to itself, and still
     expect(await probeKey(stamp({ made: { sentAt: '2026-02-07T11:00:00.000Z', note: 'made' } }))).toBe(madeAt);
   });
 
+  it('a time a record held just before the run counts as it is, so a later run gives the same key; a time the run wrote on it just before its transaction is still its own', async () => {
+    /** When the run's transaction began, by the database's clock: where the key's span starts. */
+    const startOf = async (ctx: ServiceContext) => {
+      const res = (await ctx.db.execute(sql`SELECT floor(extract(epoch from now()) * 1000)::bigint::text AS ms`)) as unknown as { rows: Array<{ ms: string }> };
+      return Number(res.rows[0].ms);
+    };
+    // A customer written 0.9 s before the first run began (inside the slack around the run's own
+    // span), then changed by the run: its old values carry the times it had, and the new values of
+    // a row that holds the whole record repeat one of them.
+    const justWritten = () => {
+      let held: string | null = null;
+      return async () => {
+        const ctx = await getServerContext();
+        held ??= new Date((await startOf(ctx)) - 900).toISOString();
+        await writeAudit(ctx, {
+          action: 'update',
+          entityType: 'customer',
+          entityId: rich.customerId,
+          oldValues: { createdAt: held, lastStatementOn: held, phone: null },
+          newValues: { createdAt: held, phone: '555-0142' },
+        });
+        return NextResponse.json({ ok: true });
+      };
+    };
+    const change = justWritten();
+    const asked = await probeKey(change);
+    // The approval's dry run comes later than the slack: 0.9 s and this wait are over a second.
+    await sleep(300);
+    expect(await probeKey(change)).toBe(asked);
+    // Another time on the record (written again since) is another key.
+    expect(await probeKey(justWritten())).not.toBe(asked);
+
+    // A record changed twice in one run: the second audit row's old values show what the first
+    // change wrote. A time the run worked out just before its transaction began (half a second
+    // here, another one each run) is the run's own in both rows; the time from before stays.
+    const twice = (before: string) => async () => {
+      const ctx = await getServerContext();
+      const own = new Date((await startOf(ctx)) - 500).toISOString();
+      await writeAudit(ctx, { action: 'update', entityType: 'customer', entityId: rich.customerId, oldValues: { lastStatementOn: before }, newValues: { lastStatementOn: own } });
+      await writeAudit(ctx, { action: 'update', entityType: 'customer', entityId: rich.customerId, oldValues: { lastStatementOn: own, note: null }, newValues: { note: 'sent again' } });
+      return NextResponse.json({ ok: true });
+    };
+    const changedTwice = await probeKey(twice('2026-01-05T10:00:00.000Z'));
+    await sleep(15);
+    expect(await probeKey(twice('2026-01-05T10:00:00.000Z'))).toBe(changedTwice);
+    expect(await probeKey(twice('2026-01-05T10:00:01.000Z'))).not.toBe(changedTwice);
+  });
+
   it("a date the run fills in as today is the run's own, so a request that waits past midnight is not stale for it; a date the input gives, or another day, counts as it is", async () => {
     const DAY_MS = 86_400_000;
     const realNow = Date.now();
