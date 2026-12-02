@@ -236,7 +236,8 @@ export default function WindowTitleBar() {
             ))}
           </nav>
         )}
-        <div className="ml-auto hidden min-w-0 truncate pl-4 text-xs text-navy/45 xl:block" title={title}>
+        {/* The page title gives way first (shrink-[9999]): a long one must not squeeze the menus, Help went first. */}
+        <div className="ml-auto hidden min-w-0 shrink-[9999] truncate pl-4 text-xs text-navy/45 xl:block" title={title}>
           {pageTitle}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1 xl:ml-2">
