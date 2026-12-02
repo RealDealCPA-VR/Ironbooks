@@ -1587,20 +1587,76 @@
           "text": "Under \"When a bank line…\", say what the description contains. Under \"Then put it in…\", choose the account."
         },
         {
+          "text": "For a rule with more than one test, click \"Add condition\" (up to 5) and choose whether all of them or any one has to be true. \"doesn’t contain\" keeps lines out, as in: contains AMAZON, doesn’t contain PRIME."
+        },
+        {
           "text": "Click \"Test on recent lines\" to see what it would catch, choose Suggest or Add automatically, then \"Save rule\"."
         },
         {
           "text": "Under \"Rules we can make for you\", accept the rules Ironbooks offers from choices you repeated."
+        },
+        {
+          "text": "Or start from a bank line: on the review screen click \"Create rule\" on the line, shorten the text to the part that is always there, such as AMAZON, and save.",
+          "link": {
+            "label": "Review bank transactions",
+            "href": "/bank-review"
+          }
         }
       ],
       "notes": [],
       "asks": [
         "create a bank rule",
+        "create rule from a transaction",
         "always categorize",
         "auto categorize",
         "stop asking me",
         "same category every time",
-        "rename payees automatically"
+        "rename payees automatically",
+        "rule with two conditions",
+        "rule that does not contain"
+      ],
+      "links": [
+        "/bank-rules",
+        "/bank-review"
+      ]
+    },
+    {
+      "id": "bank-rules-export-import",
+      "area": "banking",
+      "title": "How do I export or import bank rules?",
+      "summary": "Bank rules can be saved as a spreadsheet, one row per rule, to review and tidy in Excel or to copy to another company. Import shows what every row will do before anything is saved.",
+      "go": {
+        "label": "Bank rules",
+        "href": "/bank-rules",
+        "menu": "Banking › Bank rules"
+      },
+      "steps": [
+        {
+          "text": "Open Bank rules and click \"Export\", then \"Excel\" or \"CSV\".",
+          "link": {
+            "label": "Bank rules",
+            "href": "/bank-rules"
+          }
+        },
+        {
+          "text": "In the file each condition reads across three columns, such as Description or payee, contains, AMAZON. Sort, filter and edit the rows; keep the header row."
+        },
+        {
+          "text": "Back on Bank rules, click \"Import\" and choose the file. A row whose rule name is already here changes that rule; a new name adds a rule."
+        },
+        {
+          "text": "Read the list of what each row will do. Rows marked \"Cannot import\" say why, such as an account that is not in this company. Then click \"Import\"."
+        }
+      ],
+      "notes": [],
+      "asks": [
+        "export bank rules",
+        "import bank rules",
+        "copy rules to another company",
+        "edit rules in excel",
+        "rules spreadsheet",
+        "analyze my rules",
+        "download rules"
       ],
       "links": [
         "/bank-rules"

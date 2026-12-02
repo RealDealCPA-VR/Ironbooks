@@ -139,6 +139,8 @@ POST /api/bank-rules -> bank-rules.create
 GET /api/bank-rules/[id] -> bank-rules.get
 PUT /api/bank-rules/[id] -> bank-rules.update
 DELETE /api/bank-rules/[id] -> bank-rules.delete
+GET /api/bank-rules/export -> bank-rules.export
+POST /api/bank-rules/import -> bank-rules.import
 GET /api/bank-rules/offers -> bank-rules.offers
 POST /api/bank-rules/offers -> bank-rules.offers.answer
 POST /api/bank-rules/reorder -> bank-rules.reorder

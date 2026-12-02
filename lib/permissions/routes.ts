@@ -500,6 +500,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/bank-rules/[id]': r('banking', 'GET PUT DELETE'),
   '/api/bank-rules/reorder': r('banking', 'POST:modify'),
   '/api/bank-rules/test': r('banking', 'POST:view'),
+  '/api/bank-rules/export': r('banking', 'GET'),
+  '/api/bank-rules/import': r('banking', 'POST:modify'),
   '/api/bank-rules/offers': r('banking', 'GET POST'),
   '/api/bank-rules/run': r('banking', 'POST'),
   '/api/bank-transactions/suggestions': r('banking', 'GET'),

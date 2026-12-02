@@ -280,19 +280,19 @@ QuickBooks: Bank Feeds · Menu: Banking › Bank Feeds · Guides: `credit-card-c
 
 ### Review bank transactions · `/bank-review`
 
-QuickBooks: Bank Feeds Center (review) · Menu: Banking › Review bank transactions · Guides: `import-bank-statement`, `review-bank-transactions`, `ai-auto-categorize`
+QuickBooks: Bank Feeds Center (review) · Menu: Banking › Review bank transactions · Guides: `import-bank-statement`, `review-bank-transactions`, `bank-rules`, `ai-auto-categorize`
 
-- **UI:** `app/bank-review/page.tsx` + `components/AccountSelect.tsx`
-- **API:** `/api/accounts`, `/api/ai/bank-suggestions`, `/api/bank-accounts`, `/api/bank-rules/offers`, `/api/bank-rules/run`, `/api/bank-transactions`, `/api/bank-transactions/[id]/matches`, `/api/bank-transactions/bulk`, `/api/bank-transactions/bulk-accept`, `/api/bank-transactions/categorize`, `/api/bank-transactions/exclude`, `/api/bank-transactions/match`, `/api/bank-transactions/matches`, `/api/bank-transactions/suggestions`, `/api/bank-transactions/unmatch`, `/api/classes`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/bankSuggest.ts`, `lib/services/dimensions.ts`
+- **UI:** `app/bank-review/page.tsx` + `components/AccountSelect.tsx`, `components/BankRuleEditor.tsx`
+- **API:** `/api/accounts`, `/api/ai/bank-suggestions`, `/api/bank-accounts`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/offers`, `/api/bank-rules/run`, `/api/bank-rules/test`, `/api/bank-transactions`, `/api/bank-transactions/[id]/matches`, `/api/bank-transactions/bulk`, `/api/bank-transactions/bulk-accept`, `/api/bank-transactions/categorize`, `/api/bank-transactions/exclude`, `/api/bank-transactions/match`, `/api/bank-transactions/matches`, `/api/bank-transactions/suggestions`, `/api/bank-transactions/unmatch`, `/api/classes`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/bankSuggest.ts`, `lib/services/concurrency.ts`, `lib/services/dimensions.ts`
 
 ### Bank rules · `/bank-rules`
 
-QuickBooks: Bank Feeds Rules · Menu: Banking › Bank rules · Guides: `bank-rules`
+QuickBooks: Bank Feeds Rules · Menu: Banking › Bank rules · Guides: `bank-rules`, `bank-rules-export-import`
 
-- **UI:** `app/bank-rules/page.tsx`
-- **API:** `/api/accounts`, `/api/bank-accounts`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/offers`, `/api/bank-rules/reorder`, `/api/bank-rules/test`, `/api/classes`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankRules.ts`, `lib/services/concurrency.ts`, `lib/services/dimensions.ts`
+- **UI:** `app/bank-rules/page.tsx` + `components/BankRuleEditor.tsx`
+- **API:** `/api/accounts`, `/api/bank-accounts`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/export`, `/api/bank-rules/import`, `/api/bank-rules/offers`, `/api/bank-rules/reorder`, `/api/bank-rules/test`, `/api/classes`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankRules.ts`, `lib/services/bankRulesTransfer.ts`, `lib/services/concurrency.ts`, `lib/services/dimensions.ts`
 
 ### Bank accounts · `/banking`
 

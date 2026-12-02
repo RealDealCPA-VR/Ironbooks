@@ -554,6 +554,13 @@
       "when": 1781400098000,
       "tag": "0098_conversion_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1781400099000,
+      "tag": "0099_bank_rule_conditions",
+      "breakpoints": true
     }
   ]
 }

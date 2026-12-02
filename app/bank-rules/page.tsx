@@ -6,22 +6,25 @@
  *  - Learned offers at the top: "Always categorize SHELL OIL as Fuel?" (one click to create).
  *  - The rules list in the order they are checked: move up / down, switch on / off, edit, test,
  *    delete. The first matching rule wins.
- *  - Editor: conditions (text contains / starts with / is exactly / pattern, money in / out,
- *    amount equals or between, bank account) → actions (account or a split by %, class, payee,
- *    memo) → mode (suggest for review, or add automatically). "Test" shows which recent bank
- *    lines the rule would catch before saving.
+ *  - Editor: conditions (up to five text conditions joined by all / any, each contains / doesn't
+ *    contain / starts with / ends with / is exactly / pattern; money in / out, amount equals or
+ *    between, bank account) → actions (account or a split by %, class, payee, memo) → mode
+ *    (suggest for review, or add automatically). "Test" shows which recent bank lines the rule
+ *    would catch before saving. The editor itself is components/BankRuleEditor.tsx, which the
+ *    bank review screen opens too ("Create rule" on a bank line).
+ *  - Export / Import: every rule as a spreadsheet (CSV or Excel) to read and tidy in Excel or to
+ *    move to another company; Import shows what each row would do before anything is saved.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, FlaskConical, Plus, SlidersHorizontal, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, FlaskConical, Plus, SlidersHorizontal, Sparkles, Trash2, Upload } from 'lucide-react';
 import {
   Badge,
   Button,
   Card,
   ConfirmDialog,
   EmptyState,
-  Input,
   Label,
   Modal,
   PageHeader,
@@ -34,43 +37,25 @@ import {
   toast,
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
-import { usePreferences } from '@/lib/usePreferences';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
+import {
+  BankRuleDialog,
+  FIELD_LABEL,
+  OPERATOR_LABEL,
+  conditionsOf,
+  draftFromRule,
+  emptyDraft,
+  type Account,
+  type BankAccount,
+  type ClassRow,
+  type Draft,
+  type Rule,
+} from '@/components/BankRuleEditor';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-
-interface Account { id: string; code: string; name: string; type: string; isActive?: boolean }
-interface ClassRow { id: string; name: string; isActive?: boolean }
-interface BankAccount { id: string; bankName: string; accountNumber: string; glAccountName?: string }
-
-interface Split { accountId: string; classId?: string | null; percent: string }
-
-interface Rule {
-  id: string;
-  name: string;
-  matchField: 'description' | 'payee' | 'any' | 'amount';
-  matchOperator: 'contains' | 'starts_with' | 'equals' | 'pattern';
-  matchValue: string;
-  bankAccountId: string | null;
-  direction: 'any' | 'in' | 'out';
-  amountMin: string | null;
-  amountMax: string | null;
-  setAccountId: string | null;
-  setClassId: string | null;
-  setPayee: string | null;
-  setMemo: string | null;
-  splits: Split[] | null;
-  mode: 'suggest' | 'auto';
-  enabled: boolean;
-  learned: boolean;
-  priority: number;
-  appliedCount: number;
-  lastAppliedAt: string | null;
-  updatedAt: string;
-}
 
 interface Offer {
   pattern: string;
@@ -83,130 +68,6 @@ interface Offer {
   question: string;
 }
 
-interface TestHit {
-  bankTransactionId: string;
-  date: string;
-  description: string | null;
-  payee: string | null;
-  amount: string;
-  status: 'to_review' | 'added' | 'excluded';
-  shadowedBy: { id: string; name: string } | null;
-}
-
-type AmountKind = 'any' | 'equals' | 'between';
-
-interface Draft {
-  id: string | null;
-  updatedAt: string | null;
-  name: string;
-  matchField: Rule['matchField'];
-  matchOperator: Rule['matchOperator'];
-  matchValue: string;
-  direction: Rule['direction'];
-  amountKind: AmountKind;
-  amountMin: string;
-  amountMax: string;
-  bankAccountId: string;
-  useSplit: boolean;
-  setAccountId: string;
-  setClassId: string;
-  setPayee: string;
-  setMemo: string;
-  splits: Split[];
-  mode: Rule['mode'];
-  enabled: boolean;
-}
-
-const FIELD_LABEL: Record<Rule['matchField'], string> = {
-  description: 'Bank description',
-  payee: 'Payee',
-  any: 'Description or payee',
-  amount: 'Amount',
-};
-const OPERATOR_LABEL: Record<Rule['matchOperator'], string> = {
-  contains: 'contains',
-  starts_with: 'starts with',
-  equals: 'is exactly',
-  pattern: 'matches pattern',
-};
-
-function emptyDraft(): Draft {
-  return {
-    id: null,
-    updatedAt: null,
-    name: '',
-    matchField: 'any',
-    matchOperator: 'contains',
-    matchValue: '',
-    direction: 'any',
-    amountKind: 'any',
-    amountMin: '',
-    amountMax: '',
-    bankAccountId: '',
-    useSplit: false,
-    setAccountId: '',
-    setClassId: '',
-    setPayee: '',
-    setMemo: '',
-    splits: [
-      { accountId: '', classId: '', percent: '50' },
-      { accountId: '', classId: '', percent: '50' },
-    ],
-    mode: 'suggest',
-    enabled: true,
-  };
-}
-
-function draftFromRule(r: Rule): Draft {
-  const amountKind: AmountKind =
-    !r.amountMin && !r.amountMax ? 'any' : r.amountMin && r.amountMin === r.amountMax ? 'equals' : 'between';
-  const hasSplit = !!r.splits && r.splits.length > 0;
-  return {
-    id: r.id,
-    updatedAt: r.updatedAt,
-    name: r.name,
-    matchField: r.matchField,
-    matchOperator: r.matchOperator,
-    matchValue: r.matchValue ?? '',
-    direction: r.direction,
-    amountKind,
-    amountMin: r.amountMin ?? '',
-    amountMax: r.amountMax ?? '',
-    bankAccountId: r.bankAccountId ?? '',
-    useSplit: hasSplit,
-    setAccountId: r.setAccountId ?? '',
-    setClassId: r.setClassId ?? '',
-    setPayee: r.setPayee ?? '',
-    setMemo: r.setMemo ?? '',
-    splits: hasSplit
-      ? r.splits!.map((s) => ({ accountId: s.accountId, classId: s.classId ?? '', percent: String(s.percent) }))
-      : emptyDraft().splits,
-    mode: r.mode,
-    enabled: r.enabled,
-  };
-}
-
-function draftToBody(d: Draft) {
-  return {
-    name: d.name,
-    matchField: d.matchField,
-    matchOperator: d.matchOperator,
-    matchValue: d.matchValue,
-    direction: d.direction,
-    amountMin: d.amountKind === 'any' ? null : d.amountMin || null,
-    amountMax: d.amountKind === 'any' ? null : d.amountKind === 'equals' ? d.amountMin || null : d.amountMax || null,
-    bankAccountId: d.bankAccountId || null,
-    setAccountId: d.useSplit ? null : d.setAccountId || null,
-    setClassId: d.useSplit ? null : d.setClassId || null,
-    setPayee: d.setPayee || null,
-    setMemo: d.setMemo || null,
-    splits: d.useSplit
-      ? d.splits.map((s) => ({ accountId: s.accountId, classId: s.classId || null, percent: s.percent }))
-      : null,
-    mode: d.mode,
-    enabled: d.enabled,
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Page
@@ -221,11 +82,10 @@ export default function BankRulesPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ checked: number; hits: TestHit[] } | null>(null);
+  /** The rule open in the editor; `test` runs "Test on recent lines" as it opens. */
+  const [editing, setEditing] = useState<{ draft: Draft; test: boolean } | null>(null);
   const [toDelete, setToDelete] = useState<Rule | null>(null);
+  const [transfer, setTransfer] = useState<'export' | 'import' | null>(null);
 
   const acctName = useMemo(() => new Map(accounts.map((a) => [a.id, `${a.code} — ${a.name}`])), [accounts]);
   const className = useMemo(() => new Map(classList.map((c) => [c.id, c.name])), [classList]);
@@ -313,56 +173,16 @@ export default function BankRulesPage() {
     });
   }
 
-  async function save() {
-    if (!draft) return;
-    setSaving(true);
-    try {
-      const body = draftToBody(draft);
-      if (draft.id) {
-        await api.put(`/api/bank-rules/${draft.id}`, { ...body, expectedUpdatedAt: draft.updatedAt });
-        toast('Rule saved.', 'success');
-      } else {
-        await api.post('/api/bank-rules', body);
-        toast('Rule created. It is checked first; move it down if another rule should win.', 'success');
-      }
-      setDraft(null);
-      setTestResult(null);
-      await load();
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not save the rule.', 'danger');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function test(d: Draft) {
-    setTesting(true);
-    try {
-      const res = await api.post<{ checked: number; hits: TestHit[] }>('/api/bank-rules/test', {
-        ...draftToBody(d),
-        id: d.id,
-      });
-      setTestResult(res);
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not test the rule.', 'danger');
-    } finally {
-      setTesting(false);
-    }
-  }
-
   // ------------------------------------------------------------------
   // Summaries
   // ------------------------------------------------------------------
 
   function conditionSummary(r: Rule): string {
     const parts: string[] = [];
-    if (r.matchValue) {
-      parts.push(
-        r.matchField === 'amount'
-          ? `Amount is ${r.matchValue}`
-          : `${FIELD_LABEL[r.matchField]} ${OPERATOR_LABEL[r.matchOperator]} “${r.matchValue}”`,
-      );
-    }
+    const conds = conditionsOf(r).map((c) =>
+      c.field === 'amount' ? `Amount is ${c.value}` : `${FIELD_LABEL[c.field]} ${OPERATOR_LABEL[c.operator] ?? c.operator} “${c.value}”`,
+    );
+    if (conds.length > 0) parts.push(conds.join(r.conditionJoin === 'any' ? ' or ' : ' and '));
     if (r.direction === 'in') parts.push('Money in');
     if (r.direction === 'out') parts.push('Money out');
     if (r.amountMin && r.amountMax && r.amountMin === r.amountMax) parts.push(`Amount ${formatCurrency(r.amountMin)}`);
@@ -398,14 +218,17 @@ export default function BankRulesPage() {
         title="Bank rules"
         icon={SlidersHorizontal}
         action={
-          <Button
-            onClick={() => {
-              setTestResult(null);
-              setDraft(emptyDraft());
-            }}
-          >
-            <Plus className="h-4 w-4" /> New rule
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => setTransfer('import')}>
+              <Upload className="h-4 w-4" /> Import
+            </Button>
+            <Button variant="secondary" disabled={rules.length === 0} onClick={() => setTransfer('export')}>
+              <Download className="h-4 w-4" /> Export
+            </Button>
+            <Button onClick={() => setEditing({ draft: emptyDraft(), test: false })}>
+              <Plus className="h-4 w-4" /> New rule
+            </Button>
+          </div>
         }
       />
 
@@ -416,7 +239,8 @@ export default function BankRulesPage() {
         <Link href="/bank-review" className="text-electric underline">
           review screen
         </Link>{' '}
-        or <strong>add the line automatically</strong>.
+        or <strong>add the line automatically</strong>. <strong>Export</strong> saves every rule as a spreadsheet you can
+        tidy in Excel and bring back with <strong>Import</strong>.
       </p>
 
       {offers.length > 0 && (
@@ -465,7 +289,7 @@ export default function BankRulesPage() {
             title="No rules yet"
             message="Create one, or keep categorizing on the review screen — when you repeat a choice we will offer to make the rule for you."
             action={
-              <Button onClick={() => setDraft(emptyDraft())}>
+              <Button onClick={() => setEditing({ draft: emptyDraft(), test: false })}>
                 <Plus className="h-4 w-4" /> New rule
               </Button>
             }
@@ -536,25 +360,14 @@ export default function BankRulesPage() {
                     </label>
                   </Td>
                   <Td className="whitespace-nowrap">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setTestResult(null);
-                        setDraft(draftFromRule(r));
-                      }}
-                    >
+                    <Button variant="secondary" size="sm" onClick={() => setEditing({ draft: draftFromRule(r), test: false })}>
                       Edit
                     </Button>{' '}
                     <Button
                       variant="ghost"
                       size="sm"
                       aria-label={`Test rule "${r.name}" on recent bank lines`}
-                      onClick={() => {
-                        const d = draftFromRule(r);
-                        setDraft(d);
-                        test(d);
-                      }}
+                      onClick={() => setEditing({ draft: draftFromRule(r), test: true })}
                     >
                       <FlaskConical className="h-4 w-4" /> Test
                     </Button>
@@ -569,21 +382,28 @@ export default function BankRulesPage() {
         )}
       </Card>
 
-      {draft && (
-        <RuleEditor
-          draft={draft}
-          setDraft={setDraft}
+      {editing && (
+        <BankRuleDialog
+          initial={editing.draft}
+          testOnOpen={editing.test}
           accounts={accounts.filter((a) => a.isActive !== false)}
           classList={classList.filter((c) => c.isActive !== false)}
           bankAccounts={bankAccounts}
-          saving={saving}
-          testing={testing}
-          testResult={testResult}
-          onSave={save}
-          onTest={() => test(draft)}
-          onClose={() => {
-            setDraft(null);
-            setTestResult(null);
+          onSaved={() => {
+            setEditing(null);
+            load();
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
+
+      {transfer === 'export' && <ExportRules count={rules.length} onClose={() => setTransfer(null)} />}
+      {transfer === 'import' && (
+        <ImportRules
+          onClose={() => setTransfer(null)}
+          onDone={() => {
+            setTransfer(null);
+            load();
           }}
         />
       )}
@@ -603,321 +423,289 @@ export default function BankRulesPage() {
 }
 
 // ---------------------------------------------------------------------------
-// Editor
+// Export / import (rules as a spreadsheet)
 // ---------------------------------------------------------------------------
 
-function RuleEditor({
-  draft,
-  setDraft,
-  accounts,
-  classList,
-  bankAccounts,
-  saving,
-  testing,
-  testResult,
-  onSave,
-  onTest,
-  onClose,
-}: {
-  draft: Draft;
-  setDraft: (d: Draft) => void;
-  accounts: Account[];
-  classList: ClassRow[];
-  bankAccounts: BankAccount[];
-  saving: boolean;
-  testing: boolean;
-  testResult: { checked: number; hits: TestHit[] } | null;
-  onSave: () => void;
-  onTest: () => void;
-  onClose: () => void;
-}) {
-  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft({ ...draft, [k]: v });
-  // A1: "Use class tracking" off hides the Class pickers (a class already on the rule still shows).
-  const classOn = usePreferences().company.classTrackingEnabled;
-  const splitTotal = draft.splits.reduce((sum, s) => sum + (Number.isFinite(Number(s.percent)) ? Math.round(Number(s.percent) * 10000) : 0), 0) / 10000;
-  const setSplit = (i: number, patch: Partial<Split>) =>
-    set('splits', draft.splits.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+type ImportAction = 'create' | 'update' | 'unchanged' | 'skip' | 'error';
+type OnSameName = 'update' | 'skip' | 'add';
 
-  const accountOptions = (
-    <>
-      <option value="">Choose an account…</option>
-      {accounts.map((a) => (
-        <option key={a.id} value={a.id}>
-          {a.code} — {a.name}
-        </option>
-      ))}
-    </>
-  );
+interface ImportRow {
+  line: number;
+  name: string;
+  action: ImportAction;
+  problems: string[];
+  when: string;
+  then: string;
+  mode: 'suggest' | 'auto' | null;
+}
 
+interface ImportPreview {
+  dryRun: boolean;
+  rows: ImportRow[];
+  counts: Record<ImportAction, number>;
+  autoCount: number;
+  reordered: boolean;
+}
+
+const ACTION_LABEL: Record<ImportAction, string> = {
+  create: 'New rule',
+  update: 'Changes a rule',
+  unchanged: 'No change',
+  skip: 'Left alone',
+  error: 'Cannot import',
+};
+const ACTION_TONE: Record<ImportAction, 'success' | 'info' | 'neutral' | 'danger'> = {
+  create: 'success',
+  update: 'info',
+  unchanged: 'neutral',
+  skip: 'neutral',
+  error: 'danger',
+};
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The chosen file as the import route takes it: CSV text, or an Excel workbook in base64. */
+async function readRuleFile(file: File): Promise<{ csv?: string; xlsxBase64?: string }> {
+  if (/\.xlsx$/i.test(file.name)) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { xlsxBase64: btoa(binary) };
+  }
+  return { csv: await file.text() };
+}
+
+function ExportRules({ count, onClose }: { count: number; onClose: () => void }) {
+  const download = (format: 'xlsx' | 'csv') => {
+    window.open(`/api/bank-rules/export?format=${format}`, '_blank', 'noopener');
+    onClose();
+  };
   return (
     <Modal
       open
       onClose={onClose}
-      title={draft.id ? 'Edit bank rule' : 'New bank rule'}
-      size="lg"
+      title="Export bank rules"
+      confirmChanges={false}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="secondary" loading={testing} onClick={onTest}>
-            <FlaskConical className="h-4 w-4" /> Test on recent lines
+          <Button variant="secondary" onClick={() => download('csv')}>
+            <Download className="h-4 w-4" /> CSV
           </Button>
-          <Button loading={saving} onClick={onSave}>
-            Save rule
+          <Button onClick={() => download('xlsx')}>
+            <Download className="h-4 w-4" /> Excel
           </Button>
         </>
       }
     >
-      <div className="space-y-5">
+      <div className="space-y-3 text-sm text-navy/70">
+        <p>
+          Saves {count === 1 ? 'your 1 rule' : `all ${count} of your rules`} as a spreadsheet, one row per rule, in the order they are
+          checked. Each condition reads across three columns, for example{' '}
+          <span className="font-mono text-navy">Description or payee | contains | AMAZON</span>.
+        </p>
+        <p>
+          Sort and filter it to find rules that overlap, edit the rows, then bring the file back with <strong>Import</strong>. The same
+          file also carries your rules to another company.
+        </p>
+        <p className="text-xs text-navy/50">
+          Choose Excel if you will edit the file in Excel: a CSV file opened there can turn text such as “1/2” into a date.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+function ImportRules({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [onSameName, setOnSameName] = useState<OnSameName>('update');
+  const [useFileOrder, setUseFileOrder] = useState(true);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Every change of file or option asks the server again what would happen. Nothing is saved.
+  useEffect(() => {
+    if (!file) {
+      setPreview(null);
+      setError(null);
+      return;
+    }
+    let stale = false;
+    setReading(true);
+    setError(null);
+    (async () => {
+      try {
+        const body = await readRuleFile(file);
+        const res = await api.post<ImportPreview>('/api/bank-rules/import', { ...body, dryRun: true, onSameName, useFileOrder });
+        if (!stale) setPreview(res);
+      } catch (err) {
+        if (stale) return;
+        setPreview(null);
+        setError(err instanceof ApiError ? err.message : 'Could not read the file.');
+      } finally {
+        if (!stale) setReading(false);
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [file, onSameName, useFileOrder]);
+
+  const toSave = preview ? preview.counts.create + preview.counts.update : 0;
+  const canSave = !!preview && !reading && (toSave > 0 || preview.reordered);
+
+  async function save() {
+    if (!file || !preview) return;
+    setSaving(true);
+    try {
+      const body = await readRuleFile(file);
+      const res = await api.post<ImportPreview>('/api/bank-rules/import', { ...body, onSameName, useFileOrder });
+      const parts = [
+        res.counts.create > 0 ? `${plural(res.counts.create, 'rule')} added` : '',
+        res.counts.update > 0 ? `${plural(res.counts.update, 'rule')} changed` : '',
+        res.counts.create + res.counts.update === 0 && res.reordered ? 'Rule order changed' : '',
+        res.counts.error > 0 ? `${plural(res.counts.error, 'row')} left out` : '',
+      ].filter(Boolean);
+      toast(`${parts.join(', ')}.`, res.counts.error > 0 ? 'info' : 'success');
+      onDone();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not import the rules.', 'danger');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Import bank rules"
+      size="xl"
+      confirmChanges={false}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!canSave} loading={saving} onClick={save}>
+            {toSave > 0 ? `Import ${plural(toSave, 'rule')}` : preview?.reordered ? 'Use the file’s order' : 'Import'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-navy/70">
+          Choose a bank rules spreadsheet (.xlsx or .csv) with the columns <strong>Export</strong> writes. You see what every row will do
+          before anything is saved.
+        </p>
         <div>
-          <Label htmlFor="rule-name" required>
-            Rule name
-          </Label>
-          <Input id="rule-name" value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. Fuel" />
+          <Label htmlFor="rules-file">Rules file</Label>
+          <input
+            id="rules-file"
+            type="file"
+            accept=".csv,.xlsx"
+            className="block w-full text-sm text-navy file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-navy"
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="rules-same-name">When a rule with the same name is already here</Label>
+            <Select id="rules-same-name" value={onSameName} onChange={(e) => setOnSameName(e.target.value as OnSameName)}>
+              <option value="update">Change that rule to match the file</option>
+              <option value="skip">Leave that rule alone</option>
+              <option value="add">Add as new rules</option>
+            </Select>
+          </div>
+          <label className="flex items-start gap-2 text-sm sm:pt-6">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 accent-electric"
+              checked={useFileOrder}
+              onChange={(e) => setUseFileOrder(e.target.checked)}
+            />
+            <span>
+              Check the rules in the file’s order
+              <span className="block text-xs text-navy/50">They go ahead of rules that are not in the file. The first rule that fits wins.</span>
+            </span>
+          </label>
         </div>
 
-        <fieldset className="rounded-lg border border-slate-200 p-4">
-          <legend className="px-1 text-sm font-bold text-navy">When a bank line…</legend>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <Label htmlFor="rule-field">Look at</Label>
-              <Select id="rule-field" value={draft.matchField} onChange={(e) => set('matchField', e.target.value as Draft['matchField'])}>
-                <option value="any">Description or payee</option>
-                <option value="description">Bank description</option>
-                <option value="payee">Payee</option>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="rule-op">Condition</Label>
-              <Select id="rule-op" value={draft.matchOperator} onChange={(e) => set('matchOperator', e.target.value as Draft['matchOperator'])}>
-                <option value="contains">contains</option>
-                <option value="starts_with">starts with</option>
-                <option value="equals">is exactly</option>
-                <option value="pattern">matches pattern</option>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="rule-value">Text</Label>
-              <Input
-                id="rule-value"
-                value={draft.matchValue}
-                onChange={(e) => set('matchValue', e.target.value)}
-                placeholder={draft.matchOperator === 'pattern' ? 'SHELL*OIL' : 'SHELL OIL'}
-                aria-describedby="rule-value-help"
-              />
-            </div>
+        {reading && (
+          <div className="py-6 flex justify-center">
+            <Spinner className="text-electric" />
           </div>
-          <p id="rule-value-help" className="mt-1 text-xs text-navy/50">
-            Capital letters do not matter. Store numbers, dates and card digits are ignored. In a pattern, * means
-            “anything” and ? means “any one character”.
+        )}
+        {error && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            {error}
           </p>
+        )}
 
-          <div className="grid gap-3 sm:grid-cols-3 mt-3">
-            <div>
-              <Label htmlFor="rule-direction">Money</Label>
-              <Select id="rule-direction" value={draft.direction} onChange={(e) => set('direction', e.target.value as Draft['direction'])}>
-                <option value="any">In or out</option>
-                <option value="out">Money out (spent)</option>
-                <option value="in">Money in (received)</option>
-              </Select>
+        {preview && !reading && (
+          <section aria-live="polite" className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Badge tone="success">{preview.counts.create} new</Badge>
+              <Badge tone="info">{preview.counts.update} changed</Badge>
+              <Badge tone="neutral">{preview.counts.unchanged + preview.counts.skip} not changed</Badge>
+              {preview.counts.error > 0 && <Badge tone="danger">{preview.counts.error} cannot be imported</Badge>}
             </div>
-            <div>
-              <Label htmlFor="rule-amount-kind">Amount</Label>
-              <Select id="rule-amount-kind" value={draft.amountKind} onChange={(e) => set('amountKind', e.target.value as AmountKind)}>
-                <option value="any">Any amount</option>
-                <option value="equals">Is exactly</option>
-                <option value="between">Is between</option>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="rule-bank">Bank account</Label>
-              <Select id="rule-bank" value={draft.bankAccountId} onChange={(e) => set('bankAccountId', e.target.value)}>
-                <option value="">Any bank account</option>
-                {bankAccounts.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.bankName}
-                    {b.accountNumber ? ` (…${b.accountNumber.slice(-4)})` : ''}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
-          {draft.amountKind !== 'any' && (
-            <div className="grid gap-3 sm:grid-cols-3 mt-3">
-              <div>
-                <Label htmlFor="rule-amount-min">{draft.amountKind === 'equals' ? 'Amount' : 'From'}</Label>
-                <Input id="rule-amount-min" inputMode="decimal" value={draft.amountMin} onChange={(e) => set('amountMin', e.target.value)} placeholder="0.00" />
-              </div>
-              {draft.amountKind === 'between' && (
-                <div>
-                  <Label htmlFor="rule-amount-max">To</Label>
-                  <Input id="rule-amount-max" inputMode="decimal" value={draft.amountMax} onChange={(e) => set('amountMax', e.target.value)} placeholder="0.00" />
-                </div>
-              )}
-            </div>
-          )}
-        </fieldset>
-
-        <fieldset className="rounded-lg border border-slate-200 p-4">
-          <legend className="px-1 text-sm font-bold text-navy">Then…</legend>
-          <label className="inline-flex items-center gap-2 text-sm mb-3">
-            <input type="checkbox" className="h-4 w-4 accent-electric" checked={draft.useSplit} onChange={(e) => set('useSplit', e.target.checked)} />
-            Split it between several accounts by percentage
-          </label>
-          {!draft.useSplit ? (
-            <div>
-              <Label htmlFor="rule-account" required>
-                Put it in account
-              </Label>
-              <Select id="rule-account" value={draft.setAccountId} onChange={(e) => set('setAccountId', e.target.value)}>
-                {accountOptions}
-              </Select>
-            </div>
-          ) : (
-            <div className="space-y-2" role="group" aria-label="Split lines">
-              {draft.splits.map((s, i) => (
-                <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_110px_auto] items-end">
-                  <div>
-                    <Label htmlFor={`split-acct-${i}`}>Account {i + 1}</Label>
-                    <Select id={`split-acct-${i}`} value={s.accountId} onChange={(e) => setSplit(i, { accountId: e.target.value })}>
-                      {accountOptions}
-                    </Select>
-                  </div>
-                  {classOn || s.classId ? (
-                    <div>
-                      <Label htmlFor={`split-class-${i}`}>Class</Label>
-                      <Select id={`split-class-${i}`} value={s.classId ?? ''} onChange={(e) => setSplit(i, { classId: e.target.value })}>
-                        <option value="">No class</option>
-                        {classList.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
+            {preview.autoCount > 0 && (
+              <p className="rounded-lg border border-yellow-200 bg-yellow-50 px-3 py-2 text-sm text-yellow-900">
+                {plural(preview.autoCount, 'rule')} in this file {preview.autoCount === 1 ? 'adds' : 'add'} matching bank lines to your books
+                automatically, without asking. Check {preview.autoCount === 1 ? 'it' : 'them'} below (marked “Adds automatically”).
+              </p>
+            )}
+            {preview.reordered && (
+              <p className="text-sm text-navy/60">The order your rules are checked in will change to the file’s order.</p>
+            )}
+            {preview.counts.error > 0 && (
+              <p className="text-sm text-navy/60">
+                Rows that cannot be imported are left out; the rest are imported. Fix them in the file and import it again any time.
+              </p>
+            )}
+            <div className="max-h-[45vh] overflow-auto rounded-lg border border-slate-200">
+              <Table>
+                <thead>
+                  <Tr>
+                    <Th>Line</Th>
+                    <Th>Rule</Th>
+                    <Th>When a bank line…</Th>
+                    <Th>Then put it in…</Th>
+                    <Th>What happens</Th>
+                  </Tr>
+                </thead>
+                <tbody>
+                  {preview.rows.map((r) => (
+                    <Tr key={r.line}>
+                      <Td className="text-sm text-navy/60">{r.line}</Td>
+                      <Td className="text-sm font-semibold text-navy">{r.name || '(no name)'}</Td>
+                      <Td className="text-sm">{r.when}</Td>
+                      <Td className="text-sm">
+                        {r.then}
+                        {r.mode === 'auto' && (
+                          <div>
+                            <Badge tone="success">Adds automatically</Badge>
+                          </div>
+                        )}
+                      </Td>
+                      <Td className="text-sm">
+                        <Badge tone={ACTION_TONE[r.action]}>{ACTION_LABEL[r.action]}</Badge>
+                        {r.problems.map((p, i) => (
+                          <div key={i} className={r.action === 'error' ? 'mt-1 text-xs text-red-700' : 'mt-1 text-xs text-navy/50'}>
+                            {p}
+                          </div>
                         ))}
-                      </Select>
-                    </div>
-                  ) : (
-                    <div />
-                  )}
-                  <div>
-                    <Label htmlFor={`split-pct-${i}`}>Percent</Label>
-                    <Input id={`split-pct-${i}`} inputMode="decimal" value={s.percent} onChange={(e) => setSplit(i, { percent: e.target.value })} />
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    aria-label={`Remove split line ${i + 1}`}
-                    disabled={draft.splits.length <= 2}
-                    onClick={() => set('splits', draft.splits.filter((_, j) => j !== i))}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              ))}
-              <div className="flex items-center gap-3">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => set('splits', [...draft.splits, { accountId: '', classId: '', percent: '0' }])}
-                >
-                  <Plus className="h-4 w-4" /> Add split line
-                </Button>
-                <span className={`text-sm ${splitTotal === 100 ? 'text-emerald' : 'text-red-600'}`} role="status">
-                  Total {splitTotal}% {splitTotal === 100 ? '' : '(must be 100%)'}
-                </span>
-              </div>
-            </div>
-          )}
-          <div className="grid gap-3 sm:grid-cols-3 mt-3">
-            {!draft.useSplit && (classOn || !!draft.setClassId) && (
-              <div>
-                <Label htmlFor="rule-class">Class</Label>
-                <Select id="rule-class" value={draft.setClassId} onChange={(e) => set('setClassId', e.target.value)}>
-                  <option value="">No class</option>
-                  {classList.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            )}
-            <div>
-              <Label htmlFor="rule-payee">Payee name</Label>
-              <Input id="rule-payee" value={draft.setPayee} onChange={(e) => set('setPayee', e.target.value)} placeholder="e.g. Shell" />
-            </div>
-            <div>
-              <Label htmlFor="rule-memo">Memo</Label>
-              <Input id="rule-memo" value={draft.setMemo} onChange={(e) => set('setMemo', e.target.value)} />
-            </div>
-          </div>
-        </fieldset>
-
-        <fieldset className="rounded-lg border border-slate-200 p-4">
-          <legend className="px-1 text-sm font-bold text-navy">How</legend>
-          <div className="space-y-2 text-sm">
-            <label className="flex items-start gap-2">
-              <input type="radio" name="rule-mode" className="mt-1 accent-electric" checked={draft.mode === 'suggest'} onChange={() => set('mode', 'suggest')} />
-              <span>
-                <strong>Suggest</strong> — fill in the account on the review screen; you confirm each line.
-              </span>
-            </label>
-            <label className="flex items-start gap-2">
-              <input type="radio" name="rule-mode" className="mt-1 accent-electric" checked={draft.mode === 'auto'} onChange={() => set('mode', 'auto')} />
-              <span>
-                <strong>Add automatically</strong> — add matching lines to your books without asking (you can still undo
-                each one with Unmatch).
-              </span>
-            </label>
-            <label className="flex items-center gap-2 pt-1">
-              <input type="checkbox" className="h-4 w-4 accent-electric" checked={draft.enabled} onChange={(e) => set('enabled', e.target.checked)} />
-              Rule is on
-            </label>
-          </div>
-        </fieldset>
-
-        {testResult && (
-          <section aria-live="polite" className="rounded-lg border border-slate-200 p-4">
-            <h3 className="text-sm font-bold text-navy mb-2">
-              Test: {testResult.hits.length} of the last {testResult.checked} bank lines match
-            </h3>
-            {testResult.hits.length === 0 ? (
-              <p className="text-sm text-navy/50">Nothing matched. Try fewer words or “contains”.</p>
-            ) : (
-              <div className="max-h-64 overflow-auto">
-                <Table>
-                  <thead>
-                    <Tr>
-                      <Th>Date</Th>
-                      <Th>Bank line</Th>
-                      <Th numeric>Amount</Th>
-                      <Th>Status</Th>
+                      </Td>
                     </Tr>
-                  </thead>
-                  <tbody>
-                    {testResult.hits.slice(0, 100).map((h) => (
-                      <Tr key={h.bankTransactionId}>
-                        <Td className="whitespace-nowrap text-sm">{formatDate(h.date)}</Td>
-                        <Td className="text-sm">
-                          {h.description || h.payee || '—'}
-                          {h.shadowedBy && (
-                            <div className="text-xs text-yellow-800">Rule “{h.shadowedBy.name}” is checked first and would win.</div>
-                          )}
-                        </Td>
-                        <Td numeric className="text-sm whitespace-nowrap">
-                          {formatCurrency(h.amount.replace(/^-/, ''))} {h.amount.startsWith('-') ? 'out' : 'in'}
-                        </Td>
-                        <Td>
-                          <Badge tone={h.status === 'to_review' ? 'warning' : 'neutral'}>
-                            {h.status === 'to_review' ? 'To review' : h.status === 'added' ? 'Added' : 'Excluded'}
-                          </Badge>
-                        </Td>
-                      </Tr>
-                    ))}
-                  </tbody>
-                </Table>
-              </div>
-            )}
+                  ))}
+                </tbody>
+              </Table>
+            </div>
           </section>
         )}
       </div>

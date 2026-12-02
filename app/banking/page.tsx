@@ -810,8 +810,11 @@ export default function BankingPage() {
 
   const operatorLabel: Record<string, string> = {
     contains: 'contains',
+    not_contains: 'doesn’t contain',
     equals: '=',
     starts_with: 'starts with',
+    ends_with: 'ends with',
+    pattern: 'matches pattern',
   };
 
   return (

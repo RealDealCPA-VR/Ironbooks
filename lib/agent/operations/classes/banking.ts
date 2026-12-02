@@ -231,6 +231,19 @@ export const BANKING_CLASSES: ClassificationMap = {
     describe: 'Test bank rule {name} against recent bank lines',
     why: 'Only lists the recent bank lines the draft rule would catch. Nothing is saved.',
   },
+  'GET /api/bank-rules/export': {
+    class: 'file',
+    describe: 'Export the bank rules as a file',
+    why: 'Produces a file of every rule: its conditions, the account, class and payee it fills in, and the bank account it is for (name and last four digits only). The same facts as the rules list, in a file that leaves the app, so class file: an Admin approves it. Described only, never dry run: a dry run would hand the agent the file before anyone approved it.',
+    output: 'file',
+    dryRun: 'none',
+  },
+  'POST /api/bank-rules/import': {
+    class: 'bulk',
+    describe: 'Import bank rules from a file (dryRun: {dryRun})',
+    why: 'Adds and changes many rules at once and can change the order they are checked in. A row set to "Add automatically" posts matching bank lines later without review, so it always asks, like making a rule. The count is only known once the file is read. With dryRun true nothing is saved, but one schema serves both, so both ask.',
+    alwaysAsk: true,
+  },
   'GET /api/bank-rules/offers': {
     class: 'read',
     describe: 'List suggested bank rules',

@@ -103,6 +103,8 @@ export const ROUTE_LOADERS: Record<string, () => Promise<object>> = {
   '/api/bank-accounts': () => import('@/app/api/bank-accounts/route'),
   '/api/bank-rules': () => import('@/app/api/bank-rules/route'),
   '/api/bank-rules/[id]': () => import('@/app/api/bank-rules/[id]/route'),
+  '/api/bank-rules/export': () => import('@/app/api/bank-rules/export/route'),
+  '/api/bank-rules/import': () => import('@/app/api/bank-rules/import/route'),
   '/api/bank-rules/offers': () => import('@/app/api/bank-rules/offers/route'),
   '/api/bank-rules/reorder': () => import('@/app/api/bank-rules/reorder/route'),
   '/api/bank-rules/run': () => import('@/app/api/bank-rules/run/route'),

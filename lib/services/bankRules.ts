@@ -1,8 +1,9 @@
 /**
  * Bank feed rules (team bankrules) — management, learning offers and testing.
  *
- * A rule = conditions (description / payee text with contains / starts with / is exactly /
- * wildcard pattern, money in / out, amount equals or range, bank account) + actions (account or a
+ * A rule = conditions (up to five description / payee text conditions joined by "all" or "any",
+ * each contains / doesn't contain / starts with / ends with / is exactly / wildcard pattern; plus
+ * money in / out, amount equals or range, bank account) + actions (account or a
  * percentage split, class, payee name, memo) + a mode ('suggest' pre-fills the review screen,
  * 'auto' posts on its own) + priority order + an on/off switch. Rules live in transaction_rules
  * (extended by migration 0048); evaluation is the pure code in lib/bankRules/core.ts, shared with
@@ -40,17 +41,22 @@ import {
 import { glHistoryPatterns } from './historyPatterns';
 import {
   LEARN_THRESHOLD,
+  MAX_RULE_CONDITIONS,
   RULE_DIRECTIONS,
   RULE_FIELDS,
+  RULE_JOINS,
   RULE_MODES,
   RULE_OPERATORS,
+  RULE_TEXT_FIELDS,
   patternOf,
   pickRule,
   ruleMatches,
   sortRules,
   splitError,
+  type RuleCondition,
   type RuleDirection,
   type RuleField,
+  type RuleJoin,
   type RuleLike,
   type RuleMode,
   type RuleOperator,
@@ -65,6 +71,13 @@ export interface BankRuleInput {
   matchField?: RuleField;
   matchOperator?: RuleOperator;
   matchValue?: string | null;
+  /**
+   * Text conditions after the first one (matchField / matchOperator / matchValue), at most
+   * MAX_RULE_CONDITIONS - 1. Null or [] = a single-condition rule.
+   */
+  moreConditions?: RuleCondition[] | null;
+  /** How the text conditions combine: 'all' (default) or 'any'. */
+  conditionJoin?: RuleJoin;
   bankAccountId?: string | null;
   direction?: RuleDirection;
   /** Absolute amount bounds (strings). Set both equal for "amount equals". */
@@ -145,7 +158,19 @@ function trimOrNull(v: string | null | undefined, label: string): string | null 
   return t;
 }
 
-type RuleValues = Omit<typeof transactionRules.$inferInsert, 'id' | 'companyId' | 'createdAt'>;
+export type RuleValues = Omit<typeof transactionRules.$inferInsert, 'id' | 'companyId' | 'createdAt'>;
+
+/**
+ * Check a rule's input and return the column values to save. Exported for the rule file import
+ * (lib/services/bankRulesTransfer.ts), which checks every row of a file before saving any.
+ */
+export async function validateBankRuleInput(
+  ctx: ServiceContext,
+  input: BankRuleInput,
+  opts: { keepAccountIds?: ReadonlySet<string> } = {},
+): Promise<RuleValues> {
+  return validateInput(ctx, input, opts);
+}
 
 async function validateInput(
   ctx: ServiceContext,
@@ -164,6 +189,30 @@ async function validateInput(
   if (matchOperator === 'pattern' && matchValue && !/[^*?\s]/.test(matchValue)) {
     throw validation('A pattern needs at least one letter or number besides * and ?.');
   }
+  // Further text conditions (0099). The first one stays in the three fields above.
+  const moreIn = input.moreConditions ?? [];
+  if (!Array.isArray(moreIn)) throw validation('The extra conditions must be a list.');
+  if (moreIn.length > MAX_RULE_CONDITIONS - 1) {
+    throw validation(`A rule can have at most ${MAX_RULE_CONDITIONS} text conditions.`);
+  }
+  const moreConditions: RuleCondition[] = [];
+  for (const c of moreIn) {
+    const field = c?.field ?? 'any';
+    if (!RULE_TEXT_FIELDS.includes(field)) throw validation(`Unknown field "${field}" in an extra condition.`);
+    const operator = c?.operator ?? 'contains';
+    if (!RULE_OPERATORS.includes(operator)) throw validation(`Unknown condition "${operator}".`);
+    const value = trimOrNull(c?.value, 'Text to match');
+    if (!value) throw validation('Every condition needs its text. Fill it in or remove the empty condition.');
+    if (operator === 'pattern' && !/[^*?\s]/.test(value)) {
+      throw validation('A pattern needs at least one letter or number besides * and ?.');
+    }
+    moreConditions.push({ field, operator, value });
+  }
+  if (moreConditions.length > 0 && (!matchValue || matchField === 'amount')) {
+    throw validation('Fill in the first text condition before adding more.');
+  }
+  const conditionJoin = input.conditionJoin ?? 'all';
+  if (!RULE_JOINS.includes(conditionJoin)) throw validation(`Unknown way to combine conditions "${conditionJoin}".`);
   const direction = input.direction ?? 'any';
   if (!RULE_DIRECTIONS.includes(direction)) throw validation(`Unknown direction "${direction}".`);
   const amountMin = amountOrNull(input.amountMin, 'Smallest amount');
@@ -220,6 +269,9 @@ async function validateInput(
     matchField,
     matchOperator,
     matchValue,
+    moreConditions: moreConditions.length > 0 ? moreConditions : null,
+    // With a single condition there is nothing to combine: keep the column at its default.
+    conditionJoin: moreConditions.length > 0 ? conditionJoin : 'all',
     bankAccountId,
     direction,
     amountMin,
@@ -278,6 +330,8 @@ export async function updateBankRule(
     matchField: input.matchField ?? (before.matchField as RuleField),
     matchOperator: input.matchOperator ?? (before.matchOperator as RuleOperator),
     matchValue: input.matchValue !== undefined ? input.matchValue : before.matchValue,
+    moreConditions: input.moreConditions !== undefined ? input.moreConditions : (before.moreConditions as RuleCondition[] | null),
+    conditionJoin: input.conditionJoin ?? (before.conditionJoin as RuleJoin),
     bankAccountId: input.bankAccountId !== undefined ? input.bankAccountId : before.bankAccountId,
     direction: input.direction ?? (before.direction as RuleDirection),
     amountMin: input.amountMin !== undefined ? input.amountMin : before.amountMin,
@@ -470,6 +524,8 @@ export async function testBankRule(
     matchField: values.matchField ?? 'description',
     matchOperator: values.matchOperator ?? 'contains',
     matchValue: values.matchValue ?? '',
+    moreConditions: values.moreConditions ?? null,
+    conditionJoin: values.conditionJoin ?? 'all',
     bankAccountId: values.bankAccountId ?? null,
     direction: values.direction ?? 'any',
     amountMin: values.amountMin ?? null,
@@ -821,6 +877,8 @@ export async function learnRuleFromChoice(ctx: ServiceContext, bankTransactionId
       covering.learned &&
       covering.mode === 'suggest' &&
       !covering.splits?.length &&
+      // A rule someone gave further conditions is theirs now: it does not follow the latest choice.
+      !covering.moreConditions?.length &&
       covering.matchValue.trim().toUpperCase() === pattern.toUpperCase();
     if (!own || covering.setAccountId === h.accountId) return null;
     const rule = await updateBankRule(ctx, covering.id, {

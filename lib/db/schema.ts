@@ -965,6 +965,13 @@ export const transactionRules = pgTable('transaction_rules', {
   matchField: varchar('match_field', { length: 50 }).notNull().default('description'),
   matchOperator: varchar('match_operator', { length: 50 }).notNull().default('contains'),
   matchValue: varchar('match_value', { length: 255 }).notNull(),
+  /**
+   * 0099: text conditions after the first one (null = a single-condition rule). The first stays
+   * in matchField / matchOperator / matchValue. See lib/bankRules/core.ts ruleConditions.
+   */
+  moreConditions: jsonb('more_conditions').$type<{ field: string; operator: string; value: string }[]>(),
+  /** 0099: 'all' (every text condition must hold) | 'any' (one is enough). */
+  conditionJoin: varchar('condition_join', { length: 10 }).notNull().default('all'),
   setAccountId: uuid('set_account_id').references(() => accounts.id),
   setPayee: varchar('set_payee', { length: 255 }),
   priority: integer('priority').notNull().default(0),

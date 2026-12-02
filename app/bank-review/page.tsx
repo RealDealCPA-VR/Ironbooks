@@ -25,6 +25,11 @@
  * categorize service in its own transaction; failures are listed and skipped. Repeating a choice
  * triggers "Always categorize SHELL OIL as Fuel?" which creates a rule in one click. Rules set to
  * "Add automatically" run when the account is opened.
+ *
+ * "Create rule" on a line opens the rule editor (components/BankRuleEditor.tsx) filled in from that
+ * line: "description or payee contains <the line's text>", money in or out as the line is, and the
+ * account picked on the row. The text is there to be shortened ("AMAZON MKTPL" to "AMAZON") before
+ * saving. A line a rule already covers offers "Edit rule" for that rule instead.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -50,8 +55,9 @@ import { api, ApiError } from '@/lib/client';
 import { usePreferences } from '@/lib/usePreferences';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
-import { mergePrefills } from '@/lib/bankRules/core';
+import { mergePrefills, patternOf } from '@/lib/bankRules/core';
 import { AccountSelect } from '@/components/AccountSelect';
+import { BankRuleDialog, draftFromRule, emptyDraft, type Draft as RuleDraft, type Rule as BankRule } from '@/components/BankRuleEditor';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -235,6 +241,9 @@ export default function BankReviewPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [offers, setOffers] = useState<RuleOffer[]>([]);
   const [bulkFailures, setBulkFailures] = useState<BulkResult['failed']>([]);
+  /** The rule editor opened from a line: a new rule filled in from it, or the rule that covers it. */
+  const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null);
+  const [openingRuleFor, setOpeningRuleFor] = useState<string | null>(null);
   const [classList, setClassList] = useState<ClassRow[]>([]);
   // A1: "Use class tracking" off hides the Class picker (unless a class is already chosen).
   const classOn = usePreferences().company.classTrackingEnabled;
@@ -512,6 +521,34 @@ export default function BankReviewPage() {
       return res?.transaction ?? null;
     });
   };
+
+  /**
+   * "Create rule" / "Edit rule" on a line. A line a rule already covers opens that rule; any other
+   * opens a new rule filled in from the line, ready for its text to be shortened.
+   */
+  async function openRuleFor(txn: BankTransaction) {
+    const sg = sugg[txn.id];
+    if (sg?.ruleId) {
+      setOpeningRuleFor(txn.id);
+      try {
+        setRuleDraft(draftFromRule(await api.get<BankRule>(`/api/bank-rules/${sg.ruleId}`)));
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : 'Could not open the rule.', 'danger');
+      } finally {
+        setOpeningRuleFor(null);
+      }
+      return;
+    }
+    const text = sg?.pattern || patternOf(txn) || (txn.payee || txn.description || '').trim();
+    setRuleDraft({
+      ...emptyDraft(),
+      name: text,
+      conditions: [{ field: 'any', operator: 'contains', value: text }],
+      direction: Number(txn.amount) > 0 ? 'in' : 'out',
+      setAccountId: rowAccountId[txn.id] ?? '',
+      setClassId: rowClassId[txn.id] ?? '',
+    });
+  }
 
   const handleMatch = (txn: BankTransaction) => {
     const journalEntryId = rowCandidateId[txn.id];
@@ -862,6 +899,20 @@ export default function BankReviewPage() {
             {renderAiAssist(txn, busy)}
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => handleExclude(txn)}>
               Exclude
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              loading={openingRuleFor === txn.id}
+              title={
+                sugg[txn.id]?.ruleId
+                  ? `Open the rule that fills in this line${sugg[txn.id]?.ruleName ? ` ("${sugg[txn.id]!.ruleName}")` : ''}`
+                  : 'Make a rule for lines like this one'
+              }
+              onClick={() => openRuleFor(txn)}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" /> {sugg[txn.id]?.ruleId ? 'Edit rule' : 'Create rule'}
             </Button>
           </div>
         ) : candidates.length === 0 ? (
@@ -1341,6 +1392,27 @@ export default function BankReviewPage() {
           </>
         )}
       </Card>
+
+      {ruleDraft && (
+        <BankRuleDialog
+          initial={ruleDraft}
+          nameFollowsText={!ruleDraft.id}
+          hint={
+            ruleDraft.id
+              ? 'This rule fills in the line. Change what it looks for or where it puts lines, then test it.'
+              : 'Shorten the text to the part of the bank line that is always there, such as AMAZON. Then click “Test on recent lines” to see what the rule would catch.'
+          }
+          accounts={allAccounts.filter((a) => (a as { isActive?: boolean }).isActive !== false)}
+          classList={classList.filter((c) => (c as { isActive?: boolean }).isActive !== false)}
+          bankAccounts={bankAccounts}
+          onSaved={() => {
+            setRuleDraft(null);
+            // The lines still waiting take the rule's suggestion now.
+            if (selectedBankAccountId) void fetchSuggestions(selectedBankAccountId);
+          }}
+          onClose={() => setRuleDraft(null)}
+        />
+      )}
     </main>
   );
 }

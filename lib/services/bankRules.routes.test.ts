@@ -37,6 +37,8 @@ import { POST as testPOST } from '@/app/api/bank-rules/test/route';
 import { GET as offersGET, POST as offersPOST } from '@/app/api/bank-rules/offers/route';
 import { POST as runPOST } from '@/app/api/bank-rules/run/route';
 import { POST as reorderPOST } from '@/app/api/bank-rules/reorder/route';
+import { GET as exportGET } from '@/app/api/bank-rules/export/route';
+import { POST as importPOST } from '@/app/api/bank-rules/import/route';
 import { GET as suggGET } from '@/app/api/bank-transactions/suggestions/route';
 import { POST as bulkPOST } from '@/app/api/bank-transactions/bulk-accept/route';
 import { POST as categorizePOST } from '@/app/api/bank-transactions/categorize/route';
@@ -221,5 +223,65 @@ describe('bank rules API', () => {
     as(ownerB, 'POST', '/api/bank-transactions/bulk-accept', companyB);
     const forbidden = await bulkPOST(req('POST', '/api/bank-transactions/bulk-accept', { bankAccountId, allHighConfidence: true }));
     expect(forbidden.status).toBe(404);
+  });
+
+  it('POST /api/bank-rules takes further conditions; export downloads a file; import previews, then saves', async () => {
+    as(ownerA, 'POST', '/api/bank-rules', companyA);
+    const made = await rulesPOST(
+      req('POST', '/api/bank-rules', {
+        name: 'Amazon, not Prime',
+        matchValue: 'AMAZON',
+        moreConditions: [{ operator: 'not_contains', value: 'PRIME' }],
+        setAccountId: fuel,
+      }),
+    );
+    expect(made.status).toBe(201);
+    expect((await made.json()).moreConditions).toEqual([{ field: 'any', operator: 'not_contains', value: 'PRIME' }]);
+    const tooMany = await rulesPOST(
+      req('POST', '/api/bank-rules', { name: 'x', matchValue: 'x', setAccountId: fuel, moreConditions: [1, 2, 3, 4, 5].map((n) => ({ value: `v${n}` })) }),
+    );
+    expect(tooMany.status).toBe(400);
+
+    as(ownerA, 'GET', '/api/bank-rules/export', companyA);
+    const file = await exportGET(req('GET', '/api/bank-rules/export'));
+    expect(file.status).toBe(200);
+    expect(file.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+    expect(file.headers.get('content-disposition')).toMatch(/^attachment; filename="bank-rules-\d{4}-\d{2}-\d{2}\.csv"$/);
+    const csv = await file.text();
+    expect(csv).toContain("Amazon, not Prime");
+    expect(csv).toContain("Description or payee,doesn't contain,PRIME");
+    const xlsx = await exportGET(req('GET', '/api/bank-rules/export?format=xlsx'));
+    expect(xlsx.headers.get('content-type')).toContain('spreadsheetml');
+    expect((await exportGET(req('GET', '/api/bank-rules/export?format=pdf'))).status).toBe(400);
+
+    // Company B sees none of company A's rules in its export.
+    as(ownerB, 'GET', '/api/bank-rules/export', companyB);
+    expect(await (await exportGET(req('GET', '/api/bank-rules/export'))).text()).not.toContain('Amazon');
+
+    as(ownerA, 'POST', '/api/bank-rules/import', companyA);
+    expect((await importPOST(req('POST', '/api/bank-rules/import', { csv, onSameName: 'merge' }))).status).toBe(400);
+    expect((await importPOST(req('POST', '/api/bank-rules/import', { csv: ['Date,Amount', '2025-01-01,5'].join('\r\n') }))).status).toBe(400);
+    const row = ',Diesel,Y,Suggest,Money out,,,,,Description or payee,contains,DIESEL,,,,,,,,,,,,,6991 Fuel,,,,,N,0,';
+    const edited = [csv.trimEnd(), row, ''].join('\r\n');
+    const preview = await (await importPOST(req('POST', '/api/bank-rules/import', { csv: edited, dryRun: true }))).json();
+    expect(preview.dryRun).toBe(true);
+    expect(preview.counts.create).toBe(1);
+    expect(preview.counts.error).toBe(0);
+    as(ownerA, 'GET', '/api/bank-rules', companyA);
+    const before = (await (await rulesGET()).json()).rules.length;
+
+    as(ownerA, 'POST', '/api/bank-rules/import', companyA);
+    const saved = await (await importPOST(req('POST', '/api/bank-rules/import', { csv: edited }))).json();
+    expect(saved.counts.create).toBe(1);
+    as(ownerA, 'GET', '/api/bank-rules', companyA);
+    const after = (await (await rulesGET()).json()).rules as { name: string; matchValue: string; direction: string }[];
+    expect(after).toHaveLength(before + 1);
+    expect(after.find((r) => r.name === 'Diesel')).toMatchObject({ matchValue: 'DIESEL', direction: 'out' });
+
+    // Company B importing company A's file: A's accounts are not B's.
+    as(ownerB, 'POST', '/api/bank-rules/import', companyB);
+    const foreign = await (await importPOST(req('POST', '/api/bank-rules/import', { csv: edited }))).json();
+    expect(foreign.counts.create).toBe(0);
+    expect(foreign.counts.error).toBeGreaterThan(0);
   });
 });

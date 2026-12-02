@@ -6,6 +6,8 @@
  *  - globMatch: the "matches pattern" operator — `*` = anything, `?` = one character. Implemented
  *    without RegExp (linear-time two-pointer matcher), so a user pattern can never hang the app.
  *  - ruleMatches / pickRule: rule conditions + precedence (priority high→low, then oldest first).
+ *    A rule has up to MAX_RULE_CONDITIONS text conditions (the first in match_field /
+ *    match_operator / match_value, the rest in more_conditions) joined by "all" or "any".
  *  - historyConfidence / combineSignals: the confidence math behind one suggestion per line.
  *
  * All money comparisons use lib/money (Decimal).
@@ -140,14 +142,32 @@ export function globMatch(text: string, pattern: string): boolean {
 // ---------------------------------------------------------------------------
 
 export type RuleField = 'description' | 'payee' | 'any' | 'amount';
-export type RuleOperator = 'contains' | 'starts_with' | 'equals' | 'pattern';
+export type RuleOperator = 'contains' | 'not_contains' | 'starts_with' | 'ends_with' | 'equals' | 'pattern';
 export type RuleDirection = 'any' | 'in' | 'out';
 export type RuleMode = 'suggest' | 'auto';
 
 export const RULE_FIELDS: readonly RuleField[] = ['description', 'payee', 'any', 'amount'];
-export const RULE_OPERATORS: readonly RuleOperator[] = ['contains', 'starts_with', 'equals', 'pattern'];
+export const RULE_OPERATORS: readonly RuleOperator[] = ['contains', 'not_contains', 'starts_with', 'ends_with', 'equals', 'pattern'];
 export const RULE_DIRECTIONS: readonly RuleDirection[] = ['any', 'in', 'out'];
 export const RULE_MODES: readonly RuleMode[] = ['suggest', 'auto'];
+
+/** The part of a bank line a text condition reads ('amount' is the legacy first-condition field only). */
+export type RuleTextField = 'description' | 'payee' | 'any';
+export const RULE_TEXT_FIELDS: readonly RuleTextField[] = ['description', 'payee', 'any'];
+
+/** How a rule's text conditions combine: every one must hold, or one is enough. */
+export type RuleJoin = 'all' | 'any';
+export const RULE_JOINS: readonly RuleJoin[] = ['all', 'any'];
+
+/** One text condition, e.g. { field: 'any', operator: 'contains', value: 'AMAZON' }. */
+export interface RuleCondition {
+  field: RuleTextField;
+  operator: RuleOperator;
+  value: string;
+}
+
+/** Text conditions per rule, the first one included (QuickBooks Online allows the same five). */
+export const MAX_RULE_CONDITIONS = 5;
 
 export interface RuleSplit {
   accountId: string;
@@ -163,6 +183,10 @@ export interface RuleLike {
   matchField: string;
   matchOperator: string;
   matchValue: string;
+  /** Text conditions after the first one (null / empty = a single-condition rule). */
+  moreConditions?: { field: string; operator: string; value: string }[] | null;
+  /** 'all' (default) | 'any': how the text conditions combine. */
+  conditionJoin?: string | null;
   bankAccountId?: string | null;
   direction?: string | null;
   amountMin?: string | null;
@@ -187,8 +211,12 @@ function textMatches(value: string, op: RuleOperator, want: string): boolean {
   switch (op) {
     case 'contains':
       return v.includes(w);
+    case 'not_contains':
+      return !v.includes(w);
     case 'starts_with':
       return v.startsWith(w);
+    case 'ends_with':
+      return v.endsWith(w);
     case 'equals':
       return v === w;
     case 'pattern':
@@ -210,7 +238,53 @@ function candidates(txn: TxnLike, field: RuleField): string[] {
   return out;
 }
 
-/** Does this single rule's every condition hold for the transaction? (enabled is not checked) */
+const asOperator = (op: string): RuleOperator =>
+  (RULE_OPERATORS as readonly string[]).includes(op) ? (op as RuleOperator) : 'contains';
+const asTextField = (f: string): RuleTextField =>
+  (RULE_TEXT_FIELDS as readonly string[]).includes(f) ? (f as RuleTextField) : 'any';
+
+/**
+ * One text condition against a bank line. A positive condition holds when any of the line's texts
+ * (raw or normalized) fits; "doesn't contain" holds only when none of them contains the text, so a
+ * line with no text at all passes it.
+ */
+function conditionHolds(txn: TxnLike, field: RuleTextField, op: RuleOperator, want: string): boolean {
+  const texts = candidates(txn, field);
+  if (op === 'not_contains') return texts.every((v) => textMatches(v, 'not_contains', want));
+  return texts.some((v) => textMatches(v, op, want));
+}
+
+/**
+ * Every text condition of a rule in order: the first one (match_field / match_operator /
+ * match_value, left out when its text is empty or it is a legacy amount condition) and then
+ * more_conditions. Shared by the Rules page, the export and the matcher.
+ */
+export function ruleConditions(rule: Pick<RuleLike, 'matchField' | 'matchOperator' | 'matchValue' | 'moreConditions'>): RuleCondition[] {
+  const out: RuleCondition[] = [];
+  const first = (rule.matchValue ?? '').trim();
+  if (first && rule.matchField !== 'amount') {
+    out.push({ field: asTextField(rule.matchField), operator: asOperator(rule.matchOperator), value: first });
+  }
+  for (const c of rule.moreConditions ?? []) {
+    const value = (c?.value ?? '').trim();
+    if (!value) continue;
+    out.push({ field: asTextField(c.field), operator: asOperator(c.operator), value });
+  }
+  return out;
+}
+
+/** 'any' when the rule says so; everything else (missing, unknown) is 'all'. */
+export function ruleJoin(rule: Pick<RuleLike, 'conditionJoin'>): RuleJoin {
+  return rule.conditionJoin === 'any' ? 'any' : 'all';
+}
+
+/**
+ * Do this rule's conditions hold for the transaction? (enabled is not checked)
+ *
+ * Money in / out, the amount range and the bank account always have to fit. The text conditions
+ * then combine by the rule's join: all of them, or any one. A rule with no text condition matches
+ * every line that passes the first three.
+ */
 export function ruleMatches(rule: RuleLike, txn: TxnLike): boolean {
   const amount = Money.of(txn.amount);
   const dir = (rule.direction ?? 'any') as RuleDirection;
@@ -222,21 +296,23 @@ export function ruleMatches(rule: RuleLike, txn: TxnLike): boolean {
   if (rule.amountMin != null && rule.amountMin !== '' && abs.lessThan(Money.of(rule.amountMin))) return false;
   if (rule.amountMax != null && rule.amountMax !== '' && abs.greaterThan(Money.of(rule.amountMax))) return false;
 
-  const field = rule.matchField as RuleField;
-  const op = (RULE_OPERATORS as string[]).includes(rule.matchOperator) ? (rule.matchOperator as RuleOperator) : 'contains';
+  const checks: Array<() => boolean> = [];
   const want = (rule.matchValue ?? '').trim();
-  if (!want) return true; // amount / direction / account-only rule
-  if (field === 'amount') {
+  if (want && rule.matchField === 'amount') {
     // Legacy amount rules: compare numerically (signed as typed, or absolute when unsigned).
-    let target;
-    try {
-      target = Money.of(want);
-    } catch {
-      return false;
-    }
-    return want.startsWith('-') || want.startsWith('+') ? amount.equals(target) : abs.equals(target.abs());
+    checks.push(() => {
+      let target;
+      try {
+        target = Money.of(want);
+      } catch {
+        return false;
+      }
+      return want.startsWith('-') || want.startsWith('+') ? amount.equals(target) : abs.equals(target.abs());
+    });
   }
-  return candidates(txn, field).some((v) => textMatches(v, op, want));
+  for (const c of ruleConditions(rule)) checks.push(() => conditionHolds(txn, c.field, c.operator, c.value));
+  if (checks.length === 0) return true; // amount / direction / account-only rule
+  return ruleJoin(rule) === 'any' ? checks.some((f) => f()) : checks.every((f) => f());
 }
 
 /** Precedence: higher priority first; ties → the older rule first (then name for stability). */

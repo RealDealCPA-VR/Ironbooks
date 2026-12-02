@@ -13,6 +13,7 @@ export const SCHEMA_LOADERS: Record<string, () => Promise<unknown>> = {
   '@/lib/bankRules/schemas#offerActionSchema': () => import('@/lib/bankRules/schemas').then((m) => m.offerActionSchema),
   '@/lib/bankRules/schemas#reorderSchema': () => import('@/lib/bankRules/schemas').then((m) => m.reorderSchema),
   '@/lib/bankRules/schemas#ruleBodySchema': () => import('@/lib/bankRules/schemas').then((m) => m.ruleBodySchema),
+  '@/lib/bankRules/schemas#ruleImportSchema': () => import('@/lib/bankRules/schemas').then((m) => m.ruleImportSchema),
   '@/lib/bankRules/schemas#ruleTestSchema': () => import('@/lib/bankRules/schemas').then((m) => m.ruleTestSchema),
   '@/lib/bankRules/schemas#ruleUpdateSchema': () => import('@/lib/bankRules/schemas').then((m) => m.ruleUpdateSchema),
   '@/lib/bankRules/schemas#runRulesSchema': () => import('@/lib/bankRules/schemas').then((m) => m.runRulesSchema),

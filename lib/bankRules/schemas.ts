@@ -7,7 +7,7 @@
  * a new rule and on an edit (updateBankRule keeps the saved value for a field left out).
  */
 import { z } from 'zod';
-import { RULE_DIRECTIONS, RULE_FIELDS, RULE_MODES, RULE_OPERATORS } from './core';
+import { MAX_RULE_CONDITIONS, RULE_DIRECTIONS, RULE_FIELDS, RULE_JOINS, RULE_MODES, RULE_OPERATORS, RULE_TEXT_FIELDS } from './core';
 
 const uuid = z.string().uuid();
 const optUuid = z
@@ -29,6 +29,21 @@ export const splitSchema = z.object({
     .describe('Share of the amount as a percentage, such as "60" or "33.33"; the shares add up to 100.'),
 });
 
+const OPERATOR_HELP =
+  "contains, not_contains (doesn't contain), starts_with, ends_with, equals (is exactly), or pattern (* stands for any text, ? for one character)";
+
+export const conditionSchema = z.object({
+  field: z
+    .enum(RULE_TEXT_FIELDS as unknown as [string, ...string[]])
+    .optional()
+    .describe('Which part of the bank line this condition looks at: description, payee or any (description or payee); leave out for any.'),
+  operator: z
+    .enum(RULE_OPERATORS as unknown as [string, ...string[]])
+    .optional()
+    .describe(`How value is compared: ${OPERATOR_HELP}; leave out for contains.`),
+  value: z.string().min(1).max(255).describe('Text the bank line is compared with (at most 255 characters).'),
+});
+
 export const ruleBodySchema = z.object({
   name: z.string().max(255).describe('Name of the rule, such as "Fuel - Shell" (at most 255 characters); on an edit, leave out to keep it.'),
   matchField: z
@@ -41,11 +56,25 @@ export const ruleBodySchema = z.object({
     .enum(RULE_OPERATORS as unknown as [string, ...string[]])
     .optional()
     .describe(
-      'How matchValue is compared: contains (the default on a new rule), starts_with, equals, or pattern (* stands for any text, ? for one character); on an edit, leave out to keep it.',
+      `How matchValue is compared: ${OPERATOR_HELP}. contains is the default on a new rule; on an edit, leave out to keep it.`,
     ),
   matchValue: optText.describe(
     'Text the bank line must match (at most 255 characters); leave out for no text condition, but a rule needs at least one condition. On an edit, leave out to keep it.',
   ),
+  moreConditions: z
+    .array(conditionSchema)
+    .max(MAX_RULE_CONDITIONS - 1)
+    .nullable()
+    .optional()
+    .describe(
+      `Further text conditions after the first one (matchField, matchOperator, matchValue), at most ${MAX_RULE_CONDITIONS - 1}; the first one must have its text. On a new rule leave out for none; on an edit, leave out to keep them, or send null to remove them.`,
+    ),
+  conditionJoin: z
+    .enum(RULE_JOINS as unknown as [string, ...string[]])
+    .optional()
+    .describe(
+      'How the text conditions combine: all (the default on a new rule) needs every one to fit, any needs one. Money in or out, the amount range and the bank account always have to fit. On an edit, leave out to keep it.',
+    ),
   bankAccountId: optUuid.describe(
     'Id of the bank or card account (bank account list) the rule is for; leave out or null for every account. On an edit, leave out to keep it, or send null for every account.',
   ),
@@ -112,6 +141,34 @@ export const ruleTestSchema = ruleBodySchema.extend({
 
 export const reorderSchema = z.object({
   orderedIds: z.array(uuid).max(5000).describe('Ids of the rules in the order they are checked, first to last.'),
+});
+
+/** POST /api/bank-rules/import — a bank rules file (the layout the export writes). */
+export const ruleImportSchema = z.object({
+  csv: z
+    .string()
+    .max(2 * 1024 * 1024)
+    .nullable()
+    .optional()
+    .describe('Text of a .csv bank rules file: a header row ("Rule name", "Text 1", "Account" and the other columns the export writes), then one row per rule. Send this or xlsxBase64.'),
+  xlsxBase64: z
+    .string()
+    .max(3 * 1024 * 1024)
+    .nullable()
+    .optional()
+    .describe('A .xlsx bank rules workbook, base64 encoded; the first sheet with a "Rule name" column is read. Send this or csv.'),
+  dryRun: z
+    .boolean()
+    .optional()
+    .describe('true only answers what each row would do (add, change, nothing, or why it cannot be read) and saves nothing; leave out to save.'),
+  onSameName: z
+    .enum(['update', 'skip', 'add'])
+    .optional()
+    .describe('What to do with a row whose rule name is already a rule here: update (the default) changes that rule, skip leaves it alone, add saves the row as another rule.'),
+  useFileOrder: z
+    .boolean()
+    .optional()
+    .describe("true (the default) checks the file's rules in the file's order, ahead of rules that are not in the file; false leaves the order alone and puts new rules first."),
 });
 
 const offerFields = {

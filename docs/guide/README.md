@@ -59,6 +59,7 @@ Bank statements, review, rules, reconciling, deposits, transfers.
 - [How do I bring in my bank transactions?](./banking.md#import-bank-statement)
 - [How do I categorize the bank lines I imported?](./banking.md#review-bank-transactions)
 - [How do I make bank lines categorize themselves?](./banking.md#bank-rules)
+- [How do I export or import bank rules?](./banking.md#bank-rules-export-import)
 - [How do I reconcile a bank or credit card account?](./banking.md#reconcile-monthly)
 - [How do I undo or redo a reconciliation?](./banking.md#undo-reconciliation)
 - [How do I record a bank deposit?](./banking.md#make-deposit)

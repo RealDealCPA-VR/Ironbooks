@@ -751,6 +751,20 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/bank-rules/export': {
+    file: 'app/api/bank-rules/export/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'file', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/bank-rules/import': {
+    file: 'app/api/bank-rules/import/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/bankRules/schemas#ruleImportSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/bank-rules/offers': {
     file: 'app/api/bank-rules/offers/route.ts',
     params: [],

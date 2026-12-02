@@ -9,6 +9,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I bring in my bank transactions?](#import-bank-statement)
 - [How do I categorize the bank lines I imported?](#review-bank-transactions)
 - [How do I make bank lines categorize themselves?](#bank-rules)
+- [How do I export or import bank rules?](#bank-rules-export-import)
 - [How do I reconcile a bank or credit card account?](#reconcile-monthly)
 - [How do I undo or redo a reconciliation?](#undo-reconciliation)
 - [How do I record a bank deposit?](#make-deposit)
@@ -64,10 +65,27 @@ A bank rule tells Ironbooks which account to use for bank lines that look alike,
 
 1. Open Bank rules and click "New rule". → **Banking › Bank rules** (`/bank-rules`)
 2. Under "When a bank line…", say what the description contains. Under "Then put it in…", choose the account.
-3. Click "Test on recent lines" to see what it would catch, choose Suggest or Add automatically, then "Save rule".
-4. Under "Rules we can make for you", accept the rules Ironbooks offers from choices you repeated.
+3. For a rule with more than one test, click "Add condition" (up to 5) and choose whether all of them or any one has to be true. "doesn’t contain" keeps lines out, as in: contains AMAZON, doesn’t contain PRIME.
+4. Click "Test on recent lines" to see what it would catch, choose Suggest or Add automatically, then "Save rule".
+5. Under "Rules we can make for you", accept the rules Ironbooks offers from choices you repeated.
+6. Or start from a bank line: on the review screen click "Create rule" on the line, shorten the text to the part that is always there, such as AMAZON, and save. → **Banking › Review bank transactions** (`/bank-review`)
 
 *In the app: Help & Glossary → "How do I make bank lines categorize themselves?", or ask Ask AI.*
+
+## How do I export or import bank rules?
+
+<a id="bank-rules-export-import"></a>
+
+Bank rules can be saved as a spreadsheet, one row per rule, to review and tidy in Excel or to copy to another company. Import shows what every row will do before anything is saved.
+
+**Where:** **Banking › Bank rules** (`/bank-rules`)
+
+1. Open Bank rules and click "Export", then "Excel" or "CSV". → **Banking › Bank rules** (`/bank-rules`)
+2. In the file each condition reads across three columns, such as Description or payee, contains, AMAZON. Sort, filter and edit the rows; keep the header row.
+3. Back on Bank rules, click "Import" and choose the file. A row whose rule name is already here changes that rule; a new name adds a rule.
+4. Read the list of what each row will do. Rows marked "Cannot import" say why, such as an account that is not in this company. Then click "Import".
+
+*In the app: Help & Glossary → "How do I export or import bank rules?", or ask Ask AI.*
 
 ## How do I reconcile a bank or credit card account?
 

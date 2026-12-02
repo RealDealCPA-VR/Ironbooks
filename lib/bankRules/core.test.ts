@@ -12,6 +12,8 @@ import {
   normalizeDescription,
   patternOf,
   pickRule,
+  ruleConditions,
+  ruleJoin,
   ruleMatches,
   splitError,
   type RuleLike,
@@ -108,6 +110,84 @@ describe('ruleMatches conditions', () => {
     expect(ruleMatches(rule({ id: 'a', matchField: 'amount', matchValue: '42.1' }), fuel)).toBe(true);
     expect(ruleMatches(rule({ id: 'a', matchField: 'amount', matchValue: '-42.10' }), fuel)).toBe(true);
     expect(ruleMatches(rule({ id: 'a', matchField: 'amount', matchValue: '+42.10' }), fuel)).toBe(false);
+  });
+});
+
+describe('several text conditions (0099)', () => {
+  const amazon = { description: 'AMAZON MKTPL*2K4AB1 SEATTLE WA', payee: null, amount: '-25.00', bankAccountId: 'bank-1' };
+  const prime = { description: 'AMAZON PRIME*1A2B3 AMZN.COM/BILL WA', payee: null, amount: '-14.99', bankAccountId: 'bank-1' };
+  const chevron = { description: 'CHEVRON 0091 AUSTIN TX', payee: null, amount: '-30.00', bankAccountId: 'bank-1' };
+  const fuel = { description: 'SHELL OIL 57444 HOUSTON', payee: null, amount: '-42.10', bankAccountId: 'bank-1' };
+
+  it('"does not contain" and "ends with" as single conditions', () => {
+    expect(ruleMatches(rule({ id: 'a', matchOperator: 'not_contains', matchValue: 'prime' }), amazon)).toBe(true);
+    expect(ruleMatches(rule({ id: 'a', matchOperator: 'not_contains', matchValue: 'prime' }), prime)).toBe(false);
+    // Checked against the raw text and the normalized one: the raw line ends with "WA".
+    expect(ruleMatches(rule({ id: 'a', matchOperator: 'ends_with', matchValue: 'seattle wa' }), amazon)).toBe(true);
+    expect(ruleMatches(rule({ id: 'a', matchOperator: 'ends_with', matchValue: 'amazon' }), amazon)).toBe(false);
+    // The normalized text of the Chevron line is just "CHEVRON".
+    expect(ruleMatches(rule({ id: 'a', matchOperator: 'ends_with', matchValue: 'chevron' }), chevron)).toBe(true);
+    // A line with no text passes "does not contain" and fails every positive condition.
+    const blank = { description: null, payee: null, amount: '-5.00' };
+    expect(ruleMatches(rule({ id: 'a', matchOperator: 'not_contains', matchValue: 'prime' }), blank)).toBe(true);
+    expect(ruleMatches(rule({ id: 'a', matchValue: 'prime' }), blank)).toBe(false);
+  });
+
+  it('all: every condition has to hold (contains AMAZON and does not contain PRIME)', () => {
+    const r = rule({ id: 'a', matchValue: 'amazon', moreConditions: [{ field: 'any', operator: 'not_contains', value: 'prime' }] });
+    expect(ruleMatches(r, amazon)).toBe(true);
+    expect(ruleMatches(r, prime)).toBe(false);
+    expect(ruleMatches(r, chevron)).toBe(false);
+    // A missing or unknown join is "all".
+    expect(ruleMatches({ ...r, conditionJoin: 'sometimes' }, prime)).toBe(false);
+  });
+
+  it('any: one condition is enough (contains SHELL or contains CHEVRON)', () => {
+    const r = rule({
+      id: 'a',
+      matchValue: 'shell',
+      conditionJoin: 'any',
+      moreConditions: [{ field: 'description', operator: 'contains', value: 'chevron' }],
+    });
+    expect(ruleMatches(r, fuel)).toBe(true);
+    expect(ruleMatches(r, chevron)).toBe(true);
+    expect(ruleMatches(r, amazon)).toBe(false);
+  });
+
+  it('money in/out, amount and bank account always apply, whatever the join', () => {
+    const r = rule({
+      id: 'a',
+      matchValue: 'shell',
+      conditionJoin: 'any',
+      direction: 'in',
+      moreConditions: [{ field: 'any', operator: 'contains', value: 'chevron' }],
+    });
+    expect(ruleMatches(r, chevron)).toBe(false); // money out
+    expect(ruleMatches({ ...r, direction: 'out', amountMax: '10' }, chevron)).toBe(false);
+    expect(ruleMatches({ ...r, direction: 'out', bankAccountId: 'bank-2' }, chevron)).toBe(false);
+    expect(ruleMatches({ ...r, direction: 'out', bankAccountId: 'bank-1', amountMax: '30' }, chevron)).toBe(true);
+  });
+
+  it('each condition reads its own field; empty extra conditions are ignored', () => {
+    const paid = { description: 'ACH DEBIT 99812', payee: 'City Water Dept', amount: '-80.00' };
+    const r = rule({ id: 'a', matchField: 'description', matchValue: 'ach', moreConditions: [{ field: 'payee', operator: 'starts_with', value: 'city water' }] });
+    expect(ruleMatches(r, paid)).toBe(true);
+    expect(ruleMatches(r, { ...paid, payee: 'County Water' })).toBe(false);
+    expect(ruleMatches(rule({ id: 'a', matchValue: 'ach', moreConditions: [{ field: 'any', operator: 'contains', value: '  ' }] }), paid)).toBe(true);
+    expect(ruleConditions(r)).toEqual([
+      { field: 'description', operator: 'contains', value: 'ach' },
+      { field: 'payee', operator: 'starts_with', value: 'city water' },
+    ]);
+    expect(ruleJoin(r)).toBe('all');
+  });
+
+  it('pickRule: a narrower rule above a broad one takes its lines only', () => {
+    const rules = [
+      rule({ id: 'prime', priority: 2, matchValue: 'amazon', moreConditions: [{ field: 'any', operator: 'contains', value: 'prime' }] }),
+      rule({ id: 'amazon', priority: 1, matchValue: 'amazon' }),
+    ];
+    expect(pickRule(rules, prime)?.id).toBe('prime');
+    expect(pickRule(rules, amazon)?.id).toBe('amazon');
   });
 });
 
