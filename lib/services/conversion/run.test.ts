@@ -11,11 +11,11 @@ import { and, eq, sql } from 'drizzle-orm';
 import { getDb, closeDb, type DB } from '@/lib/db';
 import { accounts, bills, invoices, journalEntries, journalEntryLines, users } from '@/lib/db/schema';
 import { Money } from '@/lib/money';
-import type { ServiceContext } from '../_base';
+import { ServiceError, type ServiceContext } from '../_base';
 import { createCompany } from '../company';
 import type { QbAccountType } from '../qbGlParse';
 import { SAMPLE_GL, fxByNumber, fxEnding, glCsv, trialBalanceCsv } from '@/test/fixtures/qbGlFixtures';
-import { planConversion, runConversion, type ConversionFile } from './run';
+import { conversionQuestions, planConversion, runConversion, type ConversionFile } from './run';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-conversion-run');
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -174,5 +174,49 @@ describe('Start fresh: one conversion from the dropped files', () => {
     await runConversion(ctx, FILES);
     expect(await balanceByCode(ctx)).toEqual(bal);
     expect(await count(invoices, ctx.companyId)).toBe(1);
+  });
+
+  it('a Trial Balance line the lists file has no account for is asked, and the answer holds for the real run', async () => {
+    const ctx = await newCompany();
+    const accountsBefore = await count(accounts, ctx.companyId);
+    // The lists file lacks the Savings account the Trial Balance has.
+    const withoutSavings = chartIif()
+      .split('\n')
+      .filter((l) => !l.endsWith('\t10200'))
+      .join('\n');
+    const files = FILES.map((f) => (f.name === 'Lists.IIF' ? { ...f, bytes: enc(withoutSavings) } : f));
+
+    const asked = await runConversion(ctx, files, { rehearse: true }).catch((e: unknown) => e);
+    expect(asked).toBeInstanceOf(ServiceError);
+    expect((asked as ServiceError).code).toBe('VALIDATION');
+    expect((asked as ServiceError).message).toMatch(/1 Trial Balance line has no matching account/);
+    const q = conversionQuestions((asked as ServiceError).details)!;
+    expect(q.unmatched.map((l) => [l.label, l.balance])).toEqual([[expect.stringMatching(/Savings/), END.get('10200')!.toFixed(2)]]);
+    // The chart to choose from is the one the lists file brings, named by code: the ids are gone with the rehearsal.
+    expect(q.accounts.find((a) => a.code === '10100')).toEqual({ ref: 'code:10100', code: '10100', name: 'Checking' });
+    expect(q.accounts.some((a) => a.code === '10200')).toBe(false);
+    expect(await count(accounts, ctx.companyId)).toBe(accountsBefore);
+    expect(await count(journalEntries, ctx.companyId)).toBe(0);
+
+    // A code that is not in the chart (answered for other files) is asked again, not an error with no way on.
+    const key = q.unmatched[0].key;
+    const stale = await runConversion(ctx, files, { rehearse: true, accounts: { [key]: 'code:99999' } }).catch((e: unknown) => e);
+    expect(conversionQuestions((stale as ServiceError).details)?.unmatched).toHaveLength(1);
+
+    const choice = { [key]: 'code:10100' };
+    const rehearsed = await runConversion(ctx, files, { rehearse: true, accounts: choice });
+    expect(rehearsed.rehearsal).toBe(true);
+    expect(rehearsed.card.trialBalance.differences).toBe(0);
+    expect(await count(journalEntries, ctx.companyId)).toBe(0);
+
+    const done = await runConversion(ctx, files, { accounts: choice });
+    expect(done.card.matches).toBe(true);
+    const bal = await balanceByCode(ctx);
+    expect(bal.get('10100')).toBe(END.get('10100')!.plus(END.get('10200')!).toFixed(2));
+    // Without the answer, the real run stops the same way and saves nothing more.
+    const other = await newCompany();
+    const refused = await runConversion(other, files).catch((e: unknown) => e);
+    expect(conversionQuestions((refused as ServiceError).details)?.unmatched).toHaveLength(1);
+    expect(await count(journalEntries, other.companyId)).toBe(0);
   });
 });

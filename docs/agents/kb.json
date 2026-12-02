@@ -3792,6 +3792,9 @@
           "text": "Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none."
         },
         {
+          "text": "If a Trial Balance line has no matching account, the screen lists it under \"Choose an account for these Trial Balance lines\". Pick an account for each line, then click Rehearse again."
+        },
+        {
           "text": "The report card is saved with the company. Open it, compare it with QuickBooks, type your name under \"Reviewed by\" and click \"Sign off\", then click \"Print\" or \"Download PDF\" for the client file.",
           "link": {
             "label": "Conversion Report Card",

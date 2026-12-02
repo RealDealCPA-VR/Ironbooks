@@ -23,7 +23,7 @@ import { type ServiceContext, ServiceError, inTransaction, validation } from '..
 import { importIIF, type ImportCounts } from '../qbImport';
 import { importOpenItems, type OpenItemsResult } from '../openItemsImport';
 import { identifyFiles, type ConversionFileKind, type IdentifiedFile } from './identify';
-import { runTbOpening, type TbOpeningResult } from './trialBalanceOpening';
+import { accountChoices, previewTbOpening, runTbOpening, type AccountChoice, type TbOpeningResult } from './trialBalanceOpening';
 import { buildReportCard, saveConversionRun, type ReportCard } from './reportCard';
 
 export type ConversionPath = 'start-fresh';
@@ -71,6 +71,24 @@ export interface ConversionResult {
   card: ReportCard;
   /** The saved run (conversion_runs); null for a rehearsal, which saves nothing. */
   runId: string | null;
+}
+
+/**
+ * What the conversion has to ask before it can go on: Trial Balance lines with no matching account
+ * once the lists are in. It comes back as the `details.questions` of the VALIDATION error that
+ * stops a rehearsal (or a run); nothing is saved. Answer by sending `accounts`:
+ * { [line key]: the chosen account's ref }, and rehearse again.
+ */
+export interface ConversionQuestions {
+  unmatched: Array<{ key: string; label: string; balance: string }>;
+  /** The chart as it is at that point of the conversion (after the lists file, when there is one). */
+  accounts: AccountChoice[];
+}
+
+/** The questions carried by a conversion error's details, if any. */
+export function conversionQuestions(details: unknown): ConversionQuestions | null {
+  const q = (details as { questions?: ConversionQuestions } | null | undefined)?.questions;
+  return q && Array.isArray(q.unmatched) && Array.isArray(q.accounts) ? q : null;
 }
 
 const STEP_OF: Partial<Record<ConversionFileKind, { key: ConversionStepKey; label: string }>> = {
@@ -137,7 +155,9 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
 /**
  * Run the whole conversion in one transaction (all of it or none). Refused while the plan has
- * problems. `accounts`: choices for Trial Balance lines the chart had no match for.
+ * problems. `accounts`: choices for Trial Balance lines the chart had no match for. Lines still
+ * without an account stop it with a VALIDATION error whose details carry the questions
+ * (ConversionQuestions).
  */
 export async function runConversion(
   ctx: ServiceContext,
@@ -160,6 +180,21 @@ export async function runConversion(
           summary: `${lists.accounts} accounts, ${lists.customers} customers, ${lists.vendors} vendors, ${lists.items} items`,
         });
       } else if (step.key === 'opening') {
+        // Only now is the chart the one the Trial Balance is matched to (the lists step just
+        // brought it). Lines with no match are a question for the person, not a dead end: stop
+        // here (everything rolls back) and hand back the lines and the chart to choose from.
+        const preview = await previewTbOpening(tx, { file, accounts: opts.accounts });
+        if (preview.unmatched && preview.totals.balanced) {
+          const questions: ConversionQuestions = {
+            unmatched: preview.lines.filter((l) => !l.account).map((l) => ({ key: l.key, label: l.label, balance: l.balance })),
+            accounts: await accountChoices(tx),
+          };
+          const n = questions.unmatched.length;
+          throw validation(
+            `${n} Trial Balance ${n === 1 ? 'line has' : 'lines have'} no matching account in the chart of accounts. Choose an account for ${n === 1 ? 'it' : 'each one'}, then rehearse again. Nothing was saved.`,
+            { questions },
+          );
+        }
         const opening = await runTbOpening(tx, { file, accounts: opts.accounts });
         out.push({
           ...base,

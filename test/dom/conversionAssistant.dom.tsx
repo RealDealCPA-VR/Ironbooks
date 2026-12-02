@@ -8,7 +8,7 @@ import * as React from 'react';
 import { ConversionAssistant } from '@/app/qb-import/ConversionAssistant';
 import ConversionReportCardPage from '@/app/reports/conversion-report-card/page';
 import { chooseSelectValue } from '@/lib/selectSearch';
-import { $, $$, button, check, click, domTest, equal, focus, mount, runDomTests, settle, stubFetch, textOf, typeText, until, type FetchCall } from './kit';
+import { $, $$, button, check, click, domTest, equal, focus, mount, reply, runDomTests, settle, stubFetch, textOf, typeText, until, type FetchCall } from './kit';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const RENT = id(1);
@@ -29,7 +29,9 @@ function plan(names: string[]) {
       ? file(n, 'trial-balance', 'Trial Balance as of Dec 31, 2025')
       : n.startsWith('Open')
         ? file(n, 'open-invoices', 'Open Invoices as of Dec 31, 2025')
-        : file(n, 'unknown', 'Not recognised', ['This file is not one of the QuickBooks reports the conversion uses.']),
+        : n.startsWith('Lists')
+          ? file(n, 'iif-lists', 'Lists (chart of accounts, customers, vendors, items)')
+          : file(n, 'unknown', 'Not recognised', ['This file is not one of the QuickBooks reports the conversion uses.']),
   );
   const problems = files.flatMap((f) => f.problems.map((p) => `${f.name}: ${p}`));
   return { path: 'start-fresh', files, steps: [], balancesAsOf: '2025-12-31', problems, notes: ['No Unpaid Bills report: any A/P balance comes in as one total, without the bills behind it.'] };
@@ -86,9 +88,12 @@ function card(different = false) {
 }
 
 let actions: string[] = [];
+/** The `accounts` of each rehearse / run that went through. */
+let sent: Array<Record<string, string>> = [];
 
 function stub() {
   actions = [];
+  sent = [];
   return stubFetch({
     'GET /api/accounts': [{ id: RENT, code: '6400', name: 'Rent' }],
     'POST /api/conversion': (call: FetchCall) => {
@@ -108,6 +113,23 @@ function stub() {
           problems: [],
         };
       }
+      // With a lists file the chart is only known during the conversion: it stops to ask.
+      if (b.files.some((f) => f.name.startsWith('Lists')) && !b.accounts?.['office rent']) {
+        return reply(400, {
+          error: '1 Trial Balance line has no matching account in the chart of accounts. Choose an account for it, then rehearse again. Nothing was saved.',
+          code: 'VALIDATION',
+          details: {
+            questions: {
+              unmatched: [{ key: 'office rent', label: 'Office Rent', balance: '900.00' }],
+              accounts: [
+                { ref: 'code:10100', code: '10100', name: 'Checking' },
+                { ref: 'code:6400', code: '6400', name: 'Rent' },
+              ],
+            },
+          },
+        });
+      }
+      sent.push(b.accounts ?? {});
       return { plan: plan(b.files.map((f) => f.name)), rehearsal: b.action === 'rehearse', steps, card: card(), runId: b.action === 'run' ? RUN : null };
     },
   });
@@ -148,6 +170,30 @@ domTest('Dropped files are recognised; an unmatched line needs an account; rehea
   check(textOf(done).includes('Ironbooks matches QuickBooks to the penny as of 2025-12-31'), 'the result is the report card');
   equal($<HTMLAnchorElement>('a', done)?.getAttribute('href'), `/reports/conversion-report-card?id=${RUN}`, 'a link to the saved card');
   equal(JSON.stringify(actions), JSON.stringify(['plan', 'opening', 'rehearse', 'run']), 'plan, opening, rehearse, run');
+});
+
+domTest('With a lists file, a rehearsal that finds a line with no account asks for it, then goes through', async () => {
+  stub();
+  await mount(<ConversionAssistant />);
+  await drop(['Lists.IIF', 'Trial Balance.csv']);
+  await until(() => textOf().includes('Trial Balance as of Dec 31, 2025') || null, 'the files to be recognised');
+  check(!$('[data-testid="conversion-questions"]'), 'nothing to ask yet: the chart is in the lists file');
+  check(!button('Rehearse')?.disabled, 'Rehearse is ready');
+  await click(button('Rehearse'), 'Rehearse');
+  const select = await until(() => $<HTMLSelectElement>('[aria-label="Account for Office Rent"]'), 'the question');
+  check(textOf($('[data-testid="conversion-questions"]')).includes('The rehearsal stopped here'), 'why it stopped');
+  check(!$('[role="alert"]'), 'a question, not an error');
+  check(!$('[data-testid="conversion-rehearsal"]'), 'no rehearsal result yet');
+  equal(JSON.stringify(Array.from(select.options).map((o) => o.textContent)), JSON.stringify(['Choose an account…', '10100 Checking', '6400 Rent']), 'the chart from the lists file');
+  check(button('Rehearse')?.disabled, 'Rehearse waits for the account');
+  chooseSelectValue(select, 'code:6400');
+  await settle();
+  await click(button('Rehearse'), 'Rehearse again');
+  await until(() => $('[data-testid="conversion-rehearsal"]'), 'the rehearsal result');
+  await click(button('Convert'), 'Convert');
+  await until(() => $('[data-testid="conversion-done"]'), 'the result');
+  equal(JSON.stringify(actions), JSON.stringify(['plan', 'rehearse', 'rehearse', 'run']), 'plan, rehearse (asked), rehearse, run');
+  equal(JSON.stringify(sent), JSON.stringify([{ 'office rent': 'code:6400' }, { 'office rent': 'code:6400' }]), 'the answer goes with the rehearsal and the run');
 });
 
 domTest('A file that is not a QuickBooks report says so, and blocks the conversion', async () => {

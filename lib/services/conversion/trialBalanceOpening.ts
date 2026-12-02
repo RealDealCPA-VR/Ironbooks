@@ -30,7 +30,11 @@ import { loadExistingAccounts, suggestMatch, type ExistingAccount } from '../qbG
 
 export interface TbOpeningInput {
   file: { name: string; bytes: Uint8Array };
-  /** Choices for lines the matcher could not place: { [line key]: account id }. */
+  /**
+   * Choices for lines the matcher could not place: { [line key]: account id }, or an account's
+   * `code:<code>` (accountRef). A conversion that brings its own chart needs the code: the
+   * rehearsal that asks is rolled back, so the ids it saw are gone by the real run.
+   */
   accounts?: Record<string, string>;
 }
 
@@ -66,6 +70,28 @@ export interface TbOpeningResult {
 }
 
 const keyOf = (label: string) => label.replace(/\s+/g, ' ').trim().toLowerCase();
+
+const REF = 'code:';
+/** A choice that names an account by its code, so it still means that account after a rehearsal is rolled back. */
+export const accountRef = (code: string) => `${REF}${code}`;
+
+export interface AccountChoice {
+  /** What to send back in `accounts` for a Trial Balance line. */
+  ref: string;
+  code: string;
+  name: string;
+}
+
+/** The chart to choose from, by code. An account whose code another account shares is left out: its code would not say which. */
+export async function accountChoices(ctx: ServiceContext): Promise<AccountChoice[]> {
+  const existing = await loadExistingAccounts(ctx);
+  const uses = new Map<string, number>();
+  for (const e of existing) uses.set(e.code, (uses.get(e.code) ?? 0) + 1);
+  return existing
+    .filter((e) => e.code && uses.get(e.code) === 1)
+    .map((e) => ({ ref: accountRef(e.code), code: e.code, name: e.name }))
+    .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }) || a.name.localeCompare(b.name));
+}
 const endOfDay = (iso: string) => new Date(`${iso}T23:59:59.999Z`);
 const utcDate = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 
@@ -121,9 +147,16 @@ async function plan(ctx: ServiceContext, input: TbOpeningInput): Promise<TbOpeni
     let account: ExistingAccount | null = null;
     let reason: string | null = null;
     const chosen = choices[key];
-    if (chosen) {
+    if (chosen?.startsWith(REF)) {
+      // By code: only when exactly one account has it. A code that is gone (the files changed
+      // since it was chosen) leaves the line to the matcher, so it is asked again.
+      const withCode = existing.filter((e) => e.code === chosen.slice(REF.length));
+      if (withCode.length === 1) account = withCode[0];
+    } else if (chosen) {
       account = byId.get(chosen) ?? null;
       if (!account) throw validation(`"${label}" is mapped to an account that doesn't exist.`);
+    }
+    if (account) {
       reason = 'your choice';
     } else {
       const m = suggestMatch({ number: leaf?.number, name: leaf?.name ?? label, fullName: a.segments.map((s) => s.name).join(':') }, '', existing);

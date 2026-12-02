@@ -9,6 +9,8 @@
  * opening  → TbOpeningPreview of the Trial Balance among the files (lines, matches, unmatched).
  * rehearse → ConversionResult with rehearsal: true; the whole conversion is done and rolled back.
  * run      → ConversionResult; all of it or none. The report card is saved with the run.
+ *            Both stop with 400 VALIDATION and details.questions ({ unmatched, accounts }) when a
+ *            Trial Balance line has no matching account: send the chosen refs in `accounts`.
  * sign-off → { action: 'sign-off', id, name }: "Reviewed by" on a saved run's report card.
  *
  * GET                    → { runs }: past conversions, newest first.

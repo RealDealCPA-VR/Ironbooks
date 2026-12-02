@@ -18,7 +18,10 @@ export const conversionSchema = z.object({
    */
   action: z.enum(['plan', 'opening', 'rehearse', 'run']),
   files: z.array(zUpload).min(1, 'add at least one file').max(12),
-  /** Trial Balance lines the chart had no match for: { [line key]: account id }. */
+  /**
+   * Trial Balance lines the chart had no match for: { [line key]: account id }, or the `ref`
+   * ("code:<code>") a stopped rehearsal offered in its error's details.questions.accounts.
+   */
   accounts: z.record(z.string().max(64)).optional(),
 });
 
