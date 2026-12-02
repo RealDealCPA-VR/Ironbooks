@@ -23,7 +23,7 @@ The start screen offers three choices:
 |---|---|---|
 | Nothing yet | **Create a new company…** | Pick a name and folder for the company file, then answer the Setup Interview. Only the company name is required. |
 | An Ironbooks file or backup | **Open or restore a company file…** | Pick the `.ironbooks` file (or a backup) and sign in. |
-| Books in QuickBooks Desktop | **Convert from QuickBooks…** | Follow the three steps: lists, history, open invoices and bills. [Guide](./guide/coming-from-quickbooks.md#migrate-from-quickbooks) |
+| Books in QuickBooks Desktop | **Convert from QuickBooks…** | Export four files from QuickBooks, drop them all, rehearse, then convert. [Guide](./guide/coming-from-quickbooks.md#migrate-from-quickbooks) |
 
 Your whole company is **one file**, for example `Acme Plumbing.ironbooks`. Keep it on this
 computer, a USB drive or the office file server. Nothing leaves your computer unless you turn

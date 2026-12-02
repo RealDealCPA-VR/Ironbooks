@@ -1,40 +1,46 @@
 # Migrating from QuickBooks Desktop to Ironbooks
 
-A practical, step-by-step guide for moving a company file from QuickBooks
-Desktop (Pro/Premier/Enterprise) into Ironbooks.
+A step-by-step guide for moving a company from QuickBooks Desktop
+(Pro/Premier/Enterprise) into Ironbooks.
 
-> **TL;DR:** Open **Migrate from QuickBooks** (File → Migrate from QuickBooks…).
-> Work through it **in order**. Step 1 brings your chart of accounts first (it replaces
-> Ironbooks' starter accounts), then your other lists (IIF / CSV / Excel); step 2 your full history from the
-> QuickBooks **General Ledger** report (proven account by account before anything is
-> saved), step 3 your **open invoices and unpaid bills** as real documents. Then run
-> the verification checklist at the bottom before retiring the old file. (The older
-> route — lists plus one opening entry from a Trial Balance — is in section 3.)
+> **TL;DR:** Pick the last day you keep in QuickBooks. Export four files as of that day
+> (your lists, the Trial Balance, Open Invoices, Unpaid Bills). Open **Migrate from
+> QuickBooks** (File → Migrate from QuickBooks…), drop them all under **Start fresh from
+> QuickBooks**, click **Rehearse**, read the report card, then click **Convert**. Sign the
+> **Conversion Report Card** and start entering from the next day. That is section 2.
 >
-> Imports change the whole company file, so they need an **owner or admin** and
-> **single-user mode** while anyone else is signed in (Setup → Multi-user), as in
+> Need every past transaction instead of balances? Use the General Ledger route in
+> section 4.
+>
+> A conversion changes the whole company file, so it needs an **owner or admin** and
+> **nobody else working in the company** while it runs (Setup → Multi-user), as in
 > QuickBooks.
 
 ---
 
 ## 1. What you need to know first
 
+### Two routes
+
+| Route | What comes over | When to use it |
+| ----- | --------------- | -------------- |
+| **Start fresh** (section 2, recommended) | Lists, every account balance as of the cut-over day, each open invoice and unpaid bill as a real document | Almost always. Old transactions stay in QuickBooks for reference. |
+| **Full history** (section 4) | Lists and every transaction from the General Ledger report, then the open invoices and bills | When you need past transactions inside Ironbooks. |
+
+Choose one route for a company, not both.
+
 ### Known limitations
 
-- **No direct `.QBB` / `.QBW` read.** Ironbooks cannot open QuickBooks
-  company files (`.QBW`) or QuickBooks backups (`.QBB`) directly — these are
-  proprietary, encrypted formats. Migration goes through QuickBooks' own
-  **IIF exports** (lists) and **reports** (balances).
-- **History vs. opening balances.** The practical, recommended approach is to
-  bring over your **lists + opening balances as of a cutover date** and keep
-  the old QuickBooks file for historical reference. Re-keying or importing
-  years of transaction history is possible (IIF transactions, bank-file
-  re-imports) but rarely worth the effort.
-- **Payroll history** does not transfer line-by-line. Set up payroll items and
-  employees fresh, and enter year-to-date totals as opening balances if you
-  migrate mid-year.
-- **Memorized reports, custom templates, and attachments** do not transfer.
-  Re-create the reports you actually use; re-attach critical documents.
+- **No direct `.QBB` / `.QBW` read.** Ironbooks cannot open QuickBooks company files
+  (`.QBW`) or backups (`.QBB`): they are proprietary, encrypted formats. A conversion goes
+  through QuickBooks' own **IIF export** (lists) and **reports** (balances, open items).
+  Dropping one of those files says so and points back to the checklist.
+- **Accrual basis.** The reports must be on an accrual basis. A cash-basis report is
+  refused with the setting to change.
+- **Payroll history** does not transfer line by line. Employees come with the lists; set up
+  payroll items, and enter year-to-date totals if you move mid-year (section 3).
+- **Memorized reports, custom templates and attachments** do not transfer. Re-create the
+  reports you use and re-attach critical documents.
 
 ### What maps where
 
@@ -55,110 +61,161 @@ Desktop (Pro/Premier/Enterprise) into Ironbooks.
 
 ---
 
-## 2. Export from QuickBooks Desktop
+## 2. Start fresh with the Conversion Assistant (recommended)
 
-All exports below are from the QuickBooks Desktop menus.
+One screen does the whole conversion: **Migrate from QuickBooks → Start fresh from
+QuickBooks**. Your files never leave the computer.
 
-1. **Lists as IIF**
-   `File → Utilities → Export → Lists to IIF Files…`
-   Tick at minimum: **Chart of Accounts, Customer List, Vendor List, Item
-   List, Class List, Employee List**. Save the `.IIF` file(s).
-   **Note:** this export writes each balance-sheet account's **current** balance
-   into the file (`OBAMOUNT`). Ironbooks does **not** post those balances unless
-   you tick **"Post account balances from this file"** — see section 3, step 2.
-2. **Trial Balance (opening balances)**
-   `Reports → Accountant & Taxes → Trial Balance`. Set the date to your
-   cutover date (typically the last day of the prior fiscal period — e.g.
-   Dec 31). `Excel → Create New Worksheet` or export to CSV.
-3. **Open invoices / unpaid bills** (so receivables and payables stay
-   document-level, not just a lump sum):
-   - `Reports → Customers & Receivables → Open Invoices` → Excel, CSV or PDF.
-   - `Reports → Vendors & Payables → Unpaid Bills Detail` → Excel, CSV or PDF.
-4. **Inventory valuation** (if you track inventory):
-   `Reports → Inventory → Inventory Valuation Summary` as of the cutover date.
-5. **Optional — bank history:** download the last 30–90 days from your bank as
-   **QFX/OFX/QBO/CSV** for re-import into Ironbooks' Banking module.
+### Step 1. Pick the cut-over day
 
-Close the books in QuickBooks as of the cutover date so nothing changes under
-you while migrating.
+The cut-over day is the last day you keep in QuickBooks, usually the last day of a month,
+quarter or year. Every report below is as of that day, and you start entering in Ironbooks
+the day after. A day in the middle of a year is fine: income and expense accounts come over
+with their year-to-date balances.
 
-## 3. Import into Ironbooks — in this order
+Before exporting, enter everything through that day in QuickBooks and reconcile the bank
+and credit card accounts, so nothing changes under you.
 
-Order matters: each step references records created by the previous one.
+### Step 2. Export four files from QuickBooks
 
-1. **Create the company** (File → New Company / first-run setup). Set the
-   fiscal-year start to match QuickBooks. For a small company starting fresh, the setup
-   interview's **Opening balances** step can take the bank, credit card, loan and other account
-   balances plus what each customer owes and what you owe each vendor, as of the day before the
-   start date: each is balanced through Opening Balance Equity (customers become invoices,
-   vendors bills), respects the closing date, and re-running the interview never doubles them.
-   If you do that, skip step 8 below for those accounts.
-2. **Chart of Accounts** — *Migrate from QuickBooks → Step 1 (Chart of accounts and
-   lists — start here)*: the QuickBooks IIF file (`!ACCNT` sections), or a CSV / Excel
-   list. Import it **before anything else**. **"Replace the chart of accounts in this
-   company file with this one"** (ticked by default) makes your chart *the* chart, with
-   your names and numbers: accounts already in the file that your chart doesn't have are
-   removed (only ones never used — anything with a transaction, a sub-account or a
-   Preferences setting stays and is listed in the results), and any account sitting on a
-   number your chart uses moves aside (`4000` → `4000-2`). The accounts Ironbooks posts to
-   on its own (A/R, A/P, Undeposited Funds, Inventory Asset, Sales Tax Payable, Payroll
-   Liabilities, Retained Earnings, Sales Income, Cost of Goods Sold, Payroll Expense)
-   become your matching account — its name and its number — when the file has exactly
-   one counterpart, so nothing is doubled; the ones your chart has no counterpart for are
-   kept inactive. 1000 Checking goes only when your file has a bank account. Verify account
-   types/subtypes after import; A/R and A/P accounts must keep their special
-   subtypes. **Account balances:** QuickBooks' list export carries each account's
-   *current* balance. By default none of them are posted (each one is listed in the
-   import results so nothing is silent) — the General Ledger import (section 3a) or
-   your Trial Balance entry (step 8) brings the balances in. Only if you are doing
-   neither, tick **"Post account balances from this file"** and enter the date the
-   balances are as of (the export date): each is posted against Opening Balance
-   Equity (A/R and A/P still come from step 8's open invoices / bills). The option is
-   refused once a General Ledger import is in the books. Files over **60 MB** (IIF, CSV or Excel) are refused before they are read — split
-   the export. Pick the IIF file with **Choose file…** as QuickBooks saved it: it is
-   read in QuickBooks' own Windows character set, so accented names (Société,
-   Müller) come over exactly.
-3. **Customers and Vendors** — IIF (`!CUST`, `!VEND`) or CSV list import.
-   Jobs/sub-customers come in under their parent customers.
-4. **Items** — IIF (`!INVITEM`) or CSV. Check that each item's income/expense
-   (and inventory asset/COGS) account mapping survived. QuickBooks' IIF item types:
-   `INVENTORY` = Inventory Part, `PART` = Non-inventory Part, `ASSEMBLY` = Inventory
-   Assembly (a `PART` row that carries an inventory asset account or a quantity on hand,
-   as older Ironbooks exports wrote, still comes in as inventory). Ironbooks supports
-   the full QB item-type set including other charge, discount, subtotal,
-   payment, and sales-tax items.
-5. **Classes** — IIF (`!CLASS`) or create manually (usually a short list).
-6. **Sales tax** — create Tax Agencies and Tax Rates (and combined rates) to
-   match your QB sales-tax items/groups.
-7. **Employees & payroll items** — IIF (`!EMP`) or manual entry; then set up
-   payroll items (wage, tax, deduction) to mirror your QB payroll item list.
-8. **Opening balances / transactions**
-   - Post one **opening journal entry** dated the cutover date from the QB
-     Trial Balance (every account, debits = credits; the offset, if any, goes
-     to Opening Balance Equity).
-   - **Important:** exclude A/R, A/P, and Inventory from that entry if you
-     load them at document level in the next steps (otherwise they double).
-   - Bring in the **open invoices** and **unpaid bills** with *Migrate from
-     QuickBooks → Step 3* (upload the Open Invoices / Unpaid Bills Detail export,
-     or type each balance in), with "My General Ledger history already has these
-     balances" **unticked**: each becomes a real invoice / bill (credit memo /
-     vendor credit for credits) dated as in QuickBooks, posted against Opening
-     Balance Equity, so their postings recreate the A/R and A/P balances. (With an
-     IIF file, tick "Bring in unpaid invoices and bills as real documents" in
-     step 1 instead.) Re-importing the same report adds nothing.
-   - Enter **inventory quantities on hand** (item opening quantities/values
-     per the Valuation Summary) to rebuild the Inventory Asset balance.
-9. **Banking** — add bank accounts, then import recent OFX/QFX/QBO/CSV files.
-   Use the CSV mapper's preview before committing. Matched transactions up to
-   the cutover should be excluded (they're already in the opening balances).
-10. **Set the closing date** to the cutover date (Settings) so nobody back-posts
-    into the migrated period, and take a **backup** (Backup & Restore page).
+| File | In QuickBooks Desktop | Settings |
+| ---- | --------------------- | -------- |
+| **Lists** | `File → Utilities → Export → Lists to IIF Files…` | Tick every list. Save one `.IIF` file. |
+| **Trial Balance** (needed) | `Reports → Accountant & Taxes → Trial Balance` | Dates: the cut-over day, that one day. Accrual basis. Excel or CSV. |
+| **Open Invoices** | `Reports → Customers & Receivables → Open Invoices` | As of the same day. Excel or CSV. |
+| **Unpaid Bills** | `Reports → Vendors & Payables → Unpaid Bills Detail` | As of the same day. Excel or CSV. |
 
-## 3a. Bring over your full history from the General Ledger (recommended)
+Notes:
 
-Instead of (or after) opening balances, you can migrate **every transaction** from
-QuickBooks' General Ledger report. Open **Migrate from QuickBooks** (sidebar → Setup, or
-File → Migrate from QuickBooks…):
+- Export each report with its title block (company name, report name, date). The date is
+  read from it.
+- Do not hide accounts on the Trial Balance. It has to balance.
+- Only the Trial Balance is required. Without the lists file, the Trial Balance is matched
+  to the chart of accounts already in the company file. Without Open Invoices (or Unpaid
+  Bills), the A/R (or A/P) balance comes in as one total with no documents behind it, so the
+  aging reports cannot show who owes what.
+- The lists file carries each account's *current* balance. The assistant does not post
+  those: every balance comes from the Trial Balance.
+
+### Step 3. Create the company in Ironbooks
+
+On the start screen choose **Convert from QuickBooks…**: it creates the company file and
+opens Migrate from QuickBooks once the Admin is set up. For a company made with File → New
+Company, leave the setup interview's opening balances empty: the Trial Balance brings every
+balance. Set the fiscal-year start to match QuickBooks.
+
+### Step 4. Drop the files
+
+Open **Migrate from QuickBooks** and drop all the files on the drop box, in any order (or
+click **Choose files**). Each file is recognised and ticked off on the checklist. A file
+that cannot be used shows **Needs a new export** with the reason:
+
+| The screen says | What to do |
+| --------------- | ---------- |
+| The report is on a cash basis | In QuickBooks: Customize Report → Report Basis: Accrual, then export it again. |
+| The Trial Balance date was not found | Export it with its title block. |
+| Open Invoices (or Unpaid Bills) is as of another day than the Trial Balance | Export both as of the same day. |
+| Two files are both the same step | Remove one. |
+| QuickBooks' own company file or backup | Only QuickBooks can open it. Export the reports on the checklist. |
+| Not one of the QuickBooks reports the conversion uses | Remove it, or export the right report. |
+
+A General Ledger or an Account Listing among the files is not needed to start fresh. The
+screen says so and leaves it out.
+
+### Step 5. Choose an account where the screen asks
+
+Each Trial Balance line is matched to an account in your chart by number and name. A line
+with no match appears under **Choose an account for these Trial Balance lines**. Pick the
+account for each line.
+
+- Without a lists file, these lines show as soon as the files are read.
+- With a lists file, the chart only exists during the conversion, so the lines show after
+  the first **Rehearse**. Pick the accounts, then click **Rehearse** again.
+
+### Step 6. Rehearse, then Convert
+
+**Rehearse** does the whole conversion and then throws it away. You see what each step
+would do and the report card, and nothing is saved. **Convert** becomes available after a
+rehearsal of the files and choices on the screen.
+
+**Convert** does it for real, in one go. It is all of it or none: if any step fails,
+nothing is saved. In order:
+
+1. **Lists.** Your chart of accounts replaces Ironbooks' starter chart (the rules are in
+   section 5), then customers, vendors, items and the other lists in the file.
+2. **Opening balances.** The Trial Balance becomes one journal entry dated the cut-over
+   day, "QuickBooks opening balances as of … (Trial Balance)". Every account is on it,
+   income and expense included. Only the difference from what the books already hold on
+   that day is posted.
+3. **Open invoices.** Each one becomes a real invoice (a credit memo for a credit), dated
+   as in QuickBooks.
+4. **Unpaid bills.** Each one becomes a real bill (a vendor credit for a credit).
+
+The invoices and bills are netted against **QB Conversion Clearing** (`QB-CONV`), so
+Accounts Receivable and Accounts Payable keep the Trial Balance amounts and the clearing
+account ends at zero.
+
+Converting the same files a second time adds nothing to the books.
+
+If the company file already has work in it, take a backup first (Backup & Restore).
+
+### Step 7. Read and sign the report card
+
+Rehearse and Convert both end with the **report card**: Ironbooks against QuickBooks as of
+the cut-over day.
+
+- The Trial Balance, line by line, with total debits and credits.
+- Accounts Receivable against the open invoices in Ironbooks and against QuickBooks' Open
+  Invoices report. The same for Accounts Payable and Unpaid Bills.
+- Each bank and credit card balance.
+- Counts of accounts, customers, vendors, items, employees, open invoices and bills.
+- Anything left out, and why.
+
+It says either that Ironbooks matches QuickBooks to the penny, or how many differences
+there are, each one in words. Read it at the rehearsal, before you click Convert. Two
+differences are common:
+
+- **No Open Invoices (or Unpaid Bills) report was converted** and the balance is not zero:
+  the account has no documents behind it. Export the report and rehearse again.
+- **In QuickBooks itself the report does not equal the Trial Balance**, for example after
+  a journal entry posted straight to Accounts Receivable. The books still equal the Trial
+  Balance; the card names the gap so you can explain it or fix it in QuickBooks and export
+  again.
+
+Convert saves the card with the company. Open **Reports → Accountant & Taxes → Conversion
+Report Card**, compare it with QuickBooks, type your name under **Reviewed by**, click
+**Sign off**, then **Print** or **Download PDF** for the client file.
+
+---
+
+## 3. After the conversion
+
+The assistant brings lists, balances and open documents. These are still yours to do:
+
+- **Sales tax.** Create Tax Agencies and Tax Rates (and combined rates) to match your
+  QuickBooks sales-tax items and groups. Check a test sale.
+- **Payroll.** Set up payroll items (wage, tax, deduction) to mirror QuickBooks. If you
+  moved mid-year, enter what was already paid this year in Payroll Setup.
+- **Inventory.** Compare the Inventory Valuation report with QuickBooks' `Reports →
+  Inventory → Inventory Valuation Summary` as of the cut-over day, quantity and value per
+  item. The Trial Balance brought the Inventory Asset balance; the item list brought the
+  quantities it carries.
+- **Banking.** Import recent bank files (OFX, QFX, QBO, CSV) in Banking. Use the preview
+  before committing, and exclude transactions up to the cut-over day: they are already in
+  the opening balances.
+- **Closing date and backup.** Set the closing date to the cut-over day (Settings) so nobody
+  posts into the converted period, and take a backup (Backup & Restore).
+
+Keep the QuickBooks file, read-only, for at least your statutory retention period. The
+history you did not bring over lives there.
+
+---
+
+## 4. Full history from the General Ledger (advanced)
+
+Instead of opening balances you can bring over **every transaction** from QuickBooks'
+General Ledger report. Open **Migrate from QuickBooks** and expand **Import one file at a
+time (advanced): full General Ledger history and single lists**. Work through it in order.
 
 1. **Chart of accounts and lists (start here)** — import your chart of accounts first (it replaces
    Ironbooks' starter chart), then your other IIF lists so contact details and items come over.
@@ -170,7 +227,7 @@ File → Migrate from QuickBooks…):
    journal entries), map those QuickBooks accounts to new accounts, or explicitly confirm that
    you want to keep them. **Item quantities:** an IIF item list's quantities on hand are set
    up without posting a second inventory entry when the file also carries the Inventory Asset
-   account's QuickBooks balance (the General Ledger or Trial Balance import brings that balance).
+   account's QuickBooks balance (the General Ledger import brings that balance).
    An item list whose asset account has no balance in the file posts its stock to Inventory
    Asset; the check above lists such entries.
 2. **Upload** the General Ledger: `Reports → Accountant & Taxes → General Ledger`, date range
@@ -229,10 +286,9 @@ Notes:
   export a shorter date range, or use CSV.
 - Lines that can't be matched into a balanced transaction (usually a filtered report or a
   missing page) are listed for review and never posted.
-- If you use this path, **skip** the opening-balance entry in step 8 above — the GL import
-  creates it. Item quantities on hand imported afterwards (an IIF or CSV item list with
-  quantities) set up the stock without posting it again: the GL import already holds the
-  Inventory Asset balance.
+- This route creates its own opening entry. Do not also post one from a Trial Balance. Item
+  quantities on hand imported afterwards (an IIF or CSV item list with quantities) set up the
+  stock without posting it again: the GL import already holds the Inventory Asset balance.
 - After the import you may have two accounts for the same thing (QuickBooks' "20000 Accounts
   Payable" next to Ironbooks' "2000 Accounts Payable"). Ironbooks posts Accounts Payable,
   Inventory Asset, Cost of Goods Sold, Sales Tax Payable and Payroll Liabilities to the account
@@ -246,23 +302,91 @@ Notes:
 - Running an import twice at once (a double click, two windows) is safe: imports into one
   company run one after the other, and the second one finds everything already there.
 
-## 4. Verify-your-data checklist
+---
 
-Run these checks in Ironbooks against the same reports from QuickBooks
-**as of the cutover date** before you stop using the old file:
+## 5. One list or one report at a time (advanced)
 
-- [ ] **Trial Balance** matches QuickBooks line for line (run Reports → Trial
-      Balance). Total debits = total credits. (Invoices and bills always post to
-      Ironbooks' own A/R and A/P accounts: if QuickBooks used several A/R or A/P
-      accounts, the open documents from step 3 move their balances onto those — the
-      totals still match.)
+The same section, **Import one file at a time (advanced)**, also imports a single list or
+report. Use it to add a list later, or when you have a CSV or Excel list and no IIF file.
+
+### Step 1 · Chart of accounts and lists
+
+The QuickBooks IIF file, or a CSV / Excel list. Import the chart of accounts before
+anything else.
+
+- **Chart of accounts** (`!ACCNT`). **"Replace the chart of accounts in this company file
+  with this one"** (ticked by default, and what the assistant does) makes your chart *the*
+  chart, with your names and numbers: accounts already in the file that your chart doesn't
+  have are removed (only ones never used — anything with a transaction, a sub-account or a
+  Preferences setting stays and is listed in the results), and any account sitting on a
+  number your chart uses moves aside (`4000` → `4000-2`). The accounts Ironbooks posts to
+  on its own (A/R, A/P, Undeposited Funds, Inventory Asset, Sales Tax Payable, Payroll
+  Liabilities, Retained Earnings, Sales Income, Cost of Goods Sold, Payroll Expense)
+  become your matching account — its name and its number — when the file has exactly
+  one counterpart, so nothing is doubled; the ones your chart has no counterpart for are
+  kept inactive. 1000 Checking goes only when your file has a bank account. Verify account
+  types/subtypes after import; A/R and A/P accounts must keep their special subtypes.
+- **Account balances.** QuickBooks' list export carries each account's *current* balance.
+  By default none of them are posted (each one is listed in the import results so nothing
+  is silent): the assistant's Trial Balance or the General Ledger import brings the
+  balances in. Only if you are doing neither, tick **"Post account balances from this
+  file"** and enter the date the balances are as of (the export date): each is posted
+  against Opening Balance Equity. The option is refused once a General Ledger import is in
+  the books.
+- **Customers and vendors** (`!CUST`, `!VEND`), or a CSV list. Jobs / sub-customers come in
+  under their parent customers.
+- **Items** (`!INVITEM`), or CSV. Check that each item's income / expense (and inventory
+  asset / COGS) account mapping survived. QuickBooks' IIF item types: `INVENTORY` =
+  Inventory Part, `PART` = Non-inventory Part, `ASSEMBLY` = Inventory Assembly (a `PART` row
+  that carries an inventory asset account or a quantity on hand, as older Ironbooks exports
+  wrote, still comes in as inventory). Ironbooks supports the full QB item-type set
+  including other charge, discount, subtotal, payment, and sales-tax items.
+- **Classes** (`!CLASS`) and **employees** (`!EMP`), or enter them by hand.
+- Files over **60 MB** (IIF, CSV or Excel) are refused before they are read — split the
+  export. Pick the IIF file with **Choose file…** as QuickBooks saved it: it is read in
+  QuickBooks' own Windows character set, so accented names (Société, Müller) come over
+  exactly.
+
+### Step 3 · Open invoices and unpaid bills
+
+Upload the Open Invoices / Unpaid Bills Detail export (Excel, CSV or PDF), or type each
+balance in. Each becomes a real invoice / bill (credit memo / vendor credit for credits)
+dated as in QuickBooks. Re-importing the same report adds nothing.
+
+- After a General Ledger import, tick **"My General Ledger history already has these
+  balances"** (section 4, step 8).
+- With no General Ledger and no Trial Balance in the books, leave it unticked: the
+  documents are posted against Opening Balance Equity, so their postings create the A/R
+  and A/P balances.
+
+### No QuickBooks files at all
+
+For a small company, the setup interview's **Opening balances** step takes the bank, credit
+card, loan and other account balances plus what each customer owes and what you owe each
+vendor, as of the day before the start date. Each is balanced through Opening Balance
+Equity (customers become invoices, vendors bills), respects the closing date, and
+re-running the interview never doubles them.
+
+---
+
+## 6. Verify-your-data checklist
+
+After a **Start fresh** conversion the report card already proves the first four lines:
+check that it says Ironbooks matches QuickBooks, and sign it. Run the rest in Ironbooks
+against the same reports from QuickBooks **as of the cut-over day** before you stop using
+the old file.
+
+- [ ] **Trial Balance** matches QuickBooks line for line (Reports → Trial Balance). Total
+      debits = total credits. (Invoices and bills always post to Ironbooks' own A/R and A/P
+      accounts: if QuickBooks used several A/R or A/P accounts, the open documents move
+      their balances onto those — the totals still match.)
+- [ ] **A/R Aging Summary** matches, and the **count and total of open invoices** equals
+      QB's Open Invoices report.
+- [ ] **A/P Aging Summary** matches, and unpaid bill count/total equals QB's Unpaid Bills
+      Detail.
+- [ ] **Bank and credit card balances** match the QB registers and the statements.
 - [ ] **Balance Sheet** total assets/liabilities/equity match.
-- [ ] **A/R Aging Summary** matches, and the **count and total of open
-      invoices** equals QB's Open Invoices report.
-- [ ] **A/P Aging Summary** matches, and unpaid bill count/total equals QB's
-      Unpaid Bills Detail.
 - [ ] **Inventory Valuation** (quantity and value per item) matches.
-- [ ] **Bank account balances** match the bank statement and the QB register.
 - [ ] Spot-check 5–10 **customers and vendors** for contact info and terms.
 - [ ] Each **item** points at the correct income/expense/COGS accounts (create
       one test invoice in a draft and confirm the posting preview).
@@ -270,12 +394,9 @@ Run these checks in Ironbooks against the same reports from QuickBooks
 - [ ] **Closing date** is set and a **.bka backup** is saved off-machine.
 - [ ] Run the built-in **Data Integrity** check (Integrity page) — zero issues.
 
-Keep the QuickBooks file (read-only) for at least your statutory retention
-period; historical detail you didn't migrate lives there.
-
 ---
 
-## 5. Ongoing parity notes
+## 7. Ongoing parity notes
 
 - **Backups:** `.bka` files are portable zip archives. A *full backup* covers
   every company in the data directory; a *company backup* is a single tenant
