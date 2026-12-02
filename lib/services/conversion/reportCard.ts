@@ -286,8 +286,16 @@ export async function buildReportCard(
 
   const skipped: ReportCard['skipped'] = [];
   for (const s of input.steps ?? []) {
+    // A record the books already had is not left out: one line says how many, not one line each
+    // (a new company's starter accounts that the QuickBooks chart also has would fill the card).
+    const already = new Map<string, number>();
     for (const i of [...(s.lists?.issues ?? []), ...(s.openItems?.issues ?? [])]) {
-      skipped.push({ step: s.label, name: i.name, message: i.message });
+      if (i.reason === 'duplicate') already.set(i.entity, (already.get(i.entity) ?? 0) + 1);
+      else skipped.push({ step: s.label, name: i.name, message: i.message });
+    }
+    if (already.size) {
+      const what = [...already].map(([entity, n]) => `${n} ${entity}${n === 1 ? '' : entity === 'class' ? 'es' : 's'}`).join(', ');
+      skipped.push({ step: s.label, name: '', message: `Already in Ironbooks, so not added a second time: ${what}.` });
     }
   }
 

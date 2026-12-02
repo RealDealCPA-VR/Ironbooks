@@ -20,6 +20,7 @@ import { CheckCircle2, Circle, FileUp, Loader2 } from 'lucide-react';
 import { Badge, Button, Select } from '@/components/ui';
 import Link from 'next/link';
 import { api, ApiError } from '@/lib/client';
+import { formatCurrency } from '@/lib/money';
 import { ReportCardView } from './ReportCardView';
 import type { ConversionPlan, ConversionQuestions, ConversionResult } from '@/lib/services/conversion/run';
 import type { TbOpeningPreview } from '@/lib/services/conversion/trialBalanceOpening';
@@ -89,6 +90,15 @@ export function ConversionAssistant() {
   const [done, setDone] = React.useState<ConversionResult | null>(null);
   const [over, setOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const questionsRef = React.useRef<HTMLDivElement>(null);
+
+  // A rehearsal stopped to ask: bring the question into view and put the cursor on its first
+  // drop-down. It appears above the Rehearse button that was just clicked, where it is easy to miss.
+  React.useEffect(() => {
+    if (!questions) return;
+    questionsRef.current?.scrollIntoView({ block: 'center' });
+    questionsRef.current?.querySelector('select')?.focus({ preventScroll: true });
+  }, [questions]);
 
   // A change to the files or the choices makes any rehearsal out of date.
   const refresh = React.useCallback(async (next: Upload[], nextChoices: Record<string, string>) => {
@@ -317,7 +327,7 @@ export function ConversionAssistant() {
       </div>
 
       {ask.lines.length > 0 && (
-        <div data-testid="conversion-questions">
+        <div data-testid="conversion-questions" ref={questionsRef}>
           <h3 className="font-semibold text-navy">3. Choose an account for these Trial Balance lines</h3>
           <p className="text-sm text-navy/60" role={questions ? 'status' : undefined}>
             {ask.why}
@@ -326,7 +336,7 @@ export function ConversionAssistant() {
             {ask.lines.map((l) => (
               <li key={l.key} className="flex items-center gap-3 text-sm">
                 <span className="w-64 truncate text-navy">{l.label}</span>
-                <span className="w-28 text-right tabular-nums text-navy/70">{l.balance}</span>
+                <span className="w-28 text-right tabular-nums text-navy/70">{formatCurrency(l.balance)}</span>
                 <Select
                   aria-label={`Account for ${l.label}`}
                   value={choices[l.key] ?? ''}

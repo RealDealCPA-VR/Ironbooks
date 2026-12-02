@@ -152,6 +152,8 @@ class Rehearsal extends Error {
 }
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+/** "1 invoice", "3 invoices". */
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /**
  * Run the whole conversion in one transaction (all of it or none). Refused while the plan has
@@ -174,10 +176,14 @@ export async function runConversion(
       const base = { key: step.key, label: step.label, file: step.file };
       if (step.key === 'lists') {
         const lists = await importIIF(tx, Buffer.from(file.bytes).toString('utf8'), { replaceStarterChart: true });
+        // Accounts the file has that the books already had (a new company's starter accounts)
+        // are part of the chart that came over: count them, and say how many were new.
+        const had = lists.issues.filter((i) => i.entity === 'account' && i.reason === 'duplicate').length;
+        const chart = had ? `${count(lists.accounts + had, 'account')} (${lists.accounts} new, ${had} already there)` : count(lists.accounts, 'account');
         out.push({
           ...base,
           lists,
-          summary: `${lists.accounts} accounts, ${lists.customers} customers, ${lists.vendors} vendors, ${lists.items} items`,
+          summary: `${chart}, ${count(lists.customers, 'customer')}, ${count(lists.vendors, 'vendor')}, ${count(lists.items, 'item')}`,
         });
       } else if (step.key === 'opening') {
         // Only now is the chart the one the Trial Balance is matched to (the lists step just
@@ -199,13 +205,13 @@ export async function runConversion(
         out.push({
           ...base,
           opening,
-          summary: opening.posted ? `${opening.preview.toPost} account balances as of ${opening.preview.asOf}` : 'Already in the books: nothing to post',
+          summary: opening.posted ? `${count(opening.preview.toPost, 'account balance')} as of ${opening.preview.asOf}` : 'Already in the books: nothing to post',
         });
       } else {
         const side = step.key === 'open-invoices' ? 'ar' : 'ap';
         const openItems = await importOpenItems(tx, { file: { name: file.name, data: b64(file.bytes) }, side, alreadyInGl: true });
         const n = side === 'ar' ? openItems.invoices : openItems.bills;
-        out.push({ ...base, openItems, summary: `${n} ${side === 'ar' ? 'invoices' : 'bills'}${openItems.credits ? `, ${openItems.credits} credits` : ''}` });
+        out.push({ ...base, openItems, summary: `${count(n, side === 'ar' ? 'invoice' : 'bill')}${openItems.credits ? `, ${count(openItems.credits, 'credit')}` : ''}` });
       }
     }
     return out;

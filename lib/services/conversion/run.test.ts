@@ -13,82 +13,17 @@ import { accounts, bills, invoices, journalEntries, journalEntryLines, users } f
 import { Money } from '@/lib/money';
 import { ServiceError, type ServiceContext } from '../_base';
 import { createCompany } from '../company';
-import type { QbAccountType } from '../qbGlParse';
-import { SAMPLE_GL, fxByNumber, fxEnding, glCsv, trialBalanceCsv } from '@/test/fixtures/qbGlFixtures';
+import { SAMPLE_GL, glCsv } from '@/test/fixtures/qbGlFixtures';
+import { SAMPLE_ENDING, SAMPLE_OPEN_INVOICES, conversionSampleFiles, sampleListsIif } from '@/test/fixtures/conversionSample';
 import { conversionQuestions, planConversion, runConversion, type ConversionFile } from './run';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-conversion-run');
 const enc = (s: string) => new TextEncoder().encode(s);
 
-const IIF_TYPE: Record<QbAccountType, string> = {
-  Bank: 'BANK',
-  'Accounts Receivable': 'AR',
-  'Other Current Asset': 'OCASSET',
-  'Fixed Asset': 'FIXASSET',
-  'Other Asset': 'OASSET',
-  'Accounts Payable': 'AP',
-  'Credit Card': 'CCARD',
-  'Other Current Liability': 'OCLIAB',
-  'Long Term Liability': 'LTLIAB',
-  Equity: 'EQUITY',
-  Income: 'INC',
-  'Cost of Goods Sold': 'COGS',
-  Expense: 'EXP',
-  'Other Income': 'EXINC',
-  'Other Expense': 'EXEXP',
-};
+const END = SAMPLE_ENDING;
 
-/** The sample's chart of accounts as QuickBooks' "Lists to IIF Files" writes it. */
-function chartIif(): string {
-  const by = fxByNumber(SAMPLE_GL);
-  const full = (num: string): string => {
-    const a = by.get(num)!;
-    return a.parent ? `${full(a.parent)}:${a.name}` : a.name;
-  };
-  return [
-    '!ACCNT\tNAME\tACCNTTYPE\tACCNUM',
-    ...SAMPLE_GL.accounts.map((a) => `ACCNT\t${full(a.number)}\t${IIF_TYPE[a.type]}\t${a.number}`),
-    '!CUST\tNAME',
-    'CUST\tAcme Corp',
-    '!VEND\tNAME',
-    'VEND\tParts Inc',
-    '',
-  ].join('\n');
-}
-
-const END = fxEnding(SAMPLE_GL);
-const AR = END.get('11000')!.toFixed(2);
-const AP = END.get('20000')!.negated().toFixed(2);
-
-const OPEN_INVOICES = [
-  '"Rock Castle Test Co"',
-  '"Open Invoices"',
-  '"As of March 31, 2024"',
-  ',,Type,Date,Num,Terms,Due Date,Aging,Open Balance',
-  'Acme Corp,,,,,,,,',
-  `,,Invoice,03/15/2024,5001,Net 30,04/14/2024,,"${AR}"`,
-  `Total Acme Corp,,,,,,,,"${AR}"`,
-  `TOTAL,,,,,,,,"${AR}"`,
-].join('\n');
-
-const UNPAID_BILLS = [
-  '"Rock Castle Test Co"',
-  '"Unpaid Bills Detail"',
-  '"As of March 31, 2024"',
-  ',Type,Date,Num,Due Date,Aging,Open Balance',
-  'Parts Inc,,,,,,',
-  `,Bill,03/20/2024,B-77,04/19/2024,,"${AP}"`,
-  `Total Parts Inc,,,,,,"${AP}"`,
-  `TOTAL,,,,,,"${AP}"`,
-].join('\n');
-
-const FILES: ConversionFile[] = [
-  // Dropped in any order: the plan sorts them.
-  { name: 'Unpaid Bills.csv', bytes: enc(UNPAID_BILLS) },
-  { name: 'Trial Balance.csv', bytes: enc(trialBalanceCsv(SAMPLE_GL)) },
-  { name: 'Open Invoices.csv', bytes: enc(OPEN_INVOICES) },
-  { name: 'Lists.IIF', bytes: enc(chartIif()) },
-];
+// Dropped in any order: the plan sorts them.
+const FILES: ConversionFile[] = conversionSampleFiles().map((f) => ({ name: f.name, bytes: enc(f.text) }));
 
 let db: DB;
 let userId: string;
@@ -141,7 +76,7 @@ describe('Start fresh: one conversion from the dropped files', () => {
   it('says what is missing or does not fit', async () => {
     const noTb = await planConversion(FILES.filter((f) => !f.name.startsWith('Trial')));
     expect(noTb.problems.join(' ')).toMatch(/Add the Trial Balance/);
-    const lateInvoices = OPEN_INVOICES.replace('As of March 31, 2024', 'As of April 30, 2024');
+    const lateInvoices = SAMPLE_OPEN_INVOICES.replace('As of March 31, 2024', 'As of April 30, 2024');
     const mismatch = await planConversion(FILES.map((f) => (f.name.startsWith('Open') ? { ...f, bytes: enc(lateInvoices) } : f)));
     expect(mismatch.problems.join(' ')).toMatch(/same day/);
   });
@@ -153,6 +88,18 @@ describe('Start fresh: one conversion from the dropped files', () => {
     expect(r.rehearsal).toBe(true);
     expect(r.steps.map((s) => s.key)).toEqual(['lists', 'opening', 'open-invoices', 'unpaid-bills']);
     expect(r.steps[1].opening?.posted).toBe(true);
+    // What each step did, in words a person reads: the whole chart is counted, saying how many
+    // accounts the new company already had, and one of something is not "1 invoices".
+    expect(r.steps.map((s) => s.summary)).toEqual([
+      '24 accounts (12 new, 12 already there), 1 customer, 1 vendor, 0 items',
+      '23 account balances as of 2024-03-31',
+      '1 invoice',
+      '1 bill',
+    ]);
+    // Accounts the starter chart already had are not "left out": one line, not one each.
+    const notes = r.card.skipped.map((s) => s.message);
+    expect(notes).toContain('Already in Ironbooks, so not added a second time: 12 accounts.');
+    expect(notes.filter((m) => /already exists/.test(m))).toEqual([]);
     expect(await count(accounts, ctx.companyId)).toBe(accountsBefore);
     expect(await count(journalEntries, ctx.companyId)).toBe(0);
     expect(await count(invoices, ctx.companyId)).toBe(0);
@@ -180,10 +127,7 @@ describe('Start fresh: one conversion from the dropped files', () => {
     const ctx = await newCompany();
     const accountsBefore = await count(accounts, ctx.companyId);
     // The lists file lacks the Savings account the Trial Balance has.
-    const withoutSavings = chartIif()
-      .split('\n')
-      .filter((l) => !l.endsWith('\t10200'))
-      .join('\n');
+    const withoutSavings = sampleListsIif(['10200']);
     const files = FILES.map((f) => (f.name === 'Lists.IIF' ? { ...f, bytes: enc(withoutSavings) } : f));
 
     const asked = await runConversion(ctx, files, { rehearse: true }).catch((e: unknown) => e);
