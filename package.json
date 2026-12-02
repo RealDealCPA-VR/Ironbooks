@@ -103,7 +103,7 @@
         "provider": "github",
         "owner": "RealDealCPA-VR",
         "repo": "Ironbooks",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ],
     "fileAssociations": [

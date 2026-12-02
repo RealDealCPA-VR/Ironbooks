@@ -51,6 +51,27 @@ jobs:
 
           [Code signing policy](https://github.com/${GITHUB_REPOSITORY}#-code-signing-policy) · [Privacy](https://github.com/${GITHUB_REPOSITORY}/blob/main/PRIVACY.md)"
 
+      # electron-builder finds the draft in GitHub's list of releases, and makes a release of its
+      # own when the list does not show one for the tag. On 2026-12-02 the list lagged behind for
+      # v1.8.8: the release it made was published with no files, and this repository's releases
+      # are immutable once published, so the tag was lost. Two guards: nothing is built until the
+      # list shows the draft, and a release electron-builder makes is a draft too (package.json
+      # build.publish releaseType), which locks nothing.
+      - name: Wait until GitHub lists the draft release
+        shell: bash
+        run: |
+          for i in $(seq 1 30); do
+            n=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | map(select(.draft)) | length" || echo 0)
+            p=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | map(select(.draft | not)) | length" || echo 0)
+            if [ "$p" != "0" ]; then echo "::error::${GITHUB_REF_NAME} is already published. A published release cannot take files: release under the next version number."; exit 1; fi
+            if [ "$n" = "1" ]; then echo "The list shows the draft for ${GITHUB_REF_NAME}."; exit 0; fi
+            if [ "$n" != "0" ]; then echo "::error::${n} draft releases for ${GITHUB_REF_NAME}. Delete all but one, then run this job again."; exit 1; fi
+            echo "Not listed yet (try $i of 30)."
+            sleep 10
+          done
+          echo "::error::GitHub's list of releases does not show the draft for ${GITHUB_REF_NAME}. Nothing was built. Run this job again later."
+          exit 1
+
       # --- Azure Trusted Signing, a certificate, or no signing: electron-builder builds, signs and
       # publishes in one go ---
       - name: Build & publish NSIS installer + portable + latest.yml (electron-updater)

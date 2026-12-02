@@ -72,6 +72,18 @@ never see. If the failure was temporary (a network error, for example), re-run t
 the Actions page; it reuses the same draft. If the code needs a fix, delete the draft release and
 release the fix under the next version number.
 
+**A published release is final.** This repository's releases are immutable: once one is
+published, its files cannot be added or changed and its tag is locked, and the tag name cannot be
+used again even after the release is deleted. So a version that was published wrong is replaced
+by the next version number, never repaired. Only the title, the notes and the **Latest** mark of
+a published release can still be changed.
+
+That is what happened to **1.8.8** (2026-12-02): GitHub's list of releases lagged behind, the
+build did not see the draft, made a release of its own and published it with no files. The
+workflow now waits until the list shows the draft before it builds anything, and a release the
+build makes on its own is a draft. If a run stops at "Wait until GitHub lists the draft release",
+nothing was built: run it again later.
+
 ## What happens on the user's machine
 
 1. At launch (and every 4 hours, or Help → Check for Updates…) `checkForUpdates()` asks the
