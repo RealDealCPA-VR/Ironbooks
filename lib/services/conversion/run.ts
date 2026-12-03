@@ -105,14 +105,27 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
   const problems: string[] = [];
   const notes: string[] = [];
   const steps: ConversionStep[] = [];
+  const hasLists = identified.some((f) => f.kind === 'iif-lists' && !f.problems.length);
   for (const f of identified) {
-    for (const p of f.problems) problems.push(`${f.name}: ${p}`);
-    const step = STEP_OF[f.kind];
-    if (!step) {
-      if (f.kind === 'general-ledger') notes.push(`${f.name}: a General Ledger is not needed to start fresh; it is left out.`);
-      else if (f.kind === 'account-list') notes.push(`${f.name}: an Account Listing is not needed when the lists IIF has the chart of accounts; it is left out.`);
+    // A General Ledger or an Account Listing is recognised but not used: what is wrong with its
+    // export cannot stop the conversion, so it is not shown as a problem.
+    if (f.kind === 'general-ledger' || f.kind === 'account-list') {
+      f.problems = [];
+      f.notUsed = true;
+      if (f.kind === 'general-ledger') {
+        notes.push(`${f.name}: a General Ledger is not needed to start fresh (the Trial Balance brings the balances); it is left out.`);
+      } else if (hasLists) {
+        notes.push(`${f.name}: an Account Listing is not needed when the lists IIF has the chart of accounts; it is left out.`);
+      } else {
+        notes.push(
+          `${f.name}: this is an Account Listing (the accounts and their balances today), not a Trial Balance; it is left out. The chart of accounts comes from the lists IIF (File → Utilities → Export → Lists to IIF Files).`,
+        );
+      }
       continue;
     }
+    for (const p of f.problems) problems.push(`${f.name}: ${p}`);
+    const step = STEP_OF[f.kind];
+    if (!step) continue;
     if (steps.some((s) => s.key === step.key)) {
       problems.push(`Two files are both "${step.label}" (${steps.find((s) => s.key === step.key)!.file} and ${f.name}). Keep one.`);
       continue;
@@ -123,7 +136,14 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
 
   const tb = identified.find((f) => f.kind === 'trial-balance');
   const balancesAsOf = tb?.dates.asOf ?? null;
-  if (!tb) problems.push('Add the Trial Balance as of the day before you start in Ironbooks (Reports → Accountant & Taxes → Trial Balance).');
+  if (!tb) {
+    const listing = identified.find((f) => f.kind === 'account-list');
+    problems.push(
+      `Add the Trial Balance as of the day before you start in Ironbooks (Reports → Accountant & Taxes → Trial Balance)${
+        listing ? `. ${listing.name} is an Account Listing, which has no "As of" date, so it cannot stand in for it` : ''
+      }.`,
+    );
+  }
   if (!steps.some((s) => s.key === 'lists')) {
     notes.push('No lists IIF: the Trial Balance is matched to the chart of accounts already in this company file.');
   }

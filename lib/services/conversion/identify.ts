@@ -35,6 +35,8 @@ export interface IdentifiedFile {
   count: number;
   /** Problems that stop this file being used, each with the fix. */
   problems: string[];
+  /** Set by the conversion plan: a recognised file the conversion does not use (it says why in its notes). */
+  notUsed?: boolean;
 }
 
 /** Exact QuickBooks Desktop menu paths, used in the problems' fixes. */
@@ -148,15 +150,17 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
   // General Ledger: QuickBooks' GL column headings.
   if (rows.some((r) => isGlHeaderCells(r.cells))) {
     const problems = cashProblem('general-ledger');
-    if (!period?.start) {
+    // "As of December 31, 2025" (no From date) is a ledger from the first transaction: an end is enough.
+    if (!period?.end) {
       problems.push(
         `The report's dates were not found. Export the General Ledger with its title block (Customize Report → Header/Footer: show Date Range): ${QB_EXPORT_PATHS['general-ledger']}.`,
       );
     }
+    const range = period?.start && period.end ? `, ${fmtDate(period.start)} to ${fmtDate(period.end)}` : period?.end ? ` through ${fmtDate(period.end)}` : '';
     return {
       ...base,
       kind: 'general-ledger',
-      label: `General Ledger${period?.start && period.end ? `, ${fmtDate(period.start)} to ${fmtDate(period.end)}` : ''}`,
+      label: `General Ledger${range}`,
       count: rows.length,
       problems,
     };

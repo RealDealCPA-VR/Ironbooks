@@ -294,7 +294,11 @@ export function ConversionAssistant() {
             {plan.files.map((f) => (
               <li key={f.name} className="rounded-lg border border-slate-100 p-3 text-sm">
                 <div className="flex items-center gap-2">
-                  <Badge tone={f.problems.length ? 'danger' : 'success'}>{f.problems.length ? 'Needs a new export' : 'OK'}</Badge>
+                  {f.notUsed ? (
+                    <Badge tone="neutral">Not used</Badge>
+                  ) : (
+                    <Badge tone={f.problems.length ? 'danger' : 'success'}>{f.problems.length ? 'Needs a new export' : 'OK'}</Badge>
+                  )}
                   <span className="font-medium text-navy">{f.label}</span>
                   <span className="text-navy/50">({f.name})</span>
                   <button type="button" className="ml-auto text-xs text-navy/50 underline" onClick={() => void remove(f.name)}>

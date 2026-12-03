@@ -35,6 +35,12 @@ export interface GridRow {
 export interface GridSheet {
   name: string;
   rows: GridRow[];
+  /**
+   * xlsx only: the lines of the sheet's page header. QuickBooks' Excel export puts the report's
+   * title block there (company, report name, dates, basis) unless "Show report header: On
+   * screen" is chosen, so the cells alone do not say what the report covers.
+   */
+  printHeader?: string[];
 }
 
 export type ReportFileKind = 'xlsx' | 'csv' | 'pdf' | 'iif';
@@ -297,7 +303,12 @@ function readWorkbook(zip: AdmZip): GridSheet[] {
     if (!xml) return;
     const name = s['@_name'] ?? `Sheet${i + 1}`;
     const uncalculated: string[] = [];
-    sheets.push({ name, rows: readWorksheet(parser, xml, sharedStrings, dateStyles, date1904, uncalculated, budget) });
+    const printHeader = printHeaderLines(xml);
+    sheets.push({
+      name,
+      rows: readWorksheet(parser, xml, sharedStrings, dateStyles, date1904, uncalculated, budget),
+      ...(printHeader.length ? { printHeader } : {}),
+    });
     // A formula whose result was never saved (a workbook written by a script, never opened in
     // Excel) has no value to read: reading it as blank would silently drop an amount.
     if (uncalculated.length) {
@@ -309,6 +320,76 @@ function readWorkbook(zip: AdmZip): GridSheet[] {
   });
   if (!sheets.length) throw fail('This .xlsx workbook contains no worksheets.');
   return sheets;
+}
+
+const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+/**
+ * The text lines of a worksheet's page header (<headerFooter><oddHeader>), with Excel's codes
+ * removed: &L / &C / &R start the left, centre and right sections, &"Font,Style" and &12 set the
+ * font, && is a literal "&", and &P, &N, &D, &T, &F, &A are page fields. The centre section comes
+ * first (QuickBooks puts the company, report name and dates there), then the left and the right
+ * (print time, print date, basis).
+ */
+export function printHeaderLines(sheetXml: string): string[] {
+  const at = sheetXml.lastIndexOf('<oddHeader');
+  if (at < 0) return [];
+  const m = /^<oddHeader[^>]*>([\s\S]*?)<\/oddHeader>/.exec(sheetXml.slice(at, at + 64 * 1024));
+  if (!m) return [];
+  const raw = m[1].replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e: string) => {
+    if (e[0] === '#') {
+      const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    }
+    return XML_ENTITIES[e.toLowerCase()] ?? all;
+  });
+  const sections: Record<'L' | 'C' | 'R', string> = { L: '', C: '', R: '' };
+  let cur: 'L' | 'C' | 'R' = 'C';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch !== '&') {
+      sections[cur] += ch;
+      continue;
+    }
+    const next = raw[i + 1] ?? '';
+    if (next === '&') {
+      sections[cur] += '&';
+      i++;
+    } else if (next === 'L' || next === 'C' || next === 'R') {
+      cur = next;
+      i++;
+    } else if (next === '"') {
+      const close = raw.indexOf('"', i + 2);
+      i = close < 0 ? raw.length : close;
+    } else if (/\d/.test(next)) {
+      while (/\d/.test(raw[i + 1] ?? '')) i++;
+    } else {
+      i++; // &P, &N, &D, &T, &F, &A, &B, &I, &U, &S, &X, &Y, &K…: a field or a style, no text
+    }
+  }
+  return [sections.C, sections.L, sections.R]
+    .flatMap((s) => s.split(/\r?\n/))
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Put a QuickBooks export's print-header title block (GridSheet.printHeader) above the grid, the
+ * way an "On screen" header sits there, so the readers that look for the report's name, dates and
+ * basis above the column headings find them. Left alone when the cells already carry it.
+ */
+function withPrintHeader(sheet: GridSheet): GridSheet {
+  const lines = sheet.printHeader;
+  if (!lines?.length) return sheet;
+  const top = new Set(
+    sheet.rows
+      .slice(0, 12)
+      .flatMap((r) => r.cells)
+      .map((c) => c.replace(/\s+/g, ' ').trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (lines.some((l) => top.has(l.toLowerCase()))) return sheet;
+  return { ...sheet, rows: [...lines.map((l) => ({ cells: [l] })), ...sheet.rows] };
 }
 
 function readWorksheet(
@@ -716,7 +797,7 @@ export async function loadGrid(
   isHeader: (cells: string[]) => boolean = isGlHeaderCells,
 ): Promise<{ kind: ReportFileKind; sheets: GridSheet[]; text?: string }> {
   const kind = sniffKind(bytes, fileName);
-  if (kind === 'xlsx') return { kind, sheets: readXlsx(bytes).map(fromIronbooksLedger) };
+  if (kind === 'xlsx') return { kind, sheets: readXlsx(bytes).map(fromIronbooksLedger).map(withPrintHeader) };
   if (kind === 'pdf') {
     const pages = await readPdfLines(bytes);
     return { kind, sheets: [{ name: 'PDF', rows: pdfLinesToGrid(pages, isHeader) }] };

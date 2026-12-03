@@ -1,0 +1,163 @@
+/**
+ * QuickBooks' "Export to Excel" puts the report's title block (company, report name, dates,
+ * basis) in the worksheet's page header unless "Show report header: On screen" is chosen. The
+ * cells then start at the column headings, so the dates must be read from the page header.
+ * Also: a General Ledger or an Account Listing dropped on the Conversion Assistant is not used,
+ * so its export cannot block the conversion, and an Account Listing is not taken for a Trial
+ * Balance.
+ */
+import { describe, it, expect } from 'vitest';
+import AdmZip from 'adm-zip';
+import { loadGrid, printHeaderLines } from '../qbGlFiles';
+import { identifyFile } from './identify';
+import { planConversion } from './run';
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** QuickBooks' page header, as Excel stores it (the XML-escaped text of <oddHeader>). */
+const qbHeader = (title: string, dates: string, basis: string) =>
+  esc(
+    `&L&"Arial,Bold"&8 1:24 PM\n&"Arial,Bold"&8 11/27/26\n&"Arial,Bold"&8 ${basis}` +
+      `&C&"Arial,Bold"&12 VR Tax && Consulting Inc.\n&"Arial,Bold"&14 ${title}\n&"Arial,Bold"&10 ${dates}`,
+  );
+
+function col(i: number): string {
+  return String.fromCharCode(65 + i);
+}
+
+/** One-sheet .xlsx of inline-string cells, with an optional page header. */
+function xlsx(rows: string[][], oddHeader?: string): Uint8Array {
+  const sheetRows = rows
+    .map(
+      (r, ri) =>
+        `<row r="${ri + 1}">${r
+          .map((v, ci) => (v === '' ? '' : `<c r="${col(ci)}${ri + 1}" t="inlineStr"><is><t>${esc(v)}</t></is></c>`))
+          .join('')}</row>`,
+    )
+    .join('');
+  const hf = oddHeader ? `<headerFooter><oddHeader>${oddHeader}</oddHeader><oddFooter>&amp;R&amp;"Arial,Bold"&amp;8 Page &amp;P of &amp;N</oddFooter></headerFooter>` : '';
+  const zip = new AdmZip();
+  zip.addFile(
+    '[Content_Types].xml',
+    Buffer.from(
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>',
+    ),
+  );
+  zip.addFile(
+    'xl/workbook.xml',
+    Buffer.from(
+      '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    ),
+  );
+  zip.addFile(
+    'xl/_rels/workbook.xml.rels',
+    Buffer.from(
+      '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    ),
+  );
+  zip.addFile(
+    'xl/worksheets/sheet1.xml',
+    Buffer.from(
+      `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetRows}</sheetData>${hf}</worksheet>`,
+    ),
+  );
+  return new Uint8Array(zip.toBuffer());
+}
+
+const GL_ROWS = [
+  ['', '', 'Type', 'Date', 'Num', 'Name', 'Memo', 'Split', 'Debit', 'Credit', 'Balance'],
+  ['10100 · Checking', '', '', '', '', '', '', '', '', '', '1000.00'],
+  ['', '', 'Deposit', '01/02/2025', '', 'Acme', 'Deposit', '41000 · Sales', '500.00', '', '1500.00'],
+  ['Total 10100 · Checking', '', '', '', '', '', '', '', '500.00', '', '1500.00'],
+  ['41000 · Sales', '', '', '', '', '', '', '', '', '', ''],
+  ['', '', 'Deposit', '01/02/2025', '', 'Acme', 'Deposit', '10100 · Checking', '', '500.00', '-500.00'],
+  ['Total 41000 · Sales', '', '', '', '', '', '', '', '', '500.00', '-500.00'],
+  ['TOTAL', '', '', '', '', '', '', '', '500.00', '500.00', '0.00'],
+];
+
+const TB_ROWS = [
+  ['', '', 'Debit', 'Credit'],
+  ['10100 · Checking', '', '1500.00', ''],
+  ['30000 · Opening Balance Equity', '', '', '1000.00'],
+  ['41000 · Sales', '', '', '500.00'],
+  ['TOTAL', '', '1500.00', '1500.00'],
+];
+
+const LISTING_ROWS = [
+  ['', '', 'Account', '', 'Type', '', 'Balance Total', '', 'Description', '', 'Accnt. #'],
+  ['', '', '10100 · Checking', '', 'Bank', '', '1500.00', '', '', '', '10100'],
+  ['', '', '41000 · Sales', '', 'Income', '', '', '', '', '', '41000'],
+];
+
+describe('QuickBooks Excel exports with the title in the page header', () => {
+  it('reads the page header lines, centre section first, without Excel codes', () => {
+    const xml = `<worksheet><headerFooter><oddHeader>${qbHeader('General Ledger', 'As of December 31, 2025', 'Cash Basis')}</oddHeader></headerFooter></worksheet>`;
+    expect(printHeaderLines(xml)).toEqual([
+      'VR Tax & Consulting Inc.',
+      'General Ledger',
+      'As of December 31, 2025',
+      '1:24 PM',
+      '11/27/26',
+      'Cash Basis',
+    ]);
+    expect(printHeaderLines('<worksheet><sheetData/></worksheet>')).toEqual([]);
+  });
+
+  it('puts the title block above the grid, once', async () => {
+    const withHeader = await loadGrid(xlsx(GL_ROWS, qbHeader('General Ledger', 'As of December 31, 2025', 'Accrual Basis')), 'GL.xlsx');
+    expect(withHeader.sheets[0].rows.slice(0, 3).map((r) => r.cells)).toEqual([['VR Tax & Consulting Inc.'], ['General Ledger'], ['As of December 31, 2025']]);
+    // "On screen" header: the cells already carry it, so nothing is added.
+    const onScreen = [['VR Tax & Consulting Inc.'], ['General Ledger'], ['As of December 31, 2025'], ...GL_ROWS];
+    const both = await loadGrid(xlsx(onScreen, qbHeader('General Ledger', 'As of December 31, 2025', 'Accrual Basis')), 'GL.xlsx');
+    expect(both.sheets[0].rows.length).toBe(onScreen.length);
+  });
+
+  it('finds a General Ledger dated "As of" and its basis', async () => {
+    const gl = await identifyFile({ name: 'GL.xlsx', bytes: xlsx(GL_ROWS, qbHeader('General Ledger', 'As of December 31, 2025', 'Accrual Basis')) });
+    expect(gl.kind).toBe('general-ledger');
+    expect(gl.label).toBe('General Ledger through Dec 31, 2025');
+    expect(gl.basis).toBe('accrual');
+    expect(gl.problems).toEqual([]);
+    // Without any title block the dates really are missing.
+    const bare = await identifyFile({ name: 'GL.xlsx', bytes: xlsx(GL_ROWS) });
+    expect(bare.problems.join(' ')).toMatch(/dates were not found/);
+  });
+
+  it("finds a Trial Balance's date, and a cash basis one is refused", async () => {
+    const tb = await identifyFile({ name: 'TB.xlsx', bytes: xlsx(TB_ROWS, qbHeader('Trial Balance', 'As of December 31, 2025', 'Accrual Basis')) });
+    expect(tb.kind).toBe('trial-balance');
+    expect(tb.dates.asOf).toBe('2025-12-31');
+    expect(tb.problems).toEqual([]);
+    const cash = await identifyFile({ name: 'TB.xlsx', bytes: xlsx(TB_ROWS, qbHeader('Trial Balance', 'As of December 31, 2025', 'Cash Basis')) });
+    expect(cash.problems.join(' ')).toMatch(/cash basis/);
+  });
+});
+
+describe('Conversion plan: files it does not use', () => {
+  it('a General Ledger and an Account Listing never block it, and the listing is not a Trial Balance', async () => {
+    const plan = await planConversion([
+      { name: 'GL2025.xlsx', bytes: xlsx(GL_ROWS, qbHeader('General Ledger', 'As of December 31, 2025', 'Cash Basis')) },
+      { name: 'ChartofAccounts.xlsx', bytes: xlsx(LISTING_ROWS, qbHeader('Account Listing', 'November 27, 2026', '')) },
+    ]);
+    expect(plan.files.map((f) => [f.kind, f.notUsed, f.problems.length])).toEqual([
+      ['general-ledger', true, 0],
+      ['account-list', true, 0],
+    ]);
+    expect(plan.problems).toEqual([
+      'Add the Trial Balance as of the day before you start in Ironbooks (Reports → Accountant & Taxes → Trial Balance). ChartofAccounts.xlsx is an Account Listing, which has no "As of" date, so it cannot stand in for it.',
+    ]);
+    const notes = plan.notes.join(' ');
+    expect(notes).toMatch(/ChartofAccounts\.xlsx: this is an Account Listing .* not a Trial Balance/);
+    expect(notes).not.toMatch(/not needed when the lists IIF has the chart/);
+  });
+
+  it('with the Trial Balance added, the plan is ready', async () => {
+    const plan = await planConversion([
+      { name: 'GL2025.xlsx', bytes: xlsx(GL_ROWS, qbHeader('General Ledger', 'As of December 31, 2025', 'Cash Basis')) },
+      { name: 'TB.xlsx', bytes: xlsx(TB_ROWS, qbHeader('Trial Balance', 'As of December 31, 2025', 'Accrual Basis')) },
+    ]);
+    expect(plan.problems).toEqual([]);
+    expect(plan.balancesAsOf).toBe('2025-12-31');
+    expect(plan.steps.map((s) => s.key)).toEqual(['opening']);
+  });
+});
