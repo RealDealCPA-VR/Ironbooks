@@ -513,7 +513,7 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
   'GET /api/conversion': {
     class: 'file',
     describe: 'List past QuickBooks conversions and their report cards',
-    why: 'A File Utilities read (plan 4.2): each past conversion with its saved report card (QuickBooks against Ironbooks, account by account; ?format=pdf prints it). Class file: an Admin approves it, as for the conversion it proves. Described only, never dry run: a dry run would hand the agent the answer before anyone approved it.',
+    why: 'A File Utilities read (plan 4.2): each past conversion with its saved report card (QuickBooks against Ironbooks, account by account; ?format=pdf prints it), and with ?checklist=1 what is still to do after the latest one. Class file: an Admin approves it, as for the conversion it proves. Described only, never dry run: a dry run would hand the agent the answer before anyone approved it.',
     dryRun: 'none',
   },
   'POST /api/conversion': {
@@ -521,7 +521,7 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
     id: 'conversion.run',
     describe: 'Convert from QuickBooks: start fresh ({action})',
     dryRun: 'preview',
-    why: 'QuickBooks conversion in one go: chart and lists, the Trial Balance as opening balances, open invoices and bills. Its own "plan", "opening" and "rehearse" actions show what it would do and save nothing; "run" does it all or none and saves the report card; "sign-off" records who reviewed that card. Owner or Admin only, with nobody else working in the company.',
+    why: 'QuickBooks conversion in one go: chart and lists, the Trial Balance as opening balances, open invoices and bills. Its own "plan", "opening" and "rehearse" actions show what it would do and save nothing; "run" does it all or none and saves the report card; "sign-off" records who reviewed that card; "checklist" ticks a step of what is left to do afterwards. Owner or Admin only, with nobody else working in the company.',
   },
 
   // product-info: the Product Information window

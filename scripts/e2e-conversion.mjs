@@ -220,6 +220,11 @@ async function main() {
   assert(runs.length === 1 && runs[0].matches === true, 'the conversion is saved with its report card');
   const chart = await json(page, '/api/accounts');
   assert(chart.some((a) => a.code === '10100' && a.name === 'Checking') && chart.some((a) => a.code === '40100'), "the chart is QuickBooks' chart, with its numbers");
+  const left = (await until(() => text(page, '[data-testid="conversion-done"] [data-testid="after-conversion"]').then((t) => t || null), 30_000)) || '';
+  assert(/What's left after converting \(0 of 5 done\)/.test(left), 'the result ends with what is left to do: 5 steps, none done yet');
+  assert(/Bring in bank activity from Apr 1, 2024/.test(left) && /Set the closing date to Mar 31, 2024/.test(left), "with this conversion's own days");
+  assert(!/Set up payroll|Check inventory/.test(left), 'payroll and inventory are not listed: no employees or inventory items came over');
+  await shot(page, '04b-whats-left', '[data-testid="after-conversion"]');
 
   // 5. The saved card: open, sign, PDF.
   console.log(' 5. the saved report card');
@@ -244,6 +249,15 @@ async function main() {
   })`);
   assert(pdf.type === 'application/pdf' && pdf.head === '%PDF-' && pdf.size > 2000, `Download PDF gives a PDF (${pdf.size} bytes)`);
 
+  // 5b. Back on Migrate from QuickBooks: what is left, at the top; a tick is saved.
+  console.log(' 5b. what is left after converting');
+  await page.eval(`location.assign('/qb-import')`);
+  const top = (await until(() => text(page, '[data-testid="after-conversion"]').then((t) => (/of 5 done/.test(t) ? t : null)), 120_000)) || '';
+  assert(/\(1 of 5 done\)/.test(top), 'the list is at the top of the page, and the signed report card is ticked');
+  await page.eval(`document.querySelector('[aria-label="Done: Check sales tax"]').click()`);
+  assert(await until(() => text(page, '[data-testid="after-conversion"]').then((t) => /\(2 of 5 done\)/.test(t)), 30_000), 'ticking a step counts it as done');
+  await shot(page, '05c-whats-left');
+
   // 6. It is in the company file: close, open again.
   console.log(' 6. close the company and open it again');
   await page.eval(`window.bookkeeper.company.close()`);
@@ -255,6 +269,8 @@ async function main() {
   const invoices = await json(page, '/api/invoices');
   const list = Array.isArray(invoices) ? invoices : invoices.invoices || invoices.items || [];
   assert(list.length === 1, `the open invoice is a real invoice (${list.length})`);
+  const kept = ((await json(page, '/api/conversion?checklist=1')).checklist?.steps ?? []).filter((s) => s.done).map((s) => s.key);
+  assert(kept.includes('sign') && kept.includes('sales-tax'), `the ticks are in the company file too (done: ${kept.join(', ')})`);
 
   // 7. Another company: the lists file lacks an account the Trial Balance has.
   console.log(' 7. a Trial Balance line with no account');

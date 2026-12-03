@@ -24,6 +24,7 @@ import { ListImport } from "./ListImport";
 import { OpenItemsImport } from "./OpenItemsImport";
 import { ExportLists } from "./ExportLists";
 import { ConversionAssistant } from "./ConversionAssistant";
+import { AfterConversion } from "./AfterConversion";
 
 function Section({
   title,
@@ -74,6 +75,8 @@ export default function QbImportPage() {
       <PageHeader title="Migrate from QuickBooks" icon={Upload} />
 
       <div className="max-w-5xl mx-auto space-y-6">
+        {/* A company that was converted: what is still to do, before anything else. */}
+        <AfterConversion card />
         <Card className="p-6 space-y-4">
           <div>
             <h2 className="text-lg font-bold text-navy">

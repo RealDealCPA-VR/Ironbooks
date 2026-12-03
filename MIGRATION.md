@@ -190,7 +190,12 @@ Report Card**, compare it with QuickBooks, type your name under **Reviewed by**,
 
 ## 3. After the conversion
 
-The assistant brings lists, balances and open documents. These are still yours to do:
+The assistant brings lists, balances and open documents. These are still yours to do. After
+Convert, and from then on at the top of **Migrate from QuickBooks**, the screen lists them as
+**What's left after converting**, each with a link to its screen. Ironbooks ticks a step it can
+see is done (the report card is signed, the closing date is set, a backup was made); tick the
+others yourself. Payroll and inventory are listed only when employees or inventory items came
+over.
 
 - **Sales tax.** Create Tax Agencies and Tax Rates (and combined rates) to match your
   QuickBooks sales-tax items and groups. Check a test sale.

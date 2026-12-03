@@ -11,6 +11,8 @@ describe('Conversion Assistant screen', () => {
       'Dropped files are recognised; an unmatched line needs an account; rehearse, then convert',
       'With a lists file, a rehearsal that finds a line with no account asks for it, then goes through',
       'A file that is not a QuickBooks report says so, and blocks the conversion',
+      "What's left after converting: steps Ironbooks sees tick themselves, the person ticks the rest",
+      'A company that was never converted has no list',
       'The saved report card lists each difference, and the reviewer signs it off',
     ]);
   }, 180_000);

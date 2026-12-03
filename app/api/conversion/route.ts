@@ -12,10 +12,14 @@
  *            Both stop with 400 VALIDATION and details.questions ({ unmatched, accounts }) when a
  *            Trial Balance line has no matching account: send the chosen refs in `accounts`.
  * sign-off → { action: 'sign-off', id, name }: "Reviewed by" on a saved run's report card.
+ * checklist → { action: 'checklist', id, key, done }: tick a step of what is left after converting.
  *
  * GET                    → { runs }: past conversions, newest first.
  * GET ?id=…              → the run with its report card (lib/services/conversion/reportCard.ts).
  * GET ?id=…&format=pdf   → the report card as a PDF.
+ * GET ?checklist=1[&id=…] → { checklist }: what is left after the conversion (the latest one
+ *                          without id), or null when the company was never converted
+ *                          (lib/services/conversion/afterChecklist.ts).
  *
  * Like the other QuickBooks imports (File > Utilities > Import): Owner or Admin, and rehearse /
  * run need nobody else working in the company (they hold the company file while they run).
@@ -28,7 +32,8 @@ import { planConversion, runConversion } from '@/lib/services/conversion/run';
 import { previewTbOpening } from '@/lib/services/conversion/trialBalanceOpening';
 import { identifyFiles } from '@/lib/services/conversion/identify';
 import { zodErrorBody } from '@/lib/validation/helpers';
-import { conversionSchema, conversionSignOffSchema } from '@/lib/validation/conversion';
+import { conversionChecklistSchema, conversionSchema, conversionSignOffSchema } from '@/lib/validation/conversion';
+import { afterConversionChecklist, tickConversionChecklist } from '@/lib/services/conversion/afterChecklist';
 import { conversionReportCardPdf, getConversionRun, listConversionRuns, signOffConversionRun } from '@/lib/services/conversion/reportCard';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 
@@ -50,8 +55,11 @@ export async function GET(req: NextRequest) {
   try {
     const ctx = await getServerContext();
     const id = req.nextUrl.searchParams.get('id');
+    if (id && !UUID.test(id)) throw validation('That is not a conversion report card.');
+    if (req.nextUrl.searchParams.get('checklist')) {
+      return NextResponse.json({ checklist: await afterConversionChecklist(ctx, id ?? undefined) });
+    }
     if (!id) return NextResponse.json({ runs: await listConversionRuns(ctx) });
-    if (!UUID.test(id)) throw validation('That is not a conversion report card.');
     if (req.nextUrl.searchParams.get('format') === 'pdf') {
       const pdf = await conversionReportCardPdf(ctx, id);
       return new NextResponse(Buffer.from(pdf.bytes), {
@@ -76,6 +84,11 @@ export async function POST(req: NextRequest) {
       const signOff = conversionSignOffSchema.safeParse(body);
       if (!signOff.success) return NextResponse.json(zodErrorBody(signOff.error), { status: 400 });
       return NextResponse.json(await signOffConversionRun(ctx, signOff.data.id, signOff.data.name));
+    }
+    if ((body as { action?: unknown } | null)?.action === 'checklist') {
+      const tick = conversionChecklistSchema.safeParse(body);
+      if (!tick.success) return NextResponse.json(zodErrorBody(tick.error), { status: 400 });
+      return NextResponse.json({ checklist: await tickConversionChecklist(ctx, tick.data.id, tick.data.key, tick.data.done) });
     }
     const parsed = conversionSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });

@@ -33,3 +33,11 @@ export const conversionSignOffSchema = z.object({
   id: z.string().uuid(),
   name: z.string().trim().min(1, "type the reviewer's name").max(120),
 });
+
+/** POST /api/conversion { action: 'checklist' }: tick or untick a step of "what is left after converting". */
+export const conversionChecklistSchema = z.object({
+  action: z.literal('checklist'),
+  id: z.string().uuid(),
+  key: z.string().min(1).max(32),
+  done: z.boolean(),
+});

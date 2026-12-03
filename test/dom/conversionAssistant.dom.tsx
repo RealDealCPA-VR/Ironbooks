@@ -7,6 +7,7 @@
 import * as React from 'react';
 import { ConversionAssistant } from '@/app/qb-import/ConversionAssistant';
 import ConversionReportCardPage from '@/app/reports/conversion-report-card/page';
+import { AfterConversion } from '@/app/qb-import/AfterConversion';
 import { chooseSelectValue } from '@/lib/selectSearch';
 import { $, $$, button, check, click, domTest, equal, focus, mount, reply, runDomTests, settle, stubFetch, textOf, typeText, until, type FetchCall } from './kit';
 
@@ -87,6 +88,26 @@ function card(different = false) {
   };
 }
 
+/** What is left after converting, as GET /api/conversion?checklist=1 answers it (app/qb-import/AfterConversion.tsx). */
+function checklist(ticked: ReadonlySet<string> = new Set()) {
+  const step = (key: string, title: string, href: string, linkLabel: string, how: 'auto' | 'manual', done: boolean) => ({
+    key,
+    title,
+    detail: `${title}: how to do it.`,
+    href,
+    linkLabel,
+    how,
+    done,
+  });
+  const list = [
+    step('sign', 'Sign the conversion report card', `/reports/conversion-report-card?id=${RUN}`, 'Open the report card', 'auto', true),
+    step('sales-tax', 'Check sales tax', '/sales-tax-components', 'Sales tax items', 'manual', ticked.has('sales-tax')),
+    step('bank', 'Bring in bank activity from Jan 1, 2026', '/bank-feeds', 'Bank Feeds', 'manual', ticked.has('bank')),
+    step('closing-date', 'Set the closing date to Dec 31, 2025', '/month-end', 'Close the month', 'auto', false),
+  ];
+  return { runId: RUN, balancesAsOf: '2025-12-31', startsOn: '2026-01-01', convertedAt: '2026-01-02T15:00:00.000Z', steps: list, done: list.filter((x) => x.done).length, total: list.length };
+}
+
 let actions: string[] = [];
 /** The `accounts` of each rehearse / run that went through. */
 let sent: Array<Record<string, string>> = [];
@@ -96,6 +117,7 @@ function stub() {
   sent = [];
   return stubFetch({
     'GET /api/accounts': [{ id: RENT, code: '6400', name: 'Rent' }],
+    'GET /api/conversion': { checklist: checklist() },
     'POST /api/conversion': (call: FetchCall) => {
       const b = call.body as { action: string; files: Array<{ name: string }>; accounts?: Record<string, string> };
       actions.push(b.action);
@@ -169,6 +191,8 @@ domTest('Dropped files are recognised; an unmatched line needs an account; rehea
   const done = await until(() => $('[data-testid="conversion-done"]'), 'the result');
   check(textOf(done).includes('Ironbooks matches QuickBooks to the penny as of 2025-12-31'), 'the result is the report card');
   equal($<HTMLAnchorElement>('a', done)?.getAttribute('href'), `/reports/conversion-report-card?id=${RUN}`, 'a link to the saved card');
+  const left = await until(() => $('[data-testid="after-conversion"]', done), 'what is left after converting');
+  check(textOf(left).includes("What's left after converting (1 of 4 done)"), 'the result ends with what is still to do');
   equal(JSON.stringify(actions), JSON.stringify(['plan', 'opening', 'rehearse', 'run']), 'plan, opening, rehearse, run');
 });
 
@@ -203,6 +227,43 @@ domTest('A file that is not a QuickBooks report says so, and blocks the conversi
   await until(() => textOf().includes('Needs a new export') || null, 'the problem file');
   check(textOf().includes('not one of the QuickBooks reports'), 'the reason shows');
   check(button('Rehearse')?.disabled, 'nothing can run while a file has a problem');
+});
+
+domTest("What's left after converting: steps Ironbooks sees tick themselves, the person ticks the rest", async () => {
+  const ticked = new Set<string>();
+  const calls = stubFetch({
+    'GET /api/conversion': () => ({ checklist: checklist(ticked) }),
+    'POST /api/conversion': (call: FetchCall) => {
+      const b = call.body as { key: string; done: boolean };
+      if (b.done) ticked.add(b.key);
+      else ticked.clear();
+      return { checklist: checklist(ticked) };
+    },
+  });
+  await mount(<AfterConversion card />);
+  const list = await until(() => $('[data-testid="after-conversion"]'), 'the list');
+  check(textOf(list).includes("What's left after converting (1 of 4 done)"), 'how far along it is');
+  equal(calls[0]?.path, '/api/conversion?checklist=1', 'the latest conversion is asked for');
+  equal($$('li', list).length, 4, 'one line per step');
+  check($('li[data-done] [aria-label="done"]', list), 'a signed report card shows as done, with no box to tick');
+  check(textOf(list).includes('Ironbooks ticks this when it is done'), 'the closing date is for Ironbooks to tick');
+  equal($<HTMLAnchorElement>('a[href="/bank-feeds"]', list)?.textContent, 'Bank Feeds', 'each step links to its screen');
+  const box = $<HTMLInputElement>('[aria-label="Done: Check sales tax"]', list);
+  check(box && !box.checked, 'sales tax has a box, not ticked');
+  await click(box, 'the sales tax box');
+  await until(() => textOf().includes('(2 of 4 done)') || null, 'the tick to be saved');
+  const post = calls.find((c) => c.method === 'POST');
+  equal(JSON.stringify(post?.body), JSON.stringify({ action: 'checklist', id: RUN, key: 'sales-tax', done: true }), 'what was sent');
+  check($<HTMLInputElement>('[aria-label="Done: Check sales tax"]')?.checked, 'the box stays ticked');
+  await click($('[aria-label="Done: Check sales tax"]'), 'the sales tax box again');
+  await until(() => textOf().includes('(1 of 4 done)') || null, 'the tick to be taken back');
+});
+
+domTest('A company that was never converted has no list', async () => {
+  stubFetch({ 'GET /api/conversion': { checklist: null } });
+  await mount(<AfterConversion card />);
+  await settle(120);
+  check(!$('[data-testid="after-conversion"]'), 'nothing is shown');
 });
 
 domTest('The saved report card lists each difference, and the reviewer signs it off', async () => {

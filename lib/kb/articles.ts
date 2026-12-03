@@ -1435,6 +1435,7 @@ export const KB_ARTICLES: KbArticle[] = [
       { text: 'Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none.' },
       { text: 'If a Trial Balance line has no matching account, the screen lists it under "Choose an account for these Trial Balance lines". Pick an account for each line, then click Rehearse again.' },
       { text: 'The report card is saved with the company. Open it, compare it with QuickBooks, type your name under "Reviewed by" and click "Sign off", then click "Print" or "Download PDF" for the client file.', link: L('Conversion Report Card', '/reports/conversion-report-card') },
+      { text: 'After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks.', link: L('Migrate from QuickBooks', '/qb-import') },
       { text: 'Need every past transaction instead? Open "Import one file at a time (advanced)" and import the General Ledger history there.' },
       { text: 'Payroll mid-year? Enter what was already paid this year in Payroll setup.', link: L('Payroll Setup', '/employees/setup') },
     ],

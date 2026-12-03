@@ -3858,6 +3858,13 @@
           }
         },
         {
+          "text": "After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks.",
+          "link": {
+            "label": "Migrate from QuickBooks",
+            "href": "/qb-import"
+          }
+        },
+        {
           "text": "Need every past transaction instead? Open \"Import one file at a time (advanced)\" and import the General Ledger history there."
         },
         {

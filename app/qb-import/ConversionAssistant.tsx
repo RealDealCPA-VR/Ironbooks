@@ -22,6 +22,7 @@ import Link from 'next/link';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { ReportCardView } from './ReportCardView';
+import { AfterConversion } from './AfterConversion';
 import type { ConversionPlan, ConversionQuestions, ConversionResult } from '@/lib/services/conversion/run';
 import type { TbOpeningPreview } from '@/lib/services/conversion/trialBalanceOpening';
 import type { ConversionFileKind } from '@/lib/services/conversion/identify';
@@ -218,6 +219,7 @@ export function ConversionAssistant() {
             <>Start entering from the day after {done.plan.balancesAsOf}.</>
           )}
         </p>
+        {done.runId && <AfterConversion runId={done.runId} />}
       </div>
     );
   }
