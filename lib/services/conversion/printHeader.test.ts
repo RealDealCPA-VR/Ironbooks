@@ -9,6 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import AdmZip from 'adm-zip';
 import { loadGrid, printHeaderLines } from '../qbGlFiles';
+import { parseGlSheets } from '../qbGlParse';
 import { identifyFile } from './identify';
 import { planConversion } from './run';
 
@@ -127,6 +128,16 @@ describe('QuickBooks Excel exports with the title in the page header', () => {
     const onScreen = [['VR Tax & Consulting Inc.'], ['General Ledger'], ['As of December 31, 2025'], ...GL_ROWS];
     const both = await loadGrid(xlsx(onScreen, qbHeader('General Ledger', 'As of December 31, 2025', 'Accrual Basis')), 'GL.xlsx');
     expect(both.sheets[0].rows.length).toBe(onScreen.length);
+  });
+
+  it("still gives the sheet's own row numbers in the General Ledger's messages", async () => {
+    // Excel row 3 is the first Deposit; its amount is written with a decimal comma.
+    const rows = GL_ROWS.map((r, i) => (i === 2 ? r.map((c) => (c === '500.00' ? '1.234,56' : c)) : r));
+    const grid = await loadGrid(xlsx(rows, qbHeader('General Ledger', 'As of December 31, 2025', 'Accrual Basis')), 'GL.xlsx');
+    expect(grid.sheets[0].titleRows).toBe(6);
+    const report = parseGlSheets(grid.sheets);
+    expect(report.errors.join(' ')).toMatch(/^Row 3: "1\.234,56"/);
+    expect(report.period.end).toBe('2025-12-31');
   });
 
   it('finds a General Ledger dated "As of" and its basis', async () => {

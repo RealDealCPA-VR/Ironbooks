@@ -443,7 +443,7 @@ function amountStr(d: Decimal | null): string | null {
  * cannot be understood but carries money becomes a blocking `errors` entry (so nothing is
  * silently lost); harmless oddities become `warnings`.
  */
-export function parseGlGrid(rows: GridRow[]): GlReport {
+export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
   const headerIdx = rows.findIndex((r) => isGlHeader(r.cells));
   if (headerIdx < 0) {
     throw new ServiceError(
@@ -586,7 +586,7 @@ export function parseGlGrid(rows: GridRow[]): GlReport {
 
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const row = rows[i];
-    const rowNo = i + 1;
+    const rowNo = i + 1 - titleRows; // the sheet's own row number, for messages
     const cells = row.cells;
     const nonEmpty = cells.map((c) => (c ?? '').trim()).filter(Boolean);
     if (!nonEmpty.length) continue;
@@ -850,9 +850,9 @@ export function parseGlSheets(sheets: GridSheet[]): GlReport {
   const sheet = sheets.find((s) => s.rows.some((r) => isGlHeader(r.cells)));
   if (!sheet) {
     // Re-run on the first sheet for the standard, friendly error.
-    return parseGlGrid(sheets[0]?.rows ?? []);
+    return parseGlGrid(sheets[0]?.rows ?? [], sheets[0]?.titleRows);
   }
-  return parseGlGrid(sheet.rows);
+  return parseGlGrid(sheet.rows, sheet.titleRows);
 }
 
 // ---------------------------------------------------------------------------

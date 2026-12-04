@@ -41,6 +41,11 @@ export interface GridSheet {
    * screen" is chosen, so the cells alone do not say what the report covers.
    */
   printHeader?: string[];
+  /**
+   * How many of `rows` were put above the sheet's own rows (the print-header lines, see
+   * withPrintHeader): row N of the sheet is rows[N - 1 + titleRows].
+   */
+  titleRows?: number;
 }
 
 export type ReportFileKind = 'xlsx' | 'csv' | 'pdf' | 'iif';
@@ -392,7 +397,7 @@ function withPrintHeader(sheet: GridSheet): GridSheet {
       .filter(Boolean),
   );
   if (lines.some((l) => top.has(l.toLowerCase()))) return sheet;
-  return { ...sheet, rows: [...lines.map((l) => ({ cells: [l] })), ...sheet.rows] };
+  return { ...sheet, rows: [...lines.map((l) => ({ cells: [l] })), ...sheet.rows], titleRows: lines.length };
 }
 
 function readWorksheet(
