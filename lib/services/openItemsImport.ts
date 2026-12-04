@@ -205,6 +205,17 @@ function findCol(cells: string[], keys: readonly string[]): number {
 const AP_TYPES = /bill|item receipt|vendor|check/i;
 const AR_TYPES = /invoice|statement charge|sales|credit memo|payment/i;
 
+/** QuickBooks' report names: [A/P, A/R]. */
+const REPORT_NAME_SIDE: [RegExp, RegExp] = [/unpaid bills|a\/p aging/, /open invoices|a\/r aging/];
+/** Wider words that also turn up in company names: [A/P, A/R]. */
+const TITLE_WORD_SIDE: [RegExp, RegExp] = [/accounts payable|vendor balance/, /accounts receivable|customer balance|collections/];
+
+/** The side a (lower-case) title block names, or null when it names neither or both. */
+function sideOfTitle(title: string, [ap, ar]: [RegExp, RegExp]): LedgerSide | null {
+  const isAp = ap.test(title);
+  return isAp === ar.test(title) ? null : isAp ? 'ap' : 'ar';
+}
+
 /**
  * Parse a QuickBooks Open Invoices / Unpaid Bills (or aging detail) report grid. Group header
  * rows ("Acme Corp", then indented "Job 1") build the customer / vendor name; "Total …" rows
@@ -233,13 +244,11 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
   const amountCol = col.open >= 0 ? col.open : col.amount;
   if (col.open < 0) warnings.push('The report has no "Open Balance" column — the full amount of each document is used.');
 
-  // Side: explicit, else from the title block, else from the transaction types.
+  // Side: explicit, else the report's name in the title block, else the transaction types, else
+  // wider words in the title block. Those wider words come after the types because the title
+  // block also holds the company's name ("Accounts Payable Solutions LLC").
   const titleText = rows.slice(0, hi).map((r) => r.cells.join(' ')).join(' ').toLowerCase();
-  let side: LedgerSide | null = forceSide ?? null;
-  if (!side) {
-    if (/unpaid bills|a\/p aging|accounts payable|vendor balance/.test(titleText)) side = 'ap';
-    else if (/open invoices|a\/r aging|accounts receivable|customer balance|collections/.test(titleText)) side = 'ar';
-  }
+  let side: LedgerSide | null = forceSide ?? sideOfTitle(titleText, REPORT_NAME_SIDE);
 
   const stack: Array<{ level: number; name: string }> = [];
   const items: OpenItem[] = [];
@@ -308,7 +317,8 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
       openBalance: toAmountString(amt.abs()),
     });
   }
-  side ??= apHits > arHits ? 'ap' : 'ar';
+  if (!side && apHits !== arHits) side = apHits > arHits ? 'ap' : 'ar';
+  side ??= sideOfTitle(titleText, TITLE_WORD_SIDE) ?? 'ar';
   if (side === 'ap') {
     for (const it of items) it.kind = it.kind === 'credit_memo' ? 'vendor_credit' : 'bill';
   }

@@ -326,8 +326,8 @@ const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot:
 
 /**
  * The text lines of a worksheet's page header (<headerFooter><oddHeader>), with Excel's codes
- * removed: &L / &C / &R start the left, centre and right sections, &"Font,Style" and &12 set the
- * font, && is a literal "&", and &P, &N, &D, &T, &F, &A are page fields. The centre section comes
+ * removed: &L / &C / &R start the left, centre and right sections, &"Font,Style", &12 and &KFF0000
+ * set the font, && is a literal "&", and &P, &N, &D, &T, &F, &A are page fields. The centre section comes
  * first (QuickBooks puts the company, report name and dates there), then the left and the right
  * (print time, print date, basis).
  */
@@ -363,8 +363,11 @@ export function printHeaderLines(sheetXml: string): string[] {
       i = close < 0 ? raw.length : close;
     } else if (/\d/.test(next)) {
       while (/\d/.test(raw[i + 1] ?? '')) i++;
+    } else if (next === 'K') {
+      // A font colour and its six characters: &KFF0000 (RGB) or &K01+000 (theme colour, tint).
+      i += 1 + (/^(?:[0-9a-f]{6}|\d\d[+-]\d{3})/i.exec(raw.slice(i + 2, i + 8))?.[0].length ?? 0);
     } else {
-      i++; // &P, &N, &D, &T, &F, &A, &B, &I, &U, &S, &X, &Y, &K…: a field or a style, no text
+      i++; // &P, &N, &D, &T, &F, &A, &B, &I, &U, &S, &X, &Y…: a field or a style, no text
     }
   }
   return [sections.C, sections.L, sections.R]

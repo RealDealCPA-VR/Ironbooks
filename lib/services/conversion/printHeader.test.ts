@@ -89,6 +89,18 @@ const LISTING_ROWS = [
   ['', '', '41000 · Sales', '', 'Income', '', '', '', '', '', '41000'],
 ];
 
+const OPEN_INVOICE_ROWS = [
+  ['', '', 'Type', 'Date', 'Num', 'Terms', 'Due Date', 'Aging', 'Open Balance'],
+  ['Acme', '', '', '', '', '', '', '', ''],
+  ['', '', 'Invoice', '11/15/2025', '1001', 'Net 30', '12/15/2025', '16', '1000.00'],
+  ['Total Acme', '', '', '', '', '', '', '', '1000.00'],
+  ['TOTAL', '', '', '', '', '', '', '', '1000.00'],
+];
+
+/** A page header whose company name holds A/P words. */
+const apCompanyHeader = (title: string) =>
+  esc(`&C&"Arial,Bold"&12 Accounts Payable Solutions LLC\n&"Arial,Bold"&14 ${title}\n&"Arial,Bold"&10 As of December 31, 2025`);
+
 describe('QuickBooks Excel exports with the title in the page header', () => {
   it('reads the page header lines, centre section first, without Excel codes', () => {
     const xml = `<worksheet><headerFooter><oddHeader>${qbHeader('General Ledger', 'As of December 31, 2025', 'Cash Basis')}</oddHeader></headerFooter></worksheet>`;
@@ -101,6 +113,11 @@ describe('QuickBooks Excel exports with the title in the page header', () => {
       'Cash Basis',
     ]);
     expect(printHeaderLines('<worksheet><sheetData/></worksheet>')).toEqual([]);
+  });
+
+  it('drops font colour codes with their argument', () => {
+    const xml = `<worksheet><headerFooter><oddHeader>${esc('&C&KFF0000Acme Inc.\n&K01+000&"Arial,Bold"Trial Balance\n&K1f2e3dAs of December 31, 2025')}</oddHeader></headerFooter></worksheet>`;
+    expect(printHeaderLines(xml)).toEqual(['Acme Inc.', 'Trial Balance', 'As of December 31, 2025']);
   });
 
   it('puts the title block above the grid, once', async () => {
@@ -121,6 +138,15 @@ describe('QuickBooks Excel exports with the title in the page header', () => {
     // Without any title block the dates really are missing.
     const bare = await identifyFile({ name: 'GL.xlsx', bytes: xlsx(GL_ROWS) });
     expect(bare.problems.join(' ')).toMatch(/dates were not found/);
+  });
+
+  it("does not take the company's name for the report's side", async () => {
+    // The report's name wins over the company's name.
+    const named = await identifyFile({ name: 'OI.xlsx', bytes: xlsx(OPEN_INVOICE_ROWS, apCompanyHeader('Open Invoices')) });
+    expect(named.kind).toBe('open-invoices');
+    // A renamed report: the transaction types win over wider words in the title block.
+    const renamed = await identifyFile({ name: 'OI.xlsx', bytes: xlsx(OPEN_INVOICE_ROWS, apCompanyHeader('Customer Balance Detail')) });
+    expect(renamed.kind).toBe('open-invoices');
   });
 
   it("finds a Trial Balance's date, and a cash basis one is refused", async () => {
