@@ -76,13 +76,30 @@ function fmtDate(iso: string): string {
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 }
 
-/** The report's title block: the text of the first rows, before the column headings. */
-function titleText(rows: GridRow[]): string {
-  return rows
-    .slice(0, 8)
+/** Column headings one of the report readers here knows (General Ledger, Trial Balance, Account Listing, open items). */
+function isHeadingRow(cells: string[]): boolean {
+  if (isGlHeaderCells(cells)) return true;
+  const s = new Set(cells.map((c) => c.trim().toLowerCase().replace(/\./g, '')));
+  return (s.has('debit') && s.has('credit')) || (s.has('account') && s.has('type')) || s.has('open balance') || s.has('open bal');
+}
+
+const joinRows = (rows: GridRow[]) =>
+  rows
     .map((r) => r.cells.join(' '))
     .join(' ')
     .replace(/\s+/g, ' ');
+
+/**
+ * The report's title block: the rows above the column headings, on the sheet that holds the
+ * report. A workbook can start with a "QuickBooks Export Tips" sheet, whose rows are not the
+ * title. Without known headings, the first rows of the file.
+ */
+function titleText(sheets: GridSheet[]): string {
+  for (const s of sheets) {
+    const at = s.rows.findIndex((r) => isHeadingRow(r.cells));
+    if (at >= 0) return joinRows(s.rows.slice(0, Math.min(at, 12)));
+  }
+  return joinRows(sheets.flatMap((s) => s.rows).slice(0, 8));
 }
 
 function basisOf(title: string): 'accrual' | 'cash' | null {
@@ -119,7 +136,7 @@ function identifyIif(name: string, text: string): IdentifiedFile {
 /** Which report a grid is, trying the most specific shape first. */
 function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
   const rows = sheets.flatMap((s) => s.rows);
-  const title = titleText(rows);
+  const title = titleText(sheets);
   const basis = basisOf(title);
   const period = parsePeriodLabel(title) ?? undefined;
   const asOf = asOfOf(title);
@@ -145,6 +162,24 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
     } catch {
       // not a usable open-items report: fall through
     }
+  }
+
+  // Customer / Vendor Balance Detail: its Type, Date and Amount columns look like a General
+  // Ledger's, but it is the A/R or A/P history. Say which report brings the open documents.
+  const balanceDetail = /\b(customer|vendor) balance (detail|summary)\b/i.exec(title);
+  if (balanceDetail) {
+    const customer = balanceDetail[1].toLowerCase() === 'customer';
+    const kind = customer ? 'open-invoices' : 'unpaid-bills';
+    const report = `${customer ? 'Customer' : 'Vendor'} Balance ${balanceDetail[2].toLowerCase() === 'detail' ? 'Detail' : 'Summary'}`;
+    return {
+      ...base,
+      kind: 'unknown',
+      label: report,
+      count: rows.length,
+      problems: [
+        `This is a ${report} report, which the conversion does not use. For the ${customer ? 'invoices customers still owe' : 'bills still to pay'}, export ${LABELS[kind]} instead (${QB_EXPORT_PATHS[kind]}), or remove this file.`,
+      ],
+    };
   }
 
   // General Ledger: QuickBooks' GL column headings.

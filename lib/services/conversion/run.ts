@@ -22,7 +22,7 @@
 import { type ServiceContext, ServiceError, inTransaction, validation } from '../_base';
 import { importIIF, type ImportCounts } from '../qbImport';
 import { importOpenItems, type OpenItemsResult } from '../openItemsImport';
-import { identifyFiles, type ConversionFileKind, type IdentifiedFile } from './identify';
+import { identifyFiles, QB_EXPORT_PATHS, type ConversionFileKind, type IdentifiedFile } from './identify';
 import { accountChoices, previewTbOpening, runTbOpening, type AccountChoice, type TbOpeningResult } from './trialBalanceOpening';
 import { buildReportCard, saveConversionRun, type ReportCard } from './reportCard';
 
@@ -105,7 +105,10 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
   const problems: string[] = [];
   const notes: string[] = [];
   const steps: ConversionStep[] = [];
-  const hasLists = identified.some((f) => f.kind === 'iif-lists' && !f.problems.length);
+  // A lists IIF that brings the chart of accounts (an IIF of customers alone does not).
+  const hasChart = identified.some((f) => f.kind === 'iif-lists' && f.iifSections?.includes('ACCNT'));
+  // Said once, by the Account Listing's note or by the closing note on a missing lists IIF.
+  let chartNoted = false;
   for (const f of identified) {
     // A General Ledger or an Account Listing is recognised but not used: what is wrong with its
     // export cannot stop the conversion, so it is not shown as a problem.
@@ -114,12 +117,15 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
       f.notUsed = true;
       if (f.kind === 'general-ledger') {
         notes.push(`${f.name}: a General Ledger is not needed to start fresh (the Trial Balance brings the balances); it is left out.`);
-      } else if (hasLists) {
+      } else if (hasChart) {
         notes.push(`${f.name}: an Account Listing is not needed when the lists IIF has the chart of accounts; it is left out.`);
-      } else {
+      } else if (!chartNoted) {
+        chartNoted = true;
         notes.push(
-          `${f.name}: this is an Account Listing (the accounts and their balances today), not a Trial Balance; it is left out. The chart of accounts comes from the lists IIF (File → Utilities → Export → Lists to IIF Files).`,
+          `${f.name}: an Account Listing is not used; it is left out. To bring the chart of accounts, add the lists IIF (${QB_EXPORT_PATHS['iif-lists']}); without it, the Trial Balance is matched to the chart of accounts already in this company file.`,
         );
+      } else {
+        notes.push(`${f.name}: an Account Listing is not used; it is left out.`);
       }
       continue;
     }
@@ -144,7 +150,7 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
       }.`,
     );
   }
-  if (!steps.some((s) => s.key === 'lists')) {
+  if (!steps.some((s) => s.key === 'lists') && !chartNoted) {
     notes.push('No lists IIF: the Trial Balance is matched to the chart of accounts already in this company file.');
   }
   for (const kind of ['open-invoices', 'unpaid-bills'] as const) {

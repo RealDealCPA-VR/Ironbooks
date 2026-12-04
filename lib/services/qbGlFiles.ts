@@ -329,19 +329,30 @@ function readWorkbook(zip: AdmZip): GridSheet[] {
 
 const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
+/** Prefix-tolerant element patterns: `<oddHeader>` or `<x:oddHeader>` (workbooks re-saved by other tools). */
+const HEADER_FOOTER_RE = /<(?:[\w.-]+:)?headerFooter\b([^>]*)>([\s\S]*?)<\/(?:[\w.-]+:)?headerFooter>/g;
+const headerPartRe = (tag: string) => new RegExp(`<(?:[\\w.-]+:)?${tag}\\b[^>]*>([\\s\\S]*?)</(?:[\\w.-]+:)?${tag}>`);
+
 /**
- * The text lines of a worksheet's page header (<headerFooter><oddHeader>), with Excel's codes
- * removed: &L / &C / &R start the left, centre and right sections, &"Font,Style", &12 and &KFF0000
- * set the font, && is a literal "&", and &P, &N, &D, &T, &F, &A are page fields. The centre section comes
- * first (QuickBooks puts the company, report name and dates there), then the left and the right
- * (print time, print date, basis).
+ * The text lines of a worksheet's page header, with Excel's codes removed: &L / &C / &R start the
+ * left, centre and right sections, &"Font,Style", &12 and &KFF0000 set the font, && is a literal
+ * "&", and &P, &N, &D, &T, &F, &A are page fields. The centre section comes first (QuickBooks puts
+ * the company, report name and dates there), then the left and the right (print time, print date,
+ * basis). The header is <oddHeader>, or <firstHeader> when the first page has its own
+ * (differentFirst="1").
  */
 export function printHeaderLines(sheetXml: string): string[] {
-  const at = sheetXml.lastIndexOf('<oddHeader');
+  // <headerFooter> follows the cells and holds a few hundred characters at most.
+  const at = sheetXml.lastIndexOf('headerFooter');
   if (at < 0) return [];
-  const m = /^<oddHeader[^>]*>([\s\S]*?)<\/oddHeader>/.exec(sheetXml.slice(at, at + 64 * 1024));
-  if (!m) return [];
-  const raw = m[1].replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e: string) => {
+  let hf: RegExpMatchArray | undefined;
+  for (const m of sheetXml.slice(Math.max(0, at - 64 * 1024), at + 64).matchAll(HEADER_FOOTER_RE)) hf = m;
+  if (!hf) return [];
+  const [, attrs, body] = hf;
+  const first = /\bdifferentFirst=["'](?:1|true)["']/.test(attrs) ? headerPartRe('firstHeader').exec(body)?.[1] : undefined;
+  const header = first || headerPartRe('oddHeader').exec(body)?.[1];
+  if (!header) return [];
+  const raw = header.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e: string) => {
     if (e[0] === '#') {
       const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
@@ -376,7 +387,7 @@ export function printHeaderLines(sheetXml: string): string[] {
     }
   }
   return [sections.C, sections.L, sections.R]
-    .flatMap((s) => s.split(/\r?\n/))
+    .flatMap((s) => s.split(/\r\n|\r|\n/))
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
 }
@@ -384,7 +395,9 @@ export function printHeaderLines(sheetXml: string): string[] {
 /**
  * Put a QuickBooks export's print-header title block (GridSheet.printHeader) above the grid, the
  * way an "On screen" header sits there, so the readers that look for the report's name, dates and
- * basis above the column headings find them. Left alone when the cells already carry it.
+ * basis above the column headings find them. Left alone when the cells already carry it: two of
+ * its lines (or its only line) are in the top rows. One line alone is not enough, as an account
+ * or customer can be named like the company.
  */
 function withPrintHeader(sheet: GridSheet): GridSheet {
   const lines = sheet.printHeader;
@@ -396,7 +409,8 @@ function withPrintHeader(sheet: GridSheet): GridSheet {
       .map((c) => c.replace(/\s+/g, ' ').trim().toLowerCase())
       .filter(Boolean),
   );
-  if (lines.some((l) => top.has(l.toLowerCase()))) return sheet;
+  const onScreen = new Set(lines.map((l) => l.toLowerCase()).filter((l) => top.has(l))).size;
+  if (onScreen >= Math.min(2, lines.length)) return sheet;
   return { ...sheet, rows: [...lines.map((l) => ({ cells: [l] })), ...sheet.rows], titleRows: lines.length };
 }
 
