@@ -494,6 +494,12 @@ const AMOUNT_COLUMNS = ['debit', 'credit', 'amount', 'balance'] as const;
 /** Rows with an unreadable amount are listed one by one up to this many; the rest are counted. */
 const MAX_UNREADABLE_ROWS_LISTED = 10;
 const FOOTER_TEXT = /^(page\s*\d+(\s*(of|\/)\s*\d+)?|\d+\s*of\s*\d+)$/i;
+/**
+ * The one error for a General Ledger exported from QuickBooks Online. It names no other report to
+ * use instead: no QuickBooks Online export has been read by any reader here.
+ */
+export const ONLINE_LEDGER_NOT_READ =
+  'This General Ledger looks like it comes from QuickBooks Online (its total rows read "Total for …"). Ironbooks reads the General Ledger report of QuickBooks Desktop. It cannot read the one from QuickBooks Online, so this file cannot be imported.';
 
 function amountStr(d: Decimal | null): string | null {
   return d ? toAmountString(d) : null;
@@ -600,6 +606,10 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
   const stack: Array<{ acct: GlAccount; level: number }> = [];
   let lastLine: GlLine | null = null;
   let unreadableRows = 0;
+  // Total rows worded the way QuickBooks Online words them ("Total for Checking" under "Checking"),
+  // and Total rows that closed their account the way QuickBooks Desktop words them.
+  let onlineTotalRows = 0;
+  let desktopTotalRows = 0;
 
   const createAccount = (
     labelText: string,
@@ -784,7 +794,7 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
       // QuickBooks Online's "Total for X" rows are deliberately not matched to X: its Total rows
       // print no ending balance (which is read from the Total row here, a blank being zero), so
       // closing X on them would accept the report with every ending balance at zero. Such a
-      // report stays refused by the message below.
+      // report stays refused, with one message for the whole file (see onlineTotalRows).
       let idx = -1;
       for (let s = stack.length - 1; s >= 0; s--) {
         if (labelMatches(stack[s].acct, rest)) {
@@ -793,10 +803,15 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
         }
       }
       if (idx < 0) {
+        // "Total for Rent" where no account "for Rent" is open, but "Rent" is: QuickBooks Online's
+        // wording. (QuickBooks Desktop's Total row of an account really named "for Rent" reads the
+        // same, and was matched to its heading just above.)
+        const onlineName = /^for\s+(\S.*)$/i.exec(rest)?.[1];
         if (!hasMoney) {
           // An account whose name merely starts with "Total" (QB Total rows always carry amounts).
           openAccount(label.text, label.level, amountStr(balance), rowNo);
         } else {
+          if (onlineName && stack.some((s) => labelMatches(s.acct, onlineName))) onlineTotalRows++;
           report.errors.push(`Row ${rowNo}: "Total ${rest}" does not match any open account heading.`);
         }
         continue;
@@ -818,6 +833,7 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
         }
       }
       stack[idx].acct.total = totals;
+      desktopTotalRows++;
       stack.length = idx;
       continue;
     }
@@ -851,6 +867,11 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
   if (unreadableRows > MAX_UNREADABLE_ROWS_LISTED) {
     report.errors.push(`${unreadableRows - MAX_UNREADABLE_ROWS_LISTED} more row(s) hold amounts that can't be read.`);
   }
+  // A report in which no account closes the QuickBooks Desktop way and Total rows read "Total for X"
+  // is a QuickBooks Online one. Said once, and alone: it is why the file cannot be read, and
+  // whatever else was found wrong in it (accounts that never close, balances that do not add up)
+  // follows from that. A Desktop report with a stray "Total for X" row keeps its errors, row by row.
+  if (onlineTotalRows && !desktopTotalRows) report.errors = [ONLINE_LEDGER_NOT_READ];
   for (const s of stack) {
     if (!s.acct.total && !s.acct.implicit) report.warnings.push(`Account "${s.acct.label}" has no Total row.`);
   }
@@ -1031,6 +1052,13 @@ export interface GlTxnLine {
 export interface GlTxn {
   /** Stable journal sourceRef: 'qbgl:<hash>:<occurrence>'. */
   ref: string;
+  /**
+   * Only on an entry that 1.8.13 rebuilt differently (unnumbered entries of one day it put in one
+   * entry): the sourceRefs 1.8.13 gave the entries that held this entry's lines. A company that
+   * imported the report then has those in its books, so the import takes this entry for imported
+   * when its own sourceRef or one of these is posted (isAlreadyImported in qbGlImport.ts).
+   */
+  legacyRefs?: string[];
   type: string;
   date: string;
   num: string;
@@ -1247,16 +1275,254 @@ function uniqueSubset(cands: RLine[], target: Decimal): RLine[] | null {
 }
 
 /**
+ * Limits of uniqueStars. Past any of them it gives no answer, and the lines stay the one entry
+ * they were in 1.8.13. A step is one try of "this many lines of this kind to this main line".
+ *
+ *  - STEPS: the tries one search may take. The groups that can be settled in the tests take 7 to
+ *    66; this is room for bigger ones. A group that cannot be settled costs at most this, a few
+ *    thousandths of a second, so a report full of such days costs a bounded time per day.
+ *  - CELLS: main lines times kinds of line. The search nests one call per cell, so this bounds
+ *    how deep it goes (40 deposits of 5 lines each on one day used to overflow the stack).
+ *  - WAYS_LOG2: the ways the lines can be dealt out at all, as a power of two. Beyond about 24
+ *    different lines for two entries there is practically always more than one answer, and no
+ *    search within STEPS could show there is only one. Such a group is not searched at all.
+ *
+ * Every limit is on one group of lines alone. There is none on the report as a whole: how a day's
+ * entries are rebuilt must not depend on what else the report holds, or the same day could get
+ * other entries, with other sourceRefs, when the report is run again for a longer period.
+ */
+export const MAX_STAR_SEARCH_STEPS = 5_000;
+const MAX_STAR_SEARCH_CELLS = 400;
+const MAX_STAR_SEARCH_WAYS_LOG2 = 24;
+
+/** For tests: the searches uniqueStars ran on the report analyzeGl read last, and the steps they took together. */
+export const lastStarSearch = { searches: 0, steps: 0 };
+
+/**
+ * Several '-SPLIT-' main lines in ONE account (`mains`) and the lines whose Split names that
+ * account (`others`): give each main line the lines that offset it, when the amounts allow one
+ * answer only. Lines that print the same (account, amount, name, memo, class) are interchangeable:
+ * answers that differ only in which of them went where are the same answer. Null when there is no
+ * answer, more than one, or the search is past one of its limits (see MAX_STAR_SEARCH_STEPS).
+ * The answer depends on `mains` and `others` alone.
+ *
+ * Unlike uniqueSubset (one main line at a time), this looks at all main lines together, so it also
+ * settles two main lines of the same amount and print, and groups of more than 20 lines.
+ */
+function uniqueStars(mains: RLine[], others: RLine[]): RLine[][] | null {
+  const printed = (l: RLine) => JSON.stringify([l.accountKey, l.dr.toFixed(2), l.src.name, l.src.memo, l.src.className]);
+  const kinds: Array<{ amount: Decimal; lines: RLine[] }> = [];
+  const kindAt = new Map<string, number>();
+  for (const l of others) {
+    const k = printed(l);
+    const at = kindAt.get(k);
+    if (at === undefined) {
+      kindAt.set(k, kinds.length);
+      kinds.push({ amount: l.dr, lines: [l] });
+    } else {
+      kinds[at].lines.push(l);
+    }
+  }
+  // Not searched at all: too deep, or more ways to deal the lines out than a search could rule out.
+  if (mains.length * kinds.length > MAX_STAR_SEARCH_CELLS) return null;
+  let waysLog2 = 0;
+  for (const kind of kinds) {
+    for (let j = 1; j <= kind.lines.length; j++) waysLog2 += Math.log2((mains.length - 1 + j) / j);
+  }
+  if (waysLog2 > MAX_STAR_SEARCH_WAYS_LOG2) return null;
+
+  // The kinds are dealt out largest amount first: a large line fits few main lines, so a wrong
+  // start is dropped early.
+  const order = kinds.map((_, k) => k).sort((a, b) => kinds[b].amount.abs().comparedTo(kinds[a].amount.abs()) || a - b);
+  // What the kinds from place `p` of that order on can still add to, or take from, a main line's entry.
+  const up: Decimal[] = [];
+  const down: Decimal[] = [];
+  up[kinds.length] = Money.zero();
+  down[kinds.length] = Money.zero();
+  for (let p = kinds.length - 1; p >= 0; p--) {
+    const all = kinds[order[p]].amount.times(kinds[order[p]].lines.length);
+    up[p] = all.isPositive() ? up[p + 1].plus(all) : up[p + 1];
+    down[p] = all.isNegative() ? down[p + 1].plus(all) : down[p + 1];
+  }
+
+  const mainPrint = mains.map(printed);
+  /** need[i]: what main line i's entry still lacks. share[i][k]: lines of kind k given to main line i. */
+  const need = mains.map((m) => m.dr.negated());
+  const share = mains.map(() => kinds.map(() => 0));
+  const search: { steps: number; stopped: boolean; shape: string | null; share: number[][] } = {
+    steps: 0,
+    stopped: false,
+    shape: null,
+    share: [],
+  };
+
+  /** All kinds are dealt out: an answer when every entry balances. */
+  const answer = (): void => {
+    if (!need.every((n) => n.isZero())) return;
+    const shape = JSON.stringify(mains.map((_, i) => JSON.stringify([mainPrint[i], share[i]])).sort());
+    if (search.shape === null) {
+      search.shape = shape;
+      search.share = share.map((s) => [...s]);
+    } else if (search.shape !== shape) {
+      search.stopped = true; // two different answers: the report does not say which
+    }
+  };
+  /**
+   * Hand the `left` lines of the kind at place `p` not yet given out to main lines `i` and after
+   * (earlier main lines first), then go on to the next kind. Nests at most one call per main line
+   * and kind, which MAX_STAR_SEARCH_CELLS bounds.
+   */
+  const deal = (p: number, i: number, left: number): void => {
+    const k = order[p];
+    const last = i === mains.length - 1;
+    const had = need[i];
+    for (let n = left; n >= (last ? left : 0) && !search.stopped; n--) {
+      if (++search.steps > MAX_STAR_SEARCH_STEPS) {
+        search.stopped = true;
+        break;
+      }
+      // Main line i gets no more of this kind: the kinds after it must be able to make up the rest.
+      const still = had.minus(kinds[k].amount.times(n));
+      if (still.lessThan(down[p + 1]) || still.greaterThan(up[p + 1])) continue;
+      share[i][k] = n;
+      need[i] = still;
+      if (!last) deal(p, i + 1, left - n);
+      else if (p + 1 === kinds.length) answer();
+      else deal(p + 1, 0, kinds[order[p + 1]].lines.length);
+    }
+    share[i][k] = 0;
+    need[i] = had;
+  };
+  if (kinds.length) deal(0, 0, kinds[order[0]].lines.length);
+  else answer();
+  lastStarSearch.searches++;
+  lastStarSearch.steps += Math.min(search.steps, MAX_STAR_SEARCH_STEPS);
+  if (search.stopped || search.shape === null) return null;
+
+  // Main lines that print the same are interchangeable too, and which of them the search gave
+  // which lines depends on its order. So that the entries do not: among such main lines, the
+  // earlier one gets the share with more of the first kind of line (then the second, and so on).
+  const mine = [...search.share];
+  const samePrint = new Map<string, number[]>();
+  mainPrint.forEach((print, i) => samePrint.set(print, [...(samePrint.get(print) ?? []), i]));
+  for (const them of samePrint.values()) {
+    const shares = them
+      .map((i) => search.share[i])
+      .sort((a, b) => {
+        const k = a.findIndex((n, at) => n !== b[at]);
+        return k < 0 ? 0 : b[k] - a[k];
+      });
+    them.forEach((i, at) => (mine[i] = shares[at]));
+  }
+  const next = kinds.map(() => 0);
+  return mains.map((m, i) => {
+    const lines: RLine[] = [];
+    kinds.forEach((kind, k) => {
+      for (let n = 0; n < mine[i][k]; n++) lines.push(kind.lines[next[k]++]);
+    });
+    return [m, ...lines.sort((a, b) => a.id - b.id)];
+  });
+}
+
+/** A star of solveGroup's step 2: `entry[0]` is the main line. `byName`: the payee name alone chose its lines. */
+interface Star {
+  entry: RLine[];
+  byName: boolean;
+}
+
+/**
+ * Unrelated entries with the same type, date and blank Num that solveGroup put in ONE entry (its
+ * step 3), as the separate entries they are, when the report itself proves it. Null when it does
+ * not: the entries of solveGroup then stand as they are.
+ *
+ * QuickBooks Desktop prints '-SPLIT-' on the main line of an entry of three or more lines, and the
+ * main line's account in the Split cell of every other line of that entry. So the main lines in
+ * account X and the lines whose Split names X belong together, and lines that gather around
+ * different accounts are different entries. That is proof only when:
+ *  - every line says where it belongs (a '-SPLIT-' main line, or a Split that names a known account);
+ *  - the lines around each account balance on their own;
+ *  - lines around an account with no main line are all in that account (entries of two lines
+ *    inside one account, the only kind step 1 leaves behind).
+ * Several main lines in the same account are several entries; they are told apart when the
+ * amounts allow one answer only (uniqueStars), and stay one entry otherwise.
+ *
+ * Where step 2 gave a main line of that account its lines by payee name alone, that star is looked
+ * at again with the rest: with three main lines of one name of which two offset each other, the
+ * first took every line and left the two others to step 3. The one answer the amounts allow, when
+ * there is one, replaces such a star too (`dropped`).
+ *
+ * Amounts never move between accounts: the same lines are only grouped differently, and every
+ * group returned balances. `was`: the entries of solveGroup that held an entry's lines.
+ */
+function provenEntries(
+  stars: Star[],
+  rest: RLine[],
+): { dropped: RLine[][]; entries: Array<{ lines: RLine[]; was: RLine[][] }> } | null {
+  const around = new Map<string, { mains: RLine[]; others: RLine[]; all: RLine[] }>();
+  for (const l of rest) {
+    const hub = l.marker ? l.accountKey : l.splitKey;
+    if (!hub) return null;
+    const h = around.get(hub) ?? { mains: [], others: [], all: [] };
+    (l.marker ? h.mains : h.others).push(l);
+    h.all.push(l);
+    around.set(hub, h);
+  }
+  const dropped: RLine[][] = [rest];
+  const entries: Array<{ lines: RLine[]; was: RLine[][] }> = [];
+  const inOrder = (a: RLine, b: RLine) => a.id - b.id;
+  for (const [hub, h] of around) {
+    if (!sumDr(h.all).isZero()) return null;
+    const hubStars = stars.filter((s) => s.entry[0].accountKey === hub);
+    if (!h.mains.length) {
+      // With a star in this account, these lines could as well be more lines of that star.
+      if (hubStars.length || h.others.some((l) => l.accountKey !== hub)) return null;
+      entries.push({ lines: h.all, was: [rest] });
+    } else if (h.mains.length === 1) {
+      entries.push({ lines: [h.mains[0], ...h.others], was: [rest] });
+    } else if (!hubStars.some((s) => s.byName)) {
+      for (const lines of uniqueStars(h.mains, h.others) ?? [h.all]) entries.push({ lines, was: [rest] });
+    } else {
+      const told = uniqueStars(
+        [...hubStars.map((s) => s.entry[0]), ...h.mains].sort(inOrder),
+        [...hubStars.flatMap((s) => s.entry.slice(1)), ...h.others].sort(inOrder),
+      );
+      if (!told) {
+        entries.push({ lines: h.all, was: [rest] });
+        continue;
+      }
+      const kept = new Set<RLine[]>();
+      for (const lines of told) {
+        const asBefore = hubStars.find((s) => s.entry.length === lines.length && s.entry.every((l) => lines.includes(l)));
+        if (asBefore) kept.add(asBefore.entry);
+        else entries.push({ lines, was: [...hubStars.map((s) => s.entry), rest].filter((e) => e.some((l) => lines.includes(l))) });
+      }
+      for (const s of hubStars) if (!kept.has(s.entry)) dropped.push(s.entry);
+    }
+  }
+  // One entry holding the lines of step 3 again: nothing was told apart.
+  if (entries.length === 1 && dropped.length === 1) return null;
+  return { dropped, entries };
+}
+
+/**
  * Split one candidate group (same type/date/num/adj, or same Trans #) into balanced entries:
  *  1. pairs  — line in A whose Split is B  ↔  line in B whose Split is A, equal and opposite;
  *  2. stars  — '-SPLIT-' main line in A + the lines whose Split is A that exactly offset it;
  *  3. rest   — whatever remains: one entry if it balances and no line's Split contradicts it,
  *              otherwise a review item.
+ * These are the entries as 1.8.13 rebuilt them, and their sourceRefs are in people's books.
+ * provenEntries tells the one entry of step 3 apart afterwards, from `steps`.
  */
 function solveGroup(
   lines: RLine[],
   byTransId: boolean,
-): { txns: RLine[][]; leftover: RLine[]; contradicts: boolean } {
+): {
+  txns: RLine[][];
+  leftover: RLine[];
+  contradicts: boolean;
+  /** Set when step 3 posted what remained as one entry (`rest`, the last of `txns`): that entry and the stars of step 2. */
+  steps?: { stars: Star[]; rest: RLine[] };
+} {
   const total = sumDr(lines);
   if (byTransId) {
     return total.isZero() ? { txns: [lines], leftover: [], contradicts: false } : { txns: [], leftover: lines, contradicts: false };
@@ -1286,6 +1552,7 @@ function solveGroup(
   }
 
   // 2. stars
+  const stars: Star[] = [];
   for (const m of lines) {
     if (used.has(m.id) || !m.marker) continue;
     const cands = free().filter((y) => y !== m && !y.marker && y.splitKey === m.accountKey);
@@ -1293,16 +1560,22 @@ function solveGroup(
     const target = m.dr.negated();
     const mainsHere = free().filter((y) => y.marker && y.accountKey === m.accountKey).length;
     let chosen: RLine[] | null = null;
+    let byName = false;
     if (mainsHere === 1 && sumDr(cands).equals(target)) chosen = cands;
     if (!chosen) {
       const sameName = cands.filter((c) => c.src.name === m.src.name);
-      if (sameName.length && sumDr(sameName).equals(target)) chosen = sameName;
+      if (sameName.length && sumDr(sameName).equals(target)) {
+        chosen = sameName;
+        byName = true;
+      }
     }
     if (!chosen) chosen = uniqueSubset(cands, target);
     if (chosen) {
       used.add(m.id);
       for (const c of chosen) used.add(c.id);
-      txns.push([m, ...chosen]);
+      const entry = [m, ...chosen];
+      stars.push({ entry, byName });
+      txns.push(entry);
     }
   }
 
@@ -1320,7 +1593,7 @@ function solveGroup(
     }
     if (splitsConsistent(rest)) {
       txns.push(rest);
-      return { txns, leftover: [], contradicts: false };
+      return { txns, leftover: [], contradicts: false, steps: { stars, rest } };
     }
     // Balanced, but the Split column says these lines belong to other transactions: never force it.
     return { txns, leftover: rest, contradicts: true };
@@ -1856,41 +2129,79 @@ export function analyzeGl(report: GlReport, opts: AnalyzeOptions = {}): GlAnalys
   const classes = new Set<string>();
   for (const l of allLines) if (l.className) classes.add(l.className);
 
-  for (const [gk, g] of groups) {
-    const { txns, leftover, contradicts } = solveGroup(g.lines, g.byTransId);
+  /** One rebuilt entry as it is posted: its header (from the main line) and its lines. */
+  const entryOf = (t: RLine[]) => {
+    const main = t.find((l) => l.marker) ?? t[0];
+    const src = main.src;
+    const header = {
+      type: src.type,
+      date: src.date,
+      num: src.num,
+      adj: src.adj,
+      name: src.name || t.find((l) => l.src.name)?.src.name || '',
+      memo: src.memo || t.find((l) => l.src.memo)?.src.memo || '',
+    };
+    const lines: GlTxnLine[] = t.map((l) => ({
+      accountKey: l.accountKey,
+      debit: toAmountString(l.dr.isPositive() ? l.dr : 0),
+      credit: toAmountString(l.dr.isNegative() ? l.dr.negated() : 0),
+      memo: l.src.memo,
+      name: l.src.name,
+      className: l.src.className,
+    }));
+    return { header, lines };
+  };
+  /** The next unused sourceRef for an entry: its fingerprint plus how often that was seen before. */
+  const nextRef = (e: ReturnType<typeof entryOf>): string => {
+    const fingerprint = hashOf([
+      e.header.type.toLowerCase(),
+      e.header.date,
+      e.header.num,
+      e.header.adj,
+      e.lines
+        .map((l) => [byKey.get(l.accountKey)!.fullName.toLowerCase(), l.debit, l.credit, l.name, l.memo, l.className])
+        .sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1)),
+    ]);
+    const occ = occurrences.get(fingerprint) ?? 0;
+    occurrences.set(fingerprint, occ + 1);
+    return `qbgl:${fingerprint}:${occ}`;
+  };
+
+  // First every entry of the whole report as 1.8.13 rebuilt it, with the sourceRef it gave it, in
+  // its order. A company that imported this report before holds its entries under these.
+  const rebuilt = [...groups].map(([gk, g]) => {
+    const solved = solveGroup(g.lines, g.byTransId);
+    const asBefore = new Map(solved.txns.map((t) => [t, { entry: entryOf(t), ref: '' }]));
+    for (const b of asBefore.values()) b.ref = nextRef(b.entry);
+    return { gk, solved, asBefore };
+  });
+  lastStarSearch.searches = 0;
+  lastStarSearch.steps = 0;
+
+  for (const { gk, solved, asBefore } of rebuilt) {
+    const { leftover, contradicts } = solved;
+    // What the report proves about this group, from this group alone.
+    const told = solved.steps ? provenEntries(solved.steps.stars, solved.steps.rest) : null;
+    // Entries the report proves to be apart replace the ones that held their lines. Each gets a
+    // sourceRef of its own (numbered after every 1.8.13 one of the report, so it is never one of
+    // them) and carries the sourceRefs of the entries it replaces as `legacyRefs`: the import
+    // takes an entry for imported when either is in the books, so a report imported before posts
+    // nothing twice.
+    const replaces = new Map(told?.entries.map((e) => [e.lines, e.was]));
+    const txns = told ? [...solved.txns.filter((t) => !told.dropped.includes(t)), ...replaces.keys()] : solved.txns;
     for (const t of txns) {
       // Invariant: every rebuilt entry balances exactly (re-checked by postJournalEntry).
       if (!sumDr(t).isZero()) throw new ServiceError('INTERNAL', `Rebuilt entry ${gk} does not balance.`);
-      const main = t.find((l) => l.marker) ?? t[0];
-      const src = main.src;
-      const header = {
-        type: src.type,
-        date: src.date,
-        num: src.num,
-        adj: src.adj,
-        name: src.name || t.find((l) => l.src.name)?.src.name || '',
-        memo: src.memo || t.find((l) => l.src.memo)?.src.memo || '',
-      };
-      const lines: GlTxnLine[] = t.map((l) => ({
-        accountKey: l.accountKey,
-        debit: toAmountString(l.dr.isPositive() ? l.dr : 0),
-        credit: toAmountString(l.dr.isNegative() ? l.dr.negated() : 0),
-        memo: l.src.memo,
-        name: l.src.name,
-        className: l.src.className,
-      }));
-      const fingerprint = hashOf([
-        header.type.toLowerCase(),
-        header.date,
-        header.num,
-        header.adj,
-        lines
-          .map((l) => [byKey.get(l.accountKey)!.fullName.toLowerCase(), l.debit, l.credit, l.name, l.memo, l.className])
-          .sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1)),
-      ]);
-      const occ = occurrences.get(fingerprint) ?? 0;
-      occurrences.set(fingerprint, occ + 1);
-      transactions.push({ ref: `qbgl:${fingerprint}:${occ}`, ...header, lines });
+      const entry = asBefore.get(t)?.entry ?? entryOf(t);
+      const { header, lines } = entry;
+      const ref = asBefore.get(t)?.ref ?? nextRef(entry);
+      const was = replaces.get(t);
+      transactions.push({
+        ref,
+        ...header,
+        lines,
+        ...(was ? { legacyRefs: [...new Set(was.map((b) => asBefore.get(b)!.ref))] } : {}),
+      });
       const role = roleOfType(header.type);
       vote(header.name, role);
       for (const l of lines) {
@@ -2030,7 +2341,9 @@ export function analyzeGl(report: GlReport, opts: AnalyzeOptions = {}): GlAnalys
       ? { kind: ref.kind, asOf: ref.asOf, matched: refMatched, unmatched: refUnmatched }
       : undefined,
     tbUnmatched,
-    errors,
+    // A QuickBooks Online ledger is refused with that one message (see parseGlGrid): the checks
+    // above were run on accounts that never closed, and their errors would only bury it.
+    errors: report.errors.includes(ONLINE_LEDGER_NOT_READ) ? [ONLINE_LEDGER_NOT_READ] : errors,
     warnings,
   };
 }

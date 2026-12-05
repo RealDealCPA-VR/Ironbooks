@@ -21,7 +21,7 @@
  * returned for review and never posted; they show up in the proof as differences.
  */
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, inArray, like, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, like, lte, sql } from 'drizzle-orm';
 import type Decimal from 'decimal.js';
 import {
   accounts,
@@ -61,6 +61,7 @@ import {
   type GlAccountView,
   type GlAnalysis,
   type GlReviewItem,
+  type GlTxn,
   type QbAccountType,
   type ReferenceData,
 } from './qbGlParse';
@@ -299,7 +300,7 @@ export interface GlPreview {
   qbTypes: readonly string[];
   /** Posted entries already in the file that did NOT come from a GL import. */
   otherPostedEntries: number;
-  /** Rebuilt transactions already imported earlier (same sourceRef). */
+  /** Rebuilt transactions already imported earlier (their sourceRef, or one 1.8.13 gave them, is in the books). */
   alreadyImported: number;
   /**
    * Existing accounts this report is mapped onto that already hold entries which did not come
@@ -594,7 +595,7 @@ export async function previewGlImport(ctx: ServiceContext, input: GlImportInput)
         sql`(${journalEntries.sourceRef} IS NULL OR ${journalEntries.sourceRef} NOT LIKE 'qbgl:%')`,
       ),
     );
-  const already = await existingRefs(ctx, analysis.transactions.map((t) => t.ref));
+  const already = await existingRefs(ctx, refsToLookUp(analysis.transactions));
   const count = (role: string) => analysis.names.filter((n) => n.role === role).length;
   const existingEntries = await nonGlEntriesIn(
     ctx,
@@ -632,9 +633,44 @@ export async function previewGlImport(ctx: ServiceContext, input: GlImportInput)
     existingAccounts: p.existing,
     qbTypes: QB_ACCOUNT_TYPES,
     otherPostedEntries: other?.n ?? 0,
-    alreadyImported: already.size,
+    alreadyImported: analysis.transactions.filter((t) => isAlreadyImported(t, already)).length,
     existingEntries,
   };
+}
+
+/**
+ * Every sourceRef a rebuilt transaction may be in the books under: its own, and for entries that
+ * 1.8.13 rebuilt differently, the ones it gave the entries that held their lines (GlTxn.legacyRefs).
+ */
+const refsToLookUp = (txns: GlTxn[]) => txns.flatMap((t) => [t.ref, ...(t.legacyRefs ?? [])]);
+
+/** Imported before: its own sourceRef is in the books (`posted`, from existingRefs), or one of its legacy ones. */
+const isAlreadyImported = (t: GlTxn, posted: Set<string>) =>
+  posted.has(t.ref) || (t.legacyRefs ?? []).some((r) => posted.has(r));
+
+/**
+ * A sentence for the refusal when the books hold only some of the entries an earlier import made
+ * of the same lines. 1.8.13 could record the lines of one entry in two entries (GlTxn.legacyRefs
+ * then names both). With one of the two voided and the other (`refs`) still in the books, the
+ * entry is skipped as imported before, but part of its amounts is missing, so the accounts cannot
+ * match. Says which entries to void. Empty when there are none.
+ */
+async function leftOfOlderImport(ctx: ServiceContext, refs: string[]): Promise<string> {
+  if (!refs.length) return '';
+  const rows = await ctx.db
+    .select({ number: journalEntries.entryNumber, date: journalEntries.date, description: journalEntries.description })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.companyId, ctx.companyId), inArray(journalEntries.sourceRef, refs), sql`${journalEntries.status} <> 'void'`))
+    .orderBy(asc(journalEntries.entryNumber));
+  if (!rows.length) return '';
+  const SHOWN = 5;
+  const named = rows
+    .slice(0, SHOWN)
+    .map((r) => `journal entry ${r.number} dated ${r.date.toISOString().slice(0, 10)} ("${r.description}")`)
+    .join(', ');
+  const more = rows.length > SHOWN ? `, and ${rows.length - SHOWN} more` : '';
+  const one = rows.length === 1;
+  return ` An earlier import of this report recorded some of its entries together. Part of what it recorded has been voided and part is still in the books: ${named}${more}. Void ${one ? 'that entry' : 'those entries'} too, then import again.`;
 }
 
 /** sourceRefs (of non-void entries) that already exist in this company. */
@@ -1431,10 +1467,17 @@ async function runGlImportUnanalyzed(
         const r = names.resolve(raw, { side, prefer: roleOf.get(raw.toLowerCase()) ?? null });
         return r ? { entityType: r.entityType, entityId: r.entityId } : {};
       };
-      const already = await existingRefs(tx, analysis.transactions.map((t) => t.ref));
+      const already = await existingRefs(tx, refsToLookUp(analysis.transactions));
+      // Older entries (legacy sourceRefs) still in the books that made the run skip an entry of
+      // which another older entry is gone: see leftOfOlderImport.
+      const leftOfOlder = new Set<string>();
       for (const t of analysis.transactions) {
-        if (already.has(t.ref)) {
+        if (isAlreadyImported(t, already)) {
           counts.entriesAlreadyImported++;
+          const older = t.legacyRefs ?? [];
+          if (!already.has(t.ref) && older.some((r) => !already.has(r))) {
+            for (const r of older) if (already.has(r)) leftOfOlder.add(r);
+          }
           continue;
         }
         const description = [
@@ -1562,7 +1605,7 @@ async function runGlImportUnanalyzed(
           ok: false,
           dryRun,
           rolledBack: true,
-          message: `Nothing was saved: ${what}.${orderHint} Review the differences${analysis.review.length ? ` and the ${analysis.review.length} transaction(s) that couldn't be matched` : ''}, or choose to post the difference to "${QB_SUSPENSE.name}" so you can sort it out later.`,
+          message: `Nothing was saved: ${what}.${await leftOfOlderImport(tx, [...leftOfOlder])}${orderHint} Review the differences${analysis.review.length ? ` and the ${analysis.review.length} transaction(s) that couldn't be matched` : ''}, or choose to post the difference to "${QB_SUSPENSE.name}" so you can sort it out later.`,
           proof,
           counts,
           review: analysis.review,

@@ -797,7 +797,7 @@ describe("phase 6: an account's rows against the activity on its Total row", () 
   });
 });
 
-describe('phase 6: QuickBooks Online "Total for X" rows (not changed)', () => {
+describe('phase 6: QuickBooks Online "Total for X" rows (still refused, with one message)', () => {
   it('a ledger with "Total for X" rows is still refused, not read with every ending balance at zero', () => {
     // QuickBooks Online prints no ending balance on its Total rows, and the reader takes an
     // account's ending balance from its Total row (a blank there is zero). Closing "Checking" on
@@ -815,9 +815,10 @@ describe('phase 6: QuickBooks Online "Total for X" rows (not changed)', () => {
       ['', '01/03/2024', 'Expense', '7', 'Gas Co', '', 'Checking', '40.00', '40.00'],
       ['Total for Fuel Expense', '', '', '', '', '', '', '$40.00', ''],
     ]);
+    // One message for the file since the release after 1.8.13 (qbGlParse.importfix2.test.ts). It was
+    // 'Row 8: "Total for Checking" does not match any open account heading.' and the same for row 11.
     expect(report.errors).toEqual([
-      'Row 8: "Total for Checking" does not match any open account heading.',
-      'Row 11: "Total for Fuel Expense" does not match any open account heading.',
+      'This General Ledger looks like it comes from QuickBooks Online (its total rows read "Total for …"). Ironbooks reads the General Ledger report of QuickBooks Desktop. It cannot read the one from QuickBooks Online, so this file cannot be imported.',
     ]);
   });
 });
