@@ -68,6 +68,7 @@ import { currencyRate } from './exchangeRates';
 import { foreignCode } from './fxLines';
 import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry } from './posting';
 import { voidOpenItemOffset } from './openItemsOffset';
+import { retainageAccountIdOf, retainageAccountState, retainageCodeTakenMessage } from './retainageAccount';
 import { recordCOGS, valueRemainderAfter, restoreItemCosts, snapshotItemCosts, type ItemCostSnapshot } from './inventory';
 import { consumeStock, restoreConsumedStock } from './fifo';
 import {
@@ -466,13 +467,12 @@ async function retainageGuard(
   },
 ): Promise<() => Promise<void>> {
   const none = async () => {};
-  const [ret] = await tx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, tx.companyId), eq(accounts.code, '1250')));
-  if (!ret) return none;
+  // The retainage account, not merely account 1250: on a converted chart 1250 can be A/R itself,
+  // and an ordinary line on it is no retainage billing (retainageAccount.ts, holdsRetainage).
+  const retId = await retainageAccountIdOf(tx);
+  if (!retId) return none;
   const holds = touched.held.some((h) => h != null && Money.of(h).greaterThan(0));
-  if (!holds && !touched.lineAccountIds.some((id) => id === ret.id)) return none;
+  if (!holds && !touched.lineAccountIds.some((id) => id === retId)) return none;
   // Imported lazily: retainage.ts imports this module (createInvoice).
   const { retainageReport } = await import('./retainage');
   const ids = [...new Set(customerIds)];
@@ -746,6 +746,12 @@ async function prepareInvoice(
   // stay out of A/R (I11: A/R aging == the A/R accounts on the balance sheet). It is billed
   // later with an invoice line on this account, which moves it into A/R.
   const usesRetainage = input.retainagePercent != null && Money.of(input.retainagePercent).greaterThan(0);
+  if (usesRetainage) {
+    // On a chart converted from QuickBooks, 1250 can be another account (Accounts Receivable, a
+    // bank account): the held amount was posted into it. Refused, naming the account.
+    const state = await retainageAccountState(ctx);
+    if (state.account && !state.holds) throw validation(retainageCodeTakenMessage(state.account.name));
+  }
   const retainageAcctId = usesRetainage
     ? await getOrCreateAccountByCode(ctx, '1250', {
         name: 'Retainage Receivable',

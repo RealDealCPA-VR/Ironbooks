@@ -797,11 +797,13 @@ describe("phase 6: an account's rows against the activity on its Total row", () 
   });
 });
 
-describe('phase 6: QuickBooks Online "Total for X" rows (still refused, with one message)', () => {
-  it('a ledger with "Total for X" rows is still refused, not read with every ending balance at zero', () => {
-    // QuickBooks Online prints no ending balance on its Total rows, and the reader takes an
-    // account's ending balance from its Total row (a blank there is zero). Closing "Checking" on
-    // "Total for Checking" would accept this report with wrong balances, so it stays refused.
+describe('phase 6: QuickBooks Online "Total for X" rows (read since 1.8.15, never with zero endings)', () => {
+  it('a ledger with "Total for X" rows is not read with every ending balance at zero', () => {
+    // QuickBooks Online prints no ending balance on its Total rows. Taking a blank there for zero
+    // would accept this report with wrong balances. 1.8.14 refused such a ledger; since 1.8.15 each
+    // ending balance is worked out from the account's rows (qbGlParse.online.importfix3.test.ts),
+    // and this one, which has no equity account, is stopped by the beginning balances not netting
+    // to zero.
     const report = parse([
       ['Import Fix Co'],
       ['General Ledger'],
@@ -815,10 +817,11 @@ describe('phase 6: QuickBooks Online "Total for X" rows (still refused, with one
       ['', '01/03/2024', 'Expense', '7', 'Gas Co', '', 'Checking', '40.00', '40.00'],
       ['Total for Fuel Expense', '', '', '', '', '', '', '$40.00', ''],
     ]);
-    // One message for the file since the release after 1.8.13 (qbGlParse.importfix2.test.ts). It was
-    // 'Row 8: "Total for Checking" does not match any open account heading.' and the same for row 11.
-    expect(report.errors).toEqual([
-      'This General Ledger looks like it comes from QuickBooks Online (its total rows read "Total for …"). Ironbooks reads the General Ledger report of QuickBooks Desktop. It cannot read the one from QuickBooks Online, so this file cannot be imported.',
+    expect(report.errors).toEqual([]);
+    expect(report.accounts.map((a) => [a.name, a.total?.balance])).toEqual([
+      ['Checking', '960.00'],
+      ['Fuel Expense', '40.00'],
     ]);
+    expect(analyzeGl(report).errors.some((e) => /beginning balances in this report don't add up to zero/.test(e))).toBe(true);
   });
 });

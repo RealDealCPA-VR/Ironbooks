@@ -495,8 +495,9 @@ describe('item 23: the item list of a real QuickBooks export (groups with their 
     await importIIF(b, exported);
     expect(await ratesOf(b)).toEqual({ 'Harbor Levy': '0.065000', 'Harbor Surcharge': '0.012500', 'Harbor Combined': '0.077500' });
     expect((await customerNamed(b, 'Quarry Lane Gardens')).taxRateId).toBe((await rateNamed(b, 'Harbor Combined')).id);
-    // Our export has no member rows for a sales tax group: the sum comes back as one plain rate.
-    expect(await taxComponentsOf(b, 'Harbor Combined')).toEqual({});
+    // Since 1.8.15 our export writes a sales tax group with its member rows (as QuickBooks does),
+    // so it comes back as the same combined rate (it came back as one plain rate in 1.8.14).
+    expect(await taxComponentsOf(b, 'Harbor Combined')).toEqual({ 'Harbor Levy': '0.065000', 'Harbor Surcharge': '0.012500' });
     // An item group's components are written (INVITEMCOMP) and come back.
     expect(await bomOf(b, 'Basin Bundle')).toEqual({ 'Granite Basin': 1, 'Basin Pump': 1, 'Basin Setup': 1 });
   });

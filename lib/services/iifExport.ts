@@ -30,6 +30,7 @@ import {
   priceLevels,
   salesReps,
   salesTaxCodes,
+  taxRateComponents,
   taxRates,
   vendorTypes,
   vendors,
@@ -429,30 +430,89 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
     );
     const itemFieldCells = (cf: Record<string, string> | null) =>
       Object.fromEntries(itemLabels.map((l, n) => [`CUSTFLD${n + 1}`, cf?.[l] ?? '']));
-    w.section(
-      'INVITEM',
-      [
-        'NAME', 'INVITEMTYPE', 'DESC', 'ACCNT', 'ASSETACCNT', 'COGSACCNT', 'PRICE', 'COST', 'TAXABLE', 'REORDERPOINT', 'HIDDEN', 'QNTY', 'VALUE',
-        ...itemLabels.map((_, n) => `CUSTFLD${n + 1}`),
-      ],
-      rows.map((i) => ({
-        ...stockOf(i),
-        ...itemFieldCells(i.customFields ?? null),
-        NAME: i.name,
-        INVITEMTYPE: qbItemType(i.type, hasBom.has(i.id) && i.type === 'inventory'),
-        DESC: i.description,
-        ACCNT: acctPath(i.incomeAccountId),
-        // Only inventory carries an asset account: a PART (non-inventory) row with one reads back as
-        // inventory (older exports wrote inventory as PART).
-        ASSETACCNT: i.type === 'inventory' ? acctPath(i.assetAccountId) : '',
-        COGSACCNT: acctPath(i.expenseAccountId),
-        PRICE: i.salesPrice ? (i.type === 'sales_tax' ? `${Money.of(i.salesPrice).toString()}%` : toAmountString(i.salesPrice)) : '',
-        COST: i.purchaseCost ? toAmountString(i.purchaseCost) : '',
-        TAXABLE: i.taxable ? 'Y' : 'N',
-        REORDERPOINT: i.reorderPoint ?? '',
-        HIDDEN: i.isActive ? 'N' : 'Y',
-      })),
-    );
+
+    // Sales tax items, written as QuickBooks writes them: a single sales tax item is COMPTAX, a
+    // sales tax group is STAX followed by its members and ENDTAX (in the second item block, see
+    // below). A sales tax item's rate is the tax rate of the same name (the import makes one for
+    // each, qbImport importIifTaxRates); its percentage is written from that rate, which is exact,
+    // not from the item's price, which holds 2 decimals (7.125% went out as 7.13%).
+    const rateRows = await ctx.db
+      .select({ id: taxRates.id, name: taxRates.name, rate: taxRates.rate })
+      .from(taxRates)
+      .where(eq(taxRates.companyId, ctx.companyId));
+    const rateByName = new Map(rateRows.map((r) => [r.name.trim().toLowerCase(), r]));
+    const taxItemByName = new Map(rows.filter((i) => i.type === 'sales_tax').map((i) => [i.name.trim().toLowerCase(), i]));
+    const components = await ctx.db
+      .select({ taxRateId: taxRateComponents.taxRateId, name: taxRateComponents.name, rate: taxRateComponents.rate })
+      .from(taxRateComponents)
+      .where(eq(taxRateComponents.companyId, ctx.companyId));
+    /**
+     * Sales tax groups: a sales tax item whose rate is a combined rate, every component of which is
+     * another sales tax item with a rate of its own at the component's rate. Such a group goes out
+     * with its members, so the import makes it the same combined rate again (before, it went out as
+     * one plain rate and its components were lost). A combined rate whose components are not all
+     * such items stays one plain rate at its total, as before.
+     */
+    const groupMembers = new Map<string, string[]>();
+    for (const item of taxItemByName.values()) {
+      const rate = rateByName.get(item.name.trim().toLowerCase());
+      const comps = rate ? components.filter((c) => c.taxRateId === rate.id) : [];
+      if (!comps.length) continue;
+      const members = comps.map((c) => {
+        const member = taxItemByName.get(c.name.trim().toLowerCase());
+        const own = member ? rateByName.get(member.name.trim().toLowerCase()) : undefined;
+        return member && member.id !== item.id && own && Money.of(own.rate).equals(Money.of(c.rate)) ? member.name : null;
+      });
+      if (members.every((m): m is string => m !== null)) groupMembers.set(item.id, members);
+    }
+    const percentOfTaxItem = (i: (typeof rows)[number]): string => {
+      const rate = rateByName.get(i.name.trim().toLowerCase());
+      if (rate) return `${Money.of(rate.rate).times(100).toString()}%`;
+      return i.salesPrice ? `${Money.of(i.salesPrice).toString()}%` : '';
+    };
+
+    const itemCols = [
+      'NAME', 'INVITEMTYPE', 'DESC', 'ACCNT', 'ASSETACCNT', 'COGSACCNT', 'PRICE', 'COST', 'TAXABLE', 'REORDERPOINT', 'HIDDEN', 'QNTY', 'VALUE',
+      ...itemLabels.map((_, n) => `CUSTFLD${n + 1}`),
+    ];
+    const itemRow = (i: (typeof rows)[number]) => ({
+      ...stockOf(i),
+      ...itemFieldCells(i.customFields ?? null),
+      NAME: i.name,
+      INVITEMTYPE:
+        i.type === 'sales_tax' ? (groupMembers.has(i.id) ? 'STAX' : 'COMPTAX') : qbItemType(i.type, hasBom.has(i.id) && i.type === 'inventory'),
+      DESC: i.description,
+      ACCNT: acctPath(i.incomeAccountId),
+      // Only inventory carries an asset account: a PART (non-inventory) row with one reads back as
+      // inventory (older exports wrote inventory as PART).
+      ASSETACCNT: i.type === 'inventory' ? acctPath(i.assetAccountId) : '',
+      COGSACCNT: acctPath(i.expenseAccountId),
+      // A group has no percentage of its own: it is the sum of its members' (a percentage on its
+      // row would make the import take it for one plain rate).
+      PRICE:
+        i.type === 'sales_tax'
+          ? groupMembers.has(i.id) ? '' : percentOfTaxItem(i)
+          : i.salesPrice ? toAmountString(i.salesPrice) : '',
+      COST: i.purchaseCost ? toAmountString(i.purchaseCost) : '',
+      TAXABLE: i.taxable ? 'Y' : 'N',
+      REORDERPOINT: i.reorderPoint ?? '',
+      HIDDEN: i.isActive ? 'N' : 'Y',
+    });
+    w.section('INVITEM', itemCols, rows.filter((i) => !groupMembers.has(i.id)).map(itemRow));
+    // Second item block, as QuickBooks' own list export writes it: each sales tax group followed by
+    // one row per member (its name and type; the member's own row with its rate is in the first
+    // block) and an ENDTAX row. qbImport parseIIF reads it the same way (memberBlockEnd).
+    const groups = rows.filter((i) => groupMembers.has(i.id));
+    if (groups.length) {
+      const line = (r: Record<string, unknown>) => ['INVITEM', ...itemCols.map((c) => iifCell(r[c]))].join('\t');
+      w.raw(`!INVITEM\t${itemCols.join('\t')}`);
+      w.raw('!ENDGRP');
+      for (const g of groups) {
+        w.raw(line(itemRow(g)));
+        for (const m of groupMembers.get(g.id)!) w.raw(line({ NAME: m, INVITEMTYPE: 'COMPTAX' }));
+        w.raw('ENDTAX');
+      }
+    }
     w.section(
       'INVITEMCOMP',
       ['PARENT', 'COMPONENT', 'QNTY'],

@@ -13,8 +13,8 @@
  *    each other, the first main line was given every line of all three entries. Also told apart
  *    now when the amounts allow one answer; as 1.8.13 left it otherwise.
  *  - Point 2: a General Ledger from QuickBooks Online ("Total for X" rows) was refused with one
- *    "does not match any open account heading" error per account. It is still refused, with one
- *    message that says why.
+ *    "does not match any open account heading" error per account. 1.8.14 refused it with one
+ *    message that says why; since 1.8.15 it is read (qbGlParse.online.importfix3.test.ts).
  *
  * The digests and sourceRefs written out below were taken from 1.8.13. Tests marked "as in 1.8.13"
  * pass on that version too: they are the guard that nothing else moved.
@@ -509,22 +509,13 @@ const ONLINE_LEDGER: string[][] = [
 ];
 
 describe('point 2: a General Ledger from QuickBooks Online', () => {
-  it('is refused with one message that says why (it was one "does not match any open account heading" per account)', () => {
+  // Since 1.8.15 such a ledger is read (qbGlParse.online.importfix3.test.ts). The one message is
+  // kept for a report whose "Total for X" rows close nothing.
+  it('is read now: no error, and every account closes on its "Total for X" row', () => {
     const report = parse(ONLINE_LEDGER);
-    expect(report.errors).toEqual([ONLINE_MESSAGE]);
-    // Nothing else is said as an error: the other checks ran on accounts that never closed.
-    expect(analyzeGl(report).errors).toEqual([ONLINE_MESSAGE]);
-  });
-
-  it('one such Total row is enough', () => {
-    const report = parse([
-      ...TITLE,
-      ONLINE_HEADER,
-      ['Checking', '', '', '', '', '', '', '', ''],
-      ['', '01/03/2024', 'Expense', '7', 'Gas Co', '', 'Fuel Expense', '-40.00', '-40.00'],
-      ['Total for Checking', '', '', '', '', '', '', '$-40.00', ''],
-    ]);
-    expect(report.errors).toEqual([ONLINE_MESSAGE]);
+    expect(report.errors).toEqual([]);
+    expect(report.source).toBe('quickbooks-online');
+    expect(analyzeGl(report).errors).toEqual([]);
   });
 
   it('the message is plain: no row numbers, no dash used as punctuation', () => {

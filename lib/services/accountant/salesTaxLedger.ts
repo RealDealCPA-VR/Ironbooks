@@ -59,6 +59,7 @@ import {
 import { Money, allocate, toAmountString } from '@/lib/money';
 import { localDateISO } from '@/lib/dates';
 import type { ServiceContext } from '../_base';
+import { retainageAccountIdOf } from '../retainageAccount';
 
 type Dec = ReturnType<typeof Money.zero>;
 
@@ -1122,10 +1123,9 @@ export async function salesTaxRevenueSummary(
   if (invHeads.length) {
     // Billed retainage (a line on Retainage Receivable, see retainage.ts billRetainage) collects a
     // receivable the original invoice already counted as sales (and taxed): it is not a sale.
-    const [retainageAcct] = await ctx.db
-      .select({ id: accounts.id })
-      .from(accounts)
-      .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, '1250')));
+    // The retainage account, not merely account 1250 (on a converted chart 1250 can be A/R itself).
+    const retainageId = await retainageAccountIdOf(ctx);
+    const retainageAcct = retainageId ? { id: retainageId } : null;
     const lines = await inChunks(
       invHeads.map((h) => h.id),
       (ids) =>

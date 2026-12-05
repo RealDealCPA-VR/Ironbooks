@@ -34,7 +34,7 @@ Start fresh from QuickBooks in one go: export four files from QuickBooks, drop t
 >
 > Good to know: Before importing General Ledger history, set Fiscal Year End under Preferences > Accounting to the fiscal year QuickBooks uses, and import the periods in date order, earliest first. QuickBooks starts income and expense accounts from zero each fiscal year, and the import checks each report that way.
 >
-> Good to know: The General Ledger import reads the General Ledger report of QuickBooks Desktop. A General Ledger exported from QuickBooks Online is laid out differently and is not read; the import says so when it is given one.
+> Good to know: The General Ledger import reads the General Ledger report of QuickBooks Desktop and of QuickBooks Online. From QuickBooks Online, export the General Ledger for all accounts with the Balance column shown: its Total rows print no ending balance, so each account's is worked out from its running balance.
 >
 > Good to know: Try the whole move on a copy first with "Try it on a copy".
 

@@ -19,7 +19,6 @@
  */
 import { and, eq, inArray, lt, notInArray, sql } from 'drizzle-orm';
 import {
-  accounts,
   customers,
   invoiceLines,
   invoices,
@@ -37,7 +36,7 @@ import {
 } from './_base';
 import { createInvoice } from './invoices';
 import { docRef } from './docNumbers';
-import { RETAINAGE_ACCOUNT_CODE } from './retainageAccount';
+import { RETAINAGE_ACCOUNT_CODE, retainageAccountIdOf } from './retainageAccount';
 
 export { RETAINAGE_ACCOUNT_CODE };
 
@@ -74,12 +73,9 @@ export interface RetainageReport {
   ties: boolean;
 }
 
+/** The retainage account (retainageAccount.ts, holdsRetainage): not any account numbered 1250. */
 async function retainageAccountId(ctx: ServiceContext): Promise<string | null> {
-  const [row] = await ctx.db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, RETAINAGE_ACCOUNT_CODE)));
-  return row?.id ?? null;
+  return retainageAccountIdOf(ctx);
 }
 
 const dayAfter = (d: Date) => new Date(d.getTime() + 86_400_000);

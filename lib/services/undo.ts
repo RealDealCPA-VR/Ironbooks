@@ -63,7 +63,7 @@ import {
   vendorCredits,
   vendors,
 } from '@/lib/db/schema';
-import { RETAINAGE_ACCOUNT_CODE } from './retainage';
+import { retainageAccountIdOf } from './retainageAccount';
 import { hasOpenItemOffset } from './openItemsOffset';
 import { apiActivityFor, apiRuleFor } from '@/lib/permissions/routes';
 import { assertRule } from '@/lib/permissions/enforce';
@@ -899,18 +899,15 @@ async function invoiceVoidLinks(ctx: ServiceContext, id: string): Promise<string
   if (bill || check || time) links.push('billable time and costs');
   // Billing retainage = a line on Retainage Receivable (retainage.ts); the void puts it back on
   // hold, and a copy would bill it again without the open-retainage check.
-  const [retainage] = await ctx.db
-    .select({ id: invoiceLines.id })
-    .from(invoiceLines)
-    .innerJoin(accounts, eq(accounts.id, invoiceLines.accountId))
-    .where(
-      and(
-        eq(invoiceLines.invoiceId, id),
-        eq(accounts.companyId, ctx.companyId),
-        eq(accounts.code, RETAINAGE_ACCOUNT_CODE),
-      ),
-    )
-    .limit(1);
+  // The retainage account, not merely account 1250 (on a converted chart 1250 can be A/R itself).
+  const retainageId = await retainageAccountIdOf(ctx);
+  const [retainage] = retainageId
+    ? await ctx.db
+        .select({ id: invoiceLines.id })
+        .from(invoiceLines)
+        .where(and(eq(invoiceLines.invoiceId, id), eq(invoiceLines.accountId, retainageId)))
+        .limit(1)
+    : [];
   if (retainage) links.push('billed retainage');
   if (await hasOpenItemOffset(ctx, 'invoice', id)) links.push(IMPORT_OFFSET_LINK);
   return links;

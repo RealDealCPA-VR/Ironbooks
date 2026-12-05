@@ -1182,12 +1182,9 @@ async function importAccountRow(
   },
 ): Promise<{ id: string; code: string } | null> {
   const name = input.name.trim();
-  // A name without Latin letters or digits ("Касса", "現金") gives no code of its own: it gets a
-  // stable one from the name, as the IIF import gives it. Without it the row was refused.
-  let code =
-    input.code?.trim() ||
-    sanitiseCode(name) ||
-    (name ? `QB-${createHash('sha256').update(name).digest('hex').slice(0, 8).toUpperCase()}` : '');
+  // A name without Latin letters ("Касса", "現金", "Касса 1") gives a stable code made from the name,
+  // as the IIF import gives it (codeFromName). Without it the row was refused, or got "-1".
+  let code = input.code?.trim() || codeFromName(name);
   if (!code) {
     counts.skipped++;
     counts.issues.push({
@@ -1211,6 +1208,31 @@ async function importAccountRow(
   // exists"). A number the file gives is the account's own: same number and name is that account.
   const sameAccount = (other: { parentId: string | null }) =>
     !!input.code?.trim() || (other.parentId ?? null) === (input.parentId ?? null);
+
+  // Books imported with 1.8.14 hold an account such as "Касса 1" under the code its digit gave
+  // ("-1", or a variant "-1-2" when another name gave "-1" too; see codeFromName). The CSV import
+  // finds accounts by code, so the same file imported again made a second one. Such a name is
+  // looked up by name, under the same parent, as an account whose code was taken is below.
+  const legacyCode = input.code?.trim() ? '' : sanitiseCode(name);
+  if (!byCode && legacyCode && legacyCode !== code) {
+    const old = (
+      await ctx.db
+        .select({ id: accounts.id, code: accounts.code, parentId: accounts.parentId })
+        .from(accounts)
+        .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.name, name)))
+    ).find(sameAccount);
+    if (old) {
+      counts.skipped++;
+      counts.issues.push({
+        entity: 'account',
+        name,
+        code: old.code,
+        reason: 'duplicate',
+        message: `Account "${name}" already exists (code ${old.code}).`,
+      });
+      return null;
+    }
+  }
 
   if (byCode && byCode.name === name && sameAccount(byCode)) {
     counts.skipped++;
@@ -1491,7 +1513,7 @@ async function importIifAccounts(
     // A name without Latin letters or digits ("Касса", "現金") gives no code of its own: it gets
     // a stable one from the name, as the review accounts do (ensureBucketAccount). Without it the
     // account was not created, and every transaction on it went to a review account.
-    let code = def?.accnum?.trim() || sanitiseCode(leaf) || `QB-${createHash('sha256').update(leaf).digest('hex').slice(0, 8).toUpperCase()}`;
+    let code = def?.accnum?.trim() || codeFromName(leaf);
     if (lookup.byCode.has(code)) {
       const free = await findAvailableCode(ctx, code);
       if (!free) {
@@ -2725,7 +2747,9 @@ async function importIifItems(
     let salesPrice = pct ? null : parseIifAmount(item.price);
     let purchaseCost = parseIifAmount(item.cost);
     let description = item.desc ?? null;
-    if (pct) description = [description, `Rate: ${pct}%`].filter(Boolean).join(' — ');
+    // A description our own export wrote already ends with the rate note: it is replaced, not
+    // added to (each round trip added another " — Rate: …%").
+    if (pct) description = [description?.replace(/\s*—\s*Rate: [^—]*%\s*$/, '') || null, `Rate: ${pct}%`].filter(Boolean).join(' — ');
     let income = item.incomeAccount;
     let cogs = item.cogsAccount;
     let asset = item.assetAccount;
@@ -3201,7 +3225,7 @@ async function ensureBucketAccount(
       return made[0];
     }
   }
-  let code = sanitiseCode(name) || `QB-${createHash('sha256').update(name).digest('hex').slice(0, 8).toUpperCase()}`;
+  let code = codeFromName(name);
   if (lookup.byCode.has(code)) {
     const free = await findAvailableCode(ctx, code);
     if (!free) return null;
@@ -4691,6 +4715,21 @@ function sanitiseCode(name: string): string {
     .replace(/\s+/g, '-')
     .toUpperCase()
     .slice(0, 20);
+}
+
+/**
+ * The code an account with no number of its own gets from its name. Its Latin letters and digits
+ * (sanitiseCode), as before, when they say something about the name; otherwise a stable code made
+ * from the whole name ("QB-" + 8 hex). A name with no Latin letter or digit ("Касса") gave no code
+ * and got the hash already; a name whose own letters are all in another script but that has a
+ * digit or hyphen ("Касса 1", "Банк-2") gave a code of that digit alone ("-1"), and two such
+ * accounts ("Касса 1", "Банк 1") collided. Names with any Latin letter keep their 1.8.14 code.
+ */
+function codeFromName(name: string): string {
+  const s = sanitiseCode(name);
+  const otherLetters = /\p{L}/u.test(name.replace(/[A-Za-z]/g, ''));
+  if (s && (/[A-Za-z]/.test(s) || !otherLetters)) return s;
+  return name ? `QB-${createHash('sha256').update(name).digest('hex').slice(0, 8).toUpperCase()}` : '';
 }
 
 /**

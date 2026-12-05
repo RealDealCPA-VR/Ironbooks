@@ -441,6 +441,11 @@ export interface GlReport {
   grandTotal: GlTotals | null;
   errors: string[];
   warnings: string[];
+  /**
+   * Set for a General Ledger in QuickBooks Online's layout ("Total for X" rows), read since 1.8.15.
+   * Its Total rows print no ending balance: each account's was worked out from its rows.
+   */
+  source?: 'quickbooks-online';
 }
 
 type ColName =
@@ -585,6 +590,8 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
   const headingLevels = new Set<number>();
   // Where each "Total …" label sits (row indexes, by normalised label): see totalRowAfter below.
   const totalRowsAt = new Map<string, number[]>();
+  /** Every heading label, and the last segment of each, normalised (for the layout check below). */
+  const headingNames = new Set<string>();
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const l = labelOf(rows[i]);
     if (!l || parseQbDate(get(rows[i].cells, 'date'))) continue;
@@ -593,11 +600,33 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
       const at = totalRowsAt.get(k);
       if (at) at.push(i);
       else totalRowsAt.set(k, [i]);
-    } else {
+    } else if (!BEGINNING.test(l.text)) {
       headingLevels.add(l.level);
+      headingNames.add(normLabel(l.text));
+      headingNames.add(normLabel(l.text.split(':').pop() ?? l.text));
     }
   }
   const indentInformative = headingLevels.size > 1;
+  /**
+   * QuickBooks Online's layout: its Total rows read "Total for X" (or "Total for X with
+   * sub-accounts" on a parent) under a heading X, where QuickBooks Desktop's read "Total X". A
+   * report is read the QuickBooks Online way only when some Total row is worded so and none closes
+   * a heading the Desktop way: a Desktop report with one stray "Total for X" row, or with an
+   * account really named "for Rent" (its Total row reads "Total for Rent"), is read as before.
+   */
+  const ONLINE_TOTAL = /^for\s+(\S.*?)(\s+with\s+sub-?accounts)?$/i;
+  let onlineWorded = 0;
+  let desktopWorded = 0;
+  for (const k of totalRowsAt.keys()) {
+    const rest = k.replace(/^total\s*/, '');
+    if (!rest) continue;
+    if (headingNames.has(rest)) desktopWorded++;
+    else {
+      const m = ONLINE_TOTAL.exec(rest);
+      if (m && headingNames.has(normLabel(m[1]))) onlineWorded++;
+    }
+  }
+  const onlineLayout = onlineWorded > 0 && desktopWorded === 0;
   /** Index of the first row after row `i` whose label is `labelText` (a "Total …" label). */
   const totalRowAfter = (labelText: string, i: number): number | undefined =>
     totalRowsAt.get(normLabel(labelText))?.find((at) => at > i);
@@ -610,6 +639,24 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
   // and Total rows that closed their account the way QuickBooks Desktop words them.
   let onlineTotalRows = 0;
   let desktopTotalRows = 0;
+  /** Total rows of a QuickBooks Online report that closed their account (onlineLayout). */
+  let onlineTotalsRead = 0;
+
+  /**
+   * QuickBooks Online: an account's own ending balance, as the report prints balances (in the
+   * account's own direction, as its running Balance column): its last running balance; else, with
+   * no balance on its rows, its beginning balance plus its rows' amounts (QuickBooks Online prints
+   * those in the same direction). An account with neither rows nor a beginning balance holds
+   * nothing. Null when the report does not say.
+   */
+  const onlineOwnEnding = (a: GlAccount): Decimal | null => {
+    const last = [...a.lines].reverse().find((l) => l.balance !== null);
+    if (last) return Money.of(last.balance!);
+    const begin = a.beginningRow ?? a.headerBalance;
+    if (!a.lines.length) return begin !== null ? Money.of(begin) : Money.zero();
+    if (!report.columns.amount) return null;
+    return a.lines.reduce((s, l) => s.plus(Money.of(l.amount ?? 0)), Money.of(begin ?? 0));
+  };
 
   const createAccount = (
     labelText: string,
@@ -709,9 +756,11 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
     // "Beginning Balance" is a common way to enter opening balances in QuickBooks. Only on an
     // undated row does that memo mark the account's beginning balance (Ironbooks' own ledger
     // export writes it there).
+    // QuickBooks Online writes "Beginning Balance" in the Date column.
     const isBeginning =
       (!!label && BEGINNING.test(label.text)) ||
       BEGINNING.test(typeTxt) ||
+      BEGINNING.test(get(cells, 'date')) ||
       (!date && BEGINNING.test(get(cells, 'memo')));
 
     // An amount cell that holds something we can't read used to count as blank: the row's amount
@@ -791,16 +840,87 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
         report.grandTotal = totals;
         continue;
       }
-      // QuickBooks Online's "Total for X" rows are deliberately not matched to X: its Total rows
-      // print no ending balance (which is read from the Total row here, a blank being zero), so
-      // closing X on them would accept the report with every ending balance at zero. Such a
-      // report stays refused, with one message for the whole file (see onlineTotalRows).
       let idx = -1;
       for (let s = stack.length - 1; s >= 0; s--) {
         if (labelMatches(stack[s].acct, rest)) {
           idx = s;
           break;
         }
+      }
+      // QuickBooks Online's "Total for X" / "Total for X with sub-accounts" (onlineLayout). Its
+      // Total rows print no ending balance, so it is worked out here from the account's own rows
+      // (closeOnline); read as a blank, every ending balance would have been zero.
+      const online = idx < 0 && onlineLayout ? ONLINE_TOTAL.exec(rest) : null;
+      if (online) {
+        for (let s = stack.length - 1; s >= 0; s--) {
+          if (labelMatches(stack[s].acct, online[1])) {
+            idx = s;
+            break;
+          }
+        }
+      }
+      if (online && idx >= 0) {
+        const acct = stack[idx].acct;
+        const withSubs = !!online[2];
+        const kids = report.accounts.filter((x) => x.parentKey === acct.key);
+        // A parent's own "Total for X" ahead of its "Total for X with sub-accounts": the second
+        // one closes it (with its sub-accounts' balances); this one is only checked.
+        const laterWithSubs =
+          !withSubs &&
+          (totalRowAfter(`Total for ${online[1]} with sub-accounts`, i) !== undefined ||
+            totalRowAfter(`Total for ${online[1]} with subaccounts`, i) !== undefined);
+        const ownEnd = onlineOwnEnding(acct);
+        const ownSum = acct.lines.reduce((s, l) => s.plus(Money.of(l.amount ?? 0)), Money.zero());
+        const kidsSum = withSubs ? kids.reduce((s, k) => s.plus(Money.of(k.total?.amount ?? 0)), Money.zero()) : Money.zero();
+        // Its rows must add up to the amount on its Total row (a blank one is zero): a row that was
+        // not read, or read under another account, shows here and blocks the report.
+        if (report.columns.amount && !ownSum.plus(kidsSum).equals(Money.of(amount ?? 0))) {
+          report.errors.push(
+            `Row ${rowNo}: the rows of "${acct.label}"${withSubs ? ' and its sub-accounts' : ''} add up to ${toAmountString(ownSum.plus(kidsSum))}, but its Total row shows ${toAmountString(amount ?? 0)}. Some rows may be missing or misread.`,
+          );
+        }
+        if (laterWithSubs) continue;
+        for (let s = stack.length - 1; s > idx; s--) {
+          if (!stack[s].acct.total) report.warnings.push(`Account "${stack[s].acct.label}" has no Total row.`);
+        }
+        // The ending balance as QuickBooks Desktop prints it on a parent's Total row: with its
+        // sub-accounts' (each closed on its own Total row before). A parent closed without that
+        // wording, or a report without a Balance column, gets its own only.
+        // analyzeGl (computeEnd) takes a parent's printed balance as including its sub-accounts when
+        // they were all opened inside its section (`nested`), and subtracts them again: so they are
+        // included exactly then.
+        // With Debit and Credit columns, the debits and credits on the Total row are kept, and
+        // analyzeGl checks them against the rows (totalActivity) and decides from them whether the
+        // row includes the sub-accounts; the balance then includes them exactly when the wording
+        // says so.
+        const printsActivity = report.columns.debitCredit && (debit !== null || credit !== null);
+        const kidsIncluded = printsActivity ? withSubs : kids.length > 0 && kids.every((k) => k.nested);
+        const kidsEnd = kidsIncluded
+          ? kids.reduce((s, k) => (s === null || k.total?.balance == null ? null : s.plus(Money.of(k.total.balance))), Money.zero() as Decimal | null)
+          : Money.zero();
+        const ending = report.columns.balance && ownEnd !== null && kidsEnd !== null ? ownEnd.plus(kidsEnd) : null;
+        // A balance printed on the Total row (QuickBooks Online leaves it blank) must be the one the
+        // rows lead to.
+        if (balance !== null && ending !== null && !balance.equals(ending)) {
+          report.errors.push(
+            `Row ${rowNo}: the Total row of "${acct.label}" shows a balance of ${toAmountString(balance)}, but its rows end at ${toAmountString(ending)}. Some rows may be missing or misread.`,
+          );
+        }
+        acct.total = {
+          debit: printsActivity ? amountStr(debit) : null,
+          credit: printsActivity ? amountStr(credit) : null,
+          amount: amountStr(ownSum.plus(kidsSum)),
+          balance: amountStr(ending),
+        };
+        onlineTotalsRead++;
+        stack.length = idx;
+        continue;
+      }
+      if (online) {
+        // "Total for X" with no X open: never a heading of its own in this layout.
+        if (hasMoney) report.errors.push(`Row ${rowNo}: "Total ${rest}" does not match any open account heading.`);
+        else report.warnings.push(`Row ${rowNo} ignored: "${label.text}" does not match any open account heading.`);
+        continue;
       }
       if (idx < 0) {
         // "Total for Rent" where no account "for Rent" is open, but "Rent" is: QuickBooks Online's
@@ -871,7 +991,10 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
   // is a QuickBooks Online one. Said once, and alone: it is why the file cannot be read, and
   // whatever else was found wrong in it (accounts that never close, balances that do not add up)
   // follows from that. A Desktop report with a stray "Total for X" row keeps its errors, row by row.
-  if (onlineTotalRows && !desktopTotalRows) report.errors = [ONLINE_LEDGER_NOT_READ];
+  // (A report in the QuickBooks Online layout is read: onlineLayout. This is for one whose
+  // "Total for X" rows did not close their accounts.)
+  if (!onlineLayout && onlineTotalRows && !desktopTotalRows) report.errors = [ONLINE_LEDGER_NOT_READ];
+  if (onlineLayout && onlineTotalsRead) report.source = 'quickbooks-online';
   for (const s of stack) {
     if (!s.acct.total && !s.acct.implicit) report.warnings.push(`Account "${s.acct.label}" has no Total row.`);
   }
