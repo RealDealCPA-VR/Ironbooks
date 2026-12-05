@@ -20,8 +20,9 @@
  *       INVITEM  — every QB item type mapped to its own item type (service, inventory part,
  *                  inventory assembly, non-inventory, other charge, discount, payment, sales tax
  *                  item / group, group, subtotal); group components and assembly BOMs from
- *                  INVITEMCOMP rows when present; sales tax items (COMPTAX) and groups (STAX)
- *                  also create sales-tax rates.
+ *                  INVITEMCOMP rows when present, or from the member rows QuickBooks' own export
+ *                  writes after a group (GRP … ENDGRP); sales tax items (COMPTAX) and groups
+ *                  (STAX, with their members up to ENDTAX) also create sales-tax rates.
  *                  G1: QNTY (quantity on hand) with VALUE (total value; else QNTY x COST) and an
  *                  optional ASOFDATE becomes the item's opening stock through the New Item path
  *                  (lib/services/lists/openingStock.ts: Dr Inventory Asset / Cr Opening Balance
@@ -70,12 +71,12 @@ import {
 } from '@/lib/db/schema';
 import { Money, allocate, toAmountString } from '@/lib/money';
 import type { ServiceContext } from './_base';
-import { ServiceError, writeAudit } from './_base';
+import { ServiceError, inTransaction, writeAudit } from './_base';
 import { createAccount, findOrCreateOpeningBalanceEquity } from './accounts';
 import { createCustomer, type CustomerAddress } from './customers';
 import { createVendor } from './vendors';
 import { createClass } from './dimensions';
-import { createItem, type CreateItemInput, type ItemType } from './items';
+import { createItem, updateItem, type CreateItemInput, type ItemType } from './items';
 import { createItemWithOpeningStock, planOpeningStock, type OpeningStockInput } from './lists/openingStock';
 import { setBom } from './assemblies';
 import { createJob } from './jobs';
@@ -87,6 +88,7 @@ import { assertPeriodOpen } from './fiscalPeriods';
 import { createType } from './typeLists';
 import { createSalesRep } from './salesReps';
 import { createTaxRate } from './salesTax';
+import { setComponents } from './combinedTax';
 import { createBudget, setBudgetLine, listBudgets } from './budgets';
 import { companyFiscalYearEnd, fiscalWindowFor } from './reportEngine';
 import { readXlsx } from './qbGlFiles';
@@ -318,11 +320,24 @@ export interface IIFItem {
   raw?: Record<string, string>;
 }
 
-/** Group / assembly component row (INVITEMCOMP section — written by our IIF export). */
+/**
+ * Group / assembly component row: an INVITEMCOMP row (written by our IIF export), or a member
+ * row of a group in QuickBooks' own list export (the INVITEM rows between a GRP row and ENDGRP).
+ */
 export interface IIFItemComponent {
   parent: string;
   component: string;
   quantity: string;
+}
+
+/**
+ * One member of a sales tax group in QuickBooks' own list export: an INVITEM row between the
+ * group's STAX row and ENDTAX. It carries the member's name only; the member's rate is on its own
+ * row earlier in the file.
+ */
+export interface IIFTaxGroupMember {
+  group: string;
+  member: string;
 }
 
 export interface IIFEmployee {
@@ -397,6 +412,8 @@ export interface ParsedIIF {
   classes: IIFClass[];
   items: IIFItem[];
   itemComponents: IIFItemComponent[];
+  /** Members of the file's sales tax groups (STAX … ENDTAX blocks), in file order. */
+  taxGroupMembers: IIFTaxGroupMember[];
   employees: IIFEmployee[];
   transactions: IIFTransaction[];
   /** Every other list section keyed by its row type (CTYPE, TERMS, BUD, …). */
@@ -537,6 +554,7 @@ export function parseIIF(content: string): ParsedIIF {
     classes: [],
     items: [],
     itemComponents: [],
+    taxGroupMembers: [],
     employees: [],
     transactions: [],
     lists: {},
@@ -569,7 +587,63 @@ export function parseIIF(content: string): ParsedIIF {
     raw: row,
   });
 
-  for (const line of lines) {
+  /**
+   * QuickBooks' own list export writes a group's members as INVITEM rows right after the group's
+   * row (one per member, named like the member's own row earlier in the file), closed by a row
+   * that is only ENDGRP, or ENDTAX for a sales tax group. Returns the index of that closing row,
+   * or -1 when the rows after `from` are not such a block: only INVITEM rows may stand between
+   * the group and its closing row, no header and no other kind of row. A file without closing
+   * rows (our own export, a hand-made file) is therefore read as it always was.
+   *
+   * A group is never a member of a group, so a GRP or STAX row among them also means this is not
+   * such a block: a group written without its closing row took the next group, and that group's
+   * members, as its own. `typeIndex` is where the INVITEM header has INVITEMTYPE.
+   */
+  const noBlockBefore: Record<string, number> = {};
+  const memberBlockEnd = (from: number, closer: 'ENDGRP' | 'ENDTAX', typeIndex: number): number => {
+    // An earlier search for this closing row already ran into something else further down.
+    if (from < (noBlockBefore[closer] ?? -1)) return -1;
+    let j = from + 1;
+    for (; j < lines.length; j++) {
+      const l = lines[j];
+      if (!l.trim()) continue;
+      if (l.startsWith('!')) break;
+      const cells = l.split('\t');
+      const first = cells[0].trim().toUpperCase();
+      if (first === closer) return j;
+      if (first !== 'INVITEM') break;
+      const type = typeIndex > 0 ? (cells[typeIndex] ?? '').trim().toUpperCase() : '';
+      if (type === 'GRP' || type === 'STAX') break;
+    }
+    noBlockBefore[closer] = j;
+    return -1;
+  };
+
+  const itemFromRow = (row: Record<string, string>): IIFItem => ({
+    name: row.NAME,
+    itemType: row.INVITEMTYPE ?? '',
+    desc: row.DESC ?? undefined,
+    price: row.PRICE ?? undefined,
+    cost: row.COST ?? undefined,
+    incomeAccount: row.ACCNT ?? undefined,
+    cogsAccount: row.COGSACCNT ?? undefined,
+    assetAccount: row.ASSETACCNT ?? undefined,
+    taxable: row.TAXABLE ? yes(row.TAXABLE) : undefined,
+    hidden: yes(row.HIDDEN),
+    reorderPoint: row.REORDERPOINT ?? undefined,
+    preferredVendor: row.PREFVEND ?? undefined,
+    quantityOnHand: row.QNTY ?? row.QTYONHAND ?? undefined,
+    totalValue: row.VALUE ?? row.TOTALVALUE ?? undefined,
+    asOf: row.ASOFDATE ?? row.ASOF ?? undefined,
+    raw: row,
+  });
+  /** Names (lowercase) of the items that have a row of their own, outside any group's members. */
+  const ownItemRows = new Set<string>();
+  /** Items read from a group's member rows: kept only when the file has no other row for them. */
+  const fromMemberRows = new Set<IIFItem>();
+
+  for (let lineNo = 0; lineNo < lines.length; lineNo++) {
+    const line = lines[lineNo];
     if (!line.trim()) continue;
 
     if (line.startsWith('!')) {
@@ -587,6 +661,10 @@ export function parseIIF(content: string): ParsedIIF {
       currentTxn = null;
       continue;
     }
+    // The rows that close a group's members (see memberBlockEnd). One that was not taken with its
+    // group below says nothing by itself, and it is not a list: QuickBooks' "!ENDGRP" header made
+    // every ENDGRP row show in the import report as a section that is not supported yet.
+    if (rowType === 'ENDGRP' || rowType === 'ENDTAX') continue;
 
     const headers = headersByType.get(rowType);
     if (!headers) continue; // data row for a section without a header
@@ -620,24 +698,35 @@ export function parseIIF(content: string): ParsedIIF {
         break;
       case 'INVITEM':
         if (row.NAME) {
-          result.items.push({
-            name: row.NAME,
-            itemType: row.INVITEMTYPE ?? '',
-            desc: row.DESC ?? undefined,
-            price: row.PRICE ?? undefined,
-            cost: row.COST ?? undefined,
-            incomeAccount: row.ACCNT ?? undefined,
-            cogsAccount: row.COGSACCNT ?? undefined,
-            assetAccount: row.ASSETACCNT ?? undefined,
-            taxable: row.TAXABLE ? yes(row.TAXABLE) : undefined,
-            hidden: yes(row.HIDDEN),
-            reorderPoint: row.REORDERPOINT ?? undefined,
-            preferredVendor: row.PREFVEND ?? undefined,
-            quantityOnHand: row.QNTY ?? row.QTYONHAND ?? undefined,
-            totalValue: row.VALUE ?? row.TOTALVALUE ?? undefined,
-            asOf: row.ASOFDATE ?? row.ASOF ?? undefined,
-            raw: row,
-          });
+          result.items.push(itemFromRow(row));
+          ownItemRows.add(row.NAME.toLowerCase());
+          // A group (GRP) or sales tax group (STAX) of QuickBooks' own export: the INVITEM rows up
+          // to its closing row are its members, not items of their own (each has its own row
+          // earlier in the file; read as items they came out as "already exists" on a first
+          // import, and the group came in empty). A blank member quantity means the group sets
+          // none: 1, as for an INVITEMCOMP row without a quantity.
+          const kind = (row.INVITEMTYPE ?? '').trim().toUpperCase();
+          const closer = kind === 'GRP' ? 'ENDGRP' : kind === 'STAX' ? 'ENDTAX' : null;
+          const end = closer ? memberBlockEnd(lineNo, closer, headers.indexOf('INVITEMTYPE')) : -1;
+          if (end > lineNo) {
+            for (let j = lineNo + 1; j < end; j++) {
+              if (!lines[j].trim()) continue;
+              const member = zipIIF(headers, lines[j].split('\t'));
+              if (!member.NAME) continue;
+              if (closer === 'ENDGRP') {
+                result.itemComponents.push({ parent: row.NAME, component: member.NAME, quantity: member.QNTY ?? member.QTY ?? '1' });
+              } else {
+                result.taxGroupMembers.push({ group: row.NAME, member: member.NAME });
+              }
+              // A hand-made file may define an item only here, between the group and its closing
+              // row. It is still read as an item (decided below, once every row is read). Its
+              // QNTY is the quantity in the group, not a quantity on hand.
+              const item = { ...itemFromRow(member), quantityOnHand: undefined, totalValue: undefined };
+              result.items.push(item);
+              fromMemberRows.add(item);
+            }
+            lineNo = end;
+          }
         }
         break;
       case 'INVITEMCOMP': {
@@ -693,6 +782,21 @@ export function parseIIF(content: string): ParsedIIF {
     }
   }
   if (currentTxn) result.transactions.push(currentTxn); // file ended without ENDTRNS
+
+  // A member row is an item only when no other row of the file defines that item (and once, when
+  // several groups list it). In QuickBooks' own export every member has its own row in the first
+  // item block, so none of them is; in a hand-made file that lists an item only under its group,
+  // the item still comes in, as it did when every member row was read as an item.
+  if (fromMemberRows.size) {
+    const defined = new Set(ownItemRows);
+    result.items = result.items.filter((item) => {
+      if (!fromMemberRows.has(item)) return true;
+      const key = item.name.toLowerCase();
+      if (defined.has(key)) return false;
+      defined.add(key);
+      return true;
+    });
+  }
 
   const labels = result.customFieldLabels;
   // Item custom fields (INVITEM CUSTFLDn under CUSTITEMDICT labels), once every label is read.
@@ -1078,7 +1182,12 @@ async function importAccountRow(
   },
 ): Promise<{ id: string; code: string } | null> {
   const name = input.name.trim();
-  let code = input.code?.trim() || sanitiseCode(name);
+  // A name without Latin letters or digits ("Касса", "現金") gives no code of its own: it gets a
+  // stable one from the name, as the IIF import gives it. Without it the row was refused.
+  let code =
+    input.code?.trim() ||
+    sanitiseCode(name) ||
+    (name ? `QB-${createHash('sha256').update(name).digest('hex').slice(0, 8).toUpperCase()}` : '');
   if (!code) {
     counts.skipped++;
     counts.issues.push({
@@ -1091,11 +1200,19 @@ async function importAccountRow(
   }
 
   const [byCode] = await ctx.db
-    .select({ id: accounts.id, name: accounts.name })
+    .select({ id: accounts.id, name: accounts.name, parentId: accounts.parentId })
     .from(accounts)
     .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
 
-  if (byCode && byCode.name === name) {
+  // A code made from the name says nothing about which account it is: "Office:Telephone" and
+  // "Utilities:Telephone" both give TELEPHONE. With such a code, an account of the same name is
+  // this account only under the same parent; under another parent it is a different account, and
+  // the row takes a free variant of the code below (the second one was dropped as "already
+  // exists"). A number the file gives is the account's own: same number and name is that account.
+  const sameAccount = (other: { parentId: string | null }) =>
+    !!input.code?.trim() || (other.parentId ?? null) === (input.parentId ?? null);
+
+  if (byCode && byCode.name === name && sameAccount(byCode)) {
     counts.skipped++;
     counts.issues.push({
       entity: 'account',
@@ -1108,10 +1225,12 @@ async function importAccountRow(
   }
 
   if (byCode) {
-    const [byName] = await ctx.db
-      .select({ id: accounts.id, code: accounts.code })
-      .from(accounts)
-      .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.name, name)));
+    const byName = (
+      await ctx.db
+        .select({ id: accounts.id, code: accounts.code, parentId: accounts.parentId })
+        .from(accounts)
+        .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.name, name)))
+    ).find(sameAccount);
     if (byName) {
       counts.skipped++;
       counts.issues.push({
@@ -1892,7 +2011,7 @@ async function importIIFRows(
   await runListRegistry(env, parsed.lists, 'early');
 
   // ---- Sales tax rates of the file's sales tax items (the customers below name them) ----
-  await importIifTaxRates(ctx, counts, parsed.items);
+  const taxGroups = await importIifTaxRates(ctx, counts, parsed.items, parsed.taxGroupMembers);
 
   // ---- Customers (parents first; "Customer:Job" → sub-customer + job) ----
   await importIifCustomers(ctx, counts, parsed.customers);
@@ -1934,6 +2053,8 @@ async function importIIFRows(
     carriedAccountIds,
     awaitedAccountIds,
     postStock: opts.postOpeningStock !== false,
+    taxGroupsExplained: taxGroups.explained,
+    taxGroupPercent: taxGroups.groupPercent,
   });
 
   // ---- Employees (EMP) ----
@@ -2461,16 +2582,36 @@ function percentOf(raw: string | undefined): string | null {
 /**
  * A sales tax item is also a sales tax RATE, so invoices can charge it. QuickBooks writes a
  * single sales tax item as COMPTAX and a sales tax group as STAX (Intuit's IIF reference); only
- * STAX rows got a rate, so the ordinary items had none. A group comes in as one rate at the
- * group's own percentage: an IIF does not say which items make a group up.
+ * STAX rows got a rate, so the ordinary items had none.
+ *
+ * A sales tax group in QuickBooks' own export has no percentage of its own: its row is followed
+ * by one row per member, up to ENDTAX (parseIIF, `taxGroupMembers`). It becomes a combined rate
+ * named after the group, with one component per member at the member's rate, so its rate is the
+ * sum of its members'. A member's rate is the one in the books: its own row earlier in the file
+ * has just made it, or an earlier import did. When a member has no rate there, nothing is
+ * guessed: the group gets no rate and a note names the member. A STAX row that carries its own
+ * percentage (older and hand-made files, which list no members) is one plain rate at that
+ * percentage, as before.
  *
  * Runs before the customers are read: a customer's TAXITEM names its rate, and one file brings
  * both lists (the rate was made with the items, after the customers, so the customers of the
  * same file never got it). It does not wait for the item to be new either: books an earlier
  * version imported hold the item without its rate, and importing the file again adds it.
+ *
+ * Returns `explained`, the groups (lowercase names) it has already said got no rate, and why; and
+ * `groupPercent`, the percentage of each group it made a combined rate for (lowercase name →
+ * "7.75"), which the group's item is given as a single tax item is given its own (importIifItems).
  */
-async function importIifTaxRates(ctx: ServiceContext, counts: ImportCounts, rows: IIFItem[]) {
-  if (!rows.some((item) => percentOf(item.price))) return;
+async function importIifTaxRates(
+  ctx: ServiceContext,
+  counts: ImportCounts,
+  rows: IIFItem[],
+  groupMembers: IIFTaxGroupMember[] = [],
+): Promise<{ explained: Set<string>; groupPercent: Map<string, string> }> {
+  const explained = new Set<string>();
+  const groupPercent = new Map<string, string>();
+  const done = { explained, groupPercent };
+  if (!groupMembers.length && !rows.some((item) => percentOf(item.price))) return done;
   const rates = await nameMap(ctx, taxRates);
   for (const item of rows) {
     const pct = percentOf(item.price);
@@ -2485,6 +2626,72 @@ async function importIifTaxRates(ctx: ServiceContext, counts: ImportCounts, rows
       } else throw err;
     }
   }
+  if (!groupMembers.length) return done;
+
+  // ---- Sales tax groups with their members ----
+  const membersOf = new Map<string, string[]>();
+  for (const m of groupMembers) {
+    const list = membersOf.get(m.group) ?? [];
+    list.push(m.member);
+    membersOf.set(m.group, list);
+  }
+  // Every rate in the books now, the ones made just above included. Each with its agency: a
+  // member's share of the group's tax is owed to the member's agency, so the component carries
+  // it (left out, the by-agency report showed that share under no agency).
+  const inBooks = new Map(
+    (
+      await ctx.db
+        .select({ name: taxRates.name, rate: taxRates.rate, agencyId: taxRates.agencyId })
+        .from(taxRates)
+        .where(eq(taxRates.companyId, ctx.companyId))
+    ).map((r) => [r.name.toLowerCase(), r] as const),
+  );
+  // A group whose own row carries a percentage is the plain rate made above, whatever follows it.
+  const ownPercentage = new Set(rows.filter((item) => percentOf(item.price)).map((item) => item.name.trim().toLowerCase()));
+  for (const [group, members] of membersOf) {
+    // A rate with the group's name is already there (this file imported before, or the person
+    // made it): it is left as it is, and never made a second time.
+    if (rates.has(group.trim().toLowerCase()) || ownPercentage.has(group.trim().toLowerCase())) continue;
+    const components: Array<{ name: string; rate: string; agencyId: string | null }> = [];
+    const missing: string[] = [];
+    for (const member of members) {
+      const rate = inBooks.get(member.trim().toLowerCase());
+      if (rate) components.push({ name: rate.name, rate: rate.rate, agencyId: rate.agencyId });
+      else missing.push(member);
+    }
+    if (missing.length) {
+      explained.add(group.trim().toLowerCase());
+      const names = missing.map((m) => `"${m}"`).join(', ');
+      counts.issues.push({
+        entity: 'item',
+        name: group,
+        reason: 'note',
+        message:
+          missing.length > 1
+            ? `No sales tax rate was created for this group: its members ${names} have no sales tax rate in this file or in the books. Give them their rates under Sales tax items and import this file again, or add the group there yourself.`
+            : `No sales tax rate was created for this group: its member ${names} has no sales tax rate in this file or in the books. Give ${names} its rate under Sales tax items and import this file again, or add the group there yourself.`,
+      });
+      continue;
+    }
+    const total = components.reduce((sum, c) => sum.plus(Money.of(c.rate)), Money.zero());
+    try {
+      // The rate and its components together, or neither.
+      const id = await inTransaction(ctx, async (tx) => {
+        const r = await createTaxRate(tx, { name: group, rate: total.toFixed(6) });
+        await setComponents(tx, r.id, components);
+        return r.id;
+      });
+      rates.set(group.trim().toLowerCase(), id);
+      groupPercent.set(group.trim().toLowerCase(), total.times(100).toString());
+    } catch (caught) {
+      const err = importRowError(caught) ?? caught;
+      if (err instanceof ServiceError && err.code === 'VALIDATION') {
+        explained.add(group.trim().toLowerCase());
+        counts.issues.push({ entity: 'item', name: group, reason: 'validation', message: `Tax rate not created: ${err.message}` });
+      } else throw err;
+    }
+  }
+  return done;
 }
 
 async function importIifItems(
@@ -2493,14 +2700,28 @@ async function importIifItems(
   lookup: AccountLookup,
   rows: IIFItem[],
   components: IIFItemComponent[],
-  openingOpts: { obDate: Date; carriedAccountIds: Set<string>; awaitedAccountIds?: Set<string>; postStock?: boolean } = { obDate: new Date(), carriedAccountIds: new Set() },
+  openingOpts: {
+    obDate: Date;
+    carriedAccountIds: Set<string>;
+    awaitedAccountIds?: Set<string>;
+    postStock?: boolean;
+    /** Sales tax groups (lowercase names) importIifTaxRates already said got no rate, and why. */
+    taxGroupsExplained?: Set<string>;
+    /** The percentage of each sales tax group importIifTaxRates made a combined rate for. */
+    taxGroupPercent?: Map<string, string>;
+  } = { obDate: new Date(), carriedAccountIds: new Set() },
 ) {
   const rates = await nameMap(ctx, taxRates);
   // Items this import created: only they get their components from the file (see below).
   const createdIds = new Set<string>();
   for (const item of rows) {
     const type = mapIifItemType(item.itemType, item);
-    const pct = percentOf(item.price);
+    // A sales tax group has no percentage on its row: the one its combined rate was just made
+    // with is the sum of its members', and its item carries it as a single tax item carries its
+    // own. Our IIF export writes a tax item's PRICE from the item, so without it the group went
+    // out with no rate.
+    const groupPct = type === 'sales_tax' ? openingOpts.taxGroupPercent?.get(item.name.toLowerCase()) ?? null : null;
+    const pct = percentOf(item.price) ?? groupPct;
     let salesPrice = pct ? null : parseIifAmount(item.price);
     let purchaseCost = parseIifAmount(item.cost);
     let description = item.desc ?? null;
@@ -2534,9 +2755,31 @@ async function importIifItems(
       customFields: item.customFields,
     });
     if (created) createdIds.add(created);
+    // A group item an earlier version imported is in the books without its rate (the group had
+    // none then): it gets what a new one gets. One that has a price is left alone.
+    if (!created && groupPct) {
+      const [existing] = await ctx.db
+        .select({ id: itemsTable.id, type: itemsTable.type, salesPrice: itemsTable.salesPrice, description: itemsTable.description })
+        .from(itemsTable)
+        .where(and(eq(itemsTable.companyId, ctx.companyId), eq(itemsTable.name, item.name.trim())));
+      if (existing && existing.type === 'sales_tax' && existing.salesPrice == null) {
+        try {
+          await updateItem(ctx, existing.id, {
+            salesPrice: toAmountString(groupPct),
+            description: /Rate: /.test(existing.description ?? '') ? existing.description : [existing.description, `Rate: ${groupPct}%`].filter(Boolean).join(' — '),
+          });
+        } catch (caught) {
+          const err = importRowError(caught) ?? caught;
+          if (err instanceof ServiceError && err.code === 'VALIDATION') {
+            counts.issues.push({ entity: 'item', name: item.name, reason: 'validation', message: `Its rate was not written on the item: ${err.message}` });
+          } else throw err;
+        }
+      }
+    }
     // Its sales tax rate was made before the customers were read (importIifTaxRates). One with no
-    // percentage in the file has none, and the person is told when the item comes in.
-    if (created && type === 'sales_tax' && !pct && !rates.has(item.name.toLowerCase())) {
+    // percentage in the file has none, and the person is told when the item comes in (a group
+    // whose member has no rate was told so there, by name).
+    if (created && type === 'sales_tax' && !pct && !rates.has(item.name.toLowerCase()) && !openingOpts.taxGroupsExplained?.has(item.name.trim().toLowerCase())) {
       counts.issues.push({
         entity: 'item',
         name: item.name,
@@ -2583,6 +2826,8 @@ async function importIifItems(
     const have = createdIds.has(parentId) ? undefined : inBooks.get(parentId);
     const problems: ImportIssue[] = [];
     const merged = new Map<string, Decimalish>();
+    /** Each component's name as the file writes it. */
+    const writtenAs = new Map<string, string>();
     let ok = true;
     let unreadable = false;
     for (const c of comps) {
@@ -2607,6 +2852,21 @@ async function importIifItems(
         continue;
       }
       merged.set(cid, (merged.get(cid) ?? Money.zero()).plus(Money.of(qty ?? '1').abs()));
+      if (!writtenAs.has(cid)) writtenAs.set(cid, c.component);
+    }
+    // A component the file gives the quantity 0 (QuickBooks lets a group list a member at 0)
+    // cannot be kept: a component needs a quantity above zero. It is not taken as 1, and it does
+    // not cost the item its other components (a 0 used to refuse the whole list): at 0 it adds
+    // nothing to a sale or a build, so it is left out and named.
+    for (const [cid, quantity] of merged) {
+      if (unreadable || !quantity.isZero()) continue;
+      merged.delete(cid);
+      problems.push({
+        entity: 'item',
+        name: parent,
+        reason: 'note',
+        message: `Component "${writtenAs.get(cid)}" was left out: its quantity in the file is 0, and a component needs a quantity above zero.`,
+      });
     }
     if (have?.size) {
       // Nothing to say when the books already hold exactly the file's list (the usual second
