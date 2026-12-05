@@ -1444,6 +1444,7 @@ export const KB_ARTICLES: KbArticle[] = [
     keywords: 'qb qbw iif convert import migrate general ledger report card proof tie out',
     notes: [
       'One file at a time (advanced): do the steps in order; history needs the accounts from Step 1.',
+      'Before importing General Ledger history, set Fiscal Year End under Preferences > Accounting to the fiscal year QuickBooks uses, and import the periods in date order, earliest first. QuickBooks starts income and expense accounts from zero each fiscal year, and the import checks each report that way.',
       'Try the whole move on a copy first with "Try it on a copy".',
     ],
   },

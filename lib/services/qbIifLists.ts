@@ -35,6 +35,8 @@ export type IifListRows = Array<Record<string, string>>;
 export interface ListIssue {
   name: string;
   message: string;
+  /** 'note': the row was imported, and this says what was left out of it. Otherwise it was not. */
+  reason?: 'note';
 }
 
 const yes = (v: string | undefined) => !!v && /^(y|yes|true|1)$/i.test(v.trim());
@@ -70,7 +72,9 @@ function addressOf(r: Record<string, string>): Record<string, string> | null {
   const last = lines[lines.length - 1];
   const m = /^(.*?),\s*([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)$/.exec(last);
   if (m) {
-    return { line1: lines[0] === last ? '' : lines[0], line2: lines.length > 2 ? lines[1] : '', city: m[1], state: m[2].toUpperCase(), zip: m[3] };
+    // Every line between the first and the city line is kept (a four- or five-line address
+    // lost its third and fourth lines: only the second was taken).
+    return { line1: lines[0] === last ? '' : lines[0], line2: lines.slice(1, -1).join(', '), city: m[1], state: m[2].toUpperCase(), zip: m[3] };
   }
   return { line1: lines[0], line2: lines.slice(1).join(', ') };
 }
@@ -257,7 +261,14 @@ export async function importPriceLevels(ctx: ServiceContext, rows: IifListRows, 
   for (const r of rows) {
     const name = opt(r.NAME);
     if (!name || names.has(name.toLowerCase())) continue;
-    const pct = pctOf(r.PERCENT ?? r.PRICELEVELPERCENT ?? r.PERCENTAGE) ?? '0';
+    // A percentage that is written but is not a number is never taken as 0%: a price level
+    // that changes nothing would look imported. (A blank one is 0%, as before.)
+    const written = opt(r.PERCENT ?? r.PRICELEVELPERCENT ?? r.PERCENTAGE);
+    const pct = pctOf(written) ?? '0';
+    if (written && pctOf(written) === null) {
+      issues.push({ name, message: `Price level not imported: its percentage "${written}" is not a number.` });
+      continue;
+    }
     try {
       await createPriceLevel(ctx, { name, type: 'fixed_percent', percent: pct, isActive: !yes(r.HIDDEN) });
       names.add(name.toLowerCase());
@@ -282,17 +293,32 @@ async function importQbTodo(ctx: ServiceContext, t: { title: string; notes: stri
   return createTodo(ctx, { title: t.title, notes: t.notes, dueDate: t.dueDate, done: t.done, kind: 'task' });
 }
 
+/**
+ * A day written month/day/year or YYYY-MM-DD, as YYYY-MM-DD; null when it is blank or is not a
+ * day of the calendar. "13/45/2024" used to come back as "2024-13-45", which the to-do store
+ * then refused, and the whole to-do was lost with it.
+ */
 function isoDayOf(raw: string | undefined): string | null {
   const s = opt(raw);
   if (!s) return null;
-  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s);
+  let y: number;
+  let month: number;
+  let day: number;
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(s);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (m) {
-    let y = Number(m[3]);
+    y = Number(m[3]);
     if (y < 100) y += y < 50 ? 2000 : 1900;
-    return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
-  }
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  return null;
+    month = Number(m[1]);
+    day = Number(m[2]);
+  } else if (iso) {
+    y = Number(iso[1]);
+    month = Number(iso[2]);
+    day = Number(iso[3]);
+  } else return null;
+  const real = new Date(Date.UTC(y, month - 1, day));
+  if (y < 1000 || real.getUTCFullYear() !== y || real.getUTCMonth() !== month - 1 || real.getUTCDate() !== day) return null;
+  return `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
 /** TODO rows; a to-do with the same text and date as an existing one is not added again. */
@@ -305,7 +331,8 @@ export async function importTodos(ctx: ServiceContext, rows: IifListRows, issues
     const text = opt(r.NOTE) ?? opt(r.DESC) ?? opt(r.MEMO) ?? opt(r.NAME);
     if (!text) continue;
     const title = text.length > 255 ? `${text.slice(0, 252)}...` : text;
-    const dueDate = isoDayOf(r.DATE ?? r.ALERTDATE ?? r.DUEDATE ?? r.REMINDDATE);
+    const writtenDate = opt(r.DATE ?? r.ALERTDATE ?? r.DUEDATE ?? r.REMINDDATE);
+    const dueDate = isoDayOf(writtenDate);
     const key = `${title.toLowerCase()}|${dueDate ?? ''}`;
     if (keys.has(key)) continue;
     try {
@@ -317,6 +344,15 @@ export async function importTodos(ctx: ServiceContext, rows: IifListRows, issues
       });
       keys.add(key);
       n++;
+      // The to-do is worth more than its date: a date that cannot be read is left out and
+      // said, instead of the to-do being refused with it.
+      if (writtenDate && !dueDate) {
+        issues.push({
+          name: title,
+          reason: 'note',
+          message: `Imported without a date: "${writtenDate}" in the file is not a date Ironbooks can read.`,
+        });
+      }
     } catch (caught) {
       const err = importRowError(caught) ?? caught;
       if (err instanceof ServiceError && err.code === 'VALIDATION') {
@@ -438,7 +474,11 @@ export async function exportOtherListSections(ctx: ServiceContext): Promise<IifS
     rows: todoRows.map((t) => {
       const d = t.dueDate ? t.dueDate.split('-') : null;
       return {
-        NOTE: t.notes && t.notes.startsWith(t.title.replace(/\.\.\.$/, '')) ? t.notes : t.title,
+        // The details are written in place of the title only when the title is the cut the
+        // import makes of a long note (first 252 characters and "..."). Any to-do whose details
+        // merely began with its title used to be written as its details, and came back with
+        // the details as its title.
+        NOTE: t.notes && t.notes.length > 255 && t.title === `${t.notes.slice(0, 252)}...` ? t.notes : t.title,
         DATE: d ? `${Number(d[1])}/${Number(d[2])}/${d[0]}` : '',
         DONE: t.done ? 'Y' : 'N',
       };

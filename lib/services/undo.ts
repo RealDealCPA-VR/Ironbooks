@@ -64,6 +64,7 @@ import {
   vendors,
 } from '@/lib/db/schema';
 import { RETAINAGE_ACCOUNT_CODE } from './retainage';
+import { hasOpenItemOffset } from './openItemsOffset';
 import { apiActivityFor, apiRuleFor } from '@/lib/permissions/routes';
 import { assertRule } from '@/lib/permissions/enforce';
 import { assertAccountantCopyAllowsPath } from './accountantCopy/routeGate';
@@ -847,6 +848,15 @@ function ledgerDoc(params: {
 // Links a void releases (read before the void; see Adapter.voidLinks)
 // ---------------------------------------------------------------------------
 
+/**
+ * An invoice, credit memo, bill or vendor credit that a QuickBooks open-items import created on
+ * top of a General Ledger import has an offset entry, which keeps its amount from counting twice
+ * in Accounts Receivable or Accounts Payable (openItemsOffset.ts). Voiding the document voids
+ * that entry with it. Undo's copy would come back without it: the amount would be in the control
+ * account twice, with "Undone" on the screen. So that void gets no Undo.
+ */
+const IMPORT_OFFSET_LINK = 'the entry of the QuickBooks import that keeps its amount from counting twice';
+
 /** Audit-trail claims a sales order / purchase order keeps for the documents made from it. */
 async function hasOrderClaim(
   ctx: ServiceContext,
@@ -902,6 +912,7 @@ async function invoiceVoidLinks(ctx: ServiceContext, id: string): Promise<string
     )
     .limit(1);
   if (retainage) links.push('billed retainage');
+  if (await hasOpenItemOffset(ctx, 'invoice', id)) links.push(IMPORT_OFFSET_LINK);
   return links;
 }
 
@@ -921,8 +932,13 @@ async function billVoidLinks(ctx: ServiceContext, id: string): Promise<string[]>
     .where(and(eq(billLines.billId, id), isNotNull(billLines.billedInvoiceId)))
     .limit(1);
   if (billed) links.push('billable costs already billed to a customer');
+  if (await hasOpenItemOffset(ctx, 'bill', id)) links.push(IMPORT_OFFSET_LINK);
   return links;
 }
+
+/** Credit memo / vendor credit: the offset entry of a QuickBooks open-items import. */
+const creditVoidLinks = (kind: 'credit_memo' | 'vendor_credit') => async (ctx: ServiceContext, id: string): Promise<string[]> =>
+  (await hasOpenItemOffset(ctx, kind, id)) ? [IMPORT_OFFSET_LINK] : [];
 
 /** Check / expense: lines already billed to a customer (a copy would offer them again). */
 async function expenseVoidLinks(ctx: ServiceContext, id: string): Promise<string[]> {
@@ -967,6 +983,14 @@ function voidLinksOf(snap: unknown): string[] {
 }
 
 function voidLinksError(a: Adapter, links: string[]): ServiceError {
+  if (links.includes(IMPORT_OFFSET_LINK)) {
+    // Re-entering it by hand would count the amount twice as well: the import is what brings both back.
+    return new ServiceError(
+      'CONFLICT',
+      `Can't undo this void: the ${a.noun} came from a QuickBooks import, and the void also took out the entry that keeps its amount from counting twice in Accounts Receivable or Accounts Payable. A copy re-entered by Undo would count it twice. To bring the ${a.noun} back, import the QuickBooks file it came from again.`,
+      { voidLinks: links },
+    );
+  }
   const list = links.length > 1 ? `${links.slice(0, -1).join(', ')} and ${links[links.length - 1]}` : links[0];
   return new ServiceError(
     'CONFLICT',
@@ -1078,6 +1102,7 @@ const ADAPTERS: Record<string, Adapter> = {
     void: voidCreditMemo,
     update: (ctx, id, s) => updateCreditMemo(ctx, id, creditMemoInput(s)),
     create: (ctx, s) => createCreditMemo(ctx, creditMemoInput(s)),
+    voidLinks: creditVoidLinks('credit_memo'),
   }),
   transfers: ledgerDoc({
     entity: 'transfer',
@@ -1100,6 +1125,7 @@ const ADAPTERS: Record<string, Adapter> = {
     update: (ctx, id, s) => updateVendorCredit(ctx, id, vendorCreditInput(s)),
     create: (ctx, s) => createVendorCredit(ctx, vendorCreditInput(s)),
     describe: (s) => (s.refNumber ? `vendor credit ${s.refNumber}` : `vendor credit of ${money(s.total)}`),
+    voidLinks: creditVoidLinks('vendor_credit'),
   }),
 
   estimates: {

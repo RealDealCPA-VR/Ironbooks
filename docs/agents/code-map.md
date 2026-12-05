@@ -538,7 +538,7 @@ QuickBooks: Conversion proof · Menu: Reports › Conversion Report Card · Guid
 
 - **UI:** `app/reports/conversion-report-card/page.tsx`
 - **API:** `/api/conversion`
-- **Logic:** `lib/services/conversion/afterChecklist.ts`, `lib/services/conversion/identify.ts`, `lib/services/conversion/reportCard.ts`, `lib/services/conversion/run.ts`, `lib/services/conversion/trialBalanceOpening.ts`, `lib/services/sessions.ts`
+- **Logic:** `lib/services/conversion/afterChecklist.ts`, `lib/services/conversion/identify.ts`, `lib/services/conversion/reportCard.ts`, `lib/services/conversion/run.ts`, `lib/services/conversion/trialBalanceOpening.ts`, `lib/services/qbImport.ts`, `lib/services/sessions.ts`
 
 ### Graphs · `/reports/graphs`
 

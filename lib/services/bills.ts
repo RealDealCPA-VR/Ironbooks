@@ -52,6 +52,7 @@ import { duplicateNumberFixes } from '@/lib/errorFixes';
 import { getPreferences } from './company';
 import { assertLineAccountsInDocumentCurrency, homeAmounts, resolveDocumentCurrency, sameCurrencyAccountIds } from './currencies';
 import { postJournalEntry, voidJournalEntry, type PostingLine } from '@/lib/services/posting';
+import { voidOpenItemOffset } from './openItemsOffset';
 import { assertClosedPeriodEdit, retitleEntry, sameLedgerLines } from './postedEdit';
 import { syncLineMemos } from './entryLineMemos';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
@@ -1771,6 +1772,8 @@ async function voidBillInTx(ctx: ServiceContext, id: string) {
     if (bill.postedEntryId) {
       await voidJournalEntry(tx, bill.postedEntryId);
     }
+    // An open item brought in from QuickBooks: its conversion offset goes with it (openItemsOffset.ts).
+    await voidOpenItemOffset(tx, { kind: 'bill', memo: bill.memo, total: bill.total, date: bill.date });
 
     // Reverse any stock received via inventory item lines. The JE void above
     // already restored the GL (Dr A/P / Cr Inventory at the bill's cost); this

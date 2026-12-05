@@ -67,6 +67,7 @@ import { assertForeignCurrencyAllowed, effectiveHomeCurrency } from './multiCurr
 import { currencyRate } from './exchangeRates';
 import { foreignCode } from './fxLines';
 import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry } from './posting';
+import { voidOpenItemOffset } from './openItemsOffset';
 import { recordCOGS, valueRemainderAfter, restoreItemCosts, snapshotItemCosts, type ItemCostSnapshot } from './inventory';
 import { consumeStock, restoreConsumedStock } from './fifo';
 import {
@@ -2956,6 +2957,8 @@ export async function voidInvoice(ctx: ServiceContext, id: string) {
     if (current.postedEntryId) {
       await voidJournalEntry(tx, current.postedEntryId);
     }
+    // An open item brought in from QuickBooks: its conversion offset goes with it (openItemsOffset.ts).
+    await voidOpenItemOffset(tx, { kind: 'invoice', memo: current.memo, total: current.total, date: current.date });
 
     // Reverse perpetual-inventory effects: void each COGS entry created by
     // createInvoice and put the relieved stock back on hand (and at its site).

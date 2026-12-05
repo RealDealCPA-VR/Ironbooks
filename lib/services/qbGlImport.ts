@@ -21,7 +21,7 @@
  * returned for review and never posted; they show up in the proof as differences.
  */
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, like, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, like, lte, sql } from 'drizzle-orm';
 import type Decimal from 'decimal.js';
 import {
   accounts,
@@ -223,7 +223,13 @@ function decodeFile(f: GlUploadFile): Uint8Array {
 /** Read the GL report and the optional reference files. */
 export async function loadGlSources(
   input: Pick<GlImportInput, 'file' | 'references'>,
-): Promise<{ report: ReturnType<typeof parseGlSheets>; reference: ReferenceData | null; format: string }> {
+): Promise<{
+  report: ReturnType<typeof parseGlSheets>;
+  reference: ReferenceData | null;
+  format: string;
+  /** The file is Ironbooks' own ledger workbook (lib/services/shareableLedger.ts), not a QuickBooks report. */
+  ironbooksLedger: boolean;
+}> {
   const glBytes = decodeFile(input.file);
   const gl = await loadGrid(glBytes, input.file.name);
   if (gl.kind === 'iif') {
@@ -251,7 +257,7 @@ export async function loadGlSources(
       };
     }
   }
-  return { report, reference, format: gl.kind };
+  return { report, reference, format: gl.kind, ironbooksLedger: gl.sheets.some((s) => s.ironbooksLedger === true) };
 }
 
 // ---------------------------------------------------------------------------
@@ -364,6 +370,61 @@ function namesCompatible(a: Set<string>, b: Set<string>): boolean {
 }
 
 /**
+ * A full 'Parent:Child' name in its comparable forms, parent by parent ('Payroll Wages' is not
+ * 'Payroll:Wages'): as written, and with a number typed in front of a part left out
+ * ('6000 Payroll:6010 Wages' = 'Payroll:Wages').
+ */
+function fullNameKeys(segments: string[]): { written: string; stripped: string } {
+  const parts = segments.map((s) => s.trim()).filter(Boolean);
+  return {
+    written: parts.map(nameKey).join(':'),
+    stripped: parts.map((s) => nameKey(leadingNumber(s)?.name ?? s)).join(':'),
+  };
+}
+
+/** The names of an account already in the chart from the top of its tree down to itself. */
+function chartPath(e: ExistingAccount, byId: Map<string, ExistingAccount>): string[] {
+  const path: string[] = [];
+  const seen = new Set<string>();
+  for (let cur: ExistingAccount | undefined = e; cur && !seen.has(cur.id); cur = cur.parentId ? byId.get(cur.parentId) : undefined) {
+    seen.add(cur.id);
+    path.unshift(cur.name);
+  }
+  return path;
+}
+
+interface ChartForms {
+  e: ExistingAccount;
+  numbers: Set<string>;
+  names: Set<string>;
+  /** Its full name, parents included. */
+  full: { written: string; stripped: string };
+}
+
+/**
+ * The comparable forms of every account in the chart, worked out once per chart list: the
+ * matcher is asked once for each account of the report against the same list.
+ */
+const chartFormsCache = new WeakMap<ExistingAccount[], { length: number; forms: ChartForms[] }>();
+function chartForms(existing: ExistingAccount[]): ChartForms[] {
+  const cached = chartFormsCache.get(existing);
+  if (cached && cached.length === existing.length) return cached.forms;
+  const byId = new Map(existing.map((e) => [e.id, e]));
+  const forms = existing.map((e) => ({ e, ...accountForms(e.code, e.name), full: fullNameKeys(chartPath(e, byId)) }));
+  chartFormsCache.set(existing, { length: existing.length, forms });
+  return forms;
+}
+
+/** Another account of the report being matched, for telling whether a name is its alone. */
+export interface GlMatchPeer {
+  number?: string;
+  name: string;
+  fullName: string;
+  /** Its Ironbooks type, as guessed from the report. */
+  bkType?: string;
+}
+
+/**
  * Suggest an existing account for a QB account. The chart already in the file (usually the
  * client's own chart, imported first) is the authority, so a match does not need the GL's
  * guessed type to agree — the type is only a guess from the number, the name and the usage, and
@@ -371,7 +432,19 @@ function namesCompatible(a: Set<string>, b: Set<string>): boolean {
  *
  *   1. same number and the same name                         ('42155 · Payroll' = 42155 Payroll)
  *   2. same number and a compatible name                     (42155 Payroll ≈ 42155 Payroll Expenses)
- *   3. same name: the one with the guessed type, else the only one with that name
+ *   3. same full name, parents included, and the guessed type
+ *                                      ('Payroll Expenses:Wages' = Wages under Payroll Expenses)
+ *   4. same name (whatever its parents) and the guessed type, when it is the only one
+ *   5. same full name, whatever its type, when it is the only one
+ *   6. same name (whatever its parents), whatever its type, when it is the only one
+ *
+ * A full name is compared as written first; a number typed in front of a part is left out only
+ * when that finds nothing, so 'Projects:2024 Jobs:Materials' is not mixed up with
+ * 'Projects:2023 Jobs:Materials'.
+ *
+ * In 4 and 6 an account under other parents is taken only when the name is one account's alone
+ * among the report's accounts too (`peers`): 'Payroll Expenses:Wages' and 'Cost of Labor:Wages'
+ * are two accounts, and neither is put into another parent's 'Wages' that the other may belong to.
  *
  * A number alone never matches: QB's '6000 · Rent' must not land in a starter chart's
  * '6000 Advertising'.
@@ -380,31 +453,55 @@ export function suggestMatch(
   a: Pick<GlAccountView, 'number' | 'name' | 'fullName'>,
   bkType: string,
   existing: ExistingAccount[],
+  peers: readonly GlMatchPeer[] = [],
 ): GlPreviewAccount['match'] {
   const gl = accountForms(a.number, a.name, a.fullName);
-  const forms = existing.map((e) => ({ e, ...accountForms(e.code, e.name) }));
+  const forms = chartForms(existing);
   const hit = (e: ExistingAccount, reason: string) => ({ accountId: e.id, code: e.code, name: e.name, reason });
   const sameNumber = forms.filter((f) => [...gl.numbers].some((n) => f.numbers.has(n)));
   const exactNum = sameNumber.filter((f) => [...gl.names].some((n) => f.names.has(n)));
   if (exactNum.length === 1) return hit(exactNum[0].e, 'same number and name');
   const looseNum = sameNumber.filter((f) => namesCompatible(gl.names, f.names));
   if (looseNum.length === 1) return hit(looseNum[0].e, 'same account number');
+
+  const segments = (a.fullName || a.name).split(':');
+  const glFull = fullNameKeys(segments);
+  let byFull = forms.filter((f) => f.full.written === glFull.written);
+  if (!byFull.length) byFull = forms.filter((f) => f.full.stripped === glFull.stripped);
+  const byFullType = byFull.filter((f) => f.e.type === bkType);
+  if (byFullType.length === 1) return hit(byFullType[0].e, 'same name and type');
+  if (byFullType.length > 1) return null;
+
+  // An account with the same name under other parents is taken only when nothing else in the
+  // report could be meant by it. A chart account whose own name is the report's whole
+  // 'Parent:Child' name (a chart kept without sub-accounts) is not "under other parents".
+  const leaf = accountForms(undefined, a.name).names;
+  const selfFull = nameKey(a.fullName || a.name);
+  const sameLeafPeers = peers.filter(
+    (p) => nameKey(p.fullName || p.name) !== selfFull && [...accountForms(undefined, p.name).names].some((n) => leaf.has(n)),
+  );
+  const wholeName = (f: ChartForms) => glFull.written.includes(':') && f.names.has(selfFull);
   const byName = forms.filter((f) => [...gl.names].some((n) => f.names.has(n)));
   const byNameType = byName.filter((f) => f.e.type === bkType);
-  if (byNameType.length === 1) return hit(byNameType[0].e, 'same name and type');
-  if (byName.length === 1) return hit(byName[0].e, 'same name');
+  if (byNameType.length === 1 && (wholeName(byNameType[0]) || !sameLeafPeers.some((p) => p.bkType === bkType))) {
+    return hit(byNameType[0].e, 'same name and type');
+  }
+  if (byFull.length === 1) return hit(byFull[0].e, 'same name');
+  if (byFull.length > 1) return null;
+  if (byName.length === 1 && (wholeName(byName[0]) || !sameLeafPeers.length)) return hit(byName[0].e, 'same name');
   return null;
 }
 
 interface Prepared {
   format: string;
+  ironbooksLedger: boolean;
   analysis: GlAnalysis;
   existing: ExistingAccount[];
   accounts: GlPreviewAccount[];
 }
 
 async function prepare(ctx: ServiceContext, input: GlImportInput): Promise<Prepared> {
-  const { report, reference, format } = await loadGlSources(input);
+  const { report, reference, format, ironbooksLedger } = await loadGlSources(input);
   const choices = input.accounts ?? {};
   const typeOverrides: Record<string, QbAccountType> = {};
   for (const [key, c] of Object.entries(choices)) {
@@ -423,9 +520,16 @@ async function prepare(ctx: ServiceContext, input: GlImportInput): Promise<Prepa
   let analysis = analyse();
   const existing = await loadExistingAccounts(ctx);
   const existingIds = new Set(existing.map((e) => e.id));
+  // Every account of the report, so a name shared by two of them is not matched on the name alone.
+  const peers: GlMatchPeer[] = analysis.accounts.map((x) => ({
+    number: x.number,
+    name: x.name,
+    fullName: x.fullName,
+    bkType: toBookkeeperType(x.qbType, x.name).type,
+  }));
   const pick = (a: GlAccountView) => {
     const bk = toBookkeeperType(a.qbType, a.name);
-    const match = suggestMatch(a, bk.type, existing);
+    const match = suggestMatch(a, bk.type, existing, peers);
     const chosen = choices[a.key]?.mapTo;
     let mapTo = match ? match.accountId : 'new';
     if (chosen === 'new') mapTo = 'new';
@@ -474,7 +578,7 @@ async function prepare(ctx: ServiceContext, input: GlImportInput): Promise<Prepa
       );
     }
   }
-  return { format, analysis, existing, accounts: mapped };
+  return { format, ironbooksLedger, analysis, existing, accounts: mapped };
 }
 
 export async function previewGlImport(ctx: ServiceContext, input: GlImportInput): Promise<GlPreview> {
@@ -566,12 +670,18 @@ export interface GlProofRow {
   qbAccounts: string[];
   /** Report ending balance (debit-positive). */
   expected: string;
-  /** Balance of everything imported from QB GL reports, as of the period end. */
+  /**
+   * Balance of everything imported from QB GL reports, as of the period end, read the way the
+   * report reads it: when the report leaves earlier fiscal years' income and expenses to Retained
+   * Earnings, so does this.
+   */
   actual: string;
   difference: string;
   /** QB Trial Balance figure, when a TB export was supplied. */
   trialBalance: string | null;
   trialBalanceDifference: string | null;
+  /** A plain sentence shown with the row when `actual` is not simply the account's ledger balance. */
+  note?: string;
 }
 
 export interface GlProof {
@@ -674,6 +784,60 @@ async function importedBalances(ctx: ServiceContext, asOf: Date, onlyImported = 
 }
 
 /**
+ * The accounts QuickBooks' fiscal-year view moves balances between: income and expense accounts
+ * (cost of goods sold, other income / expense included), and the Retained Earnings account that
+ * takes their earlier years' net income. `qbNamesOf` holds the accounts the report lists.
+ *
+ * Retained Earnings is an equity account with that detail type (how the reports and the year-end
+ * close find it, lib/services/retainedEarnings.ts) or that name, here or in QuickBooks.
+ */
+function fiscalYearAccounts(allBk: Map<string, ExistingAccount>, qbNamesOf: Map<string, string[]>) {
+  const isPnl = (id: string) => {
+    const t = allBk.get(id)?.type;
+    return t === 'revenue' || t === 'expense';
+  };
+  const isRetained = (a: ExistingAccount) =>
+    a.type === 'equity' &&
+    (a.subtype === 'retained_earnings' ||
+      /^retained earnings$/i.test(a.name.trim()) ||
+      (qbNamesOf.get(a.id) ?? []).some((n) => /(^|:)\s*retained earnings$/i.test(n.trim())));
+  // QuickBooks' Retained Earnings is the one its report lists. A chart's own 3900 that the report
+  // never mentions is not where QuickBooks shows the earlier years; it only breaks a tie.
+  const rank = (a: ExistingAccount) => (qbNamesOf.has(a.id) ? 0 : 2) + (a.code === '3900' ? 0 : 1);
+  const retained = [...allBk.values()].filter(isRetained).sort((a, b) => rank(a) - rank(b))[0] ?? null;
+  return { isPnl, retained };
+}
+
+/**
+ * What QuickBooks has moved out of the income and expense accounts by a given day: each one's
+ * balance from before that day (debit-positive), and their total, which is in Retained Earnings.
+ */
+interface PriorYears {
+  pnl: Map<string, Decimal>;
+  net: Decimal;
+}
+
+/** The income and expense part of `balances` (zero balances left out), as a PriorYears. */
+function priorYearsOf(balances: Map<string, Decimal>, isPnl: (id: string) => boolean): PriorYears {
+  const pnl = new Map<string, Decimal>();
+  let net = Money.zero();
+  for (const [id, bal] of balances) {
+    if (!isPnl(id) || bal.isZero()) continue;
+    pnl.set(id, bal);
+    net = net.plus(bal);
+  }
+  return { pnl, net };
+}
+
+/** All-time balances as QuickBooks shows them once `prior` has gone to Retained Earnings. */
+function withPriorYearsClosed(allTime: Map<string, Decimal>, prior: PriorYears, retainedId: string | null): Map<string, Decimal> {
+  const out = new Map(allTime);
+  for (const [id, bal] of prior.pnl) out.set(id, (out.get(id) ?? Money.zero()).minus(bal));
+  if (retainedId && !prior.net.isZero()) out.set(retainedId, (out.get(retainedId) ?? Money.zero()).plus(prior.net));
+  return out;
+}
+
+/**
  * The imported balances as QuickBooks prints them on its Trial Balance (as of `asOf`): income and
  * expense accounts (cost of goods sold, other income / expense included) only for the fiscal year
  * that contains `asOf`, and the net income of the years before in Retained Earnings. Returns a
@@ -683,30 +847,162 @@ async function importedBalances(ctx: ServiceContext, asOf: Date, onlyImported = 
 async function trialBalanceView(
   ctx: ServiceContext,
   asOf: Date,
-  allBk: Map<string, ExistingAccount>,
-  qbNamesOf: Map<string, string[]>,
+  isPnl: (id: string) => boolean,
+  retainedId: string | null,
 ): Promise<(allTime: Map<string, Decimal>) => Promise<Map<string, Decimal>>> {
   const fyStart = await fiscalYearStartFor(ctx, asOf);
-  const isPnl = (id: string) => {
-    const t = allBk.get(id)?.type;
-    return t === 'revenue' || t === 'expense';
-  };
-  const isRetained = (a: ExistingAccount) =>
-    a.type === 'equity' &&
-    (/^retained earnings$/i.test(a.name.trim()) || (qbNamesOf.get(a.id) ?? []).some((n) => /(^|:)\s*retained earnings$/i.test(n.trim())));
-  const retained = [...allBk.values()].filter(isRetained).sort((a, b) => (a.code === '3900' ? -1 : b.code === '3900' ? 1 : 0))[0] ?? null;
   return async (allTime) => {
     const before = await importedBalances(ctx, new Date(fyStart.getTime() - 1));
-    const out = new Map(allTime);
-    let priorNet = Money.zero();
-    for (const [id, bal] of before) {
-      if (!isPnl(id) || bal.isZero()) continue;
-      out.set(id, (out.get(id) ?? Money.zero()).minus(bal));
-      priorNet = priorNet.plus(bal);
-    }
-    if (retained && !priorNet.isZero()) out.set(retained.id, (out.get(retained.id) ?? Money.zero()).plus(priorNet));
-    return out;
+    return withPriorYearsClosed(allTime, priorYearsOf(before, isPnl), retainedId);
   };
+}
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** "July 1", for a message. */
+function monthAndDay(d: Date): string {
+  return `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+/** How a report's beginning balances are compared with the books (see beginningBalanceReading). */
+interface BeginningReading {
+  /**
+   * The earlier fiscal years' income and expenses that the report shows in Retained Earnings
+   * instead of on their own accounts. Null: the report is compared with plain running balances.
+   */
+  prior: PriorYears | null;
+  /** The account the report shows them in, when Ironbooks knows it. */
+  retainedId: string | null;
+  /** `retainedId` was worked out from the balances, not read from the chart: the person is told. */
+  guessedRetained: boolean;
+  /**
+   * Income and expense accounts (as typed here) that the report carries into its fiscal year with
+   * a balance, so QuickBooks does not treat them as income or expense: they are never closed.
+   */
+  carried: Set<string>;
+  /**
+   * Income and expense accounts whose balance in the report runs across the first day of the
+   * fiscal year as it is set here, which QuickBooks never does: the person is told, because the
+   * usual reason is a fiscal year set differently from QuickBooks'.
+   */
+  carriedOver: string[];
+  /** First day of the company's fiscal year that holds the report's start; null when not looked up. */
+  fyStart: Date | null;
+}
+
+/**
+ * How a report's beginning balances count the income and expenses from before its fiscal year.
+ *
+ * QuickBooks starts every income and expense account at zero on the first day of a fiscal year and
+ * shows the earlier years' net income in Retained Earnings, without posting anything. The books
+ * here keep every imported entry on its own account, so a report that begins in a later fiscal
+ * year has to be compared with the books read the same way; taking the plain running balances
+ * would "correct" every income and expense account back to zero and wipe out the earlier years'
+ * Profit & Loss.
+ *
+ * The rule, in order:
+ *   1. Ironbooks' own ledger workbook carries running balances across years: nothing is closed.
+ *   2. Any other file is read the QuickBooks way, with the fiscal year this company is set to.
+ *   3. An income or expense account that begins a fiscal year with a balance is not one QuickBooks
+ *      closes (an owner's draw account typed as an expense here, a hand-built report with running
+ *      balances, or a fiscal year set differently from QuickBooks'): it is left out and compared
+ *      as it stands, and the person is told (`carriedOver`).
+ *   4. A report that begins inside the company's fiscal year with every income and expense account
+ *      at zero, while the books hold income or expenses for that year so far, is refused: posting
+ *      it would reverse those months. The message says what was seen and the two possible causes.
+ *   5. A report that begins inside the fiscal year is compared with running balances when its
+ *      Retained Earnings account begins exactly where the books' ledger has it although earlier
+ *      years made or lost money (QuickBooks, with the same fiscal year, would show it ahead by
+ *      that amount), no other equity account of the report begins ahead of the books by exactly
+ *      that amount (then the money was moved out of Retained Earnings by an entry in QuickBooks),
+ *      and at least one income or expense account still carries its earlier years.
+ *      When the earlier years net to exactly zero, Retained Earnings cannot tell, and every one of
+ *      those accounts must carry its earlier years. The person is told (`carriedOver`).
+ * `before` holds the books' balances on the day before the period.
+ */
+async function beginningBalanceReading(
+  ctx: ServiceContext,
+  periodStart: string,
+  before: Map<string, Decimal>,
+  expectedBegin: Map<string, Decimal>,
+  allBk: Map<string, ExistingAccount>,
+  fy: ReturnType<typeof fiscalYearAccounts>,
+  ironbooksLedger: boolean,
+): Promise<BeginningReading> {
+  const namedRetained = fy.retained?.id ?? null;
+  const running: BeginningReading = {
+    prior: null,
+    retainedId: namedRetained,
+    guessedRetained: false,
+    carried: new Set(),
+    carriedOver: [],
+    fyStart: null,
+  };
+  if (ironbooksLedger) return running;
+
+  const start = new Date(`${periodStart}T00:00:00.000Z`);
+  const fyStart = await fiscalYearStartFor(ctx, start);
+  const atFyStart = fyStart.getTime() === start.getTime();
+  const inBooks = (id: string) => before.get(id) ?? Money.zero();
+  const reportPnl = [...expectedBegin].filter(([id]) => fy.isPnl(id));
+  const carried = new Set<string>();
+  if (atFyStart) {
+    for (const [id, target] of reportPnl) if (!target.isZero()) carried.add(id);
+  }
+  const closes = (id: string) => fy.isPnl(id) && !carried.has(id);
+  const prior = priorYearsOf(atFyStart ? before : await importedBalances(ctx, new Date(fyStart.getTime() - 1)), closes);
+  const found = { carried, carriedOver: [...carried], fyStart };
+  // Equity accounts of the report that begin ahead of the books by exactly the earlier years' net income.
+  const holders = [...expectedBegin].filter(
+    ([id, target]) => allBk.get(id)?.type === 'equity' && target.minus(inBooks(id)).equals(prior.net),
+  );
+
+  if (!atFyStart) {
+    const thisYearSoFar = (id: string) => inBooks(id).minus(prior.pnl.get(id) ?? Money.zero());
+    const held = reportPnl.filter(([id]) => !thisYearSoFar(id).isZero());
+    if (reportPnl.length > 0 && reportPnl.every(([, target]) => target.isZero()) && held.length > 0) {
+      const yearEnd = new Date(start.getTime() - 86_400_000);
+      const mm = String(yearEnd.getUTCMonth() + 1).padStart(2, '0');
+      // The setting is one date for every year: February ends on the 28th.
+      const dd = yearEnd.getUTCMonth() === 1 ? '28' : String(yearEnd.getUTCDate()).padStart(2, '0');
+      const amounts = held
+        .slice(0, 3)
+        .map(([id]) => `${toAmountString(thisYearSoFar(id).abs())} on "${allBk.get(id)?.name ?? ''}"`)
+        .join(', ');
+      const more = held.length > 3 ? ` and on ${held.length - 3} more` : '';
+      throw validation(
+        `Nothing was saved. Every income and expense account in this report starts from zero on ${monthAndDay(start)}, ${start.getUTCFullYear()}, while Ironbooks holds ${amounts}${more} from earlier in this fiscal year. The usual cause: QuickBooks' fiscal year starts on ${monthAndDay(start)} (check the first month of the fiscal year in QuickBooks' company information). If it does, set Fiscal Year End to ${mm}-${dd} under Preferences > Accounting, where the fiscal year now starts on ${monthAndDay(fyStart)}, and import this report again. The other cause: those amounts were removed or moved to other accounts in QuickBooks after the earlier period was imported. Then export the earlier period's General Ledger from QuickBooks again and import it first: its practice run shows the differences and lets you bring them in. After that this report imports.`,
+      );
+    }
+    const fromEarlierYears = reportPnl.filter(([id]) => prior.pnl.has(id));
+    const stillCarried = fromEarlierYears.filter(([id, target]) => target.equals(inBooks(id)));
+    const retainedUnmoved =
+      namedRetained !== null && expectedBegin.has(namedRetained) && expectedBegin.get(namedRetained)!.equals(inBooks(namedRetained));
+    // Retained Earnings unmoved has another explanation in a real QuickBooks report: an entry
+    // made in QuickBooks that took the earlier years' net income out of it into another equity
+    // account (a year-end entry to Owner Capital). That account then begins ahead of the books by
+    // exactly that amount, and one coinciding income or expense account proves nothing.
+    const movedToEquity = !prior.net.isZero() && holders.length > 0;
+    if (
+      stillCarried.length > 0 &&
+      retainedUnmoved &&
+      !movedToEquity &&
+      (!prior.net.isZero() || stillCarried.length === fromEarlierYears.length)
+    ) {
+      return { ...running, carriedOver: fromEarlierYears.map(([id]) => id), fyStart };
+    }
+  }
+
+  if (!prior.pnl.size) return { ...running, ...found };
+  if ((namedRetained !== null && expectedBegin.has(namedRetained)) || prior.net.isZero()) {
+    return { prior, retainedId: namedRetained, guessedRetained: false, ...found };
+  }
+  // QuickBooks' Retained Earnings account can carry another name ("Owners Equity" in a sole
+  // proprietor's file), and the report does not say which account it is. When exactly one equity
+  // account begins ahead of the books by the earlier years' net income, that one is taken, and
+  // the person is told which, because an entry of that amount made in QuickBooks afterwards looks
+  // the same. Otherwise the opening balances cannot balance and the import stops with a message.
+  if (holders.length === 1) return { prior, retainedId: holders[0][0], guessedRetained: true, ...found };
+  return { prior, retainedId: namedRetained, guessedRetained: false, ...found };
 }
 
 /** Total debits and credits of the whole ledger (all posted entries) up to `asOf`. */
@@ -822,9 +1118,28 @@ async function runGlImportUnanalyzed(
 
       // ---- 2. Classes ('Parent:Child') -----------------------------------------
       const classRows = await tx.db
-        .select({ id: classesTable.id, name: classesTable.name, parentId: classesTable.parentId })
+        .select({ id: classesTable.id, name: classesTable.name, parentId: classesTable.parentId, isActive: classesTable.isActive })
         .from(classesTable)
         .where(eq(classesTable.companyId, tx.companyId));
+      // A new class cannot be added under an inactive one, and the report says the parent is in
+      // use: make it active again (and say so) instead of stopping the whole import.
+      const reactivateClass = async (id: string, path: string, child: string) => {
+        const row = classRows.find((r) => r.id === id);
+        if (!row || row.isActive) return;
+        await tx.db
+          .update(classesTable)
+          .set({ isActive: true })
+          .where(and(eq(classesTable.id, id), eq(classesTable.companyId, tx.companyId)));
+        await writeAudit(tx, {
+          action: 'update',
+          entityType: 'class',
+          entityId: id,
+          oldValues: { isActive: false },
+          newValues: { isActive: true },
+        });
+        row.isActive = true;
+        warnings.push(`Class "${path}" was inactive. It is active again, because this report uses "${child}" under it.`);
+      };
       const classIdOf = new Map<string, string>(); // full path (lowercase) → id
       const pathOfClass = (id: string, seen = new Set<string>()): string => {
         const c = classRows.find((r) => r.id === id);
@@ -838,13 +1153,15 @@ async function runGlImportUnanalyzed(
         let path = '';
         let parentId: string | null = null;
         for (const seg of segs) {
+          const parentPath = path;
           path = path ? `${path}:${seg}` : seg;
           let id = classIdOf.get(path.toLowerCase());
           if (!id) {
+            if (parentId) await reactivateClass(parentId, parentPath, path);
             const created = await createClass(tx, { name: seg, parentId });
             id = created.id;
             classIdOf.set(path.toLowerCase(), id);
-            classRows.push({ id, name: seg, parentId });
+            classRows.push({ id, name: seg, parentId, isActive: true });
             counts.classesCreated++;
           }
           parentId = id;
@@ -962,7 +1279,10 @@ async function runGlImportUnanalyzed(
 
       // ---- 4. Opening balances ---------------------------------------------------
       // Post only what is not already in the books from an earlier GL import (so importing
-      // consecutive periods — or the same report twice — never doubles a balance).
+      // consecutive periods — or the same report twice — never doubles a balance). "Already in the
+      // books" is read the way the report reads it: a report that begins in a later fiscal year
+      // shows income and expenses from zero and the earlier years in Retained Earnings, and must
+      // not post anything to take them off their accounts.
       const expectedBegin = new Map<string, Decimal>();
       const expectedEnd = new Map<string, Decimal>();
       const qbNamesOf = new Map<string, string[]>();
@@ -972,16 +1292,85 @@ async function runGlImportUnanalyzed(
         expectedEnd.set(id, (expectedEnd.get(id) ?? Money.zero()).plus(a.ending));
         qbNamesOf.set(id, [...(qbNamesOf.get(id) ?? []), a.fullName]);
       }
+      // Opening balances that the import of a later period dated inside this one, looked up before
+      // this report posts anything: when the proof fails, they are the usual reason. With nothing
+      // imported before them, a later period was imported first, and they hold everything this
+      // report brings in; otherwise they are a difference the later period found.
+      let laterOpening: { date: Date; nothingBefore: boolean } | null = null;
+      if (periodStart) {
+        const imported = and(eq(journalEntries.companyId, tx.companyId), eq(journalEntries.status, 'posted'), like(journalEntries.sourceRef, 'qbgl:%'));
+        const [later] = await tx.db
+          .select({ id: journalEntries.id, date: journalEntries.date })
+          .from(journalEntries)
+          .where(
+            and(
+              imported,
+              like(journalEntries.sourceRef, 'qbgl:open:%'),
+              gt(journalEntries.date, endOfDay(dayBefore(periodStart))),
+              lte(journalEntries.date, endOfDay(periodEnd)),
+            ),
+          )
+          .orderBy(journalEntries.date)
+          .limit(1);
+        if (later) {
+          const [earlier] = await tx.db
+            .select({ id: journalEntries.id })
+            .from(journalEntries)
+            .where(and(imported, lte(journalEntries.date, endOfDay(later.date.toISOString().slice(0, 10))), sql`${journalEntries.id} <> ${later.id}`))
+            .limit(1);
+          laterOpening = { date: later.date, nothingBefore: !earlier };
+        }
+      }
+      const allBk = new Map((await loadExistingAccounts(tx)).map((a) => [a.id, a]));
+      const fyAccounts = fiscalYearAccounts(allBk, qbNamesOf);
+      // The earlier fiscal years' income and expenses that this report shows in Retained Earnings
+      // instead of on their own accounts (see beginningBalanceReading), fixed here, before anything
+      // is posted, so the proof below reads the books exactly as the opening balances did.
+      let closed: BeginningReading = {
+        prior: null,
+        retainedId: fyAccounts.retained?.id ?? null,
+        guessedRetained: false,
+        carried: new Set(),
+        carriedOver: [],
+        fyStart: null,
+      };
+      // Debit-positive total as "net income of 1800.00" / "net loss of 250.00".
+      const netIncomeWords = (net: Decimal) =>
+        `net ${net.isPositive() ? 'loss' : 'income'} of ${toAmountString(net.abs())}`;
+      // '"Sales", "Rent Expense", "Insurance" and 2 more', for a message.
+      const namedAccounts = (ids: string[]) =>
+        `${ids.slice(0, 3).map((id) => `"${allBk.get(id)?.name ?? ''}"`).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''}`;
       const anyBeginning = [...expectedBegin.values()].some((v) => !v.isZero());
       if (anyBeginning) {
         if (!periodStart) throw validation('Enter the report start date so the opening balances can be dated.');
         const openDate = dayBefore(periodStart);
-        const before = await importedBalances(tx, endOfDay(openDate));
+        const allTimeBefore = await importedBalances(tx, endOfDay(openDate));
+        closed = await beginningBalanceReading(tx, periodStart, allTimeBefore, expectedBegin, allBk, fyAccounts, p.ironbooksLedger);
+        if (closed.prior && closed.guessedRetained && closed.retainedId) {
+          const name = allBk.get(closed.retainedId)?.name ?? '';
+          warnings.push(
+            `QuickBooks keeps the earlier years' ${netIncomeWords(closed.prior.net)} in "${name}". Ironbooks leaves it on the income and expense accounts and shows it as Retained Earnings on its reports; total equity is the same. Ironbooks took "${name}" for QuickBooks' Retained Earnings account because its beginning balance fits that amount. If QuickBooks' Retained Earnings is another account, open Chart of Accounts, edit that account, set its Detail type to Retained Earnings, and import this report again.`,
+          );
+        }
+        if (closed.carriedOver.length && closed.fyStart) {
+          // QuickBooks never shows this. The usual reason is a fiscal year set differently here,
+          // and then later reports would be read against the wrong year: say so now, on the
+          // practice run too, while it is one setting to change.
+          const one = closed.carriedOver.length === 1;
+          warnings.push(
+            `QuickBooks starts every income and expense account from zero on the first day of its fiscal year. In this report ${namedAccounts(closed.carriedOver)} ${one ? 'carries' : 'carry'} a balance across ${monthAndDay(closed.fyStart)}, ${closed.fyStart.getUTCFullYear()}, the first day of the fiscal year as it is set in Ironbooks. So either QuickBooks' fiscal year does not start on ${monthAndDay(closed.fyStart)} (then set Fiscal Year End under Preferences > Accounting before importing more), or QuickBooks does not treat ${one ? 'that account' : 'those accounts'} as income or expense.`,
+          );
+        }
+        const before = closed.prior ? withPriorYearsClosed(allTimeBefore, closed.prior, closed.retainedId) : allTimeBefore;
         const lines: PostingLine[] = [];
         let net = Money.zero();
+        // Income and expense accounts whose balance for this fiscal year the opening entry lowers.
+        const lowered: string[] = [];
         for (const [id, target] of expectedBegin) {
-          const delta = target.minus(before.get(id) ?? 0);
+          const inBooks = before.get(id) ?? Money.zero();
+          const delta = target.minus(inBooks);
           if (delta.isZero()) continue;
+          if (fyAccounts.isPnl(id) && !closed.carried.has(id) && !inBooks.isZero() && delta.isPositive() !== inBooks.isPositive()) lowered.push(id);
           net = net.plus(delta);
           lines.push({
             accountId: id,
@@ -991,9 +1380,26 @@ async function runGlImportUnanalyzed(
           });
         }
         if (!net.isZero()) {
+          // Earlier years were imported and the report does not say where QuickBooks shows their
+          // net income: that alone leaves the opening balances out by that amount.
+          const retainedUnknown =
+            !!closed.prior && !closed.prior.net.isZero() && !(closed.retainedId && expectedBegin.has(closed.retainedId));
           throw new ServiceError(
             'UNBALANCED',
-            `The opening balances would be out of balance by ${toAmountString(net)}. The books may already contain a General Ledger import that overlaps this period — import periods in date order, starting with the earliest.`,
+            retainedUnknown
+              ? `The opening balances would be out of balance by ${toAmountString(net)}. Earlier fiscal years are already imported, and Ironbooks could not tell which account in this report is QuickBooks' Retained Earnings (the account where QuickBooks keeps earlier years' profit). Open Chart of Accounts, edit that account, set its Detail type to Retained Earnings, and import this report again. If the report has no such account, the books may already contain a General Ledger import that overlaps this period: import periods in date order, starting with the earliest.`
+              : `The opening balances would be out of balance by ${toAmountString(net)}. The books may already contain a General Ledger import that overlaps this period — import periods in date order, starting with the earliest.`,
+          );
+        }
+        // Inside a fiscal year QuickBooks leaves Retained Earnings alone, and a period that was
+        // skipped adds to the year's income and expenses. An opening entry that lowers them and
+        // moves Retained Earnings is what the first day of QuickBooks' fiscal year looks like:
+        // the fiscal year is probably set differently here. Not refused (a late change in
+        // QuickBooks can look the same), but said, on the practice run too.
+        const retainedMoves = !!closed.retainedId && lines.some((l) => l.accountId === closed.retainedId);
+        if (closed.fyStart && closed.fyStart.getTime() !== utcDate(periodStart).getTime() && lowered.length && retainedMoves) {
+          warnings.push(
+            `The opening balances of this report take amounts off this fiscal year's ${namedAccounts(lowered)} in the books and change Retained Earnings. QuickBooks does that on the first day of its fiscal year, so its fiscal year may not start on ${monthAndDay(closed.fyStart)}, where Ironbooks has it. Check the first month of the fiscal year in QuickBooks' company information before importing this report: if it is another month, set Fiscal Year End under Preferences > Accounting first.`,
           );
         }
         if (lines.length) {
@@ -1055,7 +1461,6 @@ async function runGlImportUnanalyzed(
 
       // ---- 6. Proof ------------------------------------------------------------------
       const asOf = endOfDay(periodEnd);
-      const allBk = new Map((await loadExistingAccounts(tx)).map((a) => [a.id, a]));
       const tbOf = new Map<string, Decimal>();
       const tbCompared = analysis.reference?.kind === 'trial-balance';
       if (tbCompared) {
@@ -1067,15 +1472,28 @@ async function runGlImportUnanalyzed(
       // QuickBooks prints its Trial Balance with income and expense accounts for the fiscal year to
       // date and the earlier years' net income in Retained Earnings, so the imported books are read
       // the same way for that comparison (a GL spanning several fiscal years otherwise never matched).
-      const tbView = tbCompared ? await trialBalanceView(tx, asOf, allBk, qbNamesOf) : null;
+      // An account the report carries into its fiscal year is not income or expense to QuickBooks,
+      // on its Trial Balance either.
+      const tbView = tbCompared
+        ? await trialBalanceView(tx, asOf, (id) => fyAccounts.isPnl(id) && !closed.carried.has(id), closed.retainedId)
+        : null;
+      // The "In Ironbooks" figure of the Retained Earnings row holds net income that no entry posts
+      // to that account: say so on the row, so it is not taken for the account's ledger balance.
+      const retainedNote =
+        closed.prior && !closed.prior.net.isZero() && closed.retainedId
+          ? `Includes the earlier years' ${netIncomeWords(closed.prior.net)}. Ironbooks keeps that on the income and expense accounts and shows it as Retained Earnings on its reports.`
+          : null;
       const buildProof = async (): Promise<GlProof> => {
-        const actual = await importedBalances(tx, asOf);
-        const tbActual = tbView ? await tbView(actual) : null;
+        const allTime = await importedBalances(tx, asOf);
+        // The report's ending balances are its beginning balances plus the period, so they leave
+        // out the same earlier years the beginning balances did.
+        const actual = closed.prior ? withPriorYearsClosed(allTime, closed.prior, closed.retainedId) : allTime;
+        const tbActual = tbView ? await tbView(allTime) : null;
         const rows: GlProofRow[] = [...expectedEnd.entries()].map(([id, exp]) => {
           const act = actual.get(id) ?? Money.zero();
           const acct = allBk.get(id)!;
           const tb = tbCompared ? tbOf.get(id) ?? Money.zero() : null;
-          const tbAct = tbActual?.get(id) ?? act;
+          const tbAct = tbActual ? tbActual.get(id) ?? Money.zero() : act;
           return {
             accountId: id,
             code: acct.code,
@@ -1086,6 +1504,7 @@ async function runGlImportUnanalyzed(
             difference: toAmountString(exp.minus(act)),
             trialBalance: tb ? toAmountString(tb) : null,
             trialBalanceDifference: tb ? toAmountString(tb.minus(tbAct)) : null,
+            ...(retainedNote && id === closed.retainedId ? { note: retainedNote } : {}),
           };
         });
         rows.sort((x, y) => x.code.localeCompare(y.code, undefined, { numeric: true }));
@@ -1133,11 +1552,17 @@ async function runGlImportUnanalyzed(
 
       if (!proof.allMatch && !input.acceptVariance) {
         const what = `${proof.mismatches} account(s) don't match the report`;
+        const laterDay = laterOpening?.date.toISOString().slice(0, 10);
+        const orderHint = !laterOpening
+          ? ''
+          : laterOpening.nothingBefore
+            ? ` The books already hold opening balances dated ${laterDay} from the General Ledger import of a later period, so this period's amounts are counted twice. Import periods in date order, starting with the earliest.`
+            : ` The General Ledger import of a later period already posted opening balances dated ${laterDay} to bring the books in line with QuickBooks as of that day. If this report was exported again after a change in QuickBooks, that change is now counted twice.`;
         throw new Rollback({
           ok: false,
           dryRun,
           rolledBack: true,
-          message: `Nothing was saved: ${what}. Review the differences${analysis.review.length ? ` and the ${analysis.review.length} transaction(s) that couldn't be matched` : ''}, or choose to post the difference to "${QB_SUSPENSE.name}" so you can sort it out later.`,
+          message: `Nothing was saved: ${what}.${orderHint} Review the differences${analysis.review.length ? ` and the ${analysis.review.length} transaction(s) that couldn't be matched` : ''}, or choose to post the difference to "${QB_SUSPENSE.name}" so you can sort it out later.`,
           proof,
           counts,
           review: analysis.review,

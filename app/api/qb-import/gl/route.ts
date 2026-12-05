@@ -24,6 +24,7 @@ import { getServerContext } from '@/lib/context';
 import { assertExclusiveAccess } from '@/lib/services/sessions';
 import { ServiceError } from '@/lib/services/_base';
 import { listGlImports, previewGlImport, runGlImport } from '@/lib/services/qbGlImport';
+import { importBodyTooLarge } from '@/lib/services/qbImport';
 import { zodErrorBody } from '@/lib/validation/helpers';
 import { qbGlImportSchema } from '@/lib/validation/qbGlImport';
 import { serviceErrorStatus } from '@/lib/routeErrors';
@@ -41,6 +42,19 @@ function errorResponse(err: unknown) {
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
 }
 
+/**
+ * True when `data` is whole base64 text (a `data:` prefix and line breaks are allowed, and so is
+ * the URL-safe alphabet with `-` and `_`, which the decoder reads too). Decoding skips whatever is
+ * not base64 and reads the rest, so a damaged upload would otherwise turn into some other file
+ * and fail later with a message about the report's layout.
+ */
+function arrivedWhole(data: string): boolean {
+  let text = data.replace(/^data:[^,]*,/, '');
+  if (/\s/.test(text)) text = text.replace(/\s+/g, '');
+  const padded = text.includes('=');
+  return /^[A-Za-z0-9+/_-]*={0,2}$/.test(text) && (padded ? text.length % 4 === 0 : text.length % 4 !== 1);
+}
+
 export async function GET() {
   try {
     const ctx = await getServerContext();
@@ -54,10 +68,27 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getServerContext();
+    // Refuse an oversized upload before reading it into memory, as the other import routes do
+    // (the 60 MB cap is also checked on each decoded file by the service). The request holds the
+    // report and any reference files, and which of them is too large is not known before reading.
+    if (importBodyTooLarge(req.headers)) {
+      return NextResponse.json(
+        { error: 'The upload is larger than 60 MB (the report and any reference files together).', code: 'VALIDATION' },
+        { status: 413 },
+      );
+    }
     const body = await req.json().catch(() => ({}));
     const parsed = qbGlImportSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
+    }
+    for (const f of [parsed.data.file, ...(parsed.data.references ?? [])]) {
+      if (!arrivedWhole(f.data)) {
+        return NextResponse.json(
+          { error: `"${f.name}" did not arrive whole, so it can't be read. Choose the file again.`, code: 'VALIDATION' },
+          { status: 400 },
+        );
+      }
     }
     const { action, ...input } = parsed.data;
     if (action === 'preview') {

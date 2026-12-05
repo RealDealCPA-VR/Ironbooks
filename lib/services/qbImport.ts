@@ -20,7 +20,8 @@
  *       INVITEM  — every QB item type mapped to its own item type (service, inventory part,
  *                  inventory assembly, non-inventory, other charge, discount, payment, sales tax
  *                  item / group, group, subtotal); group components and assembly BOMs from
- *                  INVITEMCOMP rows when present; STAX items also create sales-tax rates.
+ *                  INVITEMCOMP rows when present; sales tax items (COMPTAX) and groups (STAX)
+ *                  also create sales-tax rates.
  *                  G1: QNTY (quantity on hand) with VALUE (total value; else QNTY x COST) and an
  *                  optional ASOFDATE becomes the item's opening stock through the New Item path
  *                  (lib/services/lists/openingStock.ts: Dr Inventory Asset / Cr Opening Balance
@@ -49,11 +50,12 @@
 import { systemAccountIdOrNull } from './accountRoles';
 import { createHash } from 'node:crypto';
 import Papa from 'papaparse';
-import { and, eq, like, ne } from 'drizzle-orm';
+import { and, eq, inArray, like, ne } from 'drizzle-orm';
 import { csvUnsafeText } from '@/lib/csv';
 import { withPlannerStats } from '@/lib/db/plannerStats';
 import {
   accounts,
+  assemblyComponents,
   classes as classesTable,
   customers as customersTable,
   employees as employeesTable,
@@ -91,6 +93,7 @@ import { readXlsx } from './qbGlFiles';
 import * as L from './qbIifLists';
 import { assignJobType } from './lists/jobTypes';
 import type { IifControlRow } from './openItemsImport';
+import { isRetainageAccount } from './retainageAccount';
 import { importRowError } from './qbImportErrors';
 import { withImportLock } from './importLock';
 import { getPreferences } from './company';
@@ -362,6 +365,14 @@ export interface IIFTransaction {
   type: string;
   /** Raw DATE field from the TRNS row (e.g. 1/15/2024). */
   date?: string;
+  /**
+   * DATE exactly as the file wrote it, set only when the import found the file to be day-first and
+   * rewrote `date` (applyIifDateOrder); `date` is then YYYY-MM-DD. parseIIF alone never sets it.
+   * A transaction is told apart across imports by the date as written, read month/day/year
+   * (iifKeys): that is how it was read when the file did not show its date order, and by every
+   * earlier version, so the same transaction is one transaction whichever way a file is read.
+   */
+  dateAsWritten?: string;
   /** DOCNUM, if present. */
   num?: string;
   memo?: string;
@@ -803,7 +814,11 @@ export function parseIifAmount(raw: string | undefined): string | null {
   return toAmountString(negative ? -n : n);
 }
 
-/** Parse an IIF date ('1/15/2024', '01/15/24', '2024-01-15') → Date, or null. */
+/**
+ * Parse an IIF date ('1/15/2024', '01/15/24', '2024-01-15') → Date, or null. Month first: a file
+ * found to be day-first has its dates rewritten year-first before this reads them
+ * (applyIifDateOrder).
+ */
 export function parseIifDate(raw: string | undefined): Date | null {
   if (!raw) return null;
   const s = raw.trim();
@@ -828,6 +843,128 @@ export function parseIifDate(raw: string | undefined): Date | null {
   // A day the month doesn't have ("4/31", "2/30") rolled into the next month: refused instead.
   if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
   return d;
+}
+
+/** Year, month, day → that calendar day, or null when the month has no such day. */
+function calendarDay(year: number, month: number, day: number): Date | null {
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d : null;
+}
+
+/** One date cell of a parsed IIF file. */
+interface IifDateCell {
+  value: string;
+  set: (v: string) => void;
+  /** Where it stands in the file, in words for the import report ("the date of CHECK #1001"). */
+  what: () => string;
+  /** True when the date decides where something lands in the ledger. */
+  posts: boolean;
+}
+
+/**
+ * Every date cell the import reads from a parsed IIF file, with a way to rewrite it: TRNS / SPL
+ * DATE and DUEDATE, a job's start and end, an employee's hire and release dates, an item's as-of
+ * date, a budget's start date and a to-do's date. A transaction's date and an item's as-of date
+ * (its opening stock) are the ones the ledger is posted by.
+ */
+function iifDateCells(parsed: ParsedIIF): IifDateCell[] {
+  const cells: IifDateCell[] = [];
+  const cell = (value: string | undefined, set: (v: string) => void, what: () => string, posts = false) => {
+    if (value?.trim()) cells.push({ value, set, what, posts });
+  };
+  const columns = (row: Record<string, string> | undefined, names: string[], what: (column: string) => string) => {
+    if (row) for (const n of names) cell(row[n], (v) => (row[n] = v), () => what(n));
+  };
+  for (const t of parsed.transactions) {
+    const label = () => (t.num ? `${t.type || 'TRNS'} #${t.num}` : `a ${t.type || 'TRNS'} with no number`);
+    cell(
+      t.date,
+      (v) => {
+        t.dateAsWritten = t.date;
+        t.date = v;
+      },
+      () => `the date of ${label()}`,
+      true,
+    );
+    cell(t.dueDate, (v) => (t.dueDate = v), () => `the due date of ${label()}`);
+    for (const l of t.lines) columns(l.raw, ['DATE', 'DUEDATE'], (n) => `${n === 'DATE' ? 'the date' : 'the due date'} on a row of ${label()}`);
+  }
+  for (const c of parsed.customers) columns(c.raw, ['JOBSTART', 'JOBEND'], (n) => `the ${n === 'JOBSTART' ? 'start' : 'end'} date of the job "${c.name}"`);
+  for (const e of parsed.employees) {
+    cell(e.hireDate, (v) => (e.hireDate = v), () => `the hire date of the employee "${e.name}"`);
+    cell(e.releaseDate, (v) => (e.releaseDate = v), () => `the release date of the employee "${e.name}"`);
+  }
+  for (const i of parsed.items) cell(i.asOf, (v) => (i.asOf = v), () => `the as-of date of the item "${i.name}"`, true);
+  for (const r of parsed.lists.BUD ?? []) columns(r, ['STARTDATE'], () => 'the start date of a budget');
+  for (const r of parsed.lists.TODO ?? []) columns(r, ['DATE', 'ALERTDATE', 'DUEDATE', 'REMINDDATE'], () => 'a date of a to-do note');
+  return cells;
+}
+
+/**
+ * Work out whether a file's dates are month/day/year or day/month/year, and make the whole file
+ * read that way. QuickBooks writes dates in the order of the Windows it runs on, so a file from a
+ * Canadian, British or Australian machine is day-first: read month-first, every date with a day
+ * over 12 was refused and the rest landed in the wrong month.
+ *
+ * All the dates are looked at before any is used, and one file is never read in two orders:
+ *  - a date whose first number is over 12 can only be day-first; one whose second number is over
+ *    12 can only be month-first;
+ *  - only day-first dates of that kind: every date in the file is rewritten as YYYY-MM-DD, which
+ *    every reader of the parsed file takes one way (the open-items step reads these dates too).
+ *    The report says so and names one of the dates that decided it: a single mistyped date in a
+ *    list (a hire date) turns every transaction of a month-first file around, and the person
+ *    must be able to see why;
+ *  - otherwise nothing is touched and the file reads month-first, exactly as before. That covers
+ *    a file where no date decides and one whose dates point both ways (a mistyped date in an
+ *    otherwise month-first file must not flip the rest). When no date decides, the report says so
+ *    only if a date the ledger is posted by reads differently the two ways: a list of names with
+ *    a hire date in it has nothing to check.
+ *
+ * A file Ironbooks itself exported is always month/day/year (iifExport.ts), so it is not looked
+ * at and gets no note.
+ *
+ * Returns the note for the import report, or null.
+ */
+function applyIifDateOrder(parsed: ParsedIIF): string | null {
+  if (/^ironbooks$/i.test(parsed.producer ?? '')) return null;
+  const cells = iifDateCells(parsed);
+  let monthFirst = 0;
+  let undecidedPosting = 0;
+  /** A date that can only be day-first: one the ledger is posted by when there is one, else the first. */
+  let decider: IifDateCell | null = null;
+  const read = cells.map((c) => {
+    const parts = c.value.trim().split(/[/\-.]/).map((p) => p.trim());
+    // Year first (2024-01-15) reads one way only; anything that is not three numbers is not a date.
+    if (parts.length !== 3 || parts[0].length === 4 || !parts.every((p) => /^\d+$/.test(p))) return null;
+    const a = Number(parts[0]);
+    const b = Number(parts[1]);
+    let year = Number(parts[2]);
+    if (parts[2].length <= 2) year += year < 50 ? 2000 : 1900;
+    const asDayFirst = calendarDay(year, b, a);
+    const asMonthFirst = calendarDay(year, a, b);
+    if (asDayFirst && !asMonthFirst) {
+      if (!decider || (c.posts && !decider.posts)) decider = c;
+    } else if (asMonthFirst && !asDayFirst) monthFirst++;
+    else if (asDayFirst && asMonthFirst && a !== b && c.posts) undecidedPosting++;
+    return asDayFirst;
+  });
+  const dayFirst = decider as IifDateCell | null; // (assigned in the callback above)
+  if (dayFirst && monthFirst === 0) {
+    const note = `Dates were read as day/month/year, because ${dayFirst.what()} is ${dayFirst.value.trim()}, which can only be day/month/year. If that one date is a mistake and the file is month/day/year, the other dates were read the wrong way round.`;
+    cells.forEach((c, i) => {
+      const d = read[i];
+      if (d) c.set(d.toISOString().slice(0, 10));
+    });
+    return note;
+  }
+  if (dayFirst) {
+    return 'Dates were read as month/day/year. Some dates in this file can only be day/month/year and others only month/day/year, so the ones that are not month/day/year could not be read.';
+  }
+  if (monthFirst === 0 && undecidedPosting > 0) {
+    return 'Dates were read as month/day/year. No date in this file has a day after the 12th, so the file does not show whether it is month/day or day/month. If it came from a computer set to day/month/year, the dates are wrong: check a few against QuickBooks.';
+  }
+  return null;
 }
 
 /** Zip IIF header row + data row into an object keyed by column names. */
@@ -1163,6 +1300,22 @@ async function importIifAccounts(
       reason: 'note',
       message: `QuickBooks lists a balance of ${toAmountString(Money.of(ob))} (OBAMOUNT) for this account. It was not posted: ${why}`,
     });
+  /** OBAMOUNT as an amount. One that is written but cannot be read is reported too. */
+  const readOb = (def: IIFAccount | undefined, displayPath: string, code?: string): string | null => {
+    const raw = def?.obAmount?.trim();
+    if (!raw) return null;
+    const ob = parseIifAmount(raw);
+    if (ob === null) {
+      counts.issues.push({
+        entity: 'account',
+        name: displayPath,
+        ...(code ? { code } : {}),
+        reason: 'note',
+        message: `QuickBooks lists "${raw}" as this account's balance (OBAMOUNT). That is not an amount Ironbooks can read, so no balance was posted for this account.`,
+      });
+    }
+    return ob;
+  };
   const notOptedIn =
     "a QuickBooks list export carries each account's CURRENT balance, which your General Ledger import (or your opening-balance entry) brings in. " +
     'To use these balances as opening balances instead, import the file again with "Post account balances from this file" ticked.';
@@ -1196,7 +1349,7 @@ async function importIifAccounts(
           reason: 'duplicate',
           message: `Account "${displayPath}" already exists.`,
         });
-        const ob = def.obAmount ? parseIifAmount(def.obAmount) : null;
+        const ob = readOb(def, displayPath, existing.code);
         if (ob && !Money.isZero(ob)) {
           if (!postOpeningBalances) unposted(displayPath, existing.code, ob, notOptedIn);
           else {
@@ -1216,12 +1369,10 @@ async function importIifAccounts(
       const child = [...typeOfPath.entries()].find(([p]) => p.startsWith(`${key}:`));
       t = child ? child[1] : { type: 'expense', subtype: 'operating_expenses' };
     }
-    let code = def?.accnum?.trim() || sanitiseCode(leaf);
-    if (!code) {
-      counts.skipped++;
-      counts.issues.push({ entity: 'account', name: displayPath, reason: 'validation', message: 'Could not derive an account code.' });
-      continue;
-    }
+    // A name without Latin letters or digits ("Касса", "現金") gives no code of its own: it gets
+    // a stable one from the name, as the review accounts do (ensureBucketAccount). Without it the
+    // account was not created, and every transaction on it went to a review account.
+    let code = def?.accnum?.trim() || sanitiseCode(leaf) || `QB-${createHash('sha256').update(leaf).digest('hex').slice(0, 8).toUpperCase()}`;
     if (lookup.byCode.has(code)) {
       const free = await findAvailableCode(ctx, code);
       if (!free) {
@@ -1260,7 +1411,7 @@ async function importIifAccounts(
       };
       // OBAMOUNT is debit-positive; createAccount's opening balance is in the account's natural
       // direction (credit-normal accounts flip the sign).
-      const ob = def?.obAmount ? parseIifAmount(def.obAmount) : null;
+      const ob = readOb(def, displayPath, code);
       let row;
       if (ob && !Money.isZero(ob) && !postOpeningBalances) {
         row = await createAccount(ctx, base);
@@ -1550,7 +1701,7 @@ const otherListImporter =
   async ({ ctx, counts }, rows) => {
     const issues: L.ListIssue[] = [];
     const n = await fn(ctx, rows, issues);
-    for (const i of issues) counts.issues.push({ entity: 'list', name: i.name, reason: 'validation', message: i.message });
+    for (const i of issues) counts.issues.push({ entity: 'list', name: i.name, reason: i.reason ?? 'validation', message: i.message });
     return n;
   };
 
@@ -1631,6 +1782,15 @@ export interface ImportIifOptions {
    * inactive). Only when the file has accounts.
    */
   replaceStarterChart?: boolean;
+  /**
+   * Post the items' opening stock (QNTY with VALUE or COST) to the ledger. Absent or true: as
+   * always (posted, unless the inventory asset account's balance is already carried). `false`:
+   * every item still gets its quantity on hand and average cost, but no journal entry is posted
+   * for any of them (each gets a note). For a caller that brings every balance in another way: in
+   * the Conversion Assistant the Trial Balance holds Inventory, and the lists step's item stock
+   * (dated today) counted it a second time.
+   */
+  postOpeningStock?: boolean;
 }
 
 /**
@@ -1656,6 +1816,8 @@ async function importIIFRows(
 ): Promise<ImportCounts> {
   const parsed = parseIIF(content);
   const counts = emptyCounts();
+  // Month/day or day/month: decided once for the whole file, before any date is used.
+  const dateNote = applyIifDateOrder(parsed);
 
   // ---- Accounts (full hierarchy) ----
   // OBAMOUNT: QuickBooks' list export writes each account's CURRENT balance there, so a list-only
@@ -1729,6 +1891,9 @@ async function importIIFRows(
   const env: ListImportEnv = { ctx, counts, lookup, classIdByPath };
   await runListRegistry(env, parsed.lists, 'early');
 
+  // ---- Sales tax rates of the file's sales tax items (the customers below name them) ----
+  await importIifTaxRates(ctx, counts, parsed.items);
+
   // ---- Customers (parents first; "Customer:Job" → sub-customer + job) ----
   await importIifCustomers(ctx, counts, parsed.customers);
 
@@ -1739,10 +1904,11 @@ async function importIIFRows(
   // Inventory asset accounts whose balance this file already brings in (opening balance or
   // transactions), or a General Ledger import already brought: item QNTY on those accounts is
   // not posted again (it would double the stock).
-  // Only an OBAMOUNT that was actually POSTED counts: one left out (list export, not opted in)
-  // leaves the asset account without that balance, so the item quantities post it.
   const carriedAccountIds = await glImportedAssetAccountIds(ctx);
   for (const id of postedOpeningAccountIds) carriedAccountIds.add(id);
+  // Of those, the accounts whose balance is NOT in the books yet: the file lists it and it was
+  // not posted here (the item note must not say it is already there).
+  const awaitedAccountIds = new Set<string>();
   // An account with a QuickBooks balance in this file is carried whether or not that balance is
   // posted here: when it isn't, the balance comes from the General Ledger or Trial Balance import
   // (the documented order is lists first, then the GL). Posting the item quantities' stock entry
@@ -1751,7 +1917,11 @@ async function importIIFRows(
     const ob = parseIifAmount(a.obAmount);
     if (!ob || Money.of(ob).isZero()) continue;
     const r = resolveAccountRef(lookup, a.name);
-    if (r && !('ambiguous' in r && r.ambiguous)) carriedAccountIds.add((r as AccountRef).id);
+    if (r && !('ambiguous' in r && r.ambiguous)) {
+      const id = (r as AccountRef).id;
+      if (!carriedAccountIds.has(id)) awaitedAccountIds.add(id);
+      carriedAccountIds.add(id);
+    }
   }
   for (const t of parsed.transactions) {
     for (const l of t.lines) {
@@ -1759,7 +1929,12 @@ async function importIIFRows(
       if (r && !('ambiguous' in r && r.ambiguous)) carriedAccountIds.add((r as AccountRef).id);
     }
   }
-  await importIifItems(ctx, counts, lookup, parsed.items, parsed.itemComponents, { obDate, carriedAccountIds });
+  await importIifItems(ctx, counts, lookup, parsed.items, parsed.itemComponents, {
+    obDate,
+    carriedAccountIds,
+    awaitedAccountIds,
+    postStock: opts.postOpeningStock !== false,
+  });
 
   // ---- Employees (EMP) ----
   await importIifEmployees(ctx, counts, parsed.employees);
@@ -1770,6 +1945,8 @@ async function importIIFRows(
   // ---- Transactions ----
   let txns = parsed.transactions;
   let redirectControl: { accountId: string } | undefined;
+  // Worked out once, so the ledger and the open documents agree on what is already in the books.
+  let prepared: IifPrepared | null = null;
   if (opts.openItems?.asDocuments) {
     const { importOpenItemsFromIif } = await import('./openItemsImport');
     const docTypes = new Set(['INVOICE', 'BILL', 'CREDIT MEMO', 'BILL REFUND', 'BILLCRED', 'CREDITMEMO']);
@@ -1778,9 +1955,10 @@ async function importIIFRows(
     // Named A/R / A/P rows of payments, bill payments, refunds and journals in the same file are
     // applied to that customer's / vendor's open documents (QuickBooks' real per-name balance),
     // because below those rows themselves are re-pointed to the conversion account.
+    prepared = await prepareIifTransactions(ctx, counts, txns, lookup);
     const r = await importOpenItemsFromIif(ctx, docTxns, {
       alreadyInGl: !!opts.openItems.alreadyInGl,
-      controlRows: await collectIifControlRows(ctx, txns, lookup, counts),
+      controlRows: await collectIifControlRows(ctx, counts, txns, prepared),
     });
     counts.openItems = { invoices: r.invoices, bills: r.bills, credits: r.credits, skipped: r.skipped };
     counts.skipped += r.skipped;
@@ -1796,12 +1974,15 @@ async function importIIFRows(
     }
   }
   if (txns.length) {
-    await importIifTransactions(ctx, counts, txns, lookup, classIdByPath, redirectControl);
+    prepared ??= await prepareIifTransactions(ctx, counts, txns, lookup);
+    await importIifTransactions(ctx, counts, txns, prepared, classIdByPath, redirectControl);
   }
 
   // Last, once nothing else in the file can still refer to them: the starter accounts the file
   // didn't bring and that were never used are removed.
   if (starterPlan) await finishChartReplace(ctx, starterChart, starterPlan, counts);
+
+  if (dateNote) counts.issues.push({ entity: 'list', name: 'Dates', reason: 'note', message: dateNote });
 
   return counts;
 }
@@ -1879,9 +2060,11 @@ const toCustomerAddress = (a: IIFAddress | null | undefined): CustomerAddress | 
 
 async function importIifCustomers(ctx: ServiceContext, counts: ImportCounts, rows: IIFCustomer[]) {
   const existing = await ctx.db
-    .select({ id: customersTable.id, displayName: customersTable.displayName, parentId: customersTable.parentId })
+    .select({ id: customersTable.id, displayName: customersTable.displayName, parentId: customersTable.parentId, taxRateId: customersTable.taxRateId })
     .from(customersTable)
     .where(eq(customersTable.companyId, ctx.companyId));
+  /** Customers already in the books that have no sales tax rate. */
+  const withoutRate = new Set(existing.filter((c) => !c.taxRateId).map((c) => c.id));
   // By display name and full "Customer:Job" path: a job set up in Ironbooks ("Job 1" under "Acme
   // Corp") is the file's "Acme Corp:Job 1", not a new customer.
   const index = customerKeyIndex(existing);
@@ -1907,6 +2090,22 @@ async function importIifCustomers(ctx: ServiceContext, counts: ImportCounts, row
     if (idByName.has(displayName.toLowerCase())) {
       counts.skipped++;
       counts.issues.push({ entity: 'customer', name: displayName, reason: 'duplicate', message: `Customer "${displayName}" already exists.` });
+      // Books an earlier version imported hold the customer without its sales tax rate (the
+      // rate did not exist yet when the customer was read). The file names it, the rate is there
+      // now, and the customer has none: link it. A rate the person chose is never replaced.
+      const id = idByName.get(displayName.toLowerCase());
+      const rateId = cust.taxItem ? rates.get(cust.taxItem.toLowerCase()) : undefined;
+      if (id && rateId && withoutRate.has(id)) {
+        await ctx.db.update(customersTable).set({ taxRateId: rateId, updatedAt: new Date() }).where(eq(customersTable.id, id));
+        await writeAudit(ctx, { action: 'update', entityType: 'customer', entityId: id, newValues: { taxRateId: rateId } });
+        withoutRate.delete(id);
+        counts.issues.push({
+          entity: 'customer',
+          name: displayName,
+          reason: 'note',
+          message: `It had no sales tax rate: it now has "${cust.taxItem}", the tax item this file gives it.`,
+        });
+      }
       continue;
     }
 
@@ -2259,15 +2458,46 @@ function percentOf(raw: string | undefined): string | null {
   return m ? m[1] : null;
 }
 
+/**
+ * A sales tax item is also a sales tax RATE, so invoices can charge it. QuickBooks writes a
+ * single sales tax item as COMPTAX and a sales tax group as STAX (Intuit's IIF reference); only
+ * STAX rows got a rate, so the ordinary items had none. A group comes in as one rate at the
+ * group's own percentage: an IIF does not say which items make a group up.
+ *
+ * Runs before the customers are read: a customer's TAXITEM names its rate, and one file brings
+ * both lists (the rate was made with the items, after the customers, so the customers of the
+ * same file never got it). It does not wait for the item to be new either: books an earlier
+ * version imported hold the item without its rate, and importing the file again adds it.
+ */
+async function importIifTaxRates(ctx: ServiceContext, counts: ImportCounts, rows: IIFItem[]) {
+  if (!rows.some((item) => percentOf(item.price))) return;
+  const rates = await nameMap(ctx, taxRates);
+  for (const item of rows) {
+    const pct = percentOf(item.price);
+    if (!pct || rates.has(item.name.toLowerCase()) || mapIifItemType(item.itemType, item) !== 'sales_tax') continue;
+    try {
+      const r = await createTaxRate(ctx, { name: item.name, rate: Money.of(pct).dividedBy(100).toFixed(6) });
+      rates.set(item.name.toLowerCase(), r.id);
+    } catch (caught) {
+      const err = importRowError(caught) ?? caught;
+      if (err instanceof ServiceError && err.code === 'VALIDATION') {
+        counts.issues.push({ entity: 'item', name: item.name, reason: 'validation', message: `Tax rate not created: ${err.message}` });
+      } else throw err;
+    }
+  }
+}
+
 async function importIifItems(
   ctx: ServiceContext,
   counts: ImportCounts,
   lookup: AccountLookup,
   rows: IIFItem[],
   components: IIFItemComponent[],
-  openingOpts: { obDate: Date; carriedAccountIds: Set<string> } = { obDate: new Date(), carriedAccountIds: new Set() },
+  openingOpts: { obDate: Date; carriedAccountIds: Set<string>; awaitedAccountIds?: Set<string>; postStock?: boolean } = { obDate: new Date(), carriedAccountIds: new Set() },
 ) {
   const rates = await nameMap(ctx, taxRates);
+  // Items this import created: only they get their components from the file (see below).
+  const createdIds = new Set<string>();
   for (const item of rows) {
     const type = mapIifItemType(item.itemType, item);
     const pct = percentOf(item.price);
@@ -2297,23 +2527,22 @@ async function importIifItems(
       taxable: item.taxable,
       inactive: item.hidden,
       reorderPoint: item.reorderPoint ? parseIifAmount(item.reorderPoint) : null,
-      opening: openingFromRow(item.quantityOnHand, item.totalValue, purchaseCost, item.asOf, openingOpts.obDate),
+      opening: openingFromRow(item.quantityOnHand, item.totalValue, openingUnitCostOf(item.cost, purchaseCost), item.asOf, openingOpts.obDate),
       carriedAccountIds: openingOpts.carriedAccountIds,
+      awaitedAccountIds: openingOpts.awaitedAccountIds,
+      postOpeningStock: openingOpts.postStock,
       customFields: item.customFields,
     });
-    // A sales tax item (STAX) is also a sales tax RATE so invoices can charge it.
-    if (created && type === 'sales_tax' && pct && (item.itemType ?? '').toUpperCase().replace(/\s/g, '') === 'STAX') {
-      if (!rates.has(item.name.toLowerCase())) {
-        try {
-          const r = await createTaxRate(ctx, { name: item.name, rate: Money.of(pct).dividedBy(100).toFixed(6) });
-          rates.set(item.name.toLowerCase(), r.id);
-        } catch (caught) {
-          const err = importRowError(caught) ?? caught;
-          if (err instanceof ServiceError && err.code === 'VALIDATION') {
-            counts.issues.push({ entity: 'item', name: item.name, reason: 'validation', message: `Tax rate not created: ${err.message}` });
-          } else throw err;
-        }
-      }
+    if (created) createdIds.add(created);
+    // Its sales tax rate was made before the customers were read (importIifTaxRates). One with no
+    // percentage in the file has none, and the person is told when the item comes in.
+    if (created && type === 'sales_tax' && !pct && !rates.has(item.name.toLowerCase())) {
+      counts.issues.push({
+        entity: 'item',
+        name: item.name,
+        reason: 'note',
+        message: 'No sales tax rate was created for it: the file gives it no percentage. Add it under Sales tax items if invoices should charge it.',
+      });
     }
   }
 
@@ -2330,25 +2559,73 @@ async function importIifItems(
     arr.push(c);
     byParent.set(c.parent, arr);
   }
+  // What each assembly or group has in the books now.
+  const inBooks = new Map<string, Map<string, string>>();
+  const saved = await ctx.db
+    .select({ parentId: assemblyComponents.assemblyItemId, componentId: assemblyComponents.componentItemId, quantity: assemblyComponents.quantity })
+    .from(assemblyComponents)
+    .where(eq(assemblyComponents.companyId, ctx.companyId));
+  for (const c of saved) {
+    const have = inBooks.get(c.parentId) ?? new Map<string, string>();
+    have.set(c.componentId, c.quantity);
+    inBooks.set(c.parentId, have);
+  }
   for (const [parent, comps] of byParent) {
     const parentId = idOf.get(parent.trim().toLowerCase());
     if (!parentId) {
       counts.issues.push({ entity: 'item', name: parent, reason: 'validation', message: 'Components listed for an item that was not imported.' });
       continue;
     }
+    // An assembly or group that was already in the books and HAS components is left as it is:
+    // they may have been changed since (importing the same file again put the file's list back
+    // over those changes). One with no components gets the file's, like a new one: that is how
+    // a list the import refused (a quantity it could not read) is saved once the file is fixed.
+    const have = createdIds.has(parentId) ? undefined : inBooks.get(parentId);
+    const problems: ImportIssue[] = [];
     const merged = new Map<string, Decimalish>();
     let ok = true;
+    let unreadable = false;
     for (const c of comps) {
       const cid = idOf.get(c.component.trim().toLowerCase());
-      const qty = parseIifAmount(c.quantity) ?? '1.00';
       if (!cid) {
-        counts.issues.push({ entity: 'item', name: parent, reason: 'validation', message: `Component "${c.component}" was not found.` });
+        problems.push({ entity: 'item', name: parent, reason: 'validation', message: `Component "${c.component}" was not found.` });
         ok = false;
         continue;
       }
-      merged.set(cid, (merged.get(cid) ?? Money.zero()).plus(Money.of(qty).abs()));
+      // A quantity, not money: read as written (0.125 was rounded to 0.13, and 0.004 to nothing).
+      // One that is not a number is never taken as 1: the components are not saved at all, so a
+      // build cannot run on a made-up quantity.
+      const qty = parseQuantityCell(c.quantity);
+      if (qty === 'bad') {
+        problems.push({
+          entity: 'item',
+          name: parent,
+          reason: 'validation',
+          message: `Components not saved: the quantity "${c.quantity}" of component "${c.component}" is not a number.`,
+        });
+        unreadable = true;
+        continue;
+      }
+      merged.set(cid, (merged.get(cid) ?? Money.zero()).plus(Money.of(qty ?? '1').abs()));
     }
-    if (!merged.size) continue;
+    if (have?.size) {
+      // Nothing to say when the books already hold exactly the file's list (the usual second
+      // import of a file); only a list that differs is worth the person's attention.
+      const same =
+        ok && !unreadable && merged.size === have.size &&
+        [...merged].every(([id, quantity]) => have.has(id) && Money.of(have.get(id)!).eq(quantity.toDecimalPlaces(4)));
+      if (!same) {
+        counts.issues.push({
+          entity: 'item',
+          name: parent,
+          reason: 'note',
+          message: `Components of "${parent}" were not changed: it already has components, and they differ from this file's.`,
+        });
+      }
+      continue;
+    }
+    for (const p of problems) counts.issues.push(p);
+    if (unreadable || !merged.size) continue;
     try {
       await setBom(ctx, parentId, [...merged.entries()].map(([componentItemId, quantity]) => ({ componentItemId, quantity: quantity.toString() })));
       counts.lists.INVITEMCOMP = (counts.lists.INVITEMCOMP ?? 0) + 1;
@@ -2383,6 +2660,20 @@ function parseQuantityCell(raw: string | undefined): string | null | 'bad' {
   if (!/^-?(\d+(\.\d+)?|\.\d+)$/.test(body)) return 'bad';
   const n = Money.of(body);
   return (neg ? n.negated() : n).toString();
+}
+
+/**
+ * Unit cost for an item's opening stock (QNTY x COST) from its cost cell, at up to the 4 decimals
+ * a stock layer holds. The item's own cost is kept in cents, but working the stock value out from
+ * that made 10,000 units at 0.125 worth 1,300.00 instead of 1,250.00. `rounded` is the same cell
+ * read as an amount: null stays null, and a cell that reads as an amount but not as a plain
+ * number keeps the rounded figure.
+ */
+function openingUnitCostOf(raw: string | undefined, rounded: string | null): string | null {
+  if (rounded === null) return null;
+  const exact = parseQuantityCell((raw ?? '').replace(/\$/g, ''));
+  if (exact === null || exact === 'bad') return rounded;
+  return Money.of(exact).toDecimalPlaces(4).toString();
 }
 
 /**
@@ -2437,6 +2728,10 @@ async function importItemRow(
     opening?: ImportedOpening;
     /** Inventory asset accounts whose balance the same import already carries (no double count). */
     carriedAccountIds?: Set<string>;
+    /** Of the carried accounts, those whose balance is listed in the file but not in the books yet. */
+    awaitedAccountIds?: Set<string>;
+    /** False: record the opening stock on the item but post no journal entry (ImportIifOptions.postOpeningStock). */
+    postOpeningStock?: boolean;
     /** Item custom-field values ({ label: value }). */
     customFields?: Record<string, string>;
   },
@@ -2460,11 +2755,18 @@ async function importItemRow(
 
   // Resolve account links by path/name/code; only attach when the type matches what
   // createItem expects, otherwise import the item WITHOUT the link + an issue.
-  const resolveLink = (ref: string | undefined, expectedType: string | string[], label: string): string | null => {
+  const resolveLink = (
+    ref: string | undefined,
+    expectedType: string | string[],
+    label: string,
+    /** Account types that are left off the item without a warning (nothing is wrong with them). */
+    quietTypes: string[] = [],
+  ): string | null => {
     if (!ref?.trim()) return null;
     const r = resolveAccountRef(lookup, ref);
     const types = Array.isArray(expectedType) ? expectedType : [expectedType];
     if (r && !('ambiguous' in r && r.ambiguous) && types.includes((r as AccountRef).type)) return (r as AccountRef).id;
+    if (r && !('ambiguous' in r && r.ambiguous) && quietTypes.includes((r as AccountRef).type)) return null;
     counts.issues.push({
       entity: 'item',
       name,
@@ -2479,9 +2781,11 @@ async function importItemRow(
     return null;
   };
 
-  // Other charge / discount / sales tax items may point at income, expense or liability.
-  const incomeTypes = ['discount', 'sales_tax', 'other_charge'].includes(input.type) ? ['revenue'] : ['revenue'];
-  const incomeAccountId = resolveLink(input.incomeAccountRef, incomeTypes, 'Income');
+  // An item links a revenue account only (createItem refuses any other type). In QuickBooks a
+  // sales tax item's account is its liability account, Sales Tax Payable: that is how the file
+  // should be, and the tax posts to Sales Tax Payable through the rate, so it is left off the item
+  // without the "is not a revenue account" warning it used to get.
+  const incomeAccountId = resolveLink(input.incomeAccountRef, 'revenue', 'Income', input.type === 'sales_tax' ? ['liability'] : []);
   const expenseAccountId = resolveLink(input.expenseAccountRef, 'expense', 'Expense/COGS');
   const assetAccountId = resolveLink(input.assetAccountRef, 'asset', 'Inventory asset');
 
@@ -2520,7 +2824,11 @@ async function importItemRow(
   // quantity, average cost) without posting it again.
   // Items without their own asset account stock into the Inventory Asset account by role.
   const assetIdForStock = assetAccountId ?? (await systemAccountIdOrNull(ctx, 'inventory_asset')) ?? lookup.byCode.get('1300')?.id ?? null;
-  const ledgerCarried = !!opening && !!assetIdForStock && !!input.carriedAccountIds?.has(assetIdForStock);
+  const balanceCarried = !!opening && !!assetIdForStock && !!input.carriedAccountIds?.has(assetIdForStock);
+  // The caller brings every balance in another way (postOpeningStock: false): the same path,
+  // for every item.
+  const notPosted = !!opening && input.postOpeningStock === false;
+  const ledgerCarried = balanceCarried || notPosted;
 
   try {
     let row: Awaited<ReturnType<typeof createItem>>;
@@ -2550,10 +2858,20 @@ async function importItemRow(
           entity: 'item',
           name,
           reason: 'note',
-          message:
-            'Quantity on hand imported without a journal entry: the balance of the inventory asset account is already in the books ' +
-            '(this file or your General Ledger import brings it in), so posting the stock again would count it twice. ' +
-            'Check that the item values add up to that balance.',
+          // Each wording is true for its case: the balance is in the books (or this file's own
+          // transactions bring it); the file lists it but it was not posted here; or the caller
+          // brings every balance another way.
+          message: balanceCarried && assetIdForStock && input.awaitedAccountIds?.has(assetIdForStock)
+            ? 'Quantity on hand imported without a journal entry: this file lists a QuickBooks balance for the inventory asset account, ' +
+              'and that balance was not posted here. It comes in with your General Ledger or Trial Balance import, ' +
+              'so posting the stock as well would count it twice. Check that the item values add up to that balance.'
+            : balanceCarried
+            ? 'Quantity on hand imported without a journal entry: the balance of the inventory asset account is already in the books ' +
+              '(this file or your General Ledger import brings it in), so posting the stock again would count it twice. ' +
+              'Check that the item values add up to that balance.'
+            : 'Quantity on hand imported without a journal entry: the balance of the inventory asset account comes in with your ' +
+              'Trial Balance or General Ledger, so posting the stock as well would count it twice. ' +
+              'Check that the item values add up to that balance.',
         });
       }
     }
@@ -2673,32 +2991,539 @@ async function bucketAccountOrProblem(
 }
 
 /**
- * Identity of an IIF transaction across imports (before the occurrence counter): type, number,
- * date, total and the customer / vendor it is for. The name matters: two payments with no
- * DOCNUM on the same day for the same amount from different customers are different money.
+ * Identity of an IIF transaction as versions up to 1.8.12 keyed it (before the occurrence
+ * counter): type, number, date, total and the customer / vendor it is for. The name matters: two
+ * payments with no DOCNUM on the same day for the same amount from different customers are
+ * different money. It says nothing about the accounts.
  */
-function iifBaseKey(txn: IIFTransaction, date: Date, totalDebit: ReturnType<typeof Money.zero>): string {
-  const rawName = (txn.name?.trim() || (txn.lines.find((l) => l.name && l.name.trim())?.name ?? '')).trim();
-  const name = rawName.replace(/\s+/g, ' ').toLowerCase();
-  return `iif:${txn.type || 'TRNS'}:${txn.num || 'no-num'}:${date.toISOString().slice(0, 10)}:${toAmountString(totalDebit)}${name ? `:${encodeURIComponent(name)}` : ''}`;
+function iifLegacyKey(txn: IIFTransaction, dateKey: string, totalDebit: string): string {
+  const name = iifKeyName(txn).replace(/\s+/g, ' ').toLowerCase();
+  return `iif:${txn.type || 'TRNS'}:${txn.num || 'no-num'}:${dateKey}:${totalDebit}${name ? `:${encodeURIComponent(name)}` : ''}`;
 }
+
+/** The name a transaction is keyed by: the TRNS row's, else the first row that has one. */
+function iifKeyName(txn: IIFTransaction): string {
+  return (txn.name?.trim() || (txn.lines.find((l) => l.name && l.name.trim())?.name ?? '')).trim();
+}
+
+/** The two keys of an IIF transaction (each before its occurrence counter). */
+interface IifKeys {
+  /** As versions up to 1.8.12 keyed it (iifLegacyKey). */
+  old: string;
+  /** What it posts under: the old key, and for a transaction with no number also its rows. */
+  post: string;
+}
+
+/**
+ * Identity of an IIF transaction across imports, worked out from the file alone (never from how
+ * an account resolves in the books or whether the ledger accepts the transaction), so it is the
+ * same on every import.
+ *
+ * A transaction WITH a number (DOCNUM) keeps the key every earlier version gave it: the number
+ * already tells it apart, and the same check exported again with an account written another way
+ * ("81010", "81010 · Checking", "Parent:Sub"), an expense row recoded or a split made into two
+ * must stay the one check it is.
+ *
+ * A transaction with NO number also carries its rows, each non-zero row as "account:amount",
+ * sorted and hashed. Without them, the same unnamed 15.00 bank fee on the same day in two bank
+ * accounts' files was one key, and the second file's fee was skipped as "already imported".
+ *
+ * The date goes in as the file wrote it, read month/day/year, whichever way this import read the
+ * file. The same check can arrive in a file that shows its dates are day/month/year (another
+ * date in it is past the 12th) and in one that does not show it; it must be one transaction both
+ * times, or it would post twice. A date that only reads day-first (13/01/2024) goes in as that
+ * day; a date or amount that cannot be read at all goes in as written.
+ */
+function iifKeys(txn: IIFTransaction): IifKeys {
+  const written = txn.dateAsWritten ?? txn.date;
+  const date = parseIifDate(written) ?? parseIifDate(txn.date);
+  let totalDebit = Money.zero();
+  const rows: string[] = [];
+  for (const l of txn.lines) {
+    const amt = parseIifAmount(l.amount);
+    if (amt === null) {
+      rows.push(`${normPath(l.accnt)}:?${(l.amount ?? '').trim()}`);
+      continue;
+    }
+    if (Money.isZero(amt)) continue; // posts nothing
+    if (Money.isPositive(amt)) totalDebit = totalDebit.plus(amt);
+    rows.push(`${normPath(l.accnt)}:${amt}`);
+  }
+  const dateKey = date ? date.toISOString().slice(0, 10) : `?${(written ?? '').trim()}`;
+  const old = iifLegacyKey(txn, dateKey, toAmountString(totalDebit));
+  if (txn.num) return { old, post: old };
+  const hash = createHash('sha256').update(rows.sort().join('\n')).digest('hex').slice(0, 16);
+  return { old, post: `${old}:lines=${hash}` };
+}
+
+/** A reference whose key carries the rows (iifKeys.post of a transaction with no number). */
+const IIF_ROW_KEYED_REF = /^(.*):lines=[0-9a-f]{16}:\d+$/;
 
 /** journal_entries.source_ref is varchar(255). */
 const SOURCE_REF_MAX = 255;
 
 /**
- * Source reference an IIF transaction posts under: `<base key>:<occurrence>`. Earlier versions
- * stored exactly that whenever it fit in the column (a longer one failed with "value too long"),
- * so every ref of 255 characters or less stays byte-for-byte the same and files imported before
- * keep matching their entries on re-import. Only a ref that does not fit (long DOCNUM / TRNSTYPE,
- * a long or accented "Customer:Job" name) keeps a readable prefix plus a hash of the whole key —
- * still stable across re-imports.
+ * Source reference for a key: `<key>:<occurrence>`. The earliest versions stored exactly that
+ * for their key whenever it fit in the column (a longer one failed with "value too long"), so a
+ * reference of 255 characters or less is byte-for-byte what every earlier version stored. Only a
+ * reference that does not fit (long DOCNUM / TRNSTYPE, a long or accented "Customer:Job" name)
+ * keeps a readable prefix plus a hash of the whole key — still stable across re-imports.
  */
 function iifSourceRef(baseKey: string, occurrence: number): string {
   const plain = `${baseKey}:${occurrence}`;
   if (plain.length <= SOURCE_REF_MAX) return plain;
   const tail = `#${createHash('sha256').update(baseKey).digest('hex').slice(0, 32)}:${occurrence}`;
   return `${baseKey.slice(0, SOURCE_REF_MAX - tail.length)}${tail}`;
+}
+
+/** One row of a transaction as it will post. */
+interface IifRow {
+  line: IIFTransactionLine;
+  acct: AccountRef;
+  /** Signed, to the cent: positive is a debit. */
+  amount: string;
+}
+
+/** What the checks made before posting found for one transaction. */
+interface IifRead {
+  date: Date | null;
+  /** Why it cannot post, in the words of the import report; null when it can. */
+  problem: string | null;
+  /** Its non-zero rows (up to the row that stopped it, when one did). */
+  rows: IifRow[];
+  /** Notes made while reading it (a review account added for it), not yet in the report. */
+  notes: ImportIssue[];
+}
+
+/**
+ * The checks a transaction passes before it can post: date readable, every amount readable,
+ * every account one account (an account the books lack gets its review account), two or more
+ * non-zero rows, debits equal to credits. One function for the ledger (importIifTransactions)
+ * and for the open documents (collectIifControlRows), so a transaction is posted exactly when
+ * its A/R / A/P rows are applied to the documents.
+ */
+async function readIifTransaction(
+  ctx: ServiceContext,
+  counts: ImportCounts,
+  lookup: AccountLookup,
+  txn: IIFTransaction,
+): Promise<IifRead> {
+  const read: IifRead = { date: parseIifDate(txn.date), problem: null, rows: [], notes: [] };
+  if (!read.date) {
+    read.problem = `Missing or unparseable date "${txn.date ?? ''}".`;
+    return read;
+  }
+  const reportedBefore = counts.issues.length;
+  let totalDebit = Money.zero();
+  let totalCredit = Money.zero();
+  for (const l of txn.lines) {
+    const amt = parseIifAmount(l.amount);
+    if (amt === null) {
+      read.problem = 'A row has an unreadable amount.';
+      break;
+    }
+    if (Money.isZero(amt)) continue;
+
+    const resolved = resolveAccountRef(lookup, l.accnt);
+    let acct: AccountRef;
+    if (resolved && 'ambiguous' in resolved && resolved.ambiguous) {
+      read.problem = `Account "${l.accnt}" matches more than one account (${resolved.candidates.map((c) => c.path).join(', ')}). Use the full "Parent:Sub" name.`;
+      break;
+    } else if (resolved) {
+      acct = resolved as AccountRef;
+    } else {
+      const made = await bucketAccountOrProblem(ctx, counts, lookup, l.accnt);
+      if (typeof made === 'string') {
+        read.problem = made;
+        break;
+      }
+      acct = made;
+    }
+    const abs = toAmountString(Money.abs(amt));
+    if (Money.isPositive(amt)) totalDebit = totalDebit.plus(abs);
+    else totalCredit = totalCredit.plus(abs);
+    read.rows.push({ line: l, acct, amount: Money.isPositive(amt) ? abs : `-${abs}` });
+  }
+  // Held back so the report keeps its order: these notes go in just before the transaction's own.
+  read.notes = counts.issues.splice(reportedBefore);
+  if (read.problem) return read;
+  if (read.rows.length < 2) {
+    read.problem = 'Transaction has fewer than two non-zero lines.';
+  } else if (!Money.eq(totalDebit, totalCredit)) {
+    read.problem = `Rows do not balance (debits ${toAmountString(totalDebit)} ≠ credits ${toAmountString(totalCredit)}).`;
+  }
+  return read;
+}
+
+/** A journal entry an import posted, as far as the duplicate check needs it. */
+interface IifBookEntry {
+  id: string;
+  ref: string;
+  /** The date the entry has now (the person may have corrected it since). */
+  date: Date;
+  entryNumber: number;
+}
+
+/** Where one transaction that passed the checks stands against the books. */
+interface IifPlan {
+  /** The reference it posts under (not used when `dup` is set). */
+  ref: string;
+  /** The entry in the books that is this transaction, when an earlier import posted it. */
+  dup: IifBookEntry | null;
+  /**
+   * For a transaction that posts: an entry in the books with the same type, date, amount and
+   * name on other accounts. It may be this same transaction, recoded in QuickBooks since it was
+   * imported, so the person is told about both.
+   */
+  similar: IifBookEntry | null;
+}
+
+/** The checks and the standing of every transaction of a file, in file order. */
+interface IifPrepared {
+  reads: IifRead[];
+  /** Null for a transaction the checks refused. */
+  plans: Array<IifPlan | null>;
+}
+
+/**
+ * Reads every transaction and decides, once for the whole file, which are already in the books.
+ * The ledger and the open documents both work from this one answer.
+ */
+async function prepareIifTransactions(
+  ctx: ServiceContext,
+  counts: ImportCounts,
+  transactions: IIFTransaction[],
+  lookup: AccountLookup,
+): Promise<IifPrepared> {
+  const reads: IifRead[] = [];
+  for (const txn of transactions) reads.push(await readIifTransaction(ctx, counts, lookup, txn));
+  return { reads, plans: await planIifTransactions(ctx, transactions, reads) };
+}
+
+const IIF_QUERY_CHUNK = 500;
+
+/** The entries in the books under any of these source references (the first posted, per reference). */
+async function iifEntriesByRef(ctx: ServiceContext, refs: string[]): Promise<Map<string, IifBookEntry>> {
+  const out = new Map<string, IifBookEntry>();
+  for (let at = 0; at < refs.length; at += IIF_QUERY_CHUNK) {
+    const found = await ctx.db
+      .select({ id: journalEntries.id, ref: journalEntries.sourceRef, date: journalEntries.date, entryNumber: journalEntries.entryNumber })
+      .from(journalEntries)
+      .where(and(eq(journalEntries.companyId, ctx.companyId), inArray(journalEntries.sourceRef, refs.slice(at, at + IIF_QUERY_CHUNK))));
+    for (const f of found) {
+      const known = out.get(f.ref!);
+      if (!known || f.entryNumber < known.entryNumber) out.set(f.ref!, { id: f.id, ref: f.ref!, date: f.date, entryNumber: f.entryNumber });
+    }
+  }
+  return out;
+}
+
+type IifEntryRows = Map<string, Array<{ accountId: string; amount: string }>>;
+
+/** The rows of these entries, each as account and signed amount (positive is a debit). */
+async function iifEntryRows(ctx: ServiceContext, entryIds: string[]): Promise<IifEntryRows> {
+  const out: IifEntryRows = new Map();
+  for (let at = 0; at < entryIds.length; at += IIF_QUERY_CHUNK) {
+    const found = await ctx.db
+      .select({
+        entryId: journalEntryLines.journalEntryId,
+        accountId: journalEntryLines.accountId,
+        debit: journalEntryLines.debit,
+        credit: journalEntryLines.credit,
+      })
+      .from(journalEntryLines)
+      .where(inArray(journalEntryLines.journalEntryId, entryIds.slice(at, at + IIF_QUERY_CHUNK)));
+    for (const f of found) {
+      const amount = toAmountString(Money.of(f.debit ?? 0).minus(Money.of(f.credit ?? 0)));
+      if (Money.isZero(amount)) continue;
+      const rows = out.get(f.entryId) ?? [];
+      rows.push({ accountId: f.accountId, amount });
+      out.set(f.entryId, rows);
+    }
+  }
+  return out;
+}
+
+/** Every entry an IIF import posted, for the questions the exact references cannot answer. */
+interface IifBooks {
+  /** Every `iif:` source reference in the books. */
+  refs: Set<string>;
+  /**
+   * Entries under a reference without rows (`<key>:<place>`), whatever their status, by how the
+   * key shows in the reference (iifKeyMarks), in place order.
+   */
+  byKey: Map<string, IifBookEntry[]>;
+  /**
+   * Entries that are in the books now (posted, not voided or deleted) under a reference that
+   * carries the rows, by their old key.
+   */
+  rowKeyed: Map<string, IifBookEntry[]>;
+}
+
+/**
+ * How a key shows in a stored reference: as itself, or, when key and place did not fit the
+ * column, as the hash that stands for it (iifSourceRef).
+ */
+function iifKeyMarks(key: string): string[] {
+  return [key, `#${createHash('sha256').update(key).digest('hex').slice(0, 32)}`];
+}
+
+/**
+ * Reads every IIF entry of the company once. Keys are compared in code, never with LIKE: a
+ * customer name in a key may hold "%" or "_", which a LIKE pattern would read as wildcards.
+ */
+async function loadIifBooks(ctx: ServiceContext): Promise<IifBooks> {
+  const found = await ctx.db
+    .select({
+      id: journalEntries.id,
+      ref: journalEntries.sourceRef,
+      date: journalEntries.date,
+      entryNumber: journalEntries.entryNumber,
+      status: journalEntries.status,
+      deletedAt: journalEntries.deletedAt,
+    })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.companyId, ctx.companyId), like(journalEntries.sourceRef, 'iif:%')));
+  const books: IifBooks = { refs: new Set(), byKey: new Map(), rowKeyed: new Map() };
+  const placed: Array<{ mark: string; place: number; entry: IifBookEntry }> = [];
+  for (const f of found.sort((a, b) => a.entryNumber - b.entryNumber)) {
+    const ref = f.ref ?? '';
+    const entry: IifBookEntry = { id: f.id, ref, date: f.date, entryNumber: f.entryNumber };
+    books.refs.add(ref);
+    const rowKey = IIF_ROW_KEYED_REF.exec(ref)?.[1];
+    if (rowKey) {
+      if (f.status !== 'posted' || f.deletedAt) continue;
+      const list = books.rowKeyed.get(rowKey) ?? [];
+      list.push(entry);
+      books.rowKeyed.set(rowKey, list);
+      continue;
+    }
+    const hashed = /(#[0-9a-f]{32}):(\d+)$/.exec(ref);
+    const plain = hashed ? null : /^(.*):(\d+)$/.exec(ref);
+    const at = hashed ?? plain;
+    if (at) placed.push({ mark: at[1], place: Number(at[2]), entry });
+  }
+  for (const p of placed.sort((a, b) => a.place - b.place)) {
+    const list = books.byKey.get(p.mark) ?? [];
+    list.push(p.entry);
+    books.byKey.set(p.mark, list);
+  }
+  return books;
+}
+
+/**
+ * An A/R or A/P account whose rows are re-pointed when open documents come in. Retainage
+ * Receivable is not one; an Accounts Receivable account that happens to be numbered 1250 is
+ * (the open-items import tells the two apart the same way).
+ */
+function isIifControlAccount(a: AccountRef): boolean {
+  return (a.subtype === 'accounts_receivable' || a.subtype === 'accounts_payable') && !isRetainageAccount(a);
+}
+
+/**
+ * True when an entry in the books has the rows this transaction would post: the same accounts
+ * and amounts. An A/R or A/P row may sit on another account in the entry (when open invoices and
+ * bills come in as documents it is posted to the conversion account), so for those rows only the
+ * amount has to be there.
+ */
+function iifRowsMatch(rows: IifRow[], entry: Array<{ accountId: string; amount: string }>): boolean {
+  if (rows.length !== entry.length) return false;
+  const left = new Map<string, number>();
+  for (const e of entry) {
+    const k = `${e.accountId}:${e.amount}`;
+    left.set(k, (left.get(k) ?? 0) + 1);
+  }
+  const moved: string[] = [];
+  for (const r of rows) {
+    const k = `${r.acct.id}:${r.amount}`;
+    const n = left.get(k) ?? 0;
+    if (n > 0) left.set(k, n - 1);
+    else if (isIifControlAccount(r.acct)) moved.push(r.amount);
+    else return false;
+  }
+  const rest: string[] = [];
+  for (const [k, n] of left) for (let i = 0; i < n; i++) rest.push(k.slice(k.lastIndexOf(':') + 1));
+  return rest.sort().join('|') === moved.sort().join('|');
+}
+
+/**
+ * Decides which transactions of a file are already in the books, and the source reference each
+ * of the others posts under.
+ *
+ * Two transactions with the same key in one file are told apart by their place among them
+ * (`:0`, `:1` ...), counted over EVERY transaction of the file. It used to be counted only among
+ * those that passed the checks, so once a refused one was fixed and the file imported again, it
+ * took the place (and the "already imported") of its twin, and the twin posted a second time.
+ *
+ * A transaction is in the books when:
+ *  1. it has no number and an entry carries its own reference (same key with the same rows, same
+ *     place); or
+ *  2. an entry carries its old key (every numbered transaction, and whatever versions up to
+ *     1.8.12 posted, which counted places only among the transactions that passed their checks).
+ *     Those entries are paired with the file's transactions of that key: first each with the
+ *     transaction that has its rows (account and amount), then the rest in file order. So when
+ *     the file now has more transactions of the key than the books (one was refused then and is
+ *     fixed now, or another account's fee was added), the ones already posted are found by their
+ *     rows and the new one posts; and an entry whose accounts were changed since still stands for
+ *     its transaction.
+ *     The entries are looked for at the places this file's transactions can have, and, for a key
+ *     that still has a transaction left over, at ANY place. A transaction is not always stored at
+ *     the place it has in today's file: one posted behind a refused twin sits at `:1`, and a
+ *     later file that no longer holds the twin has it at `:0`. Looked for there only, it was not
+ *     found and posted a second time; or
+ *  3. it has no number and an entry with the same old key has exactly its rows, though the file
+ *     wrote an account another way this time.
+ *
+ * Without the old keys, every file imported by an earlier version would post a second time.
+ */
+async function planIifTransactions(
+  ctx: ServiceContext,
+  transactions: IIFTransaction[],
+  reads: IifRead[],
+): Promise<Array<IifPlan | null>> {
+  const keys: IifKeys[] = [];
+  const own: string[] = [];
+  const placeByPost = new Map<string, number>();
+  const countByOld = new Map<string, number>();
+  /** Transactions that passed the checks, by old key, in file order. */
+  const groups = new Map<string, number[]>();
+  for (let i = 0; i < transactions.length; i++) {
+    const k = iifKeys(transactions[i]);
+    keys.push(k);
+    const place = placeByPost.get(k.post) ?? 0;
+    placeByPost.set(k.post, place + 1);
+    own.push(iifSourceRef(k.post, place));
+    countByOld.set(k.old, (countByOld.get(k.old) ?? 0) + 1);
+    if (reads[i].problem) continue;
+    const members = groups.get(k.old);
+    if (members) members.push(i);
+    else groups.set(k.old, [i]);
+  }
+
+  const wanted = new Set<string>();
+  for (const [oldKey, members] of groups) {
+    for (let place = 0; place < countByOld.get(oldKey)!; place++) wanted.add(iifSourceRef(oldKey, place));
+    for (const i of members) wanted.add(own[i]);
+  }
+  const byRef = await iifEntriesByRef(ctx, [...wanted]);
+
+  const plans: Array<IifPlan | null> = transactions.map(() => null);
+  /** Entries already found to be one of the file's transactions. */
+  const claimed = new Set<string>();
+  const found = (i: number, entry: IifBookEntry) => {
+    plans[i] = { ref: own[i], dup: entry, similar: null };
+    claimed.add(entry.id);
+  };
+
+  /** What is left of one old key: its transactions not yet found, and entries that may be them. */
+  interface Open {
+    oldKey: string;
+    rest: number[];
+    slots: IifBookEntry[];
+  }
+  /**
+   * Pairs each key's transactions with its entries: by rows where that decides who posts (more
+   * transactions than entries), then in file order. Returns the transactions left over, per key.
+   */
+  const pair = async (open: Open[]): Promise<Open[]> => {
+    const short = open.filter((g) => g.slots.length > 0 && g.rest.length > g.slots.length);
+    const slotRows: IifEntryRows = short.length ? await iifEntryRows(ctx, short.flatMap((g) => g.slots.map((s) => s.id))) : new Map();
+    const left: Open[] = [];
+    for (const g of open) {
+      let rest = g.rest;
+      let slots = g.slots;
+      if (slots.length > 0 && rest.length > slots.length) {
+        const later: number[] = [];
+        for (const i of rest) {
+          const at = slots.findIndex((s) => iifRowsMatch(reads[i].rows, slotRows.get(s.id) ?? []));
+          if (at < 0) {
+            later.push(i);
+            continue;
+          }
+          found(i, slots[at]);
+          slots = slots.filter((_, n) => n !== at);
+        }
+        rest = later;
+      }
+      const over: number[] = [];
+      rest.forEach((i, n) => {
+        if (n < slots.length) found(i, slots[n]);
+        else over.push(i);
+      });
+      if (over.length) left.push({ oldKey: g.oldKey, rest: over, slots: [] });
+    }
+    return left;
+  };
+
+  // 1. Its own reference; then what is left of each key, against the entries under the old key
+  //    at the places this file's transactions can have.
+  const first: Open[] = [];
+  for (const [oldKey, members] of groups) {
+    const rest: number[] = [];
+    for (const i of members) {
+      const exact = transactions[i].num ? undefined : byRef.get(own[i]);
+      if (exact) found(i, exact);
+      else rest.push(i);
+    }
+    if (!rest.length) continue;
+    const slots: IifBookEntry[] = [];
+    for (let place = 0; place < countByOld.get(oldKey)!; place++) {
+      const entry = byRef.get(iifSourceRef(oldKey, place));
+      if (entry && !claimed.has(entry.id)) slots.push(entry);
+    }
+    first.push({ oldKey, rest, slots });
+  }
+  let left = await pair(first);
+  if (!left.length) return plans;
+
+  // 2. Something is left over: the entries under the old key at any other place.
+  const books = await loadIifBooks(ctx);
+  for (const g of left) {
+    g.slots = iifKeyMarks(g.oldKey)
+      .flatMap((mark) => books.byKey.get(mark) ?? [])
+      .filter((e) => !claimed.has(e.id));
+  }
+  left = await pair(left);
+  const unpaired = left.flatMap((g) => g.rest).sort((a, b) => a - b);
+
+  // 3. No number: the same rows under the same old key, however the file wrote the accounts.
+  const loose = unpaired.filter((i) => !transactions[i].num);
+  if (loose.length) {
+    const candidatesOf = (i: number) => (books.rowKeyed.get(keys[i].old) ?? []).filter((e) => !claimed.has(e.id));
+    const ids = new Set<string>();
+    for (const i of loose) for (const e of candidatesOf(i)) ids.add(e.id);
+    const rowsOf: IifEntryRows = ids.size ? await iifEntryRows(ctx, [...ids]) : new Map();
+    for (const i of loose) {
+      const candidates = candidatesOf(i);
+      const same = candidates.find((e) => iifRowsMatch(reads[i].rows, rowsOf.get(e.id) ?? []));
+      if (same) found(i, same);
+      else plans[i] = { ref: own[i], dup: null, similar: candidates[0] ?? null };
+    }
+  }
+
+  // A numbered transaction that posts takes its own place when that is free, else the next free
+  // one (its place is taken when the entry there was found to be another of the file's).
+  const given = new Set<string>();
+  const displaced: number[] = [];
+  for (const i of unpaired) {
+    if (!transactions[i].num) continue;
+    if (books.refs.has(own[i])) {
+      displaced.push(i);
+      continue;
+    }
+    plans[i] = { ref: own[i], dup: null, similar: null };
+    given.add(own[i]);
+  }
+  for (const i of displaced) {
+    for (let place = 0; ; place++) {
+      const ref = iifSourceRef(keys[i].old, place);
+      if (given.has(ref) || books.refs.has(ref)) continue;
+      plans[i] = { ref, dup: null, similar: null };
+      given.add(ref);
+      break;
+    }
+  }
+  return plans;
 }
 
 /**
@@ -2711,80 +3536,49 @@ function iifSourceRef(baseKey: string, occurrence: number): string {
  */
 async function collectIifControlRows(
   ctx: ServiceContext,
-  transactions: IIFTransaction[],
-  lookup: AccountLookup,
   counts: ImportCounts,
+  transactions: IIFTransaction[],
+  prepared: IifPrepared,
 ): Promise<IifControlRow[]> {
   const out: IifControlRow[] = [];
-  // Same source references importIifTransactions gives these transactions (see there).
-  const seenKeys = new Map<string, number>();
-  for (const txn of transactions) {
-    const date = parseIifDate(txn.date);
-    if (!date) continue;
+  for (let i = 0; i < transactions.length; i++) {
+    const txn = transactions[i];
+    const read = prepared.reads[i];
+    const plan = prepared.plans[i];
+    // The review accounts added for this file are reported here, before the documents' own notes.
+    for (const note of read.notes) counts.issues.push(note);
+    read.notes = [];
+    if (!plan || !read.date) continue;
+    const date = read.date;
     const rows: IifControlRow[] = [];
-    const probe: PostingLine[] = [];
-    let net = Money.zero();
-    let totalDebit = Money.zero();
-    let ok = true;
-    let nonZero = 0;
-    for (const l of txn.lines) {
-      const amt = parseIifAmount(l.amount);
-      if (amt === null) {
-        ok = false;
-        break;
-      }
-      if (Money.isZero(amt)) continue;
-      nonZero++;
-      net = net.plus(toAmountString(amt));
-      const abs = toAmountString(Money.abs(amt));
-      if (Money.isPositive(amt)) totalDebit = totalDebit.plus(abs);
-      probe.push({ accountId: '', debit: Money.isPositive(amt) ? abs : null, credit: Money.isPositive(amt) ? null : abs });
-      const resolved = resolveAccountRef(lookup, l.accnt);
-      if (resolved && 'ambiguous' in resolved && resolved.ambiguous) {
-        ok = false;
-        break;
-      }
-      let acct = resolved as AccountRef | null;
-      if (!acct) {
-        // Exactly what importIifTransactions does with an account the books lack: its review
-        // account, or — when none can be made — the transaction is not posted, so its rows must
-        // not touch the documents either (they did: a skipped payment still reduced the invoice).
-        const made = await bucketAccountOrProblem(ctx, counts, lookup, l.accnt);
-        if (typeof made === 'string') {
-          ok = false;
-          break;
-        }
-        acct = made;
-      }
-      if (acct.code === '1250') continue;
-      const side = acct.subtype === 'accounts_receivable' ? 'ar' : acct.subtype === 'accounts_payable' ? 'ap' : null;
-      const name = (l.name ?? txn.name ?? '').trim();
+    for (const r of read.rows) {
+      if (isRetainageAccount(r.acct)) continue;
+      const side = r.acct.subtype === 'accounts_receivable' ? 'ar' : r.acct.subtype === 'accounts_payable' ? 'ap' : null;
+      const name = (r.line.name ?? txn.name ?? '').trim();
       if (!side || !name) continue;
-      rows.push({ side, name, amount: toAmountString(amt), date: date.toISOString().slice(0, 10) });
+      rows.push({ side, name, amount: r.amount, date: date.toISOString().slice(0, 10) });
     }
-    if (!ok || nonZero < 2 || !net.isZero()) continue;
-    const baseKey = iifBaseKey(txn, date, totalDebit);
-    const occurrence = seenKeys.get(baseKey) ?? 0;
-    seenKeys.set(baseKey, occurrence + 1);
     if (!rows.length) continue;
-    const ref = iifSourceRef(baseKey, occurrence);
-    const [dup] = await ctx.db
-      .select({ id: journalEntries.id })
-      .from(journalEntries)
-      .where(and(eq(journalEntries.companyId, ctx.companyId), eq(journalEntries.sourceRef, ref)));
-    if (dup) {
+    if (plan.dup) {
       // Posted by an earlier import (the ledger skips it now): applied back then already.
+      const ref = plan.dup.ref;
       out.push(...rows.map((r) => ({ ...r, ref, posted: true })));
       continue;
     }
     try {
-      assertBalanced(probe);
+      assertBalanced(
+        read.rows.map((r) => {
+          const debit = Money.isPositive(r.amount);
+          const abs = toAmountString(Money.abs(r.amount));
+          return { accountId: '', debit: debit ? abs : null, credit: debit ? null : abs };
+        }),
+      );
       await assertPeriodOpen(ctx, date);
     } catch (err) {
       if (err instanceof ServiceError) continue; // postJournalEntry will refuse it too
       throw err;
     }
-    out.push(...rows.map((r) => ({ ...r, ref })));
+    out.push(...rows.map((r) => ({ ...r, ref: plan.ref })));
   }
   return out;
 }
@@ -2854,6 +3648,61 @@ async function createIifName(
   return id;
 }
 
+/**
+ * The class a transaction row names. One the class list lacks is added, parents first for
+ * "Parent:Sub" (as an account or a customer the books lack is added, and as the General Ledger
+ * import adds classes), and noted in the import report. The row used to post with no class and
+ * nothing said, so reports by class came up short.
+ */
+async function ensureIifClass(
+  ctx: ServiceContext,
+  counts: ImportCounts,
+  classIdByPath: Map<string, string>,
+  refused: Set<string>,
+  raw: string,
+): Promise<string | null> {
+  const known = classIdByPath.get(normPath(raw));
+  if (known) return known;
+  const segs = raw.split(':').map((s) => s.trim()).filter(Boolean);
+  const full = segs.join(':');
+  if (!segs.length || refused.has(normPath(raw))) return null;
+  let parentId: string | null = null;
+  let path = '';
+  try {
+    for (const seg of segs) {
+      path = path ? `${path}:${seg}` : seg;
+      let id = classIdByPath.get(normPath(path));
+      if (!id) {
+        id = (await createClass(ctx, { name: seg, parentId })).id;
+        classIdByPath.set(normPath(path), id);
+        counts.classes++;
+      }
+      parentId = id;
+    }
+  } catch (caught) {
+    // Whatever the class list refuses (a name it cannot hold, an inactive parent), the
+    // transaction still posts: a class is never a reason to lose the money.
+    const err = importRowError(caught) ?? caught;
+    if (!(err instanceof ServiceError)) throw err;
+    refused.add(normPath(raw));
+    counts.issues.push({
+      entity: 'class',
+      name: full,
+      reason: 'validation',
+      message: `Could not add it to your class list, so the transaction rows that name it were posted without a class: ${err.message}`,
+    });
+    return null;
+  }
+  classIdByPath.set(normPath(raw), parentId!);
+  counts.issues.push({
+    entity: 'class',
+    name: full,
+    reason: 'note',
+    message: 'Not on your class list — added so the transaction rows that name it keep their class.',
+  });
+  return parentId;
+}
+
 /** The kind of name a QB transaction type carries (the Name column's list). */
 export function iifRoleOfType(type: string | null | undefined): QbNameRole | null {
   const t = (type ?? '').trim().toUpperCase();
@@ -2863,64 +3712,78 @@ export function iifRoleOfType(type: string | null | undefined): QbNameRole | nul
   return null;
 }
 
+const IIF_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** A date in words ("5 February 2024"), so it reads one way whatever order the person is used to. */
+function iifLongDay(d: Date): string {
+  return `${d.getUTCDate()} ${IIF_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
 async function importIifTransactions(
   ctx: ServiceContext,
   counts: ImportCounts,
   transactions: IIFTransaction[],
-  lookup: AccountLookup,
+  /** The checks and the "already in the books?" answer for each of `transactions` (prepareIifTransactions). */
+  prepared: IifPrepared,
   classIdByPath: Map<string, string>,
   /** Open items were brought in as documents: re-point A/R and A/P rows here (see importIIF). */
   redirectControl?: { accountId: string },
 ): Promise<void> {
-  const seenKeys = new Map<string, number>();
-  const isControl = (a: AccountRef) =>
-    (a.subtype === 'accounts_receivable' || a.subtype === 'accounts_payable') && a.code !== '1250';
   // QB Name column → journal line name (customer / vendor / employee / other name).
   const names = await loadQbNameResolver(ctx);
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  /** Classes that could not be added (said once, not for every row that names them). */
+  const refusedClasses = new Set<string>();
 
-  for (const txn of transactions) {
+  for (let i = 0; i < transactions.length; i++) {
+    const txn = transactions[i];
+    const read = prepared.reads[i];
+    const plan = prepared.plans[i];
     const label = `${txn.type || 'TRNS'}${txn.num ? ` #${txn.num}` : ''}`;
+    for (const note of read.notes) counts.issues.push(note);
 
-    const date = parseIifDate(txn.date);
-    if (!date) {
+    const date = read.date;
+    if (!date || !plan || read.problem) {
       counts.skipped++;
-      counts.issues.push({ entity: 'transaction', name: label, reason: 'validation', message: `Missing or unparseable date "${txn.date ?? ''}".` });
+      counts.issues.push({ entity: 'transaction', name: label, reason: 'validation', message: read.problem ?? 'Transaction could not be read.' });
+      continue;
+    }
+
+    if (plan.dup) {
+      counts.skipped++;
+      // The file is day/month/year and the entry in the books has another date: it was imported
+      // when the date was read month/day/year (by an earlier version, or from a file that did
+      // not show its date order). Posting it again would double it, so the person is told which
+      // entry it is and how to move it. An imported entry cannot be edited, voided or reversed,
+      // and no posted entry's date can be changed: what does work is two ordinary General
+      // Journal entries. The entry itself keeps its date, so this is said on every later import
+      // of the file; hence the last sentence.
+      const n = plan.dup.entryNumber;
+      const wrongDate = !!txn.dateAsWritten && day(plan.dup.date) !== day(date);
+      counts.issues.push({
+        entity: 'transaction',
+        name: label,
+        reason: 'duplicate',
+        message: wrongDate
+          ? `Already imported, but on another date. This file's dates are day/month/year, so "${txn.dateAsWritten}" is ${iifLongDay(date)}. ` +
+            `${label} in the books (journal entry #${n}) is dated ${iifLongDay(plan.dup.date)}. It was not imported again. ` +
+            `An imported entry cannot be edited or voided. To move it, make two General Journal entries: one dated ${iifLongDay(plan.dup.date)} with the same accounts as entry #${n} and the debits and credits swapped, ` +
+            `and one dated ${iifLongDay(date)} with the same accounts and amounts as entry #${n}. If you have done that already, nothing more is needed.`
+          : `Already imported (journal entry with source ${plan.dup.ref} exists).`,
+      });
       continue;
     }
 
     const lines: PostingLine[] = [];
     const missingNames: Array<{ line: number; side: 'ar' | 'ap'; name: string }> = [];
     let totalDebit = Money.zero();
-    let problem: string | null = null;
     let redirected = false;
-    for (const l of txn.lines) {
-      const amt = parseIifAmount(l.amount);
-      if (amt === null) {
-        problem = 'A row has an unreadable amount.';
-        break;
-      }
-      if (Money.isZero(amt)) continue;
-
-      const resolved = resolveAccountRef(lookup, l.accnt);
-      let acct: AccountRef | null = null;
-      if (resolved && 'ambiguous' in resolved && resolved.ambiguous) {
-        problem = `Account "${l.accnt}" matches more than one account (${resolved.candidates.map((c) => c.path).join(', ')}). Use the full "Parent:Sub" name.`;
-        break;
-      } else if (resolved) {
-        acct = resolved as AccountRef;
-      } else {
-        const made = await bucketAccountOrProblem(ctx, counts, lookup, l.accnt);
-        if (typeof made === 'string') {
-          problem = made;
-          break;
-        }
-        acct = made;
-      }
-      const classId = l.className ? classIdByPath.get(normPath(l.className)) ?? null : null;
-      const isDebit = Money.isPositive(amt);
-      const abs = toAmountString(Money.abs(amt));
+    for (const { line: l, acct, amount } of read.rows) {
+      const classId = l.className?.trim() ? await ensureIifClass(ctx, counts, classIdByPath, refusedClasses, l.className) : null;
+      const isDebit = Money.isPositive(amount);
+      const abs = toAmountString(Money.abs(amount));
       if (isDebit) totalDebit = totalDebit.plus(abs);
-      const toConversion = !!redirectControl && isControl(acct);
+      const toConversion = !!redirectControl && isIifControlAccount(acct);
       if (toConversion) redirected = true;
       const baseMemo = l.memo ?? (l.name ? `Payee: ${l.name}` : null);
       const side = toConversion ? null : controlSideOfAccount(acct);
@@ -2945,56 +3808,18 @@ async function importIifTransactions(
       });
     }
 
-    if (problem) {
-      counts.skipped++;
-      counts.issues.push({ entity: 'transaction', name: label, reason: 'validation', message: problem });
-      continue;
-    }
-    if (lines.length < 2) {
-      counts.skipped++;
-      counts.issues.push({ entity: 'transaction', name: label, reason: 'validation', message: 'Transaction has fewer than two non-zero lines.' });
-      continue;
-    }
-
-    const totalCredit = lines.reduce((sum, l) => sum.plus(Money.of(l.credit ?? 0)), Money.zero());
-    if (!Money.eq(totalDebit, totalCredit)) {
-      counts.skipped++;
-      counts.issues.push({
-        entity: 'transaction',
-        name: label,
-        reason: 'validation',
-        message: `Rows do not balance (debits ${toAmountString(totalDebit)} ≠ credits ${toAmountString(totalCredit)}).`,
-      });
-      continue;
-    }
-
-    const baseKey = iifBaseKey(txn, date, totalDebit);
-    const occurrence = seenKeys.get(baseKey) ?? 0;
-    seenKeys.set(baseKey, occurrence + 1);
-    const sourceRef = iifSourceRef(baseKey, occurrence);
-
-    const [dup] = await ctx.db
-      .select({ id: journalEntries.id })
-      .from(journalEntries)
-      .where(and(eq(journalEntries.companyId, ctx.companyId), eq(journalEntries.sourceRef, sourceRef)));
-    if (dup) {
-      counts.skipped++;
-      counts.issues.push({ entity: 'transaction', name: label, reason: 'duplicate', message: `Already imported (journal entry with source ${sourceRef} exists).` });
-      continue;
-    }
-
     try {
       for (const m of missingNames) {
         const id = await ensureIifName(ctx, counts, names, m.side, m.name);
         if (id) lines[m.line] = { ...lines[m.line], entityType: m.side === 'ar' ? 'customer' : 'vendor', entityId: id };
       }
-      await postJournalEntry(ctx, {
+      const entry = await postJournalEntry(ctx, {
         date,
         description: txn.memo?.trim() || `QB import: ${label}`,
         // journal_entries.reference holds 100 characters (QB's own DOCNUM is far shorter).
         reference: txn.num ? txn.num.slice(0, 100) : null,
         lines,
-        sourceRef,
+        sourceRef: plan.ref,
       });
       counts.transactions++;
       if (redirected) {
@@ -3004,6 +3829,23 @@ async function importIifTransactions(
           reason: 'note',
           message:
             'Its Accounts Receivable / Payable row was posted to the conversion account, because the open invoices and bills brought in as documents already reflect it.',
+        });
+      }
+      if (plan.similar) {
+        // It has no number to tell it apart, and the books hold one like it on other accounts.
+        // Usually that is another transaction (the same bank fee in two bank accounts); it can
+        // also be this one, imported before its accounts were changed in QuickBooks. An imported
+        // entry cannot be voided or deleted, so the way out given is one that works: a General
+        // Journal entry that takes the extra one back out.
+        const who = iifKeyName(txn);
+        counts.issues.push({
+          entity: 'transaction',
+          name: label,
+          reason: 'note',
+          message:
+            `Another ${txn.type || 'transaction'}${who ? ` for ${who}` : ''} with the same date and amount (${iifLongDay(date)}, ${toAmountString(totalDebit)}) is already in the books on other accounts: journal entry #${plan.similar.entryNumber}. ` +
+            `This one was imported as well (journal entry #${entry.entryNumber}). If they are one transaction whose accounts were changed in QuickBooks after it was first imported, one of the two is extra. ` +
+            `An imported entry cannot be voided or deleted: to take the extra one out, make a General Journal entry on the same date with its accounts and the debits and credits swapped.`,
         });
       }
     } catch (caught) {
@@ -3307,7 +4149,13 @@ async function importItemRows(ctx: ServiceContext, rows: Row[], mapping: ItemsCs
       expenseAccountRef: col('expenseAccount', row) || undefined,
       assetAccountRef: col('assetAccount', row) || undefined,
       // G1: opening quantity on hand / value (or cost) / as-of date.
-      opening: openingFromRow(col('quantityOnHand', row), col('totalValue', row), purchaseCost, col('asOfDate', row), today),
+      opening: openingFromRow(
+        col('quantityOnHand', row),
+        col('totalValue', row),
+        openingUnitCostOf(col('purchaseCost', row), purchaseCost),
+        col('asOfDate', row),
+        today,
+      ),
       carriedAccountIds,
     });
   }

@@ -31,7 +31,8 @@ function plan(names: string[]) {
       : n.startsWith('Open')
         ? file(n, 'open-invoices', 'Open Invoices as of Dec 31, 2025')
         : n.startsWith('Lists')
-          ? file(n, 'iif-lists', 'Lists (chart of accounts, customers, vendors, items)')
+          ? // As the server answers for an IIF: its sections (ACCNT = it brings the chart of accounts).
+            { ...file(n, 'iif-lists', 'Lists (chart of accounts, customers, vendors, items)'), iifSections: ['ACCNT', 'CUST', 'VEND', 'INVITEM'] }
           : file(n, 'unknown', 'Not recognised', ['This file is not one of the QuickBooks reports the conversion uses.']),
   );
   const problems = files.flatMap((f) => f.problems.map((p) => `${f.name}: ${p}`));

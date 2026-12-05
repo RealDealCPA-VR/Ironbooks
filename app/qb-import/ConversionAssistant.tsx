@@ -22,7 +22,7 @@ import Link from 'next/link';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { ReportCardView } from './ReportCardView';
-import { AfterConversion } from './AfterConversion';
+import { AfterConversion, notifyConversionChecklistChanged } from './AfterConversion';
 import type { ConversionPlan, ConversionQuestions, ConversionResult } from '@/lib/services/conversion/run';
 import type { TbOpeningPreview } from '@/lib/services/conversion/trialBalanceOpening';
 import type { ConversionFileKind } from '@/lib/services/conversion/identify';
@@ -85,13 +85,27 @@ export function ConversionAssistant() {
   const [questions, setQuestions] = React.useState<ConversionQuestions | null>(null);
   const [accountsList, setAccountsList] = React.useState<Array<{ id: string; code: string; name: string }>>([]);
   const [choices, setChoices] = React.useState<Record<string, string>>({});
-  const [busy, setBusy] = React.useState<null | 'reading' | 'rehearse' | 'run'>(null);
+  // Two things can be in progress, each with its own flag: reading the files (file reads and plan
+  // requests, counted) and a rehearsal or the conversion. One shared flag let a plan that came
+  // back during a rehearsal turn the buttons on again.
+  const [reading, setReading] = React.useState(0);
+  const [working, setWorking] = React.useState<null | 'rehearse' | 'run'>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [rehearsal, setRehearsal] = React.useState<ConversionResult | null>(null);
   const [done, setDone] = React.useState<ConversionResult | null>(null);
   const [over, setOver] = React.useState(false);
+  /** The files the plan on screen was made from: Rehearse waits until it is the files now held. */
+  const [planFor, setPlanFor] = React.useState<Upload[] | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const questionsRef = React.useRef<HTMLDivElement>(null);
+  /** Number of the latest plan request: an answer to an earlier one is out of date and is dropped. */
+  const planSeq = React.useRef(0);
+  /** Goes up with every change to the files or the choices: a rehearsal counts only if it is unchanged when it comes back. */
+  const inputsRev = React.useRef(0);
+  const choicesRef = React.useRef(choices);
+  choicesRef.current = choices;
+  /** Whether the files of the last plan had a lists IIF (it decides which chart the choices are from). */
+  const hadLists = React.useRef(false);
 
   // A rehearsal stopped to ask: bring the question into view and put the cursor on its first
   // drop-down. It appears above the Rehearse button that was just clicked, where it is easy to miss.
@@ -101,31 +115,60 @@ export function ConversionAssistant() {
     questionsRef.current?.querySelector('select')?.focus({ preventScroll: true });
   }, [questions]);
 
-  // A change to the files or the choices makes any rehearsal out of date.
+  // A change to the files makes the plan and any rehearsal out of date: read the files again.
   const refresh = React.useCallback(async (next: Upload[], nextChoices: Record<string, string>) => {
+    const mine = ++planSeq.current;
     setRehearsal(null);
     setQuestions(null);
     setError(null);
     if (!next.length) {
       setPlan(null);
+      setPlanFor(null);
       setOpening(null);
+      hadLists.current = false;
       return;
     }
-    setBusy('reading');
+    setReading((n) => n + 1);
     try {
       const p = await api.post<ConversionPlan>('/api/conversion', { action: 'plan', files: next });
+      // The files changed again while this was on its way: the later request has the answer.
+      if (mine !== planSeq.current) return;
       setPlan(p);
-      if (p.files.some((f) => f.kind === 'trial-balance' && !f.problems.length) && !p.files.some((f) => f.kind === 'iif-lists')) {
-        setOpening(await api.post<TbOpeningPreview>('/api/conversion', { action: 'opening', files: next, accounts: nextChoices }));
+      setPlanFor(next);
+      // With a lists IIF that has the chart of accounts, the chart is the file's; without one, the
+      // company's (an IIF of customers alone brings no chart: planConversion). Such a file added or
+      // removed changes which chart it is, so the accounts chosen from the other chart go (an
+      // account of the company's chart can be one the file's chart replaces).
+      const lists = p.files.some((f) => f.kind === 'iif-lists' && f.iifSections?.includes('ACCNT'));
+      let use = nextChoices;
+      if (lists !== hadLists.current) {
+        hadLists.current = lists;
+        use = {};
+        // The choices as they are now, not as they were when this request began: one made while
+        // it was on its way is from the other chart too.
+        if (Object.keys(choicesRef.current).length) {
+          inputsRev.current++;
+          setChoices({});
+        }
+      }
+      if (p.files.some((f) => f.kind === 'trial-balance' && !f.problems.length) && !lists) {
+        const o = await api.post<TbOpeningPreview>('/api/conversion', { action: 'opening', files: next, accounts: use });
+        if (mine !== planSeq.current) return;
+        setOpening(o);
       } else {
         setOpening(null);
       }
     } catch (err) {
-      setError(message(err));
+      if (mine === planSeq.current) setError(message(err));
     } finally {
-      setBusy(null);
+      setReading((n) => n - 1);
     }
   }, []);
+
+  // Whenever the files change (a drop, Remove), whichever change came last.
+  React.useEffect(() => {
+    void refresh(files, choicesRef.current);
+  }, [files, refresh]);
 
   React.useEffect(() => {
     api
@@ -134,48 +177,70 @@ export function ConversionAssistant() {
       .catch(() => {});
   }, []);
 
-  async function add(list: FileList | File[]) {
-    const read = await Promise.all(Array.from(list).map(async (f) => ({ name: f.name, data: await readBase64(f) })));
-    const next = [...files.filter((f) => !read.some((r) => r.name === f.name)), ...read];
-    setFiles(next);
-    await refresh(next, keepChoices());
-  }
-
-  async function remove(name: string) {
-    const next = files.filter((f) => f.name !== name);
-    setFiles(next);
-    await refresh(next, keepChoices());
-  }
-
   // New files, new chart: answers given by account code go; the next rehearsal asks again.
-  function keepChoices(): Record<string, string> {
-    const kept = Object.fromEntries(Object.entries(choices).filter(([, v]) => !byCode(v)));
-    setChoices(kept);
-    return kept;
+  const dropCodeChoices = () => setChoices((prev) => Object.fromEntries(Object.entries(prev).filter(([, v]) => !byCode(v))));
+
+  async function add(list: FileList | File[]) {
+    setReading((n) => n + 1);
+    try {
+      const read = await Promise.all(Array.from(list).map(async (f) => ({ name: f.name, data: await readBase64(f) })));
+      inputsRev.current++;
+      // From the files as they are now, not as they were when this drop began: two drops read at
+      // the same time both stay.
+      setFiles((prev) => [...prev.filter((f) => !read.some((r) => r.name === f.name)), ...read]);
+      dropCodeChoices();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setReading((n) => n - 1);
+    }
+  }
+
+  function remove(name: string) {
+    inputsRev.current++;
+    setFiles((prev) => prev.filter((f) => f.name !== name));
+    dropCodeChoices();
   }
 
   async function go(action: 'rehearse' | 'run') {
-    setBusy(action);
+    const rev = inputsRev.current;
+    setWorking(action);
     setError(null);
     try {
       const r = await api.post<ConversionResult>('/api/conversion', { action, files, accounts: choices });
-      if (action === 'rehearse') setRehearsal(r);
-      else setDone(r);
+      // A conversion that ran is done, whatever happened on screen meanwhile. A rehearsal counts
+      // only for the files and choices it was made from: if they changed while it ran, it is not
+      // shown, so Convert cannot post a set that was never rehearsed.
+      if (action === 'run') {
+        setDone(r);
+        // The list at the top of the page is for the latest conversion: that is now this one.
+        notifyConversionChecklistChanged();
+      } else if (rev === inputsRev.current) setRehearsal(r);
     } catch (err) {
+      if (action === 'rehearse' && rev !== inputsRev.current) return;
       // Stopped to ask which account some Trial Balance lines belong to: that is step 3, not an error.
       const asked = questionsOf(err);
       if (asked) {
         setRehearsal(null);
+        // A line is asked about only when no account could be used for it, so an answer already
+        // given for it points at an account that is gone: forget it, and Rehearse waits for a new one.
+        const again = new Set(asked.unmatched.map((l) => l.key));
+        setChoices((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !again.has(k))));
         setQuestions(asked);
       } else {
         setError(message(err));
       }
     } finally {
-      setBusy(null);
+      setWorking(null);
     }
   }
 
   const found = new Set(plan?.files.filter((f) => !f.problems.length).map((f) => f.kind) ?? []);
+  // Every file held is listed, each with what the plan says of it once the plan has it. A file
+  // the server would not read at all (an empty one, one too many) has no plan: listed from the
+  // plan alone it could not be removed, and every later drop failed with it until a reload.
+  const planned = new Map((plan?.files ?? []).map((f) => [f.name, f]));
+  const listed = files.map((u) => ({ name: u.name, f: planned.get(u.name) }));
   // The lines to choose an account for, and the chart to choose from: what a stopped rehearsal
   // sent back (accounts by code), or the Trial Balance against the chart in the company (by id).
   const ask = questions
@@ -190,7 +255,11 @@ export function ConversionAssistant() {
         why: 'They have no matching account in your chart of accounts.',
       };
   const unmatched = ask.lines.filter((l) => !choices[l.key]);
-  const ready = !!plan && !plan.problems.length && unmatched.length === 0 && !busy;
+  // Ready when the plan on screen is the plan of the files now held, and nothing is in progress.
+  const ready = !!plan && planFor === files && !plan.problems.length && unmatched.length === 0 && reading === 0 && !working;
+  // Entries dated after the Trial Balance date on its accounts (known at once without a lists file;
+  // with one, the rehearsal's report card shows them).
+  const warnings = opening?.warnings ?? [];
 
   if (done) {
     return (
@@ -252,23 +321,27 @@ export function ConversionAssistant() {
         <div
           data-own-drop=""
           data-testid="conversion-drop"
+          // While a rehearsal or the conversion runs, the files and choices stay as they were sent:
+          // what comes back is then the result for what is on screen.
+          aria-disabled={working ? true : undefined}
           onDragOver={(e) => {
             e.preventDefault();
-            setOver(true);
+            if (!working) setOver(true);
           }}
           onDragLeave={() => setOver(false)}
           onDrop={(e) => {
             e.preventDefault();
             setOver(false);
+            if (working) return;
             if (e.dataTransfer.files.length) void add(e.dataTransfer.files);
           }}
           className={`mt-2 flex flex-col items-center gap-2 rounded-xl border-2 border-dashed p-6 text-center text-sm ${
             over ? 'border-electric bg-electric/5' : 'border-slate-200'
-          }`}
+          } ${working ? 'opacity-60' : ''}`}
         >
           <FileUp className="h-6 w-6 text-navy/40" aria-hidden="true" />
           <span className="text-navy/70">Drop the files in any order, or</span>
-          <Button type="button" variant="secondary" onClick={() => inputRef.current?.click()}>
+          <Button type="button" variant="secondary" disabled={!!working} onClick={() => inputRef.current?.click()}>
             Choose files
           </Button>
           <input
@@ -276,36 +349,48 @@ export function ConversionAssistant() {
             type="file"
             multiple
             hidden
+            disabled={!!working}
             aria-label="Choose QuickBooks files"
             accept=".iif,.csv,.xlsx,.pdf"
             onChange={(e) => {
-              if (e.target.files?.length) void add(e.target.files);
+              if (e.target.files?.length && !working) void add(e.target.files);
               e.target.value = '';
             }}
           />
         </div>
-        {busy === 'reading' && (
+        {reading > 0 && (
           <p className="mt-2 flex items-center gap-2 text-sm text-navy/60">
             <Loader2 className="h-4 w-4 animate-spin" /> Reading the files…
           </p>
         )}
-        {plan && (
+        {listed.length > 0 && (
           <ul className="mt-3 space-y-2" aria-label="Files">
-            {plan.files.map((f) => (
-              <li key={f.name} className="rounded-lg border border-slate-100 p-3 text-sm">
+            {listed.map(({ name, f }) => (
+              <li key={name} className="rounded-lg border border-slate-100 p-3 text-sm">
                 <div className="flex items-center gap-2">
-                  {f.notUsed ? (
-                    <Badge tone="neutral">Not used</Badge>
+                  {f ? (
+                    <>
+                      {f.notUsed ? (
+                        <Badge tone="neutral">Not used</Badge>
+                      ) : (
+                        <Badge tone={f.problems.length ? 'danger' : 'success'}>{f.problems.length ? 'Needs a new export' : 'OK'}</Badge>
+                      )}
+                      <span className="font-medium text-navy">{f.label}</span>
+                      <span className="text-navy/50">({name})</span>
+                    </>
                   ) : (
-                    <Badge tone={f.problems.length ? 'danger' : 'success'}>{f.problems.length ? 'Needs a new export' : 'OK'}</Badge>
+                    <span className="font-medium text-navy">{name}</span>
                   )}
-                  <span className="font-medium text-navy">{f.label}</span>
-                  <span className="text-navy/50">({f.name})</span>
-                  <button type="button" className="ml-auto text-xs text-navy/50 underline" onClick={() => void remove(f.name)}>
+                  <button
+                    type="button"
+                    className="ml-auto text-xs text-navy/50 underline disabled:no-underline disabled:opacity-50"
+                    disabled={!!working}
+                    onClick={() => remove(name)}
+                  >
                     Remove
                   </button>
                 </div>
-                {f.problems.map((p) => (
+                {f?.problems.map((p) => (
                   <p key={p} className="mt-1 text-red-700">
                     {p}
                   </p>
@@ -330,6 +415,13 @@ export function ConversionAssistant() {
             ))}
           </ul>
         )}
+        {warnings.length > 0 && (
+          <ul className="mt-2 list-disc pl-5 text-sm text-amber-800" aria-label="Warnings">
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        )}
       </div>
 
       {ask.lines.length > 0 && (
@@ -346,10 +438,15 @@ export function ConversionAssistant() {
                 <Select
                   aria-label={`Account for ${l.label}`}
                   value={choices[l.key] ?? ''}
+                  disabled={!!working}
                   onChange={(e) => {
-                    const next = { ...choices, [l.key]: e.target.value };
-                    if (!e.target.value) delete next[l.key];
-                    setChoices(next);
+                    const value = e.target.value;
+                    inputsRev.current++;
+                    setChoices((prev) => {
+                      const next = { ...prev, [l.key]: value };
+                      if (!value) delete next[l.key];
+                      return next;
+                    });
                     setRehearsal(null);
                   }}
                   className="max-w-xs"
@@ -375,10 +472,10 @@ export function ConversionAssistant() {
         </p>
         <div className="flex gap-2">
           <Button type="button" variant="secondary" disabled={!ready} onClick={() => void go('rehearse')}>
-            {busy === 'rehearse' ? 'Rehearsing…' : 'Rehearse'}
+            {working === 'rehearse' ? 'Rehearsing…' : 'Rehearse'}
           </Button>
           <Button type="button" disabled={!ready || !rehearsal} onClick={() => void go('run')}>
-            {busy === 'run' ? 'Converting…' : 'Convert'}
+            {working === 'run' ? 'Converting…' : 'Convert'}
           </Button>
         </div>
         {rehearsal && (

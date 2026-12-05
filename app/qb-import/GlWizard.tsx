@@ -161,6 +161,26 @@ export function GlWizard() {
     }
   }
 
+  /**
+   * Another report has its own period. The dates read from the report before it (or typed for it)
+   * go out with every request, so left in place they would be used for the new report too, and
+   * its opening balances would be dated the day before the old report's start. The same goes for
+   * what was decided for the report before: its account choices, its practice run, and the ticks
+   * that accepted its differences or its existing entries. None of them was given for this report.
+   */
+  function pickFile(next: Upload | null) {
+    const same = !!file && !!next && file.name === next.name && file.data === next.data;
+    if (!same) {
+      setPeriodStart('');
+      setPeriodEnd('');
+      setChoices({});
+      setDry(null);
+      setAcceptVariance(false);
+      setAcceptExisting(false);
+    }
+    setFile(next);
+  }
+
   function startOver() {
     setStep('upload');
     setFile(null);
@@ -216,7 +236,7 @@ export function GlWizard() {
         <UploadStep
           file={file}
           refs={refs}
-          setFile={setFile}
+          setFile={pickFile}
           setRefs={setRefs}
           onNext={() => runPreview('preview')}
           busy={!!busy}
@@ -904,6 +924,7 @@ function ProofView({ proof }: { proof: GlProof }) {
                       {r.code} {r.name}
                     </div>
                     {r.qbAccounts.length > 1 && <div className="text-xs text-navy/50">{r.qbAccounts.join(', ')}</div>}
+                    {r.note && <div className="text-xs text-navy/60">{r.note}</div>}
                   </Td>
                   <Td numeric>{drCr(r.expected)}</Td>
                   <Td numeric>{drCr(r.actual)}</Td>

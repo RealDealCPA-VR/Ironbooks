@@ -22,9 +22,9 @@
  */
 import { createHash } from 'node:crypto';
 import type Decimal from 'decimal.js';
-import { Money, toAmountString } from '@/lib/money';
+import { MAX_LEDGER_AMOUNT, Money, toAmountString } from '@/lib/money';
 import { ServiceError } from './_base';
-import type { GridRow, GridSheet } from './qbGlFiles';
+import { plainAmountText, type GridRow, type GridSheet } from './qbGlFiles';
 import { parseIIF } from './qbImport';
 
 // ---------------------------------------------------------------------------
@@ -155,34 +155,43 @@ export function toBookkeeperType(
 
 /**
  * Parse a QB amount: '1,234.56', '(1,234.56)', '-1,234.56', '1,234.56-', '$5.00', and raw
- * spreadsheet numbers ('1234.5599999999999' → 1234.56). Returns null for an empty cell.
+ * spreadsheet numbers ('1234.5599999999999' → 1234.56). Also read: a Unicode minus ('−1,234.56')
+ * and a currency mark before or after the number ('CA$1,234.56', '€5.00', '5.00 USD'; see
+ * plainAmountText). Returns null (never throws) for an empty cell, for text that is not an
+ * amount, and for a number larger than the books can hold.
  */
 export function parseAmount(raw: string | null | undefined): Decimal | null {
   if (raw == null) return null;
   let s = String(raw).trim();
   if (!s) return null;
-  s = s.replace(/[$\s]/g, '');
+  s = plainAmountText(s).replace(/\$/g, '');
   // A comma only as the US thousands separator (1,234.56). A decimal comma — a report re-saved by
   // Excel in a French-Canadian or European locale ("1 234,56") — is not read as 123456.
   if (s.includes(',') && !/^[(+-]?\d{1,3}(,\d{3})+(\.\d*)?[)-]?$/.test(s)) return null;
   s = s.replace(/,/g, '');
-  let neg = false;
+  let negatives = 0;
   if (s.startsWith('(') && s.endsWith(')')) {
-    neg = true;
+    negatives++;
     s = s.slice(1, -1);
   }
   if (s.endsWith('-')) {
-    neg = !neg;
+    negatives++;
     s = s.slice(0, -1);
   }
   if (s.startsWith('-')) {
-    neg = !neg;
+    negatives++;
     s = s.slice(1);
   }
+  // Brackets around a minus, or a minus at both ends ("(-5)", "-5-"): QuickBooks writes neither,
+  // and reading two negatives as a positive could turn a credit into a debit. Not an amount.
+  if (negatives > 1) return null;
   if (s.startsWith('+')) s = s.slice(1);
-  if (!/^(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(s)) return null;
+  // At most three exponent digits (a spreadsheet number never goes past e±308): "1e3000000" would
+  // be written out as three million digits, and a larger one would use up all the memory.
+  if (!/^(\d+\.?\d*|\.\d+)(e[-+]?\d{1,3})?$/i.test(s)) return null;
   const d = Money.round2(s);
-  return neg ? d.negated() : d;
+  if (d.abs().greaterThan(MAX_LEDGER_AMOUNT)) return null;
+  return negatives ? d.negated() : d;
 }
 
 /**
@@ -193,6 +202,23 @@ export function parseAmount(raw: string | null | undefined): Decimal | null {
 export function isDecimalCommaAmount(raw: string | null | undefined): boolean {
   const s = String(raw ?? '').trim();
   return /^[(+-]?\$?\s?\d{1,3}([ .  ]\d{3})*,\d{1,2}\s?\$?\)?-?$/.test(s) || /^[(+-]?\d+,\d{1,2}\)?-?$/.test(s);
+}
+
+/** Figure dash, en dash, em dash and horizontal bar (U+2012 to U+2015), typed or pasted for "-". */
+const LONG_DASHES = [0x2012, 0x2013, 0x2014, 0x2015].map((c) => String.fromCharCode(c)).join('');
+const BLANK_AMOUNT = new RegExp(`^[-${LONG_DASHES}$€£]*$`);
+
+/**
+ * True for an amount cell that holds something parseAmount cannot read ("12abc", "R 1,200.00").
+ * A cell holding only a dash or a currency sign is an empty amount, not an unreadable one: Excel's
+ * accounting format prints a zero as "-", and a CSV saved from Excel keeps it (" $ -   "). Nor is a
+ * page number ("Page 1", "2 of 5"): a PDF's footer can put one under the Balance column, on the
+ * same line as a footer note at the left margin that reads like an account heading.
+ */
+function isUnreadableAmount(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || parseAmount(s) !== null) return false;
+  return !BLANK_AMOUNT.test(plainAmountText(s)) && !FOOTER_TEXT.test(s);
 }
 
 /** Parse a QB date cell ('01/15/2024', '1/5/24', '2024-01-15') → 'YYYY-MM-DD', or null. */
@@ -234,6 +260,18 @@ function isoOf(y: number, m: number, d: number): string {
   return new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10);
 }
 
+/** isoOf for a day printed in a label: null when the month has no such day ("June 31"). */
+function isoOfDay(y: number, m: number, d: number): string | null {
+  const dt = new Date(Date.UTC(y, m, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m && dt.getUTCDate() === d ? dt.toISOString().slice(0, 10) : null;
+}
+
+/** Month (0-11) of a month's full name or usual short form ("Dec", "Sept."), else -1. */
+function exactMonthIndex(word: string): number {
+  const w = word.toLowerCase().replace(/\.$/, '');
+  return MONTHS.findIndex((m) => m === w || m.slice(0, 3) === w || (m === 'september' && w === 'sept'));
+}
+
 /** Day before an ISO date. */
 export function dayBefore(iso: string): string {
   const d = new Date(`${iso}T00:00:00Z`);
@@ -244,11 +282,13 @@ export function dayBefore(iso: string): string {
 /**
  * Read the report period from QB's title block: 'January 1 through December 31, 2024',
  * 'January 1, 2023 through June 30, 2024', 'January through December 2024',
- * '07/01/2024 - 12/31/2024', 'As of December 31, 2024'.
+ * '07/01/2024 - 12/31/2024', 'As of December 31, 2024', 'December 1 - 15, 2028', 'January 2024'.
+ * A label naming a day its month does not have ('June 31') is not read.
  */
 export function parsePeriodLabel(text: string): { start?: string; end?: string } | null {
   const t = text.replace(/\s+/g, ' ').trim();
-  const sep = '(?:through|thru|to|-|–)';
+  // A hyphen, an en dash or an em dash (the last one was not read before).
+  const sep = '(?:through|thru|to|-|–|—)';
   let m = new RegExp(
     `([A-Za-z]+) (\\d{1,2})(?:, (\\d{4}))? ${sep} ([A-Za-z]+) (\\d{1,2}), (\\d{4})`,
     'i',
@@ -256,10 +296,11 @@ export function parsePeriodLabel(text: string): { start?: string; end?: string }
   if (m && monthIndex(m[1]) >= 0 && monthIndex(m[4]) >= 0) {
     const endY = Number(m[6]);
     const startY = m[3] ? Number(m[3]) : endY;
-    return {
-      start: isoOf(startY, monthIndex(m[1]), Number(m[2])),
-      end: isoOf(endY, monthIndex(m[4]), Number(m[5])),
-    };
+    // A day its month does not have ("June 31") used to roll into the next month (July 1): the
+    // label is not a period we can trust.
+    const start = isoOfDay(startY, monthIndex(m[1]), Number(m[2]));
+    const end = isoOfDay(endY, monthIndex(m[4]), Number(m[5]));
+    return start && end ? { start, end } : null;
   }
   m = new RegExp(`([A-Za-z]+)(?: (\\d{4}))? ${sep} ([A-Za-z]+) (\\d{4})`, 'i').exec(t);
   if (m && monthIndex(m[1]) >= 0 && monthIndex(m[3]) >= 0) {
@@ -276,12 +317,29 @@ export function parsePeriodLabel(text: string): { start?: string; end?: string }
   }
   m = /as of ([A-Za-z]+) (\d{1,2}), (\d{4})/i.exec(t);
   if (m && monthIndex(m[1]) >= 0) {
-    return { end: isoOf(Number(m[3]), monthIndex(m[1]), Number(m[2])) };
+    const end = isoOfDay(Number(m[3]), monthIndex(m[1]), Number(m[2]));
+    return end ? { end } : null;
   }
   m = /as of (\d{1,2}\/\d{1,2}\/\d{2,4})/i.exec(t);
   if (m) {
     const end = parseQbDate(m[1]);
     if (end) return { end };
+  }
+  // The two forms below come last, so every label read by the ones above reads as it did. They
+  // take a month's name only as written in full or in its usual short form (exactMonthIndex).
+  // Days within one month: 'December 1 - 15, 2028'.
+  m = new RegExp(`([A-Za-z]+)\\.? (\\d{1,2}) ?${sep} ?(\\d{1,2}), (\\d{4})`, 'i').exec(t);
+  if (m && exactMonthIndex(m[1]) >= 0) {
+    const month = exactMonthIndex(m[1]);
+    const start = isoOfDay(Number(m[4]), month, Number(m[2]));
+    const end = isoOfDay(Number(m[4]), month, Number(m[3]));
+    return start && end && start <= end ? { start, end } : null;
+  }
+  // One whole month, the label being nothing else: 'January 2024'.
+  m = /^([A-Za-z]+)\.? (\d{4})$/.exec(t);
+  if (m && exactMonthIndex(m[1]) >= 0) {
+    const month = exactMonthIndex(m[1]);
+    return { start: isoOf(Number(m[2]), month, 1), end: isoOf(Number(m[2]), month + 1, 0) };
   }
   return null;
 }
@@ -432,6 +490,9 @@ export function isSplitMarker(s: string): boolean {
 }
 
 const BEGINNING = /^beginning balance$/i;
+const AMOUNT_COLUMNS = ['debit', 'credit', 'amount', 'balance'] as const;
+/** Rows with an unreadable amount are listed one by one up to this many; the rest are counted. */
+const MAX_UNREADABLE_ROWS_LISTED = 10;
 const FOOTER_TEXT = /^(page\s*\d+(\s*(of|\/)\s*\d+)?|\d+\s*of\s*\d+)$/i;
 
 function amountStr(d: Decimal | null): string | null {
@@ -457,6 +518,15 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
     const k = headerKey(cell);
     if (k && col[k] === undefined) col[k] = i;
   });
+  if (col.debit !== undefined && col.credit === undefined) {
+    // Without Credit every credit would read as 0, and the report would be turned down further on
+    // for reasons (missing accounts, totals that don't match) that are not the real one. An Amount
+    // column beside Debit does not help: Amount is read only when there is no Debit column.
+    throw new ServiceError(
+      'VALIDATION',
+      'The report has a Debit column but no Credit column. In QuickBooks, Customize Report → Display: tick Credit, then export it again.',
+    );
+  }
   const firstDataCol = Math.min(...Object.values(col).filter((v): v is number => v !== undefined));
 
   const title = rows
@@ -507,15 +577,29 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
   // Does indentation distinguish nesting levels in this file? (If every heading sits at the
   // same level, nesting comes from the Total rows alone.)
   const headingLevels = new Set<number>();
-  for (const r of rows.slice(headerIdx + 1)) {
-    const l = labelOf(r);
-    if (l && !/^total\b/i.test(l.text) && !parseQbDate(get(r.cells, 'date'))) headingLevels.add(l.level);
+  // Where each "Total …" label sits (row indexes, by normalised label): see totalRowAfter below.
+  const totalRowsAt = new Map<string, number[]>();
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const l = labelOf(rows[i]);
+    if (!l || parseQbDate(get(rows[i].cells, 'date'))) continue;
+    if (/^total\b/i.test(l.text)) {
+      const k = normLabel(l.text);
+      const at = totalRowsAt.get(k);
+      if (at) at.push(i);
+      else totalRowsAt.set(k, [i]);
+    } else {
+      headingLevels.add(l.level);
+    }
   }
   const indentInformative = headingLevels.size > 1;
+  /** Index of the first row after row `i` whose label is `labelText` (a "Total …" label). */
+  const totalRowAfter = (labelText: string, i: number): number | undefined =>
+    totalRowsAt.get(normLabel(labelText))?.find((at) => at > i);
 
   const byKey = new Map<string, GlAccount>();
   const stack: Array<{ acct: GlAccount; level: number }> = [];
   let lastLine: GlLine | null = null;
+  let unreadableRows = 0;
 
   const createAccount = (
     labelText: string,
@@ -595,7 +679,7 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
     if (nonEmpty.length === 1 && (FOOTER_TEXT.test(joined) || titleSet.has(joined.toLowerCase()))) continue;
 
     const label = labelOf(row);
-    const commaCell = (['debit', 'credit', 'amount', 'balance'] as const).map((c) => get(cells, c)).find(isDecimalCommaAmount);
+    const commaCell = AMOUNT_COLUMNS.map((c) => get(cells, c)).find(isDecimalCommaAmount);
     if (commaCell) {
       report.errors.push(
         `Row ${rowNo}: "${commaCell}" is written with a decimal comma, so it can't be read reliably. Export the report from QuickBooks again (Excel .xlsx, or CSV without re-saving it in Excel).`,
@@ -611,7 +695,36 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
     const hasMoney = !!(debit || credit || amount);
     const top = stack.length ? stack[stack.length - 1].acct : undefined;
 
-    if ((label && BEGINNING.test(label.text)) || BEGINNING.test(typeTxt) || BEGINNING.test(get(cells, 'memo'))) {
+    // A dated row is a transaction, whatever its memo says: a journal entry with the memo
+    // "Beginning Balance" is a common way to enter opening balances in QuickBooks. Only on an
+    // undated row does that memo mark the account's beginning balance (Ironbooks' own ledger
+    // export writes it there).
+    const isBeginning =
+      (!!label && BEGINNING.test(label.text)) ||
+      BEGINNING.test(typeTxt) ||
+      (!date && BEGINNING.test(get(cells, 'memo')));
+
+    // An amount cell that holds something we can't read used to count as blank: the row's amount
+    // was lost and the rest of its transaction went to review for a "missing account". The cell
+    // still reads as blank below (so the accounts around it keep their shape), but the report is
+    // blocked, with the row and the text to look for. Only on the rows that are used: a
+    // transaction, a heading or Total row, a Beginning Balance row. A stray note anywhere else
+    // ("Unaudited" under Balance after the TOTAL row, a footer line of a PDF) is ignored with a
+    // warning further down, as it always was.
+    if (isBeginning || date || label) {
+      const badCol = AMOUNT_COLUMNS.find((c) => isUnreadableAmount(get(cells, c)));
+      if (badCol) {
+        unreadableRows++;
+        if (unreadableRows <= MAX_UNREADABLE_ROWS_LISTED) {
+          const text = get(cells, badCol);
+          report.errors.push(
+            `Row ${rowNo}: "${text.length > 60 ? `${text.slice(0, 60)}…` : text}" in the ${header[col[badCol]!].trim()} column can't be read as an amount. Correct that cell, or export the report from QuickBooks again (Excel .xlsx, or CSV without re-saving it in Excel).`,
+          );
+        }
+      }
+    }
+
+    if (isBeginning) {
       if (!top) {
         report.errors.push(`Row ${rowNo}: a Beginning Balance row appears before any account heading.`);
         continue;
@@ -668,6 +781,10 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
         report.grandTotal = totals;
         continue;
       }
+      // QuickBooks Online's "Total for X" rows are deliberately not matched to X: its Total rows
+      // print no ending balance (which is read from the Total row here, a blank being zero), so
+      // closing X on them would accept the report with every ending balance at zero. Such a
+      // report stays refused by the message below.
       let idx = -1;
       for (let s = stack.length - 1; s >= 0; s--) {
         if (labelMatches(stack[s].acct, rest)) {
@@ -683,6 +800,17 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
           report.errors.push(`Row ${rowNo}: "Total ${rest}" does not match any open account heading.`);
         }
         continue;
+      }
+      if (!hasMoney) {
+        // A sub-account named "Total" plus its parent's name ("Wine" → "Total Wine") has a heading
+        // that reads like its parent's Total row. It is the heading when its own Total row
+        // ("Total Total Wine") comes before the next "Total Wine", which is then the parent's.
+        const ownTotal = totalRowAfter(`Total ${label.text}`, i);
+        const parentTotal = totalRowAfter(label.text, i);
+        if (ownTotal !== undefined && parentTotal !== undefined && ownTotal < parentTotal) {
+          openAccount(label.text, label.level, amountStr(balance), rowNo);
+          continue;
+        }
       }
       for (let s = stack.length - 1; s > idx; s--) {
         if (!stack[s].acct.total) {
@@ -719,6 +847,9 @@ export function parseGlGrid(rows: GridRow[], titleRows = 0): GlReport {
     } else {
       report.warnings.push(`Row ${rowNo} ignored: "${joined}".`);
     }
+  }
+  if (unreadableRows > MAX_UNREADABLE_ROWS_LISTED) {
+    report.errors.push(`${unreadableRows - MAX_UNREADABLE_ROWS_LISTED} more row(s) hold amounts that can't be read.`);
   }
   for (const s of stack) {
     if (!s.acct.total && !s.acct.implicit) report.warnings.push(`Account "${s.acct.label}" has no Total row.`);
@@ -1519,6 +1650,16 @@ export function analyzeGl(report: GlReport, opts: AnalyzeOptions = {}): GlAnalys
   const subtreeNet = (a: GlAccount): Decimal =>
     (childrenOf.get(a.key) ?? []).reduce((acc, c) => acc.plus(subtreeNet(c)), own.get(a.key)!.net);
 
+  /**
+   * The debits and credits printed on an account's Total row, or null when it prints neither. A
+   * blank on one side only is a zero (the cell is left empty when nothing moved on that side);
+   * with both blank the row shows no activity to check the rows against.
+   */
+  const totalActivity = (a: GlAccount): { td: Decimal; tc: Decimal } | null =>
+    a.total && (a.total.debit !== null || a.total.credit !== null)
+      ? { td: Money.of(a.total.debit ?? 0), tc: Money.of(a.total.credit ?? 0) }
+      : null;
+
   const endCache = new Map<string, Decimal>(); // subtree ending (debit-positive)
   const ownEnd = new Map<string, Decimal>();
   const ownBegin = new Map<string, Decimal>();
@@ -1537,10 +1678,10 @@ export function analyzeGl(report: GlReport, opts: AnalyzeOptions = {}): GlAnalys
     // Does the parent's Total row include its sub-accounts? QB Desktop's nested layout does;
     // a flat 'Parent:Child' layout does not. Prefer what the Total row's activity says.
     let rollup = kids.length > 0 && kids.every((k) => k.nested);
-    if (a.total && kids.length && a.total.debit !== null && a.total.credit !== null) {
+    const printed = totalActivity(a);
+    if (printed && kids.length) {
       const sub = subtreeActivity(a);
-      const td = Money.of(a.total.debit);
-      const tc = Money.of(a.total.credit);
+      const { td, tc } = printed;
       const matchesOwn = td.equals(o.dr) && tc.equals(o.cr);
       const matchesSub = td.equals(sub.dr) && tc.equals(sub.cr);
       if (matchesOwn !== matchesSub) rollup = matchesSub;
@@ -1586,11 +1727,11 @@ export function analyzeGl(report: GlReport, opts: AnalyzeOptions = {}): GlAnalys
         );
       }
     }
-    if (a.total && a.total.debit !== null && a.total.credit !== null && report.columns.debitCredit) {
+    const printed = totalActivity(a);
+    if (printed && report.columns.debitCredit) {
       const o = own.get(a.key)!;
       const sub = subtreeActivity(a);
-      const td = Money.of(a.total.debit);
-      const tc = Money.of(a.total.credit);
+      const { td, tc } = printed;
       const okOwn = td.equals(o.dr) && tc.equals(o.cr);
       const okSub = td.equals(sub.dr) && tc.equals(sub.cr);
       if (!okOwn && !okSub) {

@@ -66,6 +66,7 @@ import {
 } from '@/lib/db/schema';
 import { Money, allocate, toAmountString } from '@/lib/money';
 import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry } from '@/lib/services/posting';
+import { voidOpenItemOffset } from './openItemsOffset';
 import { markPaidAmount } from './invoices';
 import { assertPeriodOpen, recordClosingDateException, type PeriodCheck } from './fiscalPeriods';
 import { assertHomeCurrencyAccounts } from './currencies';
@@ -1512,6 +1513,8 @@ async function voidCreditMemoInTx(ctx: ServiceContext, id: string) {
 
   return inTransaction(ctx, async (tx) => {
     await reverseCreditMemoPostings(tx, memo);
+    // An open item brought in from QuickBooks: its conversion offset goes with it (openItemsOffset.ts).
+    await voidOpenItemOffset(tx, { kind: 'credit_memo', memo: memo.memo, total: memo.total, date: memo.date });
 
     const [updated] = await tx.db
       .update(creditMemos)

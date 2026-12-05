@@ -19,23 +19,48 @@ import type { AfterConversionChecklist } from '@/lib/services/conversion/afterCh
 
 const message = (err: unknown) => (err instanceof ApiError || err instanceof Error ? err.message : String(err));
 
+export const CONVERSION_CHECKLIST_CHANGED_EVENT = 'ironbooks:conversion-checklist-changed';
+
+/**
+ * Tell every list on the page to read itself again: call when a conversion finishes or a step is
+ * ticked. The list at the top of Migrate from QuickBooks is for the latest conversion, read when
+ * the page opened: after Convert it still showed the conversion before (or nothing), while the new
+ * list sat under the result.
+ */
+export function notifyConversionChecklistChanged(/** The list that already has the new state, if one does. */ from?: object): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CONVERSION_CHECKLIST_CHANGED_EVENT, { detail: from }));
+}
+
 export function AfterConversion({ runId, card = false }: { runId?: string | null; /** Draw it as a card of its own (the top of the page). */ card?: boolean }) {
   const [list, setList] = React.useState<AfterConversionChecklist | null>(null);
   const [saving, setSaving] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  /** This list, as the sender of a change it already shows. */
+  const self = React.useRef({});
 
   React.useEffect(() => {
     let live = true;
-    api
-      .get<{ checklist: AfterConversionChecklist | null }>(`/api/conversion?checklist=1${runId ? `&id=${encodeURIComponent(runId)}` : ''}`)
-      .then((r) => {
-        if (live) setList(r?.checklist ?? null);
-      })
-      .catch(() => {
-        // Not being able to read the list must not get in the way of the screen it sits on.
-      });
+    /** Number of the latest request: an answer to an earlier one is out of date. */
+    let asked = 0;
+    const read = () => {
+      const mine = ++asked;
+      api
+        .get<{ checklist: AfterConversionChecklist | null }>(`/api/conversion?checklist=1${runId ? `&id=${encodeURIComponent(runId)}` : ''}`)
+        .then((r) => {
+          if (live && mine === asked) setList(r?.checklist ?? null);
+        })
+        .catch(() => {
+          // Not being able to read the list must not get in the way of the screen it sits on.
+        });
+    };
+    read();
+    const changed = (e: Event) => {
+      if ((e as CustomEvent).detail !== self.current) read();
+    };
+    window.addEventListener(CONVERSION_CHECKLIST_CHANGED_EVENT, changed);
     return () => {
       live = false;
+      window.removeEventListener(CONVERSION_CHECKLIST_CHANGED_EVENT, changed);
     };
   }, [runId]);
 
@@ -46,6 +71,8 @@ export function AfterConversion({ runId, card = false }: { runId?: string | null
     try {
       const r = await api.post<{ checklist: AfterConversionChecklist }>('/api/conversion', { action: 'checklist', id: list.runId, key, done });
       setList(r.checklist);
+      // The same list can be on the page twice (at the top, and under a conversion's result).
+      notifyConversionChecklistChanged(self.current);
     } catch (err) {
       setError(message(err));
     } finally {

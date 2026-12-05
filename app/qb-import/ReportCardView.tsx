@@ -14,7 +14,7 @@ import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { Badge } from '@/components/ui';
 import { formatCurrency } from '@/lib/money';
 import type { ReportCard } from '@/lib/services/conversion/reportCard';
-import { reportCardChecks, reportCardCountsLine } from '@/lib/services/conversion/reportCardChecks';
+import { reportCardChecks, reportCardCountsLine, reportCardVerdict } from '@/lib/services/conversion/reportCardChecks';
 
 const isZero = (v: string) => Number(v) === 0;
 
@@ -38,6 +38,10 @@ export function ReportCardView({
   const checks = reportCardChecks(card);
   const tb = card.trialBalance;
   const lines = onlyDifferent ? tb.lines.filter((l) => !isZero(l.difference)) : tb.lines;
+  // Entries dated after the card's date (a card saved before 1.8.13 has no such list). They are
+  // outside the comparison, so a card with any is never shown as a plain green "matches".
+  const later = card.later ?? [];
+  const clean = card.matches && later.length === 0;
 
   const table = (
     <div className="overflow-x-auto">
@@ -78,21 +82,32 @@ export function ReportCardView({
     <div className="space-y-4" data-testid="conversion-report-card">
       <div
         role="status"
-        className={`flex items-start gap-2 rounded-lg p-3 text-sm ${card.matches ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}
+        className={`flex items-start gap-2 rounded-lg p-3 text-sm ${clean ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}
       >
-        {card.matches ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" /> : <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />}
+        {clean ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" /> : <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />}
         <div>
-          <p className="font-semibold">
-            {card.matches
-              ? `Ironbooks ${rehearsal ? 'would match' : 'matches'} QuickBooks to the penny as of ${card.asOf}.`
-              : `${card.differences.length} ${card.differences.length === 1 ? 'difference' : 'differences'} between Ironbooks and QuickBooks as of ${card.asOf}.`}
-          </p>
+          <p className="font-semibold">{reportCardVerdict(card, { rehearsal })}</p>
           {card.differences.length > 0 && (
             <ul className="mt-1 list-disc pl-5" aria-label="Differences">
               {card.differences.map((d) => (
                 <li key={d}>{d}</li>
               ))}
             </ul>
+          )}
+          {later.length > 0 && (
+            <div data-testid="conversion-later">
+              {/* A card that matches has just said so in its verdict; one with differences has not. */}
+              <p className="mt-2 font-semibold">
+                {card.matches
+                  ? `Dated after ${card.asOf}, not compared:`
+                  : `${later.length === 1 ? 'One account has' : `${later.length} accounts have`} entries dated after ${card.asOf}. They are not part of this comparison:`}
+              </p>
+              <ul className="mt-1 list-disc pl-5" aria-label="Entries after the conversion date">
+                {later.map((l) => (
+                  <li key={l.account}>{l.message}</li>
+                ))}
+              </ul>
+            </div>
           )}
         </div>
       </div>

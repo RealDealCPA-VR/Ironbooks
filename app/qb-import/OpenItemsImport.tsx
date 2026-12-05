@@ -8,7 +8,7 @@
  * vendor balances by hand. A preview shows every document that will be created; importing
  * creates them and shows the proof that A/R and A/P still equal their aging reports.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, Input, Label, Select, Table, Td, Th, Tr, toast } from '@/components/ui';
 import { Help } from '@/components/Help';
 import { api, ApiError } from '@/lib/client';
@@ -26,6 +26,8 @@ interface OpenItem {
   openBalance: string;
   exists?: boolean;
   nameFound?: boolean;
+  /** Already in the books at this other amount: nothing is created for it. */
+  changedFrom?: string | null;
 }
 
 interface Preview {
@@ -34,9 +36,13 @@ interface Preview {
   totals: { documents: string; credits: string; net: string };
   missingNames: string[];
   warnings: string[];
+  /** Documents whose open amount changed since an earlier import (one line each). */
+  changed?: string[];
   controlAccount: { id: string; code: string; name: string; balance: string } | null;
   controlAccounts: Array<{ id: string; code: string; name: string; balance: string }>;
   alreadyInGlSuggested: boolean;
+  /** The balance sits in another account than the one these documents post to: what that means. */
+  heldElsewhere?: string | null;
 }
 
 interface RecSide {
@@ -111,7 +117,9 @@ export function OpenItemsImport() {
   const [manualSide, setManualSide] = useState<Side>('ar');
   const [manual, setManual] = useState<ManualRow[]>([{ name: '', date: '', number: '', amount: '' }]);
   const [alreadyInGl, setAlreadyInGl] = useState(true);
-  const [controlId, setControlId] = useState('');
+  // Once the person has ticked or unticked the box themselves, "Check the balances" leaves it
+  // alone. A ref, not state: a check on its way must see a tick made after it was started.
+  const glChosen = useRef(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -121,18 +129,27 @@ export function OpenItemsImport() {
     api.get<{ ar: RecSide; ap: RecSide }>('/api/qb-import/open-items').then(setProof).catch(() => {});
   }, [result]);
 
+  // The preview is what "Create" brings in. Anything that changes what would be read (another
+  // file, a typed row, which side the balances are for) takes it away, so nothing is created
+  // unseen. `asked` counts those changes: a check still on its way when one is made is dropped.
+  const asked = useRef(0);
+  function clearPreview() {
+    asked.current++;
+    setPreview(null);
+  }
+  function editManual(change: (rows: ManualRow[]) => ManualRow[]) {
+    setManual(change);
+    clearPreview();
+  }
+  const setRow = (i: number, field: keyof ManualRow, value: string) =>
+    editManual((rows) => rows.map((r, j) => (j === i ? { ...r, [field]: value } : r)));
+
   function body(action: 'preview' | 'import') {
     const base =
       mode === 'report'
         ? { file, side: side || undefined }
         : { side: manualSide, items: manualOpenItems(manual, manualSide) };
-    const sideNow = mode === 'report' ? preview?.side ?? side : manualSide;
-    return {
-      action,
-      ...base,
-      alreadyInGl,
-      ...(controlId ? (sideNow === 'ap' ? { apAccountId: controlId } : { arAccountId: controlId }) : {}),
-    };
+    return { action, ...base, alreadyInGl };
   }
 
   async function runPreview() {
@@ -142,11 +159,12 @@ export function OpenItemsImport() {
     }
     setBusy(true);
     setResult(null);
+    const mine = asked.current;
     try {
       const p = await api.post<Preview>('/api/qb-import/open-items', body('preview'));
+      if (mine !== asked.current) return;
       setPreview(p);
-      setAlreadyInGl(p.alreadyInGlSuggested);
-      setControlId(p.controlAccount?.id ?? '');
+      if (!glChosen.current) setAlreadyInGl(p.alreadyInGlSuggested);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not read the report.', 'danger');
       setPreview(null);
@@ -169,6 +187,9 @@ export function OpenItemsImport() {
   }
 
   const newItems = preview?.items.filter((i) => !i.exists) ?? [];
+  // The A/R (or A/P) accounts with a balance; when none has one, the account the books would use.
+  const withBalance = preview?.controlAccounts.filter((a) => Number(a.balance) !== 0) ?? [];
+  const heldIn = withBalance.length > 0 ? withBalance : preview?.controlAccount ? [preview.controlAccount] : [];
 
   return (
     <div className="space-y-4">
@@ -180,10 +201,10 @@ export function OpenItemsImport() {
           is already imported — the documents only add the detail.
         </p>
         <div className="flex gap-2">
-          <Button variant={mode === 'report' ? 'primary' : 'secondary'} onClick={() => { setMode('report'); setPreview(null); }}>
+          <Button variant={mode === 'report' ? 'primary' : 'secondary'} onClick={() => { setMode('report'); clearPreview(); }}>
             From a QuickBooks report
           </Button>
-          <Button variant={mode === 'manual' ? 'primary' : 'secondary'} onClick={() => { setMode('manual'); setPreview(null); }}>
+          <Button variant={mode === 'manual' ? 'primary' : 'secondary'} onClick={() => { setMode('manual'); clearPreview(); }}>
             Type balances in
           </Button>
         </div>
@@ -199,8 +220,11 @@ export function OpenItemsImport() {
                 onChange={async (e) => {
                   const f = e.target.files?.[0];
                   if (!f) return;
+                  // Before the file is read, not only after: the preview on screen is of the other
+                  // file. And again once it is read, for a check started while it was being read.
+                  clearPreview();
                   setFile({ name: f.name, data: await readBase64(f) });
-                  setPreview(null);
+                  clearPreview();
                 }}
               />
               <p className="mt-1 text-xs text-navy/50">
@@ -210,7 +234,7 @@ export function OpenItemsImport() {
             </div>
             <div>
               <Label>This report lists</Label>
-              <Select value={side} onChange={(e) => setSide(e.target.value as '' | Side)}>
+              <Select value={side} onChange={(e) => { setSide(e.target.value as '' | Side); clearPreview(); }}>
                 <option value="">Work it out from the report</option>
                 <option value="ar">What customers owe me (invoices)</option>
                 <option value="ap">What I owe vendors (bills)</option>
@@ -221,7 +245,7 @@ export function OpenItemsImport() {
           <div className="space-y-3">
             <div className="max-w-xs">
               <Label>Balances for</Label>
-              <Select value={manualSide} onChange={(e) => setManualSide(e.target.value as Side)}>
+              <Select value={manualSide} onChange={(e) => { setManualSide(e.target.value as Side); clearPreview(); }}>
                 <option value="ar">Customers (what they owe me)</option>
                 <option value="ap">Vendors (what I owe them)</option>
               </Select>
@@ -229,10 +253,10 @@ export function OpenItemsImport() {
             <p className="text-xs text-navy/50">One row per open invoice or bill. Use a minus sign for a credit.</p>
             {manual.map((m, i) => (
               <div key={i} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                <Input aria-label="Name" placeholder={manualSide === 'ar' ? 'Customer' : 'Vendor'} value={m.name} onChange={(e) => setManual((rows) => rows.map((r, j) => (j === i ? { ...r, name: e.target.value } : r)))} />
-                <Input aria-label="Date" type="date" value={m.date} onChange={(e) => setManual((rows) => rows.map((r, j) => (j === i ? { ...r, date: e.target.value } : r)))} />
-                <Input aria-label="Number" placeholder="Number (optional)" value={m.number} onChange={(e) => setManual((rows) => rows.map((r, j) => (j === i ? { ...r, number: e.target.value } : r)))} />
-                <Input aria-label="Amount" placeholder="Open balance" inputMode="decimal" value={m.amount} onChange={(e) => setManual((rows) => rows.map((r, j) => (j === i ? { ...r, amount: e.target.value } : r)))} />
+                <Input aria-label="Name" placeholder={manualSide === 'ar' ? 'Customer' : 'Vendor'} value={m.name} onChange={(e) => setRow(i, 'name', e.target.value)} />
+                <Input aria-label="Date" type="date" value={m.date} onChange={(e) => setRow(i, 'date', e.target.value)} />
+                <Input aria-label="Number" placeholder="Number (optional)" value={m.number} onChange={(e) => setRow(i, 'number', e.target.value)} />
+                <Input aria-label="Amount" placeholder="Open balance" inputMode="decimal" value={m.amount} onChange={(e) => setRow(i, 'amount', e.target.value)} />
               </div>
             ))}
             <Button variant="ghost" size="sm" onClick={() => setManual((rows) => [...rows, { name: '', date: '', number: '', amount: '' }])}>
@@ -242,7 +266,7 @@ export function OpenItemsImport() {
         )}
 
         <label className="flex items-start gap-2 text-sm text-navy">
-          <input type="checkbox" className="mt-1" checked={alreadyInGl} onChange={(e) => setAlreadyInGl(e.target.checked)} />
+          <input type="checkbox" className="mt-1" checked={alreadyInGl} onChange={(e) => { setAlreadyInGl(e.target.checked); glChosen.current = true; }} />
           <span>
             My General Ledger history (step 2) already has these balances. Keep the totals as they are.
             <span className="block text-xs text-navy/50">
@@ -267,18 +291,14 @@ export function OpenItemsImport() {
             <span>Credits: <b>{fmt(preview.totals.credits)}</b></span>
             <span>Net: <b>{fmt(preview.totals.net)}</b></span>
           </div>
-          {alreadyInGl && preview.controlAccounts.length > 0 && (
-            <div className="max-w-md">
-              <Label>Account that already holds this balance</Label>
-              <Select value={controlId} onChange={(e) => setControlId(e.target.value)}>
-                {preview.controlAccounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.code} {a.name} — {fmt(a.balance)}
-                  </option>
-                ))}
-              </Select>
-            </div>
+          {/* For comparing with the Net above. The documents never move this balance to another
+              account: each one's offset is posted to the account the document itself posts to. */}
+          {alreadyInGl && heldIn.length > 0 && (
+            <p className="text-sm text-navy/70">
+              Your books already hold this balance in: {heldIn.map((a) => `${a.code} ${a.name} — ${fmt(a.balance)}`).join('; ')}
+            </p>
           )}
+          {alreadyInGl && preview.heldElsewhere && <p className="text-sm text-yellow-800">{preview.heldElsewhere}</p>}
           {preview.missingNames.length > 0 && (
             <p className="text-sm text-navy/70">
               New {preview.side === 'ar' ? 'customers' : 'vendors'} will be added: {preview.missingNames.join(', ')}.
@@ -286,6 +306,9 @@ export function OpenItemsImport() {
           )}
           {preview.warnings.map((w, i) => (
             <p key={i} className="text-xs text-yellow-800">{w}</p>
+          ))}
+          {(preview.changed ?? []).map((c, i) => (
+            <p key={`changed-${i}`} className="text-xs text-yellow-800">{c}</p>
           ))}
           <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-100">
             <Table>
@@ -309,7 +332,15 @@ export function OpenItemsImport() {
                     <Td>{it.date}</Td>
                     <Td>{it.dueDate ?? '—'}</Td>
                     <Td className="text-right tabular-nums">{fmt(it.openBalance)}</Td>
-                    <Td>{it.exists ? <Badge tone="neutral">Already in</Badge> : <Badge tone="info">New</Badge>}</Td>
+                    <Td>
+                      {it.changedFrom ? (
+                        <Badge tone="warning">Changed</Badge>
+                      ) : it.exists ? (
+                        <Badge tone="neutral">Already in</Badge>
+                      ) : (
+                        <Badge tone="info">New</Badge>
+                      )}
+                    </Td>
                   </Tr>
                 ))}
               </tbody>

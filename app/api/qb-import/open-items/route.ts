@@ -19,6 +19,7 @@ import {
   previewOpenItems,
   type OpenItemsInput,
 } from '@/lib/services/openItemsImport';
+import { importBodyTooLarge } from '@/lib/services/qbImport';
 import { requireJsonObject, routeError } from '@/lib/routeErrors';
 
 export async function GET() {
@@ -33,6 +34,12 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getServerContext();
+    // Refuse an oversized upload before reading it into memory, like the other QuickBooks imports
+    // (the 60 MB cap is also checked on the decoded file by the service, which refuses a file
+    // that did not arrive whole as well).
+    if (importBodyTooLarge(req.headers)) {
+      return NextResponse.json({ error: 'The file is larger than 60 MB.', code: 'VALIDATION' }, { status: 413 });
+    }
     const body = (await requireJsonObject(req, { optional: true })) as OpenItemsInput & { action?: string };
     const input: OpenItemsInput = {
       file:

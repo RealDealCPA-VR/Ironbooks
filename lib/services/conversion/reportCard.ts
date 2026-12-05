@@ -27,9 +27,9 @@ import { type ServiceContext, inTransaction, notFound, validation, writeAudit } 
 import { loadBrand } from '../branding';
 import { getCompany } from '../company';
 import { arApReconciliation, previewOpenItems } from '../openItemsImport';
-import { balancesOn, previewTbOpening } from './trialBalanceOpening';
+import { balancesOn, laterActivityWarning, previewTbOpening } from './trialBalanceOpening';
 import type { ConversionFile, ConversionPlan, ConversionStepResult } from './run';
-import { reportCardChecks } from './reportCardChecks';
+import { reportCardChecks, reportCardLaterCount } from './reportCardChecks';
 
 /** One account compared. Amounts are debit-positive: a credit balance has a minus sign. */
 export interface ReportCardLine {
@@ -60,6 +60,23 @@ export interface ReportCardSubledger {
   ties: boolean;
   /** What does not tie, in plain words; null when it does. */
   note: string | null;
+}
+
+/**
+ * Entries dated after the card's date on one of the Trial Balance's accounts. The card compares
+ * balances ON its date, so these are outside every check above: an account whose balance was
+ * entered a second time with a later date ties on the card and is still wrong today.
+ */
+export interface ReportCardLater {
+  /** The Ironbooks account ("10100 Checking"). */
+  account: string;
+  entries: number;
+  /** The date of the first of them (YYYY-MM-DD). */
+  firstDate: string;
+  /** What they add to the account (debit-positive). */
+  amount: string;
+  /** The same, in plain words. */
+  message: string;
 }
 
 export interface ReportCardCounts {
@@ -96,6 +113,11 @@ export interface ReportCard {
   counts: ReportCardCounts;
   /** Anything a step left out or wants noticed. */
   skipped: Array<{ step: string; name: string; message: string }>;
+  /**
+   * Accounts with entries dated after `asOf` (not part of the comparison). Empty when there are
+   * none; missing on a card saved before this was added.
+   */
+  later?: ReportCardLater[];
 }
 
 export interface ConversionRunFile {
@@ -110,6 +132,11 @@ export interface ConversionRunSummary {
   path: string;
   balancesAsOf: string;
   matches: boolean;
+  /**
+   * How many accounts have entries dated after `balancesAsOf`, which the card does not compare
+   * (0 for a run saved before the card listed them). A run that matches with any is marked in lists.
+   */
+  laterAccounts: number;
   createdAt: string;
   signedOffName: string | null;
   signedOffAt: string | null;
@@ -119,6 +146,15 @@ export interface ConversionRunRecord extends ConversionRunSummary {
   files: ConversionRunFile[];
   steps: Array<{ key: string; label: string; file: string; summary: string }>;
   card: ReportCard;
+}
+
+/**
+ * The open invoices (bills) brought in total more than A/R (A/P) on the Trial Balance
+ * (OpenItemsResult.overGl): in words, for the step's summary and the card.
+ */
+export function overGlNote(side: 'ar' | 'ap', overGl: string): string {
+  const [docs, account] = side === 'ar' ? ['the open invoices', 'Accounts Receivable'] : ['the unpaid bills', 'Accounts Payable'];
+  return `${docs} total ${overGl} more than ${account} on the Trial Balance (that ${overGl} is in the QB Conversion Clearing account)`;
 }
 
 const BANK_SUBTYPES = new Set(['checking', 'savings', 'credit_card']);
@@ -200,6 +236,9 @@ export async function buildReportCard(
   let ibCr = Money.zero();
   let arTb = Money.zero();
   let apTb = Money.zero();
+  // The Ironbooks A/R and A/P accounts on the same day as everything else on the card.
+  let arHeld = Money.zero();
+  let apHeld = Money.zero();
   const lines: ReportCardLine[] = [];
   const banks: ReportCardLine[] = [];
   for (const g of groups) {
@@ -219,8 +258,14 @@ export async function buildReportCard(
     if (ib.isPositive()) ibDr = ibDr.plus(ib);
     else ibCr = ibCr.plus(ib.negated());
     if (a && BANK_SUBTYPES.has(a.subtype)) banks.push(line);
-    if (a?.subtype === 'accounts_receivable') arTb = arTb.plus(g.qb);
-    if (a?.subtype === 'accounts_payable') apTb = apTb.plus(g.qb.negated());
+    if (a?.subtype === 'accounts_receivable') {
+      arTb = arTb.plus(g.qb);
+      arHeld = arHeld.plus(ib);
+    }
+    if (a?.subtype === 'accounts_payable') {
+      apTb = apTb.plus(g.qb.negated());
+      apHeld = apHeld.plus(ib.negated());
+    }
     if (!diff.isZero()) {
       differences.push(`${line.label}: QuickBooks ${line.quickbooks}, Ironbooks ${line.ironbooks} (${line.account}), a difference of ${line.difference}.`);
     }
@@ -228,7 +273,12 @@ export async function buildReportCard(
   const tbDifferences = lines.filter((l) => !Money.isZero(l.difference)).length;
 
   // ---- A/R and A/P against the documents behind them ----
-  const recon = await arApReconciliation(ctx);
+  // Both sides of each check are as of the Trial Balance date, like the lines above. The open
+  // documents: the aging on that date. The account: its balance on that date (arHeld / apHeld;
+  // the reconciliation's own account total is the balance today, whatever date it is given). An
+  // invoice or bill dated after the conversion date is then in neither figure, where before it was
+  // in both and showed as a difference from QuickBooks.
+  const recon = await arApReconciliation(ctx, new Date(`${asOf}T00:00:00.000Z`));
   const subledger = async (side: 'ar' | 'ap'): Promise<ReportCardSubledger> => {
     const title = side === 'ar' ? 'Accounts receivable' : 'Accounts payable';
     const reportName = side === 'ar' ? 'Open Invoices' : 'Unpaid Bills';
@@ -236,7 +286,7 @@ export async function buildReportCard(
     const file = fileOf(side === 'ar' ? 'open-invoices' : 'unpaid-bills');
     const report = file ? Money.of((await previewOpenItems(ctx, { file: { name: file.name, data: b64(file.bytes) }, side })).totals.net) : null;
     const tb = side === 'ar' ? arTb : apTb;
-    const account = Money.of(recon[side].control);
+    const account = side === 'ar' ? arHeld : apHeld;
     const documents = Money.of(recon[side].aging);
     const notes: string[] = [];
     if (!account.equals(tb)) {
@@ -297,7 +347,28 @@ export async function buildReportCard(
       const what = [...already].map(([entity, n]) => `${n} ${entity}${n === 1 ? '' : entity === 'class' ? 'es' : 's'}`).join(', ');
       skipped.push({ step: s.label, name: '', message: `Already in Ironbooks, so not added a second time: ${what}.` });
     }
+    // The conversion went on although the documents total more than the Trial Balance holds
+    // (run.ts, allowOverGl): say where the rest is. The amounts are in the A/R (A/P) checks above.
+    if (s.openItems?.overGl) {
+      const note = overGlNote(s.openItems.side, s.openItems.overGl);
+      skipped.push({
+        step: s.label,
+        name: '',
+        message: `${note[0].toUpperCase()}${note.slice(1)}. Find out in QuickBooks which of the two is right, then correct it here.`,
+      });
+    }
   }
+
+  // Entries dated after the conversion date on these accounts. Not a difference (the books do
+  // equal QuickBooks on that date, and work entered since the cut-over belongs there), but shown
+  // with the verdict: a balance that was also entered with a later date is counted twice today.
+  const later: ReportCardLater[] = preview.later.map((l) => ({
+    account: accountLabel(l.account),
+    entries: l.entries,
+    firstDate: l.firstDate,
+    amount: l.amount,
+    message: laterActivityWarning(l, asOf),
+  }));
 
   return {
     version: 1,
@@ -317,6 +388,7 @@ export async function buildReportCard(
     payables,
     counts,
     skipped,
+    later,
   };
 }
 
@@ -331,6 +403,7 @@ const summaryOf = (r: Row): ConversionRunSummary => ({
   path: r.path,
   balancesAsOf: r.balancesAsOf,
   matches: r.matches,
+  laterAccounts: reportCardLaterCount(r.card as unknown as ReportCard),
   createdAt: r.createdAt.toISOString(),
   signedOffName: r.signedOffName,
   signedOffAt: r.signedOffAt ? r.signedOffAt.toISOString() : null,
@@ -464,9 +537,17 @@ export async function renderReportCardPdf(
   const reviewed = run.signedOffName
     ? `Reviewed by ${run.signedOffName} on ${day(run.signedOffAt ?? '')}`
     : 'Reviewed by ______________________________ on ______________';
+  // "To the penny" only when nothing is left out of the comparison (reportCardVerdict, the screen's
+  // wording). What is left out has a line of its own under the verdict: a cell prints one line.
+  const later = card.later ?? [];
   const verdict = card.matches
-    ? 'Ironbooks matches QuickBooks to the penny.'
+    ? later.length
+      ? `Ironbooks matches QuickBooks as of ${card.asOf}.`
+      : 'Ironbooks matches QuickBooks to the penny.'
     : `${card.differences.length} ${card.differences.length === 1 ? 'difference' : 'differences'} between Ironbooks and QuickBooks: see the last page.`;
+  const laterNote = later.length
+    ? `Not compared: ${later.length} ${later.length === 1 ? 'account has' : 'accounts have'} entries dated after ${card.asOf}. See the last page.`
+    : null;
 
   const tb = card.trialBalance;
   const c = card.counts;
@@ -492,6 +573,7 @@ export async function renderReportCardPdf(
       rows: checks,
       totals: [
         [verdict, '', '', ''],
+        ...(laterNote ? [[laterNote, '', '', ''] as PdfCell[]] : []),
         ['', '', '', ''],
         [reviewed, '', '', ''],
       ],
@@ -522,6 +604,7 @@ export async function renderReportCardPdf(
   const remark = (where: string, what: string): PdfCell[][] => wrapText(what, 125).map((text, i) => [i === 0 ? where : '', text]);
   const remarks: PdfCell[][] = [
     ...card.differences.flatMap((d) => remark('Difference', d)),
+    ...later.flatMap((l) => remark(`After ${card.asOf}`, l.message)),
     ...card.skipped.flatMap((s) => remark(s.step, s.name ? `${s.name}: ${s.message}` : s.message)),
   ];
   if (remarks.length) {

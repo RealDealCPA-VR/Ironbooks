@@ -63,6 +63,26 @@ export function reportCardChecks(card: ReportCard): ReportCardCheck[] {
   ];
 }
 
+/** How many accounts of the card have entries dated after its date (a card saved before that list existed: none). */
+export const reportCardLaterCount = (card: Pick<ReportCard, 'later'>): number => card.later?.length ?? 0;
+
+/**
+ * The card's verdict in one line, as the screen shows it. The PDF says the same in rows of its
+ * own (reportCard.ts): a cell there prints one short line.
+ *
+ * "To the penny" is said only when nothing is left out of the comparison. A card whose accounts
+ * have entries dated after its date still matches on that date, and says what it did not compare:
+ * a balance entered a second time with a later date ties on the card and is wrong today.
+ */
+export function reportCardVerdict(card: ReportCard, opts: { rehearsal?: boolean } = {}): string {
+  const n = card.differences.length;
+  if (!card.matches) return `${n} ${n === 1 ? 'difference' : 'differences'} between Ironbooks and QuickBooks as of ${card.asOf}.`;
+  const match = opts.rehearsal ? 'would match' : 'matches';
+  const later = reportCardLaterCount(card);
+  if (!later) return `Ironbooks ${match} QuickBooks to the penny as of ${card.asOf}.`;
+  return `Ironbooks ${match} QuickBooks as of ${card.asOf}. ${later === 1 ? 'One account has' : `${later} accounts have`} later entries that are not compared.`;
+}
+
 /** "12 accounts, 3 customers, …" */
 export function reportCardCountsLine(card: ReportCard): string {
   const c = card.counts;

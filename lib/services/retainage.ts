@@ -37,8 +37,9 @@ import {
 } from './_base';
 import { createInvoice } from './invoices';
 import { docRef } from './docNumbers';
+import { RETAINAGE_ACCOUNT_CODE } from './retainageAccount';
 
-export const RETAINAGE_ACCOUNT_CODE = '1250';
+export { RETAINAGE_ACCOUNT_CODE };
 
 export interface RetainageInvoiceRow {
   invoiceId: string;

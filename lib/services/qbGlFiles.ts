@@ -22,6 +22,7 @@ import AdmZip from 'adm-zip';
 import { XMLParser } from 'fast-xml-parser';
 import Papa from 'papaparse';
 import { csvUnsafeText } from '@/lib/csv';
+import { Money, toAmountString } from '@/lib/money';
 import { MAX_IMAGE_PIXELS } from '@/lib/receipts/png';
 import { decodeText } from '@/lib/textDecode';
 import { ServiceError } from './_base';
@@ -46,6 +47,12 @@ export interface GridSheet {
    * withPrintHeader): row N of the sheet is rows[N - 1 + titleRows].
    */
   titleRows?: number;
+  /**
+   * Set when the sheet is Ironbooks' own ledger workbook (see fromIronbooksLedger), whose
+   * beginning balances are all-time running balances, including income and expense accounts,
+   * unlike a QuickBooks report.
+   */
+  ironbooksLedger?: true;
 }
 
 export type ReportFileKind = 'xlsx' | 'csv' | 'pdf' | 'iif';
@@ -451,7 +458,9 @@ function readWorksheet(
       }
       let value = '';
       if (t === 's') {
-        value = sharedStrings[Number(raw)] ?? '';
+        // A shared-string cell without an index is empty: Number('') is 0, which used to show the
+        // workbook's first shared string there.
+        value = raw.trim() === '' ? '' : (sharedStrings[Number(raw)] ?? '');
       } else if (t === 'inlineStr') {
         value = stringItemText(c.is as Record<string, unknown> | undefined);
       } else if (t === 'str') {
@@ -575,6 +584,33 @@ function groupLines(items: PdfItem[]): PdfLine[] {
 }
 
 const AMOUNT_TEXT = /^\(?-?\$?\(?[\d,]*\.?\d+\)?-?\)?$/;
+
+/**
+ * Currency marks an export can put around an amount, besides the plain "$" QuickBooks prints: a
+ * country prefix on the dollar sign ("CA$", "US$", "A$"), "€" or "£", or one of a few currency
+ * codes before or after the number ("USD 5.00", "5.00 CAD"). The list of codes is short on
+ * purpose, and they count only in capitals: a document number such as "INV 1001" or "ACH 500"
+ * must never read as money.
+ */
+const LEADING_CURRENCY = /^([(+-]*)(?:[A-Z]{1,3}(?=\$)|[€£]|(?:USD|CAD|AUD|NZD|GBP|EUR|MXN)(?![A-Za-z]))/;
+const TRAILING_CURRENCY = /(?:[€£]|(^|[^A-Za-z])(?:USD|CAD|AUD|NZD|GBP|EUR|MXN))([)-]*)$/;
+/** The Unicode minus sign (U+2212): it looks like "-" but is another character. */
+const UNICODE_MINUS = String.fromCharCode(0x2212);
+
+/**
+ * An amount's text without its spaces and its currency mark, and with a Unicode minus (U+2212)
+ * written as "-": "CA$1,234.56" → "$1,234.56", "−5.00 USD" → "-5.00", "(€25.00)" → "(25.00)".
+ * One mark is removed, before or after the number. Text that is not an amount comes back as it
+ * was, apart from the spaces. The PDF column placement below and parseAmount (qbGlParse.ts) both
+ * use this, so they agree on what an amount looks like.
+ */
+export function plainAmountText(raw: string): string {
+  const s = raw.replace(/\s/g, '').split(UNICODE_MINUS).join('-');
+  const led = s.replace(LEADING_CURRENCY, '$1');
+  if (led !== s) return led;
+  return s.replace(TRAILING_CURRENCY, (_all, before: string | undefined, after: string) => `${before ?? ''}${after}`);
+}
+
 const PAGE_FOOTER = /^(page\s*)?\d+(\s*(of|\/)\s*\d+)?$/i;
 
 /** Header tokens recognised in QuickBooks reports (GL, Trial Balance, Account Listing). */
@@ -663,7 +699,7 @@ function placeLine(line: PdfLine, header: PdfItem[]): GridRow {
       if (indent === undefined) indent = it.x;
       continue;
     }
-    if (numericCols.length && AMOUNT_TEXT.test(s.replace(/\s/g, '')) && it.right > numericZoneLeft) {
+    if (numericCols.length && AMOUNT_TEXT.test(plainAmountText(s)) && it.right > numericZoneLeft) {
       // Amount columns are right-aligned: nearest header right edge wins.
       let best = numericCols[0];
       for (const c of numericCols) {
@@ -743,6 +779,17 @@ function qbTypeName(type: string, detail: string): string {
 }
 
 /**
+ * A Debit or Credit cell of Ironbooks' own ledger workbook as money, rounded to cents the way the
+ * General Ledger reader rounds it: a number cell ("1234.5") or text ("1,234.56"). Zero when the
+ * cell is blank or not a number; the reader gets the cell as written and reports what it can't
+ * read.
+ */
+function ledgerAmount(v: string | undefined) {
+  const s = plainAmountText(v ?? '').replace(/[$,]/g, '');
+  return /^-?(\d+\.?\d*|\.\d+)(e[-+]?\d{1,3})?$/i.test(s) ? Money.round2(s) : Money.zero();
+}
+
+/**
  * Read Ironbooks' own shareable ledger workbook like a QuickBooks export, so a ledger exported
  * from Ironbooks can come back in through the General Ledger import:
  *  - "General Ledger" (one row per line, account in the first column) → QB's GL layout: an
@@ -757,13 +804,12 @@ function fromIronbooksLedger(sheet: GridSheet): GridSheet {
     const out: GridRow[] = sheet.rows.slice(0, glIdx);
     out.push({ cells: ['', 'Type', 'Date', 'Num', 'Trans #', 'Name', 'Memo', 'Debit', 'Credit', 'Balance'] });
     let open: string | null = null;
-    // Totals in whole cents (no binary-float drift over many lines).
-    let debit = 0;
-    let credit = 0;
-    const cents = (v: string | undefined) => Math.round(Number(v || 0) * 100);
+    // Totals in decimal money (lib/money.ts), each cell rounded to cents as the reader rounds it.
+    let debit = Money.zero();
+    let credit = Money.zero();
     const close = (balance: string) => {
       if (open === null) return;
-      out.push({ cells: [`Total ${open}`, '', '', '', '', '', '', (debit / 100).toFixed(2), (credit / 100).toFixed(2), balance] });
+      out.push({ cells: [`Total ${open}`, '', '', '', '', '', '', toAmountString(debit), toAmountString(credit), balance] });
       open = null;
     };
     for (const r of sheet.rows.slice(glIdx + 1)) {
@@ -772,8 +818,8 @@ function fromIronbooksLedger(sheet: GridSheet): GridSheet {
       if (account !== open) {
         close('');
         open = account;
-        debit = 0;
-        credit = 0;
+        debit = Money.zero();
+        credit = Money.zero();
         out.push({ cells: [account] });
       }
       if (!date && /^opening balance$/i.test(description ?? '')) {
@@ -781,13 +827,13 @@ function fromIronbooksLedger(sheet: GridSheet): GridSheet {
       } else if (!date && /^closing balance$/i.test(description ?? '')) {
         close(balance ?? '');
       } else if (date) {
-        debit += cents(dr);
-        credit += cents(cr);
+        debit = debit.plus(ledgerAmount(dr));
+        credit = credit.plus(ledgerAmount(cr));
         out.push({ cells: ['', 'General Journal', date, num ?? '', num ?? '', name ?? '', description ?? '', dr ?? '', cr ?? '', balance ?? ''] });
       }
     }
     close('');
-    return { name: sheet.name, rows: out };
+    return { name: sheet.name, rows: out, ironbooksLedger: true };
   }
   const coaIdx = sheet.rows.findIndex((r) => sameHeader(r.cells, IB_COA_HEADER));
   if (coaIdx >= 0) {
@@ -798,6 +844,8 @@ function fromIronbooksLedger(sheet: GridSheet): GridSheet {
       if (!code || !name || !qbType) continue;
       out.push({ cells: [`${code} · ${name}`, qbType, code] });
     }
+    // Not marked ironbooksLedger: only the ledger sheet itself says how beginning balances
+    // read, and a QuickBooks ledger could sit in a workbook beside a sheet with these headings.
     return { name: sheet.name, rows: out };
   }
   return sheet;

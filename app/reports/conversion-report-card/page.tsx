@@ -147,7 +147,10 @@ function ConversionReportCard() {
             >
               {runs.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {`Converted ${fmtDay(r.createdAt)}, balances as of ${r.balancesAsOf}${r.matches ? '' : ' (differences)'}`}
+                  {/* A run that matches on its date but has later entries it did not compare is marked too. */}
+                  {`Converted ${fmtDay(r.createdAt)}, balances as of ${r.balancesAsOf}${
+                    r.matches ? (r.laterAccounts ? ' (later entries not compared)' : '') : ' (differences)'
+                  }`}
                 </option>
               ))}
             </Select>

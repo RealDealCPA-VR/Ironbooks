@@ -21,9 +21,10 @@
  * Double counting is impossible by construction:
  *   alreadyInGl = true (a GL import already holds the A/R and A/P balances): the conversion
  *     account is "QB Conversion Clearing" and every document gets a mirror journal entry on the
- *     same date (Dr clearing / Cr the A/R account holding the imported balance for an invoice,
- *     and so on). The control accounts and clearing net to exactly what the GL import posted —
- *     the documents only add the per-customer / per-vendor detail.
+ *     same date (Dr clearing / Cr the A/R account the invoice itself posted to, and so on). The
+ *     control accounts and clearing net to exactly what the GL import posted — the documents
+ *     only add the per-customer / per-vendor detail. Voiding such a document voids its mirror
+ *     entry with it (openItemsOffset.ts).
  *   alreadyInGl = false (fresh books): the conversion account is Opening Balance Equity, as in
  *     QuickBooks' own opening-balance invoices.
  *
@@ -31,7 +32,11 @@
  * aging (the import response includes it).
  *
  * Re-running the same file is safe: every document's memo carries a stable [qbopen:…] tag and
- * documents already present are skipped. IIF documents carry a [qbdoc:…] tag instead, built from
+ * documents already present are skipped. A report row is looked up among the documents earlier
+ * imports created for that name, by type, number and date first and by amount second
+ * (matchReportItems): a newer export in which INV-7, or a bill without a number, is partly paid
+ * does not bring the document in a second time, it is listed as changed instead. IIF
+ * documents carry a [qbdoc:…] tag instead, built from
  * the QuickBooks document itself (type, name, number, date, total — not its open balance), so a
  * re-import of a newer export with more payments in it does not bring the invoice or bill in a
  * second time: the tagged total already in the books is compared with what the new file says is
@@ -40,7 +45,7 @@
  */
 import { createHash } from 'node:crypto';
 import Decimal from 'decimal.js';
-import { and, eq, like, ne, sql } from 'drizzle-orm';
+import { and, eq, like, ne, or, sql } from 'drizzle-orm';
 import {
   accounts,
   auditLogs,
@@ -56,6 +61,7 @@ import {
 import { MAX_LEDGER_AMOUNT, Money, toAmountString } from '@/lib/money';
 import { refreshPlannerStats } from '@/lib/db/plannerStats';
 import { type ServiceContext, ServiceError, inTransaction, notFound, validation, writeAudit } from './_base';
+import { systemAccountIdByCodeOrNull, systemAccountIdOrNull } from './accountRoles';
 import { createAccount } from './accounts';
 import { createBill } from './bills';
 import { createCreditMemo } from './creditMemos';
@@ -63,8 +69,10 @@ import { createCustomer } from './customers';
 import { createInvoice } from './invoices';
 import { postJournalEntry } from './posting';
 import { apAging, arAging } from './reportsExtra';
+import { isRetainageAccount } from './retainageAccount';
 import { createVendor } from './vendors';
 import { createVendorCredit } from './vendorCredits';
+import { OPEN_ITEM_OFFSET_PREFIX } from './openItemsOffset';
 import { type GridRow, loadGrid } from './qbGlFiles';
 import { isDecimalCommaAmount, parseAmount, parseQbDate } from './qbGlParse';
 import type { IIFTransaction, ImportIssue } from './qbImport';
@@ -107,11 +115,17 @@ export interface OpenItem {
   /** Date of the newest payment / credit / charge in this file applied to the item. */
   changeDate?: string | null;
   /**
-   * 1, 2, … for the 2nd, 3rd, … item of a file identical to an earlier one (same kind, name,
-   * number, date and amount: two same-day statement charges, two unapplied payments). Part of
-   * the duplicate tag, so each is brought in once, and only once on a re-import.
+   * 1, 2, … for the 2nd, 3rd, … item of a file with the same identity as an earlier one (same
+   * kind, name, number and date — and, for a row without a number, the same amount: two same-day
+   * statement charges, two unapplied payments). Part of the duplicate tag, so each is brought in
+   * once, and only once on a re-import.
    */
   occurrence?: number;
+  /**
+   * The same count under the identity used before 1.8.13, which included the open amount for
+   * every row. Only used to recognise documents an earlier version brought in.
+   */
+  legacyOccurrence?: number;
 }
 
 export interface ParsedOpenItems {
@@ -134,24 +148,48 @@ export interface OpenItemsInput {
   side?: LedgerSide | null;
   /** A General Ledger import already brought the A/R / A/P balances (default: true when a GL import exists). */
   alreadyInGl?: boolean;
-  /** A/R account holding the imported A/R balance (default: detected). */
+  /**
+   * A/R account holding the imported A/R balance (default: detected). Checked, but no longer where
+   * the offset goes: each document's offset is posted to the account the document itself posted
+   * to, so a balance is never moved from one A/R account to another. Only a fallback now.
+   */
   arAccountId?: string | null;
-  /** A/P account holding the imported A/P balance (default: detected). */
+  /** The same for A/P. */
   apAccountId?: string | null;
   /** Create customers / vendors that are not in the books yet (default true). */
   createMissingNames?: boolean;
+  /**
+   * With `alreadyInGl`: go on when the open items add up to more than the control balance that
+   * has no document detail yet, instead of refusing (the Conversion Assistant, which shows the
+   * difference on its report card). The part of the items the General Ledger does not hold is
+   * left in the conversion clearing account instead of being taken out of the control account,
+   * so the control account ends up equal to the open documents. See `OpenItemsResult.overGl`.
+   */
+  allowOverGl?: boolean;
 }
 
 export interface OpenItemsPreview {
   side: LedgerSide;
-  items: Array<OpenItem & { exists: boolean; nameFound: boolean }>;
+  /**
+   * `exists`: already in the books, nothing will be created. `changedFrom`: it is in the books at
+   * this other amount (the file's open amount moved since the earlier import); also not created.
+   */
+  items: Array<OpenItem & { exists: boolean; nameFound: boolean; changedFrom?: string | null }>;
   totals: { documents: string; credits: string; net: string };
   missingNames: string[];
   warnings: string[];
+  /** One line per document whose open amount changed since an earlier import (nothing is created for it). */
+  changed: string[];
   /** Suggested account holding the imported A/R or A/P balance. */
   controlAccount: { id: string; code: string; name: string; balance: string } | null;
   controlAccounts: Array<{ id: string; code: string; name: string; balance: string }>;
   alreadyInGlSuggested: boolean;
+  /**
+   * For an import with "already in my General Ledger": a line saying that the balance sits in
+   * another account than the one these documents post to, and what that means. Null when it does
+   * not (the usual case). The import result carries the same line as a note.
+   */
+  heldElsewhere: string | null;
 }
 
 export interface ReconciliationSide {
@@ -172,6 +210,12 @@ export interface OpenItemsResult {
   skipped: number;
   issues: ImportIssue[];
   reconciliation: { ar: ReconciliationSide; ap: ReconciliationSide };
+  /**
+   * With `allowOverGl`: the amount by which the documents created were more than the control
+   * balance that had no document detail (it now sits in the conversion clearing account). Null
+   * when they were not more, and always null without `allowOverGl`.
+   */
+  overGl: string | null;
 }
 
 export const QB_CONVERSION_CLEARING = { code: 'QB-CONV', name: 'QB Conversion Clearing' } as const;
@@ -188,10 +232,40 @@ const HEADER_KEYS = {
   due: ['due date', 'due'],
   terms: ['terms'],
   memo: ['memo', 'memo/description', 'description'],
-  open: ['open balance', 'open bal', 'balance', 'amount due', 'open amount'],
+  // Never a bare "Balance": that is the running total of a Customer / Vendor Balance Detail
+  // report, not what is still open on each document.
+  open: ['open balance', 'open bal', 'amount due', 'open amount'],
   amount: ['amount', 'original amount', 'orig. amount'],
   name: ['name', 'customer', 'vendor', 'customer:job', 'source name'],
 } as const;
+
+/** The running-total column of a Customer / Vendor Balance Detail report. */
+const RUNNING_BALANCE_KEYS = ['balance'] as const;
+
+/**
+ * Where QuickBooks keeps the two reports this import reads. The same text as QB_EXPORT_PATHS in
+ * conversion/identify.ts (a test holds the two together); it is not imported from there because
+ * that module imports this one.
+ */
+const OPEN_ITEMS_EXPORT_PATHS: Record<LedgerSide, string> = {
+  ar: 'Reports → Customers & Receivables → Open Invoices',
+  ap: 'Reports → Vendors & Payables → Unpaid Bills Detail',
+};
+
+/** Refusals that say which report to export instead: kept over a later sheet's plainer error. */
+const balanceDetailRefusals = new WeakSet<object>();
+
+function balanceDetailRefusal(side: LedgerSide | null): ServiceError {
+  const err = validation(
+    side === 'ar'
+      ? `This looks like a Customer Balance Detail report. Export Open Invoices instead: ${OPEN_ITEMS_EXPORT_PATHS.ar}.`
+      : side === 'ap'
+        ? `This looks like a Vendor Balance Detail report. Export Unpaid Bills Detail instead: ${OPEN_ITEMS_EXPORT_PATHS.ap}.`
+        : `This looks like a Customer or Vendor Balance Detail report. Export Open Invoices (${OPEN_ITEMS_EXPORT_PATHS.ar}) or Unpaid Bills Detail (${OPEN_ITEMS_EXPORT_PATHS.ap}) instead.`,
+  );
+  balanceDetailRefusals.add(err);
+  return err;
+}
 
 function findCol(cells: string[], keys: readonly string[]): number {
   const norm = cells.map((c) => c.trim().toLowerCase().replace(/\s+/g, ' '));
@@ -242,12 +316,30 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
     name: findCol(header, HEADER_KEYS.name),
   };
   const amountCol = col.open >= 0 ? col.open : col.amount;
+  const titleText = rows.slice(0, hi).map((r) => r.cells.join(' ')).join(' ').toLowerCase();
+  // Amount and a running Balance but no Open Balance: a Customer / Vendor Balance Detail report.
+  // Its rows are the whole history (invoices AND the payments that settled them), so neither
+  // column is what a document still has open. Refused, with the report to export instead.
+  if (col.open < 0 && findCol(header, RUNNING_BALANCE_KEYS) >= 0) {
+    let ap = 0;
+    let ar = 0;
+    for (const r of rows.slice(hi + 1)) {
+      const t = (r.cells[col.type] ?? '').trim();
+      if (t && AP_TYPES.test(t)) ap++;
+      if (t && AR_TYPES.test(t)) ar++;
+    }
+    throw balanceDetailRefusal(
+      forceSide ??
+        sideOfTitle(titleText, REPORT_NAME_SIDE) ??
+        sideOfTitle(titleText, TITLE_WORD_SIDE) ??
+        (ap === ar ? null : ap > ar ? 'ap' : 'ar'),
+    );
+  }
   if (col.open < 0) warnings.push('The report has no "Open Balance" column — the full amount of each document is used.');
 
   // Side: explicit, else the report's name in the title block, else the transaction types, else
   // wider words in the title block. Those wider words come after the types because the title
   // block also holds the company's name ("Accounts Payable Solutions LLC").
-  const titleText = rows.slice(0, hi).map((r) => r.cells.join(' ')).join(' ').toLowerCase();
   let side: LedgerSide | null = forceSide ?? sideOfTitle(titleText, REPORT_NAME_SIDE);
 
   const stack: Array<{ level: number; name: string }> = [];
@@ -265,9 +357,17 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
         if (/^total\b/i.test(label)) {
           const closed = label.replace(/^total\s+/i, '').trim().toLowerCase();
           const at = stack.map((s) => s.name.toLowerCase()).lastIndexOf(closed);
-          if (at >= 0) stack.length = at;
-          else stack.pop();
-          continue;
+          // A customer, vendor or job can be NAMED "Total …" ("Total Wine & More", the job "Total
+          // Remodel"): QuickBooks prints that name as the group heading and "Total Total Wine &
+          // More" as its subtotal. So "Total X" closes a group only when X is a group that is
+          // open; when it is not, and the row carries no amount (a subtotal row always does), it
+          // is a heading.
+          const isHeading = at < 0 && /^total\s+\S/i.test(label) && !cells.some((c, i) => i !== firstIdx && parseAmount(c) !== null);
+          if (!isHeading) {
+            if (at >= 0) stack.length = at;
+            else stack.pop();
+            continue;
+          }
         }
         if (/^total$/i.test(label)) continue;
         // Group header: level = column + indentation (PDF x / leading spaces).
@@ -327,7 +427,17 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
 
 function decodeFile(f: OpenItemsFile): Uint8Array {
   if (!f || typeof f.data !== 'string' || !f.data) throw validation('The file is empty.');
-  const buf = Buffer.from(f.data.replace(/^data:[^,]*,/, ''), 'base64');
+  // Buffer.from skips what is not base64 and decodes the rest, so a damaged upload was read as
+  // some other file ("does not look like an open-balance report") instead of being refused.
+  // Line breaks are allowed.
+  // The URL-safe alphabet ("-" and "_" for "+" and "/") is base64 too, and was always read.
+  const sent = f.data.replace(/^data:[^,]*,/, '');
+  const packed = /\s/.test(sent) ? sent.replace(/\s+/g, '') : sent;
+  const text = /[-_]/.test(packed) ? packed.replace(/-/g, '+').replace(/_/g, '/') : packed;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || (text.includes('=') ? text.length % 4 !== 0 : text.length % 4 === 1)) {
+    throw validation('The file did not arrive whole. Choose it again.');
+  }
+  const buf = Buffer.from(text, 'base64');
   if (!buf.length) throw validation('The file is empty.');
   if (buf.length > 60 * 1024 * 1024) throw validation('The file is larger than 60 MB.');
   return new Uint8Array(buf);
@@ -392,7 +502,14 @@ export async function loadOpenItems(input: Pick<OpenItemsInput, 'file' | 'items'
   }
   if (!input.file) throw validation('Choose a report file or enter the balances.');
   const bytes = decodeFile(input.file);
-  const loaded = await loadGrid(bytes, input.file.name, (cells) => findCol(cells, HEADER_KEYS.type) >= 0 && findCol(cells, HEADER_KEYS.open) >= 0);
+  // A PDF's column header is found by Type plus Open Balance — or the running Balance of a
+  // Balance Detail report, so that report is still laid out in columns and refused by name.
+  const loaded = await loadGrid(
+    bytes,
+    input.file.name,
+    (cells) =>
+      findCol(cells, HEADER_KEYS.type) >= 0 && (findCol(cells, HEADER_KEYS.open) >= 0 || findCol(cells, RUNNING_BALANCE_KEYS) >= 0),
+  );
   if (loaded.kind === 'iif') {
     throw validation('For IIF files use the Lists step and turn on "Bring in open invoices and bills as documents".');
   }
@@ -403,7 +520,8 @@ export async function loadOpenItems(input: Pick<OpenItemsInput, 'file' | 'items'
       numberOccurrences(parsed.side, parsed.items);
       return parsed;
     } catch (err) {
-      lastErr = err;
+      // "Export Open Invoices instead" says more than a later sheet's "does not look like …".
+      if (!(lastErr && typeof lastErr === 'object' && balanceDetailRefusals.has(lastErr))) lastErr = err;
     }
   }
   throw lastErr ?? validation('No worksheet in this file looks like an open-balance report.');
@@ -424,7 +542,7 @@ async function accountByCode(ctx: ServiceContext, code: string) {
 /** Posted balance per account (debit − credit) for the given subtype. */
 async function balancesBySubtype(ctx: ServiceContext, subtype: 'accounts_receivable' | 'accounts_payable') {
   const accts = await ctx.db
-    .select({ id: accounts.id, code: accounts.code, name: accounts.name })
+    .select({ id: accounts.id, code: accounts.code, name: accounts.name, isActive: accounts.isActive })
     .from(accounts)
     .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.subtype, subtype)));
   const sums = await ctx.db
@@ -445,7 +563,7 @@ async function balancesBySubtype(ctx: ServiceContext, subtype: 'accounts_receiva
 async function detectControlAccount(ctx: ServiceContext, side: LedgerSide) {
   const rows = await balancesBySubtype(ctx, side === 'ar' ? 'accounts_receivable' : 'accounts_payable');
   // Retainage receivable is not part of the open-invoice aging.
-  const candidates = rows.filter((r) => r.code !== '1250');
+  const candidates = rows.filter((r) => !isRetainageAccount(r));
   const signed = candidates.map((r) => ({ ...r, natural: side === 'ar' ? r.debitBalance : r.debitBalance.negated() }));
   signed.sort((a, b) => b.natural.comparedTo(a.natural));
   const fallbackCode = side === 'ar' ? '1200' : '2000';
@@ -560,39 +678,326 @@ async function ensureName(ctx: ServiceContext, side: LedgerSide, index: Map<stri
 // Duplicate tags
 // ---------------------------------------------------------------------------
 
+/**
+ * Identity of a report row in its duplicate tag. With a document number: side, kind, name, number
+ * and date — NOT the open amount, which goes down between two exports as payments come in (INV-7
+ * open at 500.00 in January and at 300.00 in February is one invoice, not two). Without a number
+ * the tag keeps the amount, as it always did. Whether a row is already in the books is decided
+ * by matchReportItems, which looks at the documents themselves; the tag only marks the document.
+ */
 function itemKey(side: LedgerSide, it: OpenItem): string {
+  return it.number ? ['v2', side, it.kind, canonicalName(it.name).toLowerCase(), it.number, it.date].join('|') : legacyItemKey(side, it);
+}
+
+/** The identity every row had before 1.8.13: the open amount was part of it. */
+function legacyItemKey(side: LedgerSide, it: OpenItem): string {
   return [side, it.kind, canonicalName(it.name).toLowerCase(), it.number ?? '', it.date, toAmountString(it.openBalance)].join('|');
 }
 
+const tagOfKey = (key: string, occurrence?: number) =>
+  // The first of identical items keeps the plain tag (files imported before still match).
+  `qbopen:${createHash('sha256').update(key + (occurrence ? `|#${occurrence}` : '')).digest('hex').slice(0, 16)}`;
+
 function itemTag(side: LedgerSide, it: OpenItem): string {
-  // The first of identical items keeps the original tag (files imported before still match).
-  const key = itemKey(side, it) + (it.occurrence ? `|#${it.occurrence}` : '');
-  return `qbopen:${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
+  return tagOfKey(itemKey(side, it), it.occurrence);
 }
 
-/** Number identical items in file order (see OpenItem.occurrence). */
+/**
+ * The tag of a row when the open amount is part of its identity: every row's tag before 1.8.13,
+ * and still the tag of a row without a number. A document carrying it was brought in at exactly
+ * this row's amount.
+ */
+function amountTag(side: LedgerSide, it: OpenItem): string {
+  return it.number ? tagOfKey(legacyItemKey(side, it), it.legacyOccurrence) : itemTag(side, it);
+}
+
+/** Number items of the same identity in file order (see OpenItem.occurrence). */
 function numberOccurrences(side: LedgerSide, items: OpenItem[]): OpenItem[] {
   const seen = new Map<string, number>();
+  const count = (key: string) => {
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    return n;
+  };
   for (const it of items) {
     if (it.docKey) continue;
-    const k = itemKey(side, it);
-    const n = seen.get(k) ?? 0;
-    seen.set(k, n + 1);
+    const n = count(itemKey(side, it));
     if (n > 0) it.occurrence = n;
+    if (it.number) {
+      const old = count(`legacy|${legacyItemKey(side, it)}`);
+      if (old > 0) it.legacyOccurrence = old;
+    }
   }
   return items;
 }
 
-async function tagExists(ctx: ServiceContext, kind: OpenItemKind, tag: string): Promise<boolean> {
-  const pattern = `%[${tag}]%`;
-  const table =
-    kind === 'invoice' ? invoices : kind === 'bill' ? bills : kind === 'credit_memo' ? creditMemos : vendorCredits;
-  const [row] = await ctx.db
-    .select({ id: table.id })
+const tableOfKind = (kind: OpenItemKind) =>
+  kind === 'invoice' ? invoices : kind === 'bill' ? bills : kind === 'credit_memo' ? creditMemos : vendorCredits;
+
+/** A document already in the books: what it was created at and what is still open on it. */
+export interface ExistingDoc {
+  id: string;
+  memo: string | null;
+  total: string;
+  open: string;
+  /** Its customer or vendor. */
+  nameId: string;
+}
+
+const EXISTING_DOC_COLUMNS = {
+  invoice: { id: invoices.id, memo: invoices.memo, total: invoices.total, open: invoices.balanceDue, nameId: invoices.customerId },
+  bill: { id: bills.id, memo: bills.memo, total: bills.total, open: bills.balanceDue, nameId: bills.vendorId },
+  credit_memo: { id: creditMemos.id, memo: creditMemos.memo, total: creditMemos.total, open: creditMemos.unapplied, nameId: creditMemos.customerId },
+  vendor_credit: { id: vendorCredits.id, memo: vendorCredits.memo, total: vendorCredits.total, open: vendorCredits.unapplied, nameId: vendorCredits.vendorId },
+} as const;
+
+/**
+ * Documents whose memo holds the given text. Void documents do not count: a voided import can be
+ * brought in again (its offset entry was voided with it, openItemsOffset.ts).
+ */
+async function docsWithMemo(ctx: ServiceContext, kind: OpenItemKind, text: string): Promise<ExistingDoc[]> {
+  const table = tableOfKind(kind);
+  return ctx.db
+    .select(EXISTING_DOC_COLUMNS[kind])
     .from(table)
-    .where(and(eq(table.companyId, ctx.companyId), like(table.memo, pattern)))
-    .limit(1);
-  return !!row;
+    .where(and(eq(table.companyId, ctx.companyId), like(table.memo, `%${text}%`), ne(table.status, 'void')))
+    .orderBy(table.createdAt, table.id);
+}
+
+async function tagExists(ctx: ServiceContext, kind: OpenItemKind, tag: string): Promise<boolean> {
+  return (await docsWithMemo(ctx, kind, `[${tag}]`)).length > 0;
+}
+
+/** A document an open-items import created from a report row or a typed-in balance. */
+export interface ImportedDoc extends ExistingDoc {
+  memo: string;
+  /** The [qbopen:…] tags in its memo (one, unless text was pasted into it). */
+  tags: string[];
+}
+
+/** Every such document of one kind, oldest first. */
+async function importedDocs(ctx: ServiceContext, kind: OpenItemKind): Promise<ImportedDoc[]> {
+  const out: ImportedDoc[] = [];
+  for (const d of await docsWithMemo(ctx, kind, '[qbopen:')) {
+    const memo = d.memo ?? '';
+    const tags = [...memo.matchAll(/\[(qbopen:[0-9a-f]{16})\]/g)].map((m) => m[1]);
+    if (tags.length) out.push({ ...d, memo, tags });
+  }
+  return out;
+}
+
+/** First line of an imported document's memo and of its ledger entries. */
+const itemDescription = (it: OpenItem) =>
+  `Open balance from QuickBooks: ${it.qbType ?? KIND_LABEL[it.kind]}${it.number ? ` #${it.number}` : ''} dated ${it.date}`;
+
+/**
+ * The imported documents of one kind, found by tag and by "customer or vendor + description"
+ * without going through all of them for every row (20,000 documents against 20,000 rows took
+ * 15 seconds that way).
+ */
+class ImportedDocIndex {
+  private readonly order = new Map<ImportedDoc, number>();
+  private readonly byTag = new Map<string, ImportedDoc[]>();
+  private readonly byStart = new Map<string, ImportedDoc[]>();
+
+  constructor(private readonly docs: ImportedDoc[]) {
+    const add = (map: Map<string, ImportedDoc[]>, key: string, d: ImportedDoc) => {
+      const list = map.get(key);
+      if (list) list.push(d);
+      else map.set(key, [d]);
+    };
+    for (const [n, d] of docs.entries()) {
+      this.order.set(d, n);
+      for (const t of d.tags) add(this.byTag, t, d);
+      // A description ends "… dated 2025-12-05": every place the memo could end one is a key
+      // (one place, unless the person's own memo text holds such words too).
+      for (const m of d.memo.matchAll(ImportedDocIndex.DATED)) add(this.byStart, `${d.nameId}|${d.memo.slice(0, m.index + m[0].length)}`, d);
+    }
+  }
+
+  private static readonly DATED = / dated \d{4}-\d{2}-\d{2} /g;
+
+  get tags(): Iterable<string> {
+    return this.byTag.keys();
+  }
+
+  /** Documents carrying one of the tags, or of this name with a memo that starts with `start`; oldest first. */
+  find(tags: Iterable<string>, nameId: string | undefined, start: string): ImportedDoc[] {
+    const hits = new Set<ImportedDoc>();
+    for (const t of tags) for (const d of this.byTag.get(t) ?? []) hits.add(d);
+    if (nameId) {
+      // Compared as text, never in a LIKE pattern: the number comes from the file and may hold % or _.
+      const dated = / dated \d{4}-\d{2}-\d{2} $/.test(start);
+      const named = dated ? this.byStart.get(`${nameId}|${start}`) ?? [] : this.docs.filter((d) => d.nameId === nameId && d.memo.startsWith(start));
+      for (const d of named) hits.add(d);
+    }
+    return [...hits].sort((a, b) => this.order.get(a)! - this.order.get(b)!);
+  }
+}
+
+/**
+ * Pair as many rows as possible with a document each, where `fits` allows it. The largest
+ * pairing, not the first that comes: a row gives up its document for another one it also fits
+ * when that lets a further row be paired, so no row is left over only because of the order the
+ * rows came in.
+ */
+function pairRows<D>(rows: number[], docs: D[], fits: (row: number, doc: D) => boolean): Map<number, D> {
+  const rowOfDoc = new Map<number, number>();
+  const place = (row: number, tried: Set<number>): boolean => {
+    for (let d = 0; d < docs.length; d++) {
+      if (tried.has(d) || !fits(row, docs[d])) continue;
+      tried.add(d);
+      const holder = rowOfDoc.get(d);
+      if (holder === undefined || place(holder, tried)) {
+        rowOfDoc.set(d, row);
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const row of rows) place(row, new Set());
+  return new Map([...rowOfDoc].map(([d, row]) => [row, docs[d]]));
+}
+
+/**
+ * What the books already hold for a report row. 'changed': its document is there at another
+ * amount (`from`: what it was brought in at, `open`: what Ironbooks has open on it now).
+ */
+export type ItemMatch = { state: 'new' } | { state: 'duplicate' } | { state: 'changed'; from: string; open: string };
+
+/**
+ * Match report rows (and typed-in balances) against the documents earlier imports created: by
+ * what the document is first, by amount second.
+ *
+ * The documents a row can be are those of its customer or vendor whose memo starts with the
+ * row's own description (type, number if it has one, date), and any carrying the row's tag.
+ * Rows and documents of the same amount are paired first: those rows are already in the books.
+ * A row left over beside a document left over is that document at another amount — the open
+ * amount moved between the two exports, usually a payment. Nothing is created for it (a second
+ * INV-7 would count the invoice twice) and the person is told what differs. Rows beyond that
+ * are new.
+ *
+ * The amount comes before the position in the file because QuickBooks lets one number be used
+ * twice on one day and lets a bill have no number at all: the row that is in the books unchanged
+ * must not be reported as a change of its neighbour, and a bill without a number that was partly
+ * paid must not come in a second time.
+ *
+ * `fromReport`: the rows are a QuickBooks report, which lists everything that is open. Balances
+ * typed in by hand are not such a list. A typed row without a number is "already in" only at the
+ * amount it was brought in at, as it always was: a second balance typed for the same name and
+ * day is a second document, not a change of the first.
+ *
+ * Items with a docKey (IIF) are not matched here.
+ */
+async function matchReportItems(
+  ctx: ServiceContext,
+  side: LedgerSide,
+  items: OpenItem[],
+  index: Map<string, string>,
+  fromReport: boolean,
+): Promise<ItemMatch[]> {
+  const docsOfKind = new Map<OpenItemKind, ImportedDoc[]>();
+  for (const it of items) {
+    if (!it.docKey && !docsOfKind.has(it.kind)) docsOfKind.set(it.kind, await importedDocs(ctx, it.kind));
+  }
+  return matchItemsToDocs(side, items, index, fromReport, docsOfKind);
+}
+
+/**
+ * matchReportItems once the documents are loaded (`docsOfKind`: per kind, oldest first). Exported
+ * for the tests only.
+ */
+export function matchItemsToDocs(
+  side: LedgerSide,
+  items: OpenItem[],
+  index: Map<string, string>,
+  fromReport: boolean,
+  docsOfKind: Map<OpenItemKind, ImportedDoc[]>,
+): ItemMatch[] {
+  const out: ItemMatch[] = items.map(() => ({ state: 'new' }));
+  const amountOf = (i: number) => Money.round2(items[i].openBalance);
+  const groups = new Map<string, number[]>();
+  for (const [i, it] of items.entries()) {
+    if (it.docKey || !amountOf(i).greaterThan(0)) continue;
+    const key = [it.kind, canonicalName(it.name).toLowerCase(), itemDescription(it)].join('|');
+    const g = groups.get(key);
+    if (g) g.push(i);
+    else groups.set(key, [i]);
+  }
+  const indexOfKind = new Map<OpenItemKind, ImportedDocIndex>();
+  for (const [kind, docs] of docsOfKind) indexOfKind.set(kind, new ImportedDocIndex(docs));
+  const claimed = new Set<string>();
+  for (const rows of groups.values()) {
+    const first = items[rows[0]];
+    const nameId = index.get(canonicalName(first.name).toLowerCase());
+    const tags = new Set(rows.flatMap((i) => [itemTag(side, items[i]), amountTag(side, items[i])]));
+    const docs = (indexOfKind.get(first.kind)?.find(tags, nameId, `${itemDescription(first)} `) ?? []).filter((d) => !claimed.has(d.id));
+    if (!docs.length) continue;
+    const typedWithoutNumber = !first.number && !fromReport;
+    const paired = pairRows(rows, docs, (i, d) => {
+      // The amount it was brought in at …
+      if (amountOf(i).eq(Money.round2(d.total)) || d.tags.includes(amountTag(side, items[i]))) return true;
+      // … or what is open on it now (the payment has been recorded in Ironbooks since).
+      return !typedWithoutNumber && amountOf(i).eq(Money.round2(d.open));
+    });
+    for (const [i, d] of paired) {
+      claimed.add(d.id);
+      out[i] = { state: 'duplicate' };
+    }
+    if (typedWithoutNumber) continue;
+    // Which leftover document a leftover row is cannot be known when there are several: the one
+    // nearest in amount is taken (the oldest of equals), the smallest change that explains it.
+    const spare = docs.filter((d) => !claimed.has(d.id));
+    for (const i of rows) {
+      if (paired.has(i) || !spare.length) continue;
+      const gap = (d: ImportedDoc) => Money.of(d.open).minus(amountOf(i)).abs();
+      const d = spare.reduce((best, x) => (gap(x).lessThan(gap(best)) ? x : best));
+      spare.splice(spare.indexOf(d), 1);
+      claimed.add(d.id);
+      out[i] = { state: 'changed', from: toAmountString(d.total), open: toAmountString(d.open) };
+    }
+  }
+
+  // A new row is created under its own tag, so that tag must be free. It is not when the row's
+  // place in the file (its occurrence) is the place another document of the same number and date
+  // had in an earlier file: the row then takes the next free place. Rows whose tag is free keep it.
+  const used = new Set([...indexOfKind.values()].flatMap((idx) => [...idx.tags]));
+  const moved: OpenItem[] = [];
+  for (const [i, it] of items.entries()) {
+    if (it.docKey || out[i].state !== 'new' || !amountOf(i).greaterThan(0)) continue;
+    const tag = itemTag(side, it);
+    if (used.has(tag)) moved.push(it);
+    else used.add(tag);
+  }
+  for (const it of moved) {
+    do it.occurrence = (it.occurrence ?? 0) + 1;
+    while (used.has(itemTag(side, it)));
+    used.add(itemTag(side, it));
+  }
+  return out;
+}
+
+/** The line the person reads for a 'changed' row (the preview shows it after the document's number). */
+function changedMessage(it: OpenItem, m: { from: string; open: string }): string {
+  const now = Money.round2(it.openBalance);
+  const from = Money.round2(m.from);
+  const open = Money.round2(m.open);
+  const isDoc = it.kind === 'invoice' || it.kind === 'bill';
+  if (open.eq(from)) {
+    // Nothing has been recorded on it in Ironbooks since it was brought in.
+    const todo = now.greaterThan(from) ? 'change it in Ironbooks' : isDoc ? 'record the payment in Ironbooks' : 'apply the credit in Ironbooks';
+    return `open amount changed from ${toAmountString(from)} to ${toAmountString(now)} since the earlier import; ${todo}`;
+  }
+  // Payments or credits were recorded on it in Ironbooks: say what Ironbooks has open now, which
+  // is what the person sees on the document, not the amount it once came in at.
+  const todo = now.greaterThan(open)
+    ? isDoc
+      ? 'check the payments recorded on it in Ironbooks'
+      : 'check what was applied from it in Ironbooks'
+    : isDoc
+      ? 'record the rest of the payment in Ironbooks'
+      : 'apply the rest of the credit in Ironbooks';
+  return `Ironbooks has ${toAmountString(open)} open on it (brought in at ${toAmountString(from)}) and QuickBooks shows ${toAmountString(now)}; ${todo}`;
 }
 
 function docTag(side: LedgerSide, docKey: string): string {
@@ -602,6 +1007,21 @@ function docTag(side: LedgerSide, docKey: string): string {
 /** What an item adds to what the customer / vendor owes (credits negative). */
 const signedOwed = (it: OpenItem) =>
   it.kind === 'invoice' || it.kind === 'bill' ? Money.of(it.openBalance) : Money.of(it.openBalance).negated();
+
+/**
+ * The date in the books of the oldest document carrying a tag that is not void: the document
+ * itself (changes later imports added to it were written after it).
+ */
+async function taggedDocDate(ctx: ServiceContext, kind: OpenItemKind, tag: string): Promise<string | null> {
+  const table = tableOfKind(kind);
+  const [row]: Array<{ date: Date }> = await ctx.db
+    .select({ date: table.date })
+    .from(table)
+    .where(and(eq(table.companyId, ctx.companyId), like(table.memo, `%[${tag}]%`), ne(table.status, 'void')))
+    .orderBy(table.createdAt, table.id)
+    .limit(1);
+  return row ? row.date.toISOString().slice(0, 10) : null;
+}
 
 /** Signed total (owed > 0) of the non-void documents already carrying a [qbdoc:…] tag. */
 async function existingDocOwed(ctx: ServiceContext, tag: string): Promise<{ count: number; owed: Decimal }> {
@@ -704,29 +1124,38 @@ interface PlannedItem {
 }
 
 /**
- * Decide what to create. Items without a docKey are skipped when their [qbopen:…] tag exists.
- * Items with a docKey are grouped per QuickBooks document; when the books already hold that
- * document, only the difference between the file's open amount and the tagged total is added.
+ * Decide what to create. Items without a docKey (report rows, typed-in balances) are skipped
+ * when the books already hold their document (matchReportItems): 'duplicates' at the same
+ * amount, 'changed' at another one. Items with a docKey are grouped per QuickBooks document;
+ * when the books already hold that document, only the difference between the file's open amount
+ * and the tagged total is added.
  */
 async function planConversion(
   ctx: ServiceContext,
   side: LedgerSide,
   items: OpenItem[],
+  index: Map<string, string>,
+  fromReport: boolean,
 ): Promise<{
   plan: PlannedItem[];
   duplicates: OpenItem[];
+  changed: Array<{ item: OpenItem; from: string; open: string }>;
   markers: Array<{ tag: string; item: OpenItem }>;
   totals: Array<{ tag: string; total: string; item: OpenItem }>;
 }> {
   const plan: PlannedItem[] = [];
   const duplicates: OpenItem[] = [];
+  const changed: Array<{ item: OpenItem; from: string; open: string }> = [];
   const markers: Array<{ tag: string; item: OpenItem }> = [];
   const totals: Array<{ tag: string; total: string; item: OpenItem }> = [];
   const groups = new Map<string, OpenItem[]>();
-  for (const it of items) {
+  const matches = items.some((it) => !it.docKey) ? await matchReportItems(ctx, side, items, index, fromReport) : [];
+  for (const [i, it] of items.entries()) {
     if (!it.docKey) {
       if (!Money.round2(it.openBalance).greaterThan(0)) continue;
-      if (await tagExists(ctx, it.kind, itemTag(side, it))) duplicates.push(it);
+      const m = matches[i];
+      if (m.state === 'duplicate') duplicates.push(it);
+      else if (m.state === 'changed') changed.push({ item: it, from: m.from, open: m.open });
       else plan.push({ item: it, docTag: null });
       continue;
     }
@@ -776,7 +1205,7 @@ async function planConversion(
       },
     });
   }
-  return { plan, duplicates, markers, totals };
+  return { plan, duplicates, changed, markers, totals };
 }
 
 const KIND_LABEL: Record<OpenItemKind, string> = {
@@ -790,12 +1219,67 @@ const KIND_LABEL: Record<OpenItemKind, string> = {
 // Preview
 // ---------------------------------------------------------------------------
 
-/** True when a General Ledger import (qbgl:* entries) has posted anything. */
+/** The rows come from a QuickBooks report, not from balances typed in by hand (see matchReportItems). */
+const isReport = (input: Pick<OpenItemsInput, 'items'>) => !(input.items && input.items.length);
+
+/**
+ * A line for the person when, with a General Ledger import, the receivables or payables balance
+ * sits in another account than the one these documents post to (a chart that holds QuickBooks'
+ * own "A/R - Trade" beside Ironbooks' Accounts Receivable). The import leaves the balance where
+ * it is (convertOne), so afterwards two accounts carry the receivables or payables: say so, and
+ * for A/P how to bring them onto one account.
+ *
+ * Only when the account documents post to holds nothing itself. When it does hold a balance
+ * (the main A/P account, beside a small second one), the balance brought over is not "in the
+ * other account", and System Accounts would refuse the change the line advises: it does not let
+ * the Accounts Payable account be changed while the present one has a balance (accountRoles.ts
+ * setAccountRole). Null then, and when no other account has a balance.
+ */
+async function heldElsewhereNote(ctx: ServiceContext, side: LedgerSide): Promise<string | null> {
+  // The accounts the document services post to: invoices.ts / creditMemos.ts (system number 1200),
+  // bills.ts / vendorCredits.ts (the Accounts Payable role).
+  const postingId = side === 'ar' ? await systemAccountIdByCodeOrNull(ctx, '1200') : await systemAccountIdOrNull(ctx, 'accounts_payable');
+  if (!postingId) return null;
+  const rows = (await balancesBySubtype(ctx, side === 'ar' ? 'accounts_receivable' : 'accounts_payable')).filter((r) => !isRetainageAccount(r));
+  const posting = rows.find((r) => r.id === postingId);
+  const others = rows
+    .filter((r) => r.id !== postingId && !Money.round2(r.debitBalance).isZero())
+    .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+  if (!posting || !others.length || !Money.round2(posting.debitBalance).isZero()) return null;
+  const label = (a: { code: string; name: string }) => `${a.code} ${a.name}`;
+  const held = others.map(label).join(' and ');
+  if (side === 'ar') {
+    return (
+      `Invoices post to ${label(posting)}, and the balance brought over from QuickBooks stays in ${held}. ` +
+      `Together these accounts are your receivables: payments on these invoices show in ${label(posting)}.`
+    );
+  }
+  const stays = `Bills post to ${label(posting)}, and the balance brought over from QuickBooks stays in ${held}.`;
+  // The advice is given only when System Accounts takes it: one account to choose, and active
+  // (the present account has no balance, checked above). It stops taking it once the present
+  // account has a balance again, which the next bill or bill payment gives it.
+  if (others.length !== 1 || !others[0].isActive) return stays;
+  return `${stays} To keep your payables in one account, choose ${held} for Accounts Payable under Setup > System Accounts before you enter or pay any bills.`;
+}
+
+/**
+ * True when the books already hold the QuickBooks balances: a General Ledger import (qbgl:*
+ * entries) or the Trial Balance of a conversion (qbtb:open:*, trialBalanceOpening.ts) has posted.
+ * The Trial Balance counts like the General Ledger: after a conversion, open items imported on
+ * their own screen with the suggested setting were recorded against Opening Balance Equity, on
+ * top of the Accounts Receivable or Accounts Payable balance the Trial Balance had brought.
+ */
 async function hasGlImport(ctx: ServiceContext): Promise<boolean> {
   const [row] = await ctx.db
     .select({ id: journalEntries.id })
     .from(journalEntries)
-    .where(and(eq(journalEntries.companyId, ctx.companyId), like(journalEntries.sourceRef, 'qbgl:%'), ne(journalEntries.status, 'void')))
+    .where(
+      and(
+        eq(journalEntries.companyId, ctx.companyId),
+        or(like(journalEntries.sourceRef, 'qbgl:%'), like(journalEntries.sourceRef, 'qbtb:open:%')),
+        ne(journalEntries.status, 'void'),
+      ),
+    )
     .limit(1);
   return !!row;
 }
@@ -807,11 +1291,15 @@ export async function previewOpenItems(ctx: ServiceContext, input: OpenItemsInpu
   let credits = Money.zero();
   const missing = new Set<string>();
   const items: OpenItemsPreview['items'] = [];
-  for (const it of parsed.items) {
+  const changed: string[] = [];
+  // The same matching the import uses, so what is shown as new is what will be created.
+  const matches = await matchReportItems(ctx, parsed.side, parsed.items, index, isReport(input));
+  for (const [i, it] of parsed.items.entries()) {
     const nameFound = index.has(canonicalName(it.name).toLowerCase());
     if (!nameFound) missing.add(canonicalName(it.name));
-    const exists = await tagExists(ctx, it.kind, itemTag(parsed.side, it));
-    items.push({ ...it, exists, nameFound });
+    const m = matches[i];
+    items.push({ ...it, exists: m.state !== 'new', nameFound, changedFrom: m.state === 'changed' ? m.from : null });
+    if (m.state === 'changed') changed.push(`${it.number ?? `${it.qbType ?? KIND_LABEL[it.kind]} of ${it.name} dated ${it.date}`}: ${changedMessage(it, m)}`);
     if (it.kind === 'invoice' || it.kind === 'bill') docs = docs.plus(Money.of(it.openBalance));
     else credits = credits.plus(Money.of(it.openBalance));
   }
@@ -822,9 +1310,11 @@ export async function previewOpenItems(ctx: ServiceContext, input: OpenItemsInpu
     totals: { documents: toAmountString(docs), credits: toAmountString(credits), net: toAmountString(docs.minus(credits)) },
     missingNames: [...missing].sort(),
     warnings: parsed.warnings,
+    changed,
     controlAccount: control.best,
     controlAccounts: control.all,
     alreadyInGlSuggested: await hasGlImport(ctx),
+    heldElsewhere: await heldElsewhereNote(ctx, parsed.side),
   };
 }
 
@@ -836,12 +1326,51 @@ interface ConvertEnv {
   side: LedgerSide;
   alreadyInGl: boolean;
   conversionId: string;
+  /** Used for the offset only if the document's own control account cannot be read (see convertOne). */
   controlId: string;
   createMissingNames: boolean;
   index: Map<string, string>;
 }
 
-async function convertOne(ctx: ServiceContext, env: ConvertEnv, it: OpenItem, qbdoc: string | null): Promise<'created' | 'duplicate'> {
+/**
+ * The A/R or A/P account a document's own entry posted to. Invoices and credit memos post to the
+ * system Accounts Receivable account, bills and vendor credits to the Accounts Payable role
+ * (accountRoles.ts): on a chart that also holds QuickBooks' own "A/R - Trade" that is not
+ * necessarily the account holding the imported balance.
+ */
+async function documentControlAccount(tx: ServiceContext, kind: OpenItemKind, docId: string): Promise<string | null> {
+  const table = tableOfKind(kind);
+  const [doc] = await tx.db
+    .select({ entryId: table.postedEntryId })
+    .from(table)
+    .where(and(eq(table.companyId, tx.companyId), eq(table.id, docId)));
+  if (!doc?.entryId) return null;
+  const [line] = await tx.db
+    .select({ accountId: journalEntryLines.accountId })
+    .from(journalEntryLines)
+    .innerJoin(accounts, eq(accounts.id, journalEntryLines.accountId))
+    .where(
+      and(
+        eq(journalEntryLines.journalEntryId, doc.entryId),
+        eq(accounts.subtype, kind === 'invoice' || kind === 'credit_memo' ? 'accounts_receivable' : 'accounts_payable'),
+      ),
+    )
+    .limit(1);
+  return line?.accountId ?? null;
+}
+
+/**
+ * Create one document (and, with a General Ledger import, its offset entry). `offsetCap`: the
+ * most the offset may take out of the control account (runConversion, `allowOverGl`); null for
+ * the document's full amount.
+ */
+async function convertOne(
+  ctx: ServiceContext,
+  env: ConvertEnv,
+  it: OpenItem,
+  qbdoc: string | null,
+  offsetCap: Decimal | null = null,
+): Promise<'created' | 'duplicate'> {
   const tag = qbdoc ?? itemTag(env.side, it);
   if (!qbdoc && (await tagExists(ctx, it.kind, tag))) return 'duplicate';
   const full = canonicalName(it.name);
@@ -853,13 +1382,14 @@ async function convertOne(ctx: ServiceContext, env: ConvertEnv, it: OpenItem, qb
   const date = new Date(`${it.date}T00:00:00.000Z`);
   const due = it.dueDate ? new Date(`${it.dueDate}T00:00:00.000Z`) : null;
   const amount = toAmountString(it.openBalance);
-  const desc = `Open balance from QuickBooks: ${it.qbType ?? KIND_LABEL[it.kind]}${it.number ? ` #${it.number}` : ''} dated ${it.date}`;
+  const desc = itemDescription(it);
   const memo = `${desc}${it.memo ? ` — ${it.memo}` : ''}${it.terms ? ` (terms ${it.terms})` : ''} [${tag}]`;
 
   return inTransaction(ctx, async (tx) => {
     // 1) The real document, posted against the conversion account.
+    let docId: string;
     if (it.kind === 'invoice') {
-      await createInvoice(tx, {
+      const doc = await createInvoice(tx, {
         // QuickBooks' own (alphanumeric) invoice number becomes the document number (wave2
         // foundation refNumber); duplicates are allowed — QB itself allows them.
         refNumber: it.number?.trim().slice(0, 50) || null,
@@ -870,8 +1400,9 @@ async function convertOne(ctx: ServiceContext, env: ConvertEnv, it: OpenItem, qb
         memo,
         lines: [{ accountId: env.conversionId, description: desc, quantity: 1, rate: amount, taxable: false }],
       });
+      docId = doc.id;
     } else if (it.kind === 'credit_memo') {
-      await createCreditMemo(tx, {
+      const doc = await createCreditMemo(tx, {
         refNumber: it.number?.trim().slice(0, 50) || null,
         allowDuplicateNumber: true,
         customerId: nameId!,
@@ -879,8 +1410,9 @@ async function convertOne(ctx: ServiceContext, env: ConvertEnv, it: OpenItem, qb
         memo,
         lines: [{ accountId: env.conversionId, description: desc, quantity: 1, rate: amount, taxable: false }],
       });
+      docId = doc.id;
     } else if (it.kind === 'bill') {
-      await createBill(tx, {
+      const doc = await createBill(tx, {
         vendorId: nameId!,
         billNumber: it.number ?? null,
         date,
@@ -888,31 +1420,39 @@ async function convertOne(ctx: ServiceContext, env: ConvertEnv, it: OpenItem, qb
         memo,
         lines: [{ accountId: env.conversionId, description: desc, amount }],
       });
+      docId = doc.id;
     } else {
-      await createVendorCredit(tx, {
+      const doc = await createVendorCredit(tx, {
         vendorId: nameId!,
         date,
         memo,
         lines: [{ accountId: env.conversionId, description: desc, amount }],
       });
+      docId = doc.id;
     }
 
-    // 2) Mirror entry: the GL import already holds this balance in the control account.
-    if (env.alreadyInGl) {
+    // 2) Mirror entry: the GL import already holds this balance in the control accounts, so the
+    // document's own posting is taken back out — of the SAME account the document posted to.
+    // Offsetting another A/R or A/P account (the one holding the imported balance, when that is
+    // not the account documents post to) moved the balance from one account to the other.
+    const offset = offsetCap ? Decimal.min(Money.of(amount), offsetCap) : Money.of(amount);
+    if (env.alreadyInGl && offset.greaterThan(0)) {
+      const controlId = (await documentControlAccount(tx, it.kind, docId)) ?? env.controlId;
+      const offsetAmount = toAmountString(offset);
       const controlDebit = it.kind === 'credit_memo' || it.kind === 'bill';
       await postJournalEntry(tx, {
         date,
         description: `QuickBooks conversion offset — ${desc}`,
         reference: it.number ? it.number.slice(0, 100) : null,
-        sourceRef: `qbopen-offset:${tag}`,
+        sourceRef: `${OPEN_ITEM_OFFSET_PREFIX}${tag}`,
         lines: controlDebit
           ? [
-              { accountId: env.controlId, debit: amount, memo: `Already in the General Ledger import — ${full}` },
-              { accountId: env.conversionId, credit: amount, memo: 'QB conversion clearing' },
+              { accountId: controlId, debit: offsetAmount, memo: `Already in the General Ledger import — ${full}` },
+              { accountId: env.conversionId, credit: offsetAmount, memo: 'QB conversion clearing' },
             ]
           : [
-              { accountId: env.conversionId, debit: amount, memo: 'QB conversion clearing' },
-              { accountId: env.controlId, credit: amount, memo: `Already in the General Ledger import — ${full}` },
+              { accountId: env.conversionId, debit: offsetAmount, memo: 'QB conversion clearing' },
+              { accountId: controlId, credit: offsetAmount, memo: `Already in the General Ledger import — ${full}` },
             ],
       });
     }
@@ -922,22 +1462,36 @@ async function convertOne(ctx: ServiceContext, env: ConvertEnv, it: OpenItem, qb
 
 async function runConversion(ctx: ServiceContext, side: LedgerSide, items: OpenItem[], input: OpenItemsInput): Promise<OpenItemsResult> {
   const alreadyInGl = input.alreadyInGl ?? (await hasGlImport(ctx));
-  const { plan, duplicates, markers, totals } = await planConversion(ctx, side, items);
+  const index = await nameIndex(ctx, side);
+  const { plan, duplicates, changed, markers, totals } = await planConversion(ctx, side, items, index, isReport(input));
 
   // Guard against double counting the other way: with alreadyInGl the documents only add
   // detail to a balance that must ALREADY be in the control accounts. If these items add up to
   // more than the part of the balance that has no documents yet, refuse (nothing is written).
+  //
+  // With allowOverGl (the Conversion Assistant) the import goes on instead. The part the General
+  // Ledger does not hold must not come out of the control account, so the offset entries stop
+  // once the balance without documents is used up: `roomLeft` is what they may still take out,
+  // and whatever a document's offset is short by stays in the clearing account (`over`). The
+  // control account then equals the open documents. Null: every offset is for the full amount.
+  let roomLeft: Decimal | null = null;
   if (alreadyInGl) {
     let newNet = Money.zero();
     for (const p of plan) newNet = newNet.plus(signedOwed(p.item));
     const rec = (await arApReconciliation(ctx))[side];
     const room = Money.of(rec.control).minus(Money.of(rec.aging));
     if (newNet.minus(room).greaterThan('0.005')) {
-      const what = side === 'ar' ? 'Accounts Receivable' : 'Accounts Payable';
-      throw validation(
-        `Your books show ${toAmountString(room)} of ${what} without invoice or bill detail, but these open items add up to ${toAmountString(newNet)}. ` +
-          'Import the General Ledger history first — or, if you are starting fresh without it, turn off "already in my General Ledger".',
-      );
+      if (!input.allowOverGl) {
+        const what = side === 'ar' ? 'Accounts Receivable' : 'Accounts Payable';
+        throw validation(
+          `Your books show ${toAmountString(room)} of ${what} without invoice or bill detail, but these open items add up to ${toAmountString(newNet)}. ` +
+            'Import the General Ledger history first — or, if you are starting fresh without it, turn off "already in my General Ledger".',
+        );
+      }
+      // Never below zero: when the control account is already under the open documents (a gap
+      // that was there before this import), no offset is posted at all, and that older gap is
+      // not counted in `overGl`, which is only what THESE documents exceed the balance by.
+      roomLeft = Decimal.max(room, 0);
     }
   }
 
@@ -964,7 +1518,7 @@ async function runConversion(ctx: ServiceContext, side: LedgerSide, items: OpenI
     conversionId,
     controlId: controlId ?? '',
     createMissingNames: input.createMissingNames ?? true,
-    index: await nameIndex(ctx, side),
+    index,
   };
 
   const result: OpenItemsResult = {
@@ -975,17 +1529,29 @@ async function runConversion(ctx: ServiceContext, side: LedgerSide, items: OpenI
     skipped: 0,
     issues: [],
     reconciliation: undefined as never,
+    overGl: null,
   };
   const labelOf = (it: OpenItem) => `${KIND_LABEL[it.kind]}${it.number ? ` #${it.number}` : ''} — ${it.name}`;
   for (const it of duplicates) {
     result.skipped++;
     result.issues.push({ entity: side === 'ar' ? 'invoice' : 'bill', name: labelOf(it), reason: 'duplicate', message: 'Already brought in by an earlier import.' });
   }
+  for (const { item: it, ...match } of changed) {
+    const text = changedMessage(it, match);
+    result.skipped++;
+    result.issues.push({ entity: side === 'ar' ? 'invoice' : 'bill', name: labelOf(it), reason: 'note', message: `${text[0].toUpperCase()}${text.slice(1)}.` });
+  }
   const failedTags = new Set<string>();
-  for (const { item: it, docTag: qbdoc } of plan) {
+  // Over the General Ledger's balance: credits first. Each credit that is brought in gives the
+  // control account that much more for the invoices or bills after it to be offset against, so
+  // the amount left in clearing is exactly what the documents created exceed the balance by.
+  const consumesRoom = (it: OpenItem) => signedOwed(it).isPositive();
+  const ordered = roomLeft ? [...plan.filter((p) => !consumesRoom(p.item)), ...plan.filter((p) => consumesRoom(p.item))] : plan;
+  let over = Money.zero();
+  for (const { item: it, docTag: qbdoc } of ordered) {
     const label = labelOf(it);
     try {
-      const r = await convertOne(ctx, env, it, qbdoc).catch((caught) => {
+      const r = await convertOne(ctx, env, it, qbdoc, roomLeft && consumesRoom(it) ? roomLeft : null).catch((caught) => {
         // A value the database cannot hold (a 120-character bill number, a 300-character name)
         // is this row's problem, like any validation error — never a 500 halfway through.
         const err = importRowError(caught) ?? caught;
@@ -1000,6 +1566,16 @@ async function runConversion(ctx: ServiceContext, side: LedgerSide, items: OpenI
       if (it.kind === 'invoice') result.invoices++;
       else if (it.kind === 'bill') result.bills++;
       else result.credits++;
+      if (roomLeft) {
+        const amount = Money.round2(it.openBalance);
+        if (consumesRoom(it)) {
+          const offset = Decimal.min(amount, roomLeft);
+          roomLeft = roomLeft.minus(offset);
+          over = over.plus(amount.minus(offset));
+        } else {
+          roomLeft = roomLeft.plus(amount);
+        }
+      }
     } catch (err) {
       if (err instanceof ServiceError) {
         result.skipped++;
@@ -1028,6 +1604,7 @@ async function runConversion(ctx: ServiceContext, side: LedgerSide, items: OpenI
   // tries the change again.
   for (const t of totals) if (!failedTags.has(t.tag)) await recordQbTotal(ctx, side, t.tag, t.total, t.item);
   result.reconciliation = await arApReconciliation(ctx);
+  result.overGl = over.greaterThan(0) ? toAmountString(over) : null;
   return result;
 }
 
@@ -1038,7 +1615,14 @@ export async function importOpenItems(ctx: ServiceContext, input: OpenItemsInput
   // One import at a time per company (importLock.ts): two runs at once both created Opening
   // Balance Equity / the clearing account, and could both pass the duplicate-tag check.
   const result = await withImportLock(ctx, () => runConversion(ctx, parsed.side, parsed.items, input));
-  for (const w of parsed.warnings) result.issues.push({ entity: parsed.side === 'ar' ? 'invoice' : 'bill', name: 'Report', reason: 'note', message: w });
+  const entity = parsed.side === 'ar' ? 'invoice' : 'bill';
+  for (const w of parsed.warnings) result.issues.push({ entity, name: 'Report', reason: 'note', message: w });
+  // Where the receivables or payables sit now, when that is not only the account the new
+  // documents post to (the preview showed the same line).
+  if (result.invoices + result.bills + result.credits > 0 && (input.alreadyInGl ?? (await hasGlImport(ctx)))) {
+    const note = await heldElsewhereNote(ctx, parsed.side);
+    if (note) result.issues.push({ entity, name: parsed.side === 'ar' ? 'Accounts Receivable' : 'Accounts Payable', reason: 'note', message: note });
+  }
   // A bulk load: fresh planner statistics (PGlite has no autovacuum; best-effort).
   await refreshPlannerStats(ctx.db, 'open items import');
   return result;
@@ -1077,13 +1661,17 @@ interface Residual {
  * Make one name's open items add up to its QuickBooks balance. A negative residual (payments or
  * credits the open documents do not reflect yet) reduces that name's open invoices / bills,
  * oldest first; anything left becomes an unapplied credit. A positive residual reduces its open
- * credits first; anything left becomes an open balance. Returns the amount of the added item.
+ * credits first; anything left becomes an open balance. Returns the amount of the added item
+ * (`added`), and how much of the residual went against documents the books already hold
+ * (`onEarlier`, by their docKey in `inBooks`): those are not changed, the reduction comes in as
+ * a separate credit or charge (planConversion), which the person still has to apply.
  */
-function applyResidual(list: OpenItem[], r: Residual): Decimal {
+function applyResidual(list: OpenItem[], r: Residual, inBooks: ReadonlySet<string>): { added: Decimal; onEarlier: Decimal } {
   const key = r.name.toLowerCase();
   const credit = r.amount.isNegative();
   const reduceKinds: OpenItemKind[] = credit ? ['invoice', 'bill'] : ['credit_memo', 'vendor_credit'];
   let rest = Money.round2(r.amount.abs());
+  let onEarlier = Money.zero();
   const targets = list
     .filter((it) => canonicalName(it.name).toLowerCase() === key && reduceKinds.includes(it.kind))
     .sort((a, b) => (a.date === b.date ? (a.number ?? '').localeCompare(b.number ?? '') : a.date < b.date ? -1 : 1));
@@ -1094,11 +1682,12 @@ function applyResidual(list: OpenItem[], r: Residual): Decimal {
     if (take.greaterThan(0) && r.date && (!it.changeDate || r.date > it.changeDate)) it.changeDate = r.date;
     it.openBalance = toAmountString(bal.minus(take));
     rest = rest.minus(take);
+    if (it.docKey && inBooks.has(it.docKey)) onEarlier = onEarlier.plus(take);
   }
   // Zero-balance IIF documents stay in the list: planConversion needs them to see that a document
   // an earlier import brought in is now fully paid.
   for (let i = list.length - 1; i >= 0; i--) if (!list[i].docKey && Money.round2(list[i].openBalance).isZero()) list.splice(i, 1);
-  if (!rest.greaterThan(0)) return Money.zero();
+  if (!rest.greaterThan(0)) return { added: Money.zero(), onEarlier };
   const ar = r.side === 'ar';
   const batch = createHash('sha256').update([...r.refs].sort().join('\n')).digest('hex').slice(0, 16);
   list.push({
@@ -1114,7 +1703,7 @@ function applyResidual(list: OpenItem[], r: Residual): Decimal {
     // Identified by the transactions behind it: those post once, so this item is created once.
     docKey: `residual|${key}|${batch}`,
   });
-  return rest;
+  return { added: rest, onEarlier };
 }
 
 /**
@@ -1173,7 +1762,7 @@ export async function importOpenItemsFromIif(
   // Identity of the QuickBooks document — never its open balance or PAID flag, which change
   // between exports as payments come in, nor (when it has a number) its total, which changes
   // when the document is edited in QuickBooks. Without a number the total tells documents apart.
-  const keyOf = (t: IIFTransaction, type: string, name: string, date: string, total: Decimal) => {
+  const keyWith = (t: IIFTransaction, type: string, name: string, date: string, total: Decimal) => {
     const num = (t.num ?? '').trim();
     return ['doc', type, canonicalName(name).toLowerCase(), num, date, ...(num ? [] : [toAmountString(total)])].join('|');
   };
@@ -1193,16 +1782,52 @@ export async function importOpenItemsFromIif(
     (isAr ? ar : ap).push({ ...base, kind, openBalance: toAmountString(owed.abs()) });
   };
   const sideOf = (type: string): LedgerSide => (type === 'BILL' || type === 'BILLCRED' || type === 'BILL REFUND' ? 'ap' : 'ar');
-  // What each QuickBooks document adds to the balance in this file, at its full total (summed
-  // when the file repeats a document identity).
-  const fileTotals = new Map<string, Decimal>();
+  // Which date goes into each document's identity. The same document can reach the books under
+  // two readings of its date: a file that writes the day first was read month-first by every
+  // version up to 1.8.12 ("05/02/2024" as May 2) and is read day-first now (qbImport.ts
+  // applyIifDateOrder, which keeps the original in `dateAsWritten`); and the same books can be
+  // exported once month-first and once day-first. Either way it must be found, not created again.
+  //   - With a number: the document is looked up under the date as read and, when the books do
+  //     not have it there, under that date with day and month swapped. One number for one name
+  //     on two mirrored dates is not something to expect.
+  //   - Without a number the identity is name, date and amount, where mirrored dates can well
+  //     be two documents: only the reading 1.8.12 used is tried (the date as written, read
+  //     month-first; "14/02/2024" was refused then, so the date as now read stands in).
+  // The document itself is always dated by the date as now read.
+  const keys = new Map<IIFTransaction, string>();
+  /** Documents found under another date than the one the file means. */
+  const otherDate = new Set<IIFTransaction>();
   for (const t of txns) {
     const type = t.type.trim().toUpperCase();
     const date = parseQbDate(t.date);
     const total = parseAmount(t.lines[0]?.amount);
     const name = t.name ?? t.lines[0]?.name;
     if (!date || !total || !name) continue;
-    const k = keyOf(t, type, name, date, total);
+    let other: string | null;
+    if ((t.num ?? '').trim()) {
+      const [y, m, d] = date.split('-');
+      const swapped = Number(d) <= 12 && d !== m ? `${y}-${d}-${m}` : null;
+      const side = sideOf(type);
+      // The swapped date first: mostly it is not there, and then the date as read is the key.
+      other =
+        swapped && (await earlier(side, keyWith(t, type, name, swapped, total))) && !(await earlier(side, keyWith(t, type, name, date, total)))
+          ? swapped
+          : null;
+    } else {
+      const written = t.dateAsWritten ? parseQbDate(t.dateAsWritten) : null;
+      other = written && written !== date ? written : null;
+    }
+    keys.set(t, keyWith(t, type, name, other ?? date, total));
+    if (other) otherDate.add(t);
+  }
+  // What each QuickBooks document adds to the balance in this file, at its full total (summed
+  // when the file repeats a document identity).
+  const fileTotals = new Map<string, Decimal>();
+  for (const t of txns) {
+    const type = t.type.trim().toUpperCase();
+    const total = parseAmount(t.lines[0]?.amount);
+    const k = keys.get(t);
+    if (!k || !total) continue;
     const owed = sideOf(type) === 'ar' ? total : total.negated();
     fileTotals.set(k, (fileTotals.get(k) ?? Money.zero()).plus(owed));
   }
@@ -1213,7 +1838,7 @@ export async function importOpenItemsFromIif(
     const date = parseQbDate(t.date);
     const total = parseAmount(t.lines[0]?.amount);
     const name = t.name ?? t.lines[0]?.name;
-    const docKey = date && total && name ? keyOf(t, type, name, date, total) : null;
+    const docKey = keys.get(t) ?? null;
     const qbTotal = docKey ? toAmountString(fileTotals.get(docKey)!) : null;
     const before = docKey ? await earlier(docSide, docKey) : null;
     if (before && docKey && date && total && name) {
@@ -1225,6 +1850,19 @@ export async function importOpenItemsFromIif(
       standIn(docSide, { name, date, number: t.num ?? null, qbType: t.type, docKey, qbTotal }, kindOf(type, total), before.owed.plus(edit));
       skipped++;
       issues.push({ entity: docSide === 'ap' ? 'bill' : 'invoice', name: label, reason: 'duplicate', message: 'Already brought in by an earlier import.' });
+      // Brought in when this file's dates were read month-first, so it carries that date: only
+      // the person can put it right (nothing is re-dated behind their back).
+      if (t.dateAsWritten && otherDate.has(t)) {
+        const inBooks = await taggedDocDate(ctx, kindOf(type, total), docTag(docSide, docKey));
+        if (inBooks && inBooks !== date) {
+          issues.push({
+            entity: docSide === 'ap' ? 'bill' : 'invoice',
+            name: label,
+            reason: 'note',
+            message: `It is dated ${inBooks} in Ironbooks, but this file writes the day before the month and means ${date}. Correct its date in Ironbooks.`,
+          });
+        }
+      }
       continue;
     }
     if (t.paid) {
@@ -1291,18 +1929,29 @@ export async function importOpenItemsFromIif(
     if (r.amount.isNegative() && r.paid.isPositive()) r.amount = Decimal.min(0, r.amount.plus(r.paid));
     else if (r.amount.isPositive() && r.paid.isNegative()) r.amount = Decimal.max(0, r.amount.plus(r.paid));
     if (Money.round2(r.amount).isZero()) continue;
-    const added = applyResidual(r.side === 'ar' ? ar : ap, r);
+    const { added, onEarlier } = applyResidual(r.side === 'ar' ? ar : ap, r, seenKeys);
     const docs = r.side === 'ar' ? 'invoices' : 'bills';
-    issues.push({
-      entity: r.side === 'ar' ? 'invoice' : 'bill',
-      name: r.name,
-      reason: 'note',
-      message: r.amount.isNegative()
-        ? `${toAmountString(r.amount.abs())} of payments or credits in this file was applied to the open ${docs} of ${r.name}` +
+    let message: string;
+    if (r.amount.isNegative()) {
+      // Payments on a document this file brings in lower what it comes in at: applied. Payments
+      // on a document the books already hold do not touch it: they come in as a credit beside
+      // it, and saying "applied" for those sent the person looking for something that is not there.
+      const here = Money.round2(r.amount.abs()).minus(onEarlier);
+      const applied = here.greaterThan(0)
+        ? `${toAmountString(here)} of payments or credits in this file was applied to the open ${docs} of ${r.name}` +
           (added.isZero() ? '.' : `; ${toAmountString(added)} more than those ${docs} was brought in as an unapplied credit.`)
-        : `${toAmountString(r.amount)} of charges in this file without an open document was applied to the open credits of ${r.name}` +
-          (added.isZero() ? '.' : `; ${toAmountString(added)} was brought in as an open balance.`),
-    });
+        : '';
+      const beside = onEarlier.greaterThan(0)
+        ? `${toAmountString(onEarlier)} of payments or credits in this file is for ${docs} of ${r.name} that are already in Ironbooks. ` +
+          `It was brought in as an unapplied credit: apply it to those ${docs} in Ironbooks.`
+        : '';
+      message = [applied, beside].filter(Boolean).join(' ');
+    } else {
+      message =
+        `${toAmountString(r.amount)} of charges in this file without an open document was applied to the open credits of ${r.name}` +
+        (added.isZero() ? '.' : `; ${toAmountString(added)} was brought in as an open balance.`);
+    }
+    issues.push({ entity: r.side === 'ar' ? 'invoice' : 'bill', name: r.name, reason: 'note', message });
   }
   const out = { invoices: 0, bills: 0, credits: 0, skipped, issues };
   for (const [side, list] of [['ar', ar], ['ap', ap]] as const) {
@@ -1325,7 +1974,7 @@ export async function importOpenItemsFromIif(
 
 /**
  * A/R and A/P control accounts vs the aging reports. A/R control excludes Retainage
- * Receivable (1250), which the open-invoice aging also leaves out.
+ * Receivable (isRetainageAccount), which the open-invoice aging also leaves out.
  */
 export async function arApReconciliation(ctx: ServiceContext, asOf?: Date): Promise<{ ar: ReconciliationSide; ap: ReconciliationSide }> {
   const cutoff = asOf ?? new Date(Date.UTC(9999, 0, 1));
@@ -1336,7 +1985,7 @@ export async function arApReconciliation(ctx: ServiceContext, asOf?: Date): Prom
     apAging(ctx, cutoff),
   ]);
   const side = (rows: typeof arRows, sign: 1 | -1, agingTotal: string): ReconciliationSide => {
-    const list = rows.filter((r) => r.code !== '1250').map((r) => ({ code: r.code, name: r.name, bal: sign === 1 ? r.debitBalance : r.debitBalance.negated() }));
+    const list = rows.filter((r) => !isRetainageAccount(r)).map((r) => ({ code: r.code, name: r.name, bal: sign === 1 ? r.debitBalance : r.debitBalance.negated() }));
     const control = list.reduce((s, r) => s.plus(r.bal), Money.zero());
     const aging = Money.of(agingTotal);
     const diff = control.minus(aging);

@@ -49,6 +49,7 @@ import {
   postJournalEntry,
   voidJournalEntry,
 } from '@/lib/services/posting';
+import { voidOpenItemOffset } from './openItemsOffset';
 import { receivePurchasedStock } from './bills';
 import { restoreLayerDraws, takeFromLayers } from './fifo';
 import { bookValueRelief, sellOutRelief } from './inventory';
@@ -1462,6 +1463,8 @@ async function voidVendorCreditInTx(ctx: ServiceContext, id: string) {
     if (credit.postedEntryId) {
       await voidJournalEntry(tx, credit.postedEntryId);
     }
+    // An open item brought in from QuickBooks: its conversion offset goes with it (openItemsOffset.ts).
+    await voidOpenItemOffset(tx, { kind: 'vendor_credit', memo: credit.memo, total: credit.total, date: credit.date });
     // Returned items come back on hand at the cost they left with.
     await restoreCreditStock(tx, credit);
 

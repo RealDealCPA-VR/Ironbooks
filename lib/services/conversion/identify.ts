@@ -94,12 +94,29 @@ const joinRows = (rows: GridRow[]) =>
  * report. A workbook can start with a "QuickBooks Export Tips" sheet, whose rows are not the
  * title. Without known headings, the first rows of the file.
  */
-function titleText(sheets: GridSheet[]): string {
+function titleRows(sheets: GridSheet[]): GridRow[] {
   for (const s of sheets) {
     const at = s.rows.findIndex((r) => isHeadingRow(r.cells));
-    if (at >= 0) return joinRows(s.rows.slice(0, Math.min(at, 12)));
+    if (at >= 0) return s.rows.slice(0, Math.min(at, 12));
   }
-  return joinRows(sheets.flatMap((s) => s.rows).slice(0, 8));
+  return sheets.flatMap((s) => s.rows).slice(0, 8);
+}
+
+/**
+ * The report's period from its title block. The whole block as one text first, as it always was
+ * read, so every title read before reads the same. Then row by row, as the General Ledger import
+ * reads it (parseGlGrid): a report for one whole month is titled "January 2024", which is a
+ * period only when the text is nothing else, so it was not found in the block as a whole and the
+ * file was turned down with "The report's dates were not found".
+ */
+function periodOf(rows: GridRow[]): { start?: string; end?: string } | undefined {
+  const whole = parsePeriodLabel(joinRows(rows));
+  if (whole) return whole;
+  for (const r of rows) {
+    const p = parsePeriodLabel(joinRows([r]));
+    if (p) return p;
+  }
+  return undefined;
 }
 
 function basisOf(title: string): 'accrual' | 'cash' | null {
@@ -136,9 +153,10 @@ function identifyIif(name: string, text: string): IdentifiedFile {
 /** Which report a grid is, trying the most specific shape first. */
 function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
   const rows = sheets.flatMap((s) => s.rows);
-  const title = titleText(sheets);
+  const heading = titleRows(sheets);
+  const title = joinRows(heading);
   const basis = basisOf(title);
-  const period = parsePeriodLabel(title) ?? undefined;
+  const period = periodOf(heading);
   const asOf = asOfOf(title);
   const base = { name, basis, dates: { ...period, ...(asOf ? { asOf } : {}) } };
   const cashProblem = (kind: Exclude<ConversionFileKind, 'unknown'>) =>

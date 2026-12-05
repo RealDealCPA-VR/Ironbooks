@@ -245,13 +245,33 @@ describe('wave-2 QB migration — adversarial QA', { timeout: 180_000 }, () => {
       expect(rec.ap.control).toBe('0.00');
     });
 
-    it('re-importing a report whose open balance CHANGED is refused (would double count)', async () => {
+    // Was "…is refused (would double count)". Up to 1.8.12 INV-1 at 600.00 was taken for a second
+    // invoice and refused only because the ledger had no balance left for it. It is the invoice
+    // already in the books (same number and date), and it is never brought in a second time.
+    it('re-importing a report whose open balance CHANGED brings nothing in twice', async () => {
       const before = (await ctx.db.select().from(invoices).where(eq(invoices.companyId, ctx.companyId))).length;
+      const inv1 = (openBalance: string) =>
+        importOpenItems(ctx, {
+          side: 'ar',
+          alreadyInGl: true,
+          items: [{ kind: 'invoice', name: 'Pay Co', date: '2025-11-30', number: 'INV-1', openBalance }],
+        });
+      // 600.00 is what is open on INV-1 in Ironbooks after the 400.00 received above.
+      const same = await inv1('600.00');
+      expect(same).toMatchObject({ invoices: 0, skipped: 1 });
+      expect(same.issues.map((i) => i.message)).toEqual(['Already brought in by an earlier import.']);
+      // Any other amount: listed as changed, and still not brought in.
+      const changed = await inv1('700.00');
+      expect(changed).toMatchObject({ invoices: 0, skipped: 1 });
+      expect(changed.issues.map((i) => [i.reason, i.message])).toEqual([
+        ['note', 'Ironbooks has 600.00 open on it (brought in at 1000.00) and QuickBooks shows 700.00; check the payments recorded on it in Ironbooks.'],
+      ]);
+      // An invoice that is not in the books and that the ledger has no balance for is still refused.
       await expect(
         importOpenItems(ctx, {
           side: 'ar',
           alreadyInGl: true,
-          items: [{ kind: 'invoice', name: 'Pay Co', date: '2025-11-30', number: 'INV-1', openBalance: '600.00' }],
+          items: [{ kind: 'invoice', name: 'Pay Co', date: '2026-01-20', number: 'INV-9', openBalance: '250.00' }],
         }),
       ).rejects.toMatchObject({ code: 'VALIDATION' });
       const after = (await ctx.db.select().from(invoices).where(eq(invoices.companyId, ctx.companyId))).length;
