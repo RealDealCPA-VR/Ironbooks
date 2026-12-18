@@ -104,6 +104,51 @@ describe('Conversion: files it does not use are left out, files it cannot read s
     expect(plan.problems[1]).toBe('Unpaid Bills.csv: The file is empty.');
   });
 
+  it('an empty report whose title does not name it is a problem, not Open Invoices by default', async () => {
+    // No report title: with no lines, nothing says whether this is Open Invoices or Unpaid Bills
+    // (the reader falls back to A/R). It must not stand as an empty Open Invoices report.
+    const untitled = enc(['"Rock Castle Test Co"', '"As of March 31, 2024"', ',Type,Date,Num,Due Date,Aging,Open Balance', 'TOTAL,,,,,,0.00'].join('\n'));
+    const f = await identifyFile({ name: 'report.csv', bytes: untitled });
+    expect([f.kind, f.count, f.unreadable]).toEqual(['unknown', 0, true]);
+    expect(f.problems).toHaveLength(1);
+    expect(f.problems[0]).toMatch(/^This looks like an Open Invoices or Unpaid Bills report with nothing in it, but its title does not say which\. Export it again with its title block/);
+    const plan = await planConversion([TB, { name: 'report.csv', bytes: untitled }]);
+    expect(plan.files[1].notUsed ?? false).toBe(false);
+    expect(plan.problems).toHaveLength(1);
+    expect(plan.problems[0]).toMatch(/^report\.csv: This looks like an Open Invoices or Unpaid Bills report with nothing in it/);
+    expect(plan.steps.map((s) => s.key)).toEqual(['opening']);
+  });
+
+  it('an open-items report the reader refuses stays a problem, with the reader\'s own reason', async () => {
+    // Re-saved in a European Excel: "1.234,56". It has the Open Balance column, so it is the
+    // report the conversion needs, and used to fall through to "not one of the reports" and now
+    // would be left out in silence.
+    const decimalComma = enc(
+      [
+        '"Rock Castle Test Co"',
+        '"Open Invoices"',
+        '"As of March 31, 2024"',
+        ',,Type,Date,Num,Terms,Due Date,Aging,Open Balance',
+        'Acme Corp,,,,,,,,',
+        ',,Invoice,03/15/2024,5001,Net 30,04/14/2024,,"1.234,56"',
+        'Total Acme Corp,,,,,,,,"1.234,56"',
+        'TOTAL,,,,,,,,"1.234,56"',
+      ].join('\n'),
+    );
+    const f = await identifyFile({ name: 'Open Invoices.csv', bytes: decimalComma });
+    expect([f.kind, f.unreadable]).toEqual(['unknown', true]);
+    expect(f.problems.join(' ')).toMatch(/decimal comma/);
+    // Without the Type column the reader cannot place the lines: the same, with its own fix.
+    const noType = enc(['"Open Invoices"', '"As of March 31, 2024"', ',,Date,Num,Open Balance', ',,03/15/2024,5001,100.00'].join('\n'));
+    const g = await identifyFile({ name: 'Open Invoices.csv', bytes: noType });
+    expect([g.kind, g.unreadable]).toEqual(['unknown', true]);
+    expect(g.problems.join(' ')).toMatch(/Type, Date, Num and Open Balance columns/);
+    const plan = await planConversion([TB, { name: 'Open Invoices.csv', bytes: decimalComma }]);
+    expect(plan.files[1].notUsed ?? false).toBe(false);
+    expect(plan.problems).toHaveLength(1);
+    expect(plan.problems[0]).toMatch(/^Open Invoices\.csv: .*decimal comma/);
+  });
+
   it('two files left out are never "the same step"', async () => {
     const plan = await planConversion([TB, { name: 'a.csv', bytes: enc('a,b\n1,2\n') }, { name: 'b.csv', bytes: enc('c,d\n3,4\n') }]);
     expect(plan.problems).toEqual([]);

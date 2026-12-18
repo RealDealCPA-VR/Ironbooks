@@ -291,6 +291,15 @@ function sideOfTitle(title: string, [ap, ar]: [RegExp, RegExp]): LedgerSide | nu
 }
 
 /**
+ * The report a title block names ("Open Invoices", "Unpaid Bills Detail", an aging), or null when
+ * it names neither. For a report with no lines this is the only thing that says which side it is:
+ * parseOpenItemsGrid falls back to A/R when nothing does.
+ */
+export function namedReportSide(title: string): LedgerSide | null {
+  return sideOfTitle(title.toLowerCase(), REPORT_NAME_SIDE);
+}
+
+/**
  * Parse a QuickBooks Open Invoices / Unpaid Bills (or aging detail) report grid. Group header
  * rows ("Acme Corp", then indented "Job 1") build the customer / vendor name; "Total …" rows
  * close a group; transaction rows carry Type / Date / Num / Due Date / Open Balance.

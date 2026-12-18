@@ -10,7 +10,7 @@
 import { ServiceError } from '../_base';
 import { isGlHeaderCells, loadGrid, type GridRow, type GridSheet } from '../qbGlFiles';
 import { parsePeriodLabel, parseReferenceSheets } from '../qbGlParse';
-import { parseOpenItemsGrid } from '../openItemsImport';
+import { namedReportSide, parseOpenItemsGrid } from '../openItemsImport';
 
 export type ConversionFileKind =
   | 'iif-lists'
@@ -169,14 +169,32 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
       ? [`This report is on a cash basis. Run it again on an accrual basis (Customize Report → Report Basis: Accrual), then export it: ${QB_EXPORT_PATHS[kind]}.`]
       : [];
 
+  // Customer / Vendor Balance Detail: its Type, Date and Amount columns look like a General
+  // Ledger's, but it is the A/R or A/P history. Say which report brings the open documents.
+  const balanceDetail = /\b(customer|vendor) balance (detail|summary)\b/i.exec(title);
+
   // Open Invoices / Unpaid Bills: an Open Balance column.
   const hasOpenBalance = rows.some((r) => r.cells.some((c) => /^open bal(ance)?$/i.test(c.trim())));
   if (hasOpenBalance) {
     try {
       const parsed = parseOpenItemsGrid(rows);
-      const kind = parsed.side === 'ar' ? 'open-invoices' : 'unpaid-bills';
       // A company with nothing open exports the report empty, as the checklist asks: that is an
-      // answer (nothing is owed), not a problem. It stopped the whole conversion.
+      // answer (nothing is owed), not a problem. It stopped the whole conversion. With no lines,
+      // only the title says which report it is (the parser falls back to A/R): without one, the
+      // file may be an Unpaid Bills report, and must not stand as Open Invoices.
+      if (!parsed.items.length && !namedReportSide(title)) {
+        return {
+          ...base,
+          kind: 'unknown',
+          label: LABELS.unknown,
+          count: 0,
+          problems: [
+            `This looks like an Open Invoices or Unpaid Bills report with nothing in it, but its title does not say which. Export it again with its title block (Customize Report → Header/Footer: Report Title): ${QB_EXPORT_PATHS['open-invoices']} or ${QB_EXPORT_PATHS['unpaid-bills']}.`,
+          ],
+          unreadable: true,
+        };
+      }
+      const kind = parsed.side === 'ar' ? 'open-invoices' : 'unpaid-bills';
       const none = parsed.items.length ? '' : `: no open ${kind === 'open-invoices' ? 'invoices' : 'bills'}`;
       return {
         ...base,
@@ -185,14 +203,17 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
         count: parsed.items.length,
         problems: [],
       };
-    } catch {
-      // not a usable open-items report: fall through
+    } catch (err) {
+      // The Open Balance column says this is the report the conversion needs, and the reader says
+      // why it cannot read it (no Type column, an amount with a decimal comma): that is a problem
+      // with the reader's own fix, never a file to leave out. A Balance Detail report with such a
+      // column gets its own answer below.
+      if (err instanceof ServiceError && !balanceDetail) {
+        return { ...base, kind: 'unknown', label: LABELS.unknown, count: rows.length, problems: [err.message], unreadable: true };
+      }
+      // anything else: not a usable open-items report, fall through
     }
   }
-
-  // Customer / Vendor Balance Detail: its Type, Date and Amount columns look like a General
-  // Ledger's, but it is the A/R or A/P history. Say which report brings the open documents.
-  const balanceDetail = /\b(customer|vendor) balance (detail|summary)\b/i.exec(title);
   if (balanceDetail) {
     const customer = balanceDetail[1].toLowerCase() === 'customer';
     const kind = customer ? 'open-invoices' : 'unpaid-bills';

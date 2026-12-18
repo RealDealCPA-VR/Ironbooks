@@ -117,6 +117,8 @@ that cannot be used shows **Needs a new export** with the reason:
 | Open Invoices (or Unpaid Bills) is as of another day than the Trial Balance | Export both as of the same day. |
 | Two files are both the same step | Remove one. |
 | The file is empty, or an old-style Excel `.xls` | Export it again (Excel `.xlsx`, CSV or PDF). |
+| An Open Invoices or Unpaid Bills report cannot be read (no Type column, amounts with a decimal comma) | Export it again from QuickBooks with its columns as they are; do not re-save it in Excel. |
+| An empty Open Invoices or Unpaid Bills report whose title does not say which it is | Export it with its title block (Customize Report → Header/Footer: Report Title). |
 
 A file the conversion does not use is marked **Not used** and left out, with the reason in the
 notes under the files; it does not stop the conversion. That covers a General Ledger or an
@@ -126,7 +128,8 @@ Detail. A file that cannot be read at all is never left out, as it may be one of
 conversion needs.
 
 A company with no open invoices (or no unpaid bills) can drop the empty report: it says so, and
-the conversion brings nothing for it.
+the conversion brings nothing for it. The empty report needs its title block, as nothing else in
+it says whether it is Open Invoices or Unpaid Bills.
 
 ### Step 5. Choose an account where the screen asks
 
