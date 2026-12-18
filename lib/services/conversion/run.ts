@@ -145,6 +145,16 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
       }
       continue;
     }
+    // Any other file the conversion does not use (a Balance Sheet, a Customer Balance Detail,
+    // QuickBooks' own company file) is left out with the reason, as above: an extra file dropped
+    // "to be safe" stopped the whole conversion until it was removed. A file that could not be
+    // read stays a problem: it may be the very report the conversion needs.
+    if (f.kind === 'unknown' && !f.unreadable) {
+      notes.push(`${f.name} is left out. ${f.problems.join(' ')}`.trim());
+      f.problems = [];
+      f.notUsed = true;
+      continue;
+    }
     for (const p of f.problems) problems.push(`${f.name}: ${p}`);
     const step = STEP_OF[f.kind];
     if (!step) continue;
@@ -397,6 +407,12 @@ export async function runConversion(
         });
       } else {
         const side = step.key === 'open-invoices' ? 'ar' : 'ap';
+        // QuickBooks' report has nothing open: nothing to bring. It stays a step so the report card
+        // compares A/R (A/P) with the report's total, zero.
+        if (!plan.files.find((f) => f.name === step.file)?.count) {
+          out.push({ ...base, summary: `No ${side === 'ar' ? 'open invoices' : 'unpaid bills'} in the report: nothing to bring` });
+          continue;
+        }
         // allowOverGl: QuickBooks' own Open Invoices (Unpaid Bills) report can total more than A/R
         // (A/P) on its Trial Balance. Refusing left no way on (the advice was for the import
         // screens), so the documents come across as they are, the part the Trial Balance does not

@@ -33,10 +33,22 @@ function plan(names: string[]) {
         : n.startsWith('Lists')
           ? // As the server answers for an IIF: its sections (ACCNT = it brings the chart of accounts).
             { ...file(n, 'iif-lists', 'Lists (chart of accounts, customers, vendors, items)'), iifSections: ['ACCNT', 'CUST', 'VEND', 'INVITEM'] }
-          : file(n, 'unknown', 'Not recognised', ['This file is not one of the QuickBooks reports the conversion uses.']),
+          : n.endsWith('.xls')
+            ? // A file the server cannot read: it stays a problem.
+              { ...file(n, 'unknown', 'Not recognised', ['This is an old-style Excel .xls file. In Excel choose File → Save As → Excel Workbook (.xlsx).']), unreadable: true }
+            : // A file the server reads and does not use: left out, with the reason in the notes.
+              { ...file(n, 'unknown', 'Not recognised'), notUsed: true },
   );
   const problems = files.flatMap((f) => f.problems.map((p) => `${f.name}: ${p}`));
-  return { path: 'start-fresh', files, steps: [], balancesAsOf: '2025-12-31', problems, notes: ['No Unpaid Bills report: any A/P balance comes in as one total, without the bills behind it.'] };
+  const leftOut = files.filter((f) => 'notUsed' in f).map((f) => `${f.name} is left out. This file is not one of the QuickBooks reports the conversion uses.`);
+  return {
+    path: 'start-fresh',
+    files,
+    steps: [],
+    balancesAsOf: '2025-12-31',
+    problems,
+    notes: [...leftOut, 'No Unpaid Bills report: any A/P balance comes in as one total, without the bills behind it.'],
+  };
 }
 
 const steps = [
@@ -221,12 +233,22 @@ domTest('With a lists file, a rehearsal that finds a line with no account asks f
   equal(JSON.stringify(sent), JSON.stringify([{ 'office rent': 'code:6400' }, { 'office rent': 'code:6400' }]), 'the answer goes with the rehearsal and the run');
 });
 
-domTest('A file that is not a QuickBooks report says so, and blocks the conversion', async () => {
+domTest('A file that is not a QuickBooks report is left out, with the reason, and does not block the conversion', async () => {
   stub();
   await mount(<ConversionAssistant />);
-  await drop(['Trial Balance.csv', 'notes.csv']);
+  await drop(['Lists.IIF', 'Trial Balance.csv', 'notes.csv']);
+  await until(() => textOf().includes('Not used') || null, 'the file left out');
+  check(textOf().includes('notes.csv is left out. This file is not one of the QuickBooks reports'), 'the reason shows');
+  check(!textOf().includes('Needs a new export'), 'it is not a problem');
+  check(!button('Rehearse')?.disabled, 'the conversion can go on');
+});
+
+domTest('A file that cannot be read says so, and blocks the conversion', async () => {
+  stub();
+  await mount(<ConversionAssistant />);
+  await drop(['Lists.IIF', 'Trial Balance.csv', 'Unpaid Bills.xls']);
   await until(() => textOf().includes('Needs a new export') || null, 'the problem file');
-  check(textOf().includes('not one of the QuickBooks reports'), 'the reason shows');
+  check(textOf().includes('old-style Excel .xls'), 'the reason shows');
   check(button('Rehearse')?.disabled, 'nothing can run while a file has a problem');
 });
 

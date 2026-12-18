@@ -1431,7 +1431,7 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Open Migrate from QuickBooks (File > Migrate from QuickBooks…, or "Convert from QuickBooks…" on the start screen).', link: L('Migrate from QuickBooks', '/qb-import') },
       { text: 'In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start, and the Open Invoices and Unpaid Bills reports for the same day.' },
-      { text: 'Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again.' },
+      { text: 'Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again, and a file the conversion does not use is left out with the reason. A company with nothing open can drop its empty Open Invoices or Unpaid Bills report.' },
       { text: 'Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none.' },
       { text: 'If a Trial Balance line has no matching account, the screen lists it under "Choose an account for these Trial Balance lines". Pick an account for each line, then click Rehearse again.' },
       { text: 'The report card is saved with the company. Open it, compare it with QuickBooks, type your name under "Reviewed by" and click "Sign off", then click "Print" or "Download PDF" for the client file.', link: L('Conversion Report Card', '/reports/conversion-report-card') },

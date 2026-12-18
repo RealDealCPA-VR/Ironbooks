@@ -116,11 +116,17 @@ that cannot be used shows **Needs a new export** with the reason:
 | The Trial Balance date was not found | Export it with its title block. |
 | Open Invoices (or Unpaid Bills) is as of another day than the Trial Balance | Export both as of the same day. |
 | Two files are both the same step | Remove one. |
-| QuickBooks' own company file or backup | Only QuickBooks can open it. Export the reports on the checklist. |
-| Not one of the QuickBooks reports the conversion uses | Remove it, or export the right report. |
+| The file is empty, or an old-style Excel `.xls` | Export it again (Excel `.xlsx`, CSV or PDF). |
 
-A General Ledger or an Account Listing among the files is not needed to start fresh. The
-screen says so and leaves it out.
+A file the conversion does not use is marked **Not used** and left out, with the reason in the
+notes under the files; it does not stop the conversion. That covers a General Ledger or an
+Account Listing (not needed to start fresh), QuickBooks' own company file or backup (only
+QuickBooks can open it), and any other report, such as a Balance Sheet or a Customer Balance
+Detail. A file that cannot be read at all is never left out, as it may be one of the reports the
+conversion needs.
+
+A company with no open invoices (or no unpaid bills) can drop the empty report: it says so, and
+the conversion brings nothing for it.
 
 ### Step 5. Choose an account where the screen asks
 

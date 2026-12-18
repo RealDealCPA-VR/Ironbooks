@@ -35,8 +35,13 @@ export interface IdentifiedFile {
   count: number;
   /** Problems that stop this file being used, each with the fix. */
   problems: string[];
-  /** Set by the conversion plan: a recognised file the conversion does not use (it says why in its notes). */
+  /** Set by the conversion plan: a file the conversion does not use (it says why in its notes). */
   notUsed?: boolean;
+  /**
+   * The file could not be read at all (empty, an old .xls, damaged). It may be one of the reports
+   * the conversion needs, so the plan never leaves it out: its problem stops the conversion.
+   */
+  unreadable?: boolean;
 }
 
 /** Exact QuickBooks Desktop menu paths, used in the problems' fixes. */
@@ -170,12 +175,15 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
     try {
       const parsed = parseOpenItemsGrid(rows);
       const kind = parsed.side === 'ar' ? 'open-invoices' : 'unpaid-bills';
+      // A company with nothing open exports the report empty, as the checklist asks: that is an
+      // answer (nothing is owed), not a problem. It stopped the whole conversion.
+      const none = parsed.items.length ? '' : `: no open ${kind === 'open-invoices' ? 'invoices' : 'bills'}`;
       return {
         ...base,
         kind,
-        label: `${LABELS[kind]}${asOf ? ` as of ${fmtDate(asOf)}` : ''}`,
+        label: `${LABELS[kind]}${asOf ? ` as of ${fmtDate(asOf)}` : ''}${none}`,
         count: parsed.items.length,
-        problems: parsed.items.length ? [] : [`No open ${kind === 'open-invoices' ? 'invoices' : 'bills'} were found in this report.`],
+        problems: [],
       };
     } catch {
       // not a usable open-items report: fall through
@@ -195,7 +203,7 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
       label: report,
       count: rows.length,
       problems: [
-        `This is a ${report} report, which the conversion does not use. For the ${customer ? 'invoices customers still owe' : 'bills still to pay'}, export ${LABELS[kind]} instead (${QB_EXPORT_PATHS[kind]}), or remove this file.`,
+        `This is a ${report} report, which the conversion does not use. For the ${customer ? 'invoices customers still owe' : 'bills still to pay'}, export ${LABELS[kind]} instead (${QB_EXPORT_PATHS[kind]}).`,
       ],
     };
   }
@@ -256,7 +264,7 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
 /** Say what one dropped file is. Never throws for a bad file: the reason goes in `problems`. */
 export async function identifyFile(file: { name: string; bytes: Uint8Array }): Promise<IdentifiedFile> {
   const { name, bytes } = file;
-  const unknown = (problem: string): IdentifiedFile => ({
+  const unknown = (problem: string, unreadable: boolean): IdentifiedFile => ({
     name,
     kind: 'unknown',
     label: LABELS.unknown,
@@ -264,19 +272,21 @@ export async function identifyFile(file: { name: string; bytes: Uint8Array }): P
     basis: null,
     count: 0,
     problems: [problem],
+    ...(unreadable ? { unreadable: true } : {}),
   });
   if (/\.(qbw|qbb|qbm|qbx|tlg|nd)$/i.test(name)) {
     return unknown(
       "This is QuickBooks' own company file or backup, which only QuickBooks can open. In QuickBooks, export the reports on the checklist instead.",
+      false,
     );
   }
-  if (bytes.length === 0) return unknown('The file is empty.');
+  if (bytes.length === 0) return unknown('The file is empty.', true);
   try {
     const grid = await loadGrid(bytes, name);
     if (grid.kind === 'iif') return identifyIif(name, grid.text ?? '');
     return identifyGrid(name, grid.sheets);
   } catch (err) {
-    if (err instanceof ServiceError) return unknown(err.message);
+    if (err instanceof ServiceError) return unknown(err.message, true);
     throw err;
   }
 }

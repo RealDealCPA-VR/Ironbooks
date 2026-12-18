@@ -3842,7 +3842,7 @@
           "text": "In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start, and the Open Invoices and Unpaid Bills reports for the same day."
         },
         {
-          "text": "Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again."
+          "text": "Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again, and a file the conversion does not use is left out with the reason. A company with nothing open can drop its empty Open Invoices or Unpaid Bills report."
         },
         {
           "text": "Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none."
