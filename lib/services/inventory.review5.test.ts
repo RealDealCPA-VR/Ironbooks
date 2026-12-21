@@ -1068,7 +1068,7 @@ describe('review5 inventory', () => {
     expect(center).toMatch(/path: 'vendor-credits'/);
     for (const page of ['app/expenses/page.tsx', 'app/vendor-credits/page.tsx']) {
       const src = fs.readFileSync(path.resolve(process.cwd(), page), 'utf8');
-      expect(/useFocusParam\(/.test(src), `${page} reads ?focus=`).toBe(true);
+      expect(/useFocus(?:Param|Id)\(/.test(src), `${page} reads ?focus=`).toBe(true);
       // useSearchParams needs a Suspense boundary around the page (Next.js app router).
       expect(/<Suspense[\s\S]{0,200}<\/Suspense>/.test(src), `${page} has a Suspense boundary`).toBe(true);
     }

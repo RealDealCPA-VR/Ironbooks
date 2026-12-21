@@ -1124,6 +1124,19 @@ export async function resolveEntryNames(
       feed.set(r.id, { payee: r.payee, out: Money.of(r.amount).isNegative() });
     }
   }
+  // Deposits created from Bank Review "Add" carry their free-text payee on the matched
+  // bank_transactions row when no customer/vendor/other entity was linked on the deposit lines.
+  const feedPayeeByEntry = new Map<string, string>();
+  const depEntryIds = entries.filter((e) => e.sourceRef?.startsWith('deposit:')).map((e) => e.id);
+  for (let i = 0; i < depEntryIds.length; i += 2000) {
+    for (const r of await ctx.db
+      .select({ entryId: bankTransactions.matchedEntryId, payee: bankTransactions.payee })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.companyId, c), inArray(bankTransactions.matchedEntryId, depEntryIds.slice(i, i + 2000))))) {
+      const p = r.payee?.trim();
+      if (r.entryId && p) feedPayeeByEntry.set(r.entryId, p);
+    }
+  }
   // Reconciliation adjustments: the service charge credits the reconciled account (a Check), the
   // interest earned debits it (a Deposit). Both share the reconciliation's sourceRef.
   const reconOut = new Map<string, boolean>();
@@ -1292,6 +1305,10 @@ export async function resolveEntryNames(
           num: d.num ?? shownRef(e.reference, e.sourceRef),
         };
       }
+    }
+    if (!res.name) {
+      const fp = feedPayeeByEntry.get(e.id);
+      if (fp) res = { ...res, name: fp };
     }
     out.set(e.id, res);
   }

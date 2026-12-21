@@ -315,7 +315,7 @@ describe('QuickZoom to the source form', () => {
       const [pagePath, query] = href.split('?');
       const src = fs.readFileSync(path.join(process.cwd(), 'app', ...pagePath.split('/').filter(Boolean), 'page.tsx'), 'utf8');
       if (query.startsWith('open=')) expect(/useOpenParam\(/.test(src), `${kind}: ${pagePath} reads ?open=`).toBe(true);
-      else expect(/useFocusParam\(/.test(src), `${kind}: ${pagePath} reads ?focus=`).toBe(true);
+      else expect(/useFocus(?:Param|Id)\(/.test(src), `${kind}: ${pagePath} reads ?focus=`).toBe(true);
     }
     expect(openParamOf(`?open=${id}`)).toBe(id);
     expect(openParamOf('?open=javascript:alert(1)')).toBeNull();

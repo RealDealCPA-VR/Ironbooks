@@ -344,11 +344,19 @@ function EditAssetModal({
     e.preventDefault();
     setSaving(true);
     try {
+      const accountUpdates: Record<string, string | null> = {};
+      if (form.assetAccountId !== (asset!.assetAccountId ?? '')) {
+        accountUpdates.assetAccountId = form.assetAccountId || null;
+      }
+      if (form.depreciationExpenseAccountId !== (asset!.depreciationExpenseAccountId ?? '')) {
+        accountUpdates.depreciationExpenseAccountId = form.depreciationExpenseAccountId || null;
+      }
+      if (form.accumulatedDepreciationAccountId !== (asset!.accumulatedDepreciationAccountId ?? '')) {
+        accountUpdates.accumulatedDepreciationAccountId = form.accumulatedDepreciationAccountId || null;
+      }
       await api.patch(`/api/fixed-assets/${asset!.id}`, {
         name: form.name.trim(),
-        assetAccountId: form.assetAccountId || null,
-        depreciationExpenseAccountId: form.depreciationExpenseAccountId || null,
-        accumulatedDepreciationAccountId: form.accumulatedDepreciationAccountId || null,
+        ...accountUpdates,
         ...(locked
           ? {}
           : {

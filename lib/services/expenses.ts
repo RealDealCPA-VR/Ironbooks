@@ -171,6 +171,8 @@ interface PreparedExpense {
   /** Other Names payee (B3), validated to belong to the company. */
   otherNameId: string | null;
   isRefund: boolean;
+  /** Header memo, if entered; used on the payment GL line so reports show the check's memo. */
+  memo: string | null;
   /** Absolute transaction-currency total. */
   absTotal: Decimal;
   homeTotalStr: string;
@@ -463,6 +465,7 @@ async function prepareExpense(
     payeeDisplay,
     otherNameId,
     isRefund,
+    memo: input.memo?.trim() || null,
     absTotal,
     homeTotalStr: toAmountString(home.total),
     currency: fx.currency,
@@ -487,7 +490,7 @@ function buildGlLines(prep: PreparedExpense, method: ExpenseMethod, paymentAccou
   gl.push({
     accountId: paymentAccountId,
     ...(prep.isRefund ? { debit: prep.homeTotalStr } : { credit: prep.homeTotalStr }),
-    memo: entryDescription(prep, method),
+    memo: prep.memo || entryDescription(prep, method),
     // p1 fx: a foreign-currency bank / card line keeps the amount in its own currency.
     ...(prep.currency ? { foreignAmount: toAmountString(prep.absTotal) } : {}),
   });

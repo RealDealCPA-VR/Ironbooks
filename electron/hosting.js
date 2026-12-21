@@ -160,10 +160,35 @@ function tooLargeAnswer(max) {
  * sending its upload) gets the answer rather than a dropped connection, unless `answer.close`.
  */
 function answerInstead(req, res, answer) {
-  const headers = { 'content-type': answer.type, 'cache-control': 'no-store' };
+  const headers = {
+    'content-type': answer.type,
+    'content-length': String(Buffer.byteLength(answer.body)),
+    'cache-control': 'no-store',
+  };
   if (answer.close) headers.connection = 'close';
   if (answer.retryAfter) headers['retry-after'] = answer.retryAfter;
   res.writeHead(answer.status, headers);
+  if (answer.close && !req.complete && req.socket && !req.socket.destroyed) {
+    // RFC 9112 §9.6 graceful close: calling res.end() with Connection: close before the request
+    // ends causes Node to destroy the socket immediately, which on Windows sends TCP RST while
+    // client chunks are still in flight and drops the 413 response. Flush the answer, half-close
+    // the write side, and drain briefly until the peer closes (or a short cap expires).
+    const sock = req.socket;
+    res.write(answer.body, () => {
+      if (!sock.destroyed) sock.end();
+    });
+    req.resume();
+    const timer = setTimeout(() => {
+      if (!sock.destroyed) sock.destroy();
+    }, 150);
+    if (typeof timer.unref === 'function') timer.unref();
+    sock.once('end', () => {
+      clearTimeout(timer);
+      if (!sock.destroyed) sock.destroy();
+    });
+    sock.once('close', () => clearTimeout(timer));
+    return;
+  }
   res.end(answer.body);
   req.resume();
 }

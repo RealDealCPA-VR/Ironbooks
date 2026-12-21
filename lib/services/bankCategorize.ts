@@ -559,7 +559,7 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
         lines: offsets.map((o) => ({
           accountId: o.accountId,
           amount: o.txnAmount,
-          description: o.memo ?? input.memo ?? txn.description ?? null,
+          description: o.memo ?? input.memo ?? null,
           classId: o.classId,
           customerId: input.customerId ?? null,
         })),
@@ -582,7 +582,7 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
         extraLines: offsets.map((o) => ({
           accountId: o.accountId,
           amount: o.txnAmount,
-          description: o.memo ?? input.memo ?? txn.description ?? 'Bank deposit',
+          description: o.memo ?? input.memo ?? null,
           classId: o.classId,
           ...receivedFrom,
         })),

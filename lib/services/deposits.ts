@@ -888,7 +888,7 @@ async function prepareDeposit(
     {
       accountId: input.depositAccountId,
       debit: toAmountString(bankHome),
-      memo: 'Deposit to bank',
+      memo: input.memo?.trim() || 'Deposit to bank',
       ...(depCur ? { foreignAmount: netStr } : {}),
     },
   ];
@@ -938,7 +938,7 @@ async function prepareDeposit(
     })),
     ...extraLines.map((l) => ({
       paymentId: null,
-      description: l.description ?? 'Additional deposit line',
+      description: l.description ?? null,
       amount: toAmountString(Money.round2(l.amount)),
       // The credited account lives on the deposit's own row too (0037), so Reclassify can keep it
       // in step and the edit form re-sends the right account.

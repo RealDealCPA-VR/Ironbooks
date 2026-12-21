@@ -3,7 +3,7 @@
  * customer/vendor summary views. None of these touch the GL; they are pure
  * read-only projections over the invoices, bills, and journal_entry_lines tables.
  */
-import { and, asc, eq, gt, gte, inArray, isNotNull, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
 import {
   accounts,
   auditLogs,
@@ -1987,7 +1987,16 @@ export async function checkDetail(
   ctx: ServiceContext,
   range?: { from?: Date; to?: Date },
 ): Promise<CheckDetailReport> {
-  const expConds = [eq(expenses.companyId, ctx.companyId), eq(expenses.method, 'check' as const)];
+  const expConds = [
+    eq(expenses.companyId, ctx.companyId),
+    or(
+      eq(expenses.method, 'check' as const),
+      and(
+        eq(expenses.method, 'cash' as const),
+        sql`EXISTS (SELECT 1 FROM bank_transactions bt WHERE bt.company_id = ${ctx.companyId} AND bt.matched_entry_id = ${expenses.postedEntryId})`,
+      ),
+    )!,
+  ];
   if (range?.from) expConds.push(gte(expenses.date, range.from));
   if (range?.to) expConds.push(lte(expenses.date, range.to));
   const expRows = await ctx.db
@@ -2338,8 +2347,12 @@ export async function depositDetail(
     ? await ctx.db
         .select({
           depositId: depositLines.depositId,
+          paymentId: depositLines.paymentId,
           description: depositLines.description,
           amount: depositLines.amount,
+          accountId: depositLines.accountId,
+          entityType: depositLines.entityType,
+          entityId: depositLines.entityId,
           customerName: customers.displayName,
         })
         .from(depositLines)
@@ -2347,6 +2360,36 @@ export async function depositDetail(
         .leftJoin(customers, eq(paymentsReceived.customerId, customers.id))
         .where(inIds(depositLines.depositId, depIds))
     : [];
+  // Resolve From Account names and Received From entity names for extra lines, plus bank-feed
+  // payee fallback for deposits added from Bank Review.
+  const extraAcctIds = [...new Set(lineRows.map((l) => l.accountId).filter((x): x is string => !!x))];
+  const extraAcctNames = new Map<string, string>();
+  if (extraAcctIds.length) {
+    for (const a of await ctx.db
+      .select({ id: accounts.id, name: accounts.name })
+      .from(accounts)
+      .where(and(eq(accounts.companyId, ctx.companyId), inIds(accounts.id, extraAcctIds)))) {
+      extraAcctNames.set(a.id, a.name);
+    }
+  }
+  const namedExtra = lineRows.filter(
+    (l): l is typeof l & { entityType: string; entityId: string } => !!l.entityType && !!l.entityId,
+  );
+  const extraEntityNames = namedExtra.length ? await resolveEntityNames(ctx, namedExtra) : new Map<string, string>();
+  const feedPayeeByDepositId = new Map<string, string>();
+  const depIdByEntryId = new Map<string, string>();
+  for (const r of depRows) if (r.entryId) depIdByEntryId.set(r.entryId, r.id);
+  const depEntryIds = [...depIdByEntryId.keys()];
+  for (let i = 0; i < depEntryIds.length; i += 2000) {
+    for (const bt of await ctx.db
+      .select({ entryId: bankTransactions.matchedEntryId, payee: bankTransactions.payee })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.companyId, ctx.companyId), inArray(bankTransactions.matchedEntryId, depEntryIds.slice(i, i + 2000))))) {
+      const p = bt.payee?.trim();
+      const depId = bt.entryId ? depIdByEntryId.get(bt.entryId) : undefined;
+      if (depId && p) feedPayeeByDepositId.set(depId, p);
+    }
+  }
   // Lines that are not a received payment carry the deposit service's own codes in their
   // description ('salesReceipt:<id>', 'invoicePayment:<id>', 'cashback:<account id>') — they were
   // printed as is. Show what they are instead: the sales receipt / invoice and its customer, or
@@ -2392,10 +2435,14 @@ export async function depositDetail(
     const code = l.description ?? '';
     const doc = docOf.get(code);
     const coded = [RECEIPT_LINE_PREFIX, INVOICE_PAYMENT_LINE_PREFIX, CASHBACK_LINE_PREFIX].some((p) => code.startsWith(p));
+    const isExtra = !l.paymentId && !coded;
+    const entityName = l.entityType && l.entityId ? extraEntityNames.get(`${l.entityType}:${l.entityId}`) ?? null : null;
+    const acctName = l.accountId ? extraAcctNames.get(l.accountId) ?? null : undefined;
     linesById.get(l.depositId)!.push({
       description: doc ? doc.label : coded ? null : l.description,
-      customerName: l.customerName ?? doc?.customerName ?? null,
+      customerName: l.customerName ?? doc?.customerName ?? entityName ?? (isExtra ? (feedPayeeByDepositId.get(l.depositId) ?? null) : null),
       amount: toAmountString(l.amount),
+      ...(acctName !== undefined ? { accountName: acctName } : {}),
     });
   }
 

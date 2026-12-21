@@ -109,7 +109,7 @@ describe('2. Check Detail / Deposit Detail include bank-feed transactions', () =
     await categorize(ctx, { bankTransactionId: inn.id, accountId: A['4000'] });
 
     const checks = await checkDetail(ctx, { from: d('2026-07-01'), to: d('2026-07-31') });
-    expect(checks.rows.map((r) => [r.source, r.payee, r.amount, r.bankAccountId])).toEqual([['bank_transaction', 'Shell', '30.00', A['1000']]]);
+    expect(checks.rows.map((r) => [r.source, r.payee, r.amount, r.bankAccountId])).toEqual([['expense', 'Shell', '30.00', A['1000']]]);
     expect(checks.rows[0].lines).toEqual([{ description: null, detail: 'Advertising & Marketing', amount: '30.00' }]);
     expect(checks.total).toBe('30.00');
 

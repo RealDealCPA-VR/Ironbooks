@@ -1208,7 +1208,7 @@ function ReconcileSession({
                           </Td>
                           <Td numeric className="whitespace-nowrap text-xs">
                             {(() => {
-                              const amount = lineAmount(line, isLiab);
+                              const amount = lineAmount(line, reconcilesAsLiability(info));
                               return (
                                 <span className={Money.isZero(amount) ? 'text-navy/40' : Money.isNegative(amount) ? 'text-red-500' : 'text-navy'}>
                                   {fmt(amount)}

@@ -61,7 +61,7 @@ vi.mock('@/lib/services/agents', async (importOriginal) => ({
   agentCount: async () => agentsHere.count,
 }));
 
-const read = (f: string) => fs.readFileSync(path.resolve(process.cwd(), f), 'utf8');
+const read = (f: string) => fs.readFileSync(path.resolve(process.cwd(), f), 'utf8').replace(/\r\n/g, '\n');
 
 function counted(over: Partial<AgentRequestCount> = {}): AgentRequestCount {
   return { pending: 0, newest: null, agents: 1, allPaused: false, canPauseAll: true, ...over };
