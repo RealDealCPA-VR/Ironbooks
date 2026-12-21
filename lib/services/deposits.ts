@@ -39,6 +39,7 @@ import { and, eq, inArray, isNull, like, lte, ne, notExists, sql, type SQL } fro
 import {
   accounts,
   bouncedChecks,
+  classes,
   customers,
   deposits,
   depositLines,
@@ -67,7 +68,11 @@ import {
 import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry, type PostingLine } from './posting';
 import { planPostedEdit, retitleEntry } from './postedEdit';
-import { carryReconciledLines, prepareReconciledRepost } from './reconciledEdits';
+import {
+  carryReconciledLines,
+  getEntryReconciliationStatus,
+  rewriteReconciledOffsetsInPlace,
+} from './reconciledEdits';
 import { isDepositTargetAccount, isUndepositedFunds } from '@/lib/accountTypes';
 import { syncLineMemos } from './entryLineMemos';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
@@ -109,10 +114,12 @@ export const INVOICE_PAYMENT_LINE_PREFIX = 'invoicePayment:';
 // ---------------------------------------------------------------------------
 
 export interface ExtraDepositLineInput {
-  /** GL account credited by this line (e.g. Owner Contribution equity). */
+  /** GL account credited by this line (or debited when negative, e.g. merchant processing fees). */
   accountId: string;
   amount: string | number;
   description?: string | null;
+  /** Optional class dimension posted on the GL line. */
+  classId?: string | null;
   /**
    * QB "Received From": the customer / vendor / employee / other name the money came from. Kept on
    * the deposit line and posted as the Name of the credited journal line.
@@ -526,10 +533,11 @@ async function prepareDeposit(
     throw validation('Duplicate invoice payment in deposit.');
   }
 
-  const ufId = await getUFAccountId(ctx);
+  const needsUf = paymentIds.length > 0 || salesReceiptIds.length > 0 || invoicePaymentIds.length > 0;
+  const ufId = needsUf ? await getUFAccountId(ctx) : await systemAccountIdByCodeOrNull(ctx, '1050');
 
   // The deposit target must not be the UF account itself.
-  if (input.depositAccountId === ufId) {
+  if (ufId && input.depositAccountId === ufId) {
     throw validation('Cannot deposit into Undeposited Funds. Choose a bank account.', undefined, await bankAccountFix(ctx));
   }
 
@@ -751,13 +759,13 @@ async function prepareDeposit(
     }
   }
 
-  // ── extra lines: account ownership + positive amounts ───────────────────
+  // ── extra lines: account ownership + non-zero amounts (negative = fee/deduction) ─
   for (const [i, line] of extraLines.entries()) {
     if (!line.accountId) {
       throw validation(`Extra line ${i + 1}: accountId is required.`);
     }
-    if (Money.of(line.amount).lessThanOrEqualTo(0)) {
-      throw validation(`Extra line ${i + 1}: amount must be greater than zero.`);
+    if (Money.round2(line.amount).isZero()) {
+      throw validation(`Extra line ${i + 1}: amount cannot be zero.`);
     }
     const desc = line.description ?? '';
     if (
@@ -780,6 +788,7 @@ async function prepareDeposit(
     // A/R / A/P need their own forms (a customer payment, a vendor refund): a deposit line there
     // would move the control account without an open item behind it.
     assertNotControlLineAccount(lineAcct, `Extra line ${i + 1}`);
+    if (line.classId) await assertRefInCompany(ctx, classes, line.classId, `Extra line ${i + 1} class`);
     await assertReceivedFrom(ctx, line, `Extra line ${i + 1}`);
   }
 
@@ -838,30 +847,43 @@ async function prepareDeposit(
   // Undeposited Funds is relieved at the home value each payment was received at.
   // Use the home amount actually posted to UF by the payment's own entry (the stored payment
   // rate is rounded, so recomputing amount x rate can miss by a few cents).
-  const postedUf = fx ? await postedUndepositedHome(ctx, payRows, ufId) : new Map<string, Decimal>();
+  const postedUf = fx && ufId ? await postedUndepositedHome(ctx, payRows, ufId) : new Map<string, Decimal>();
   let ufHome = Money.zero();
   for (const p of payRows) {
     ufHome = ufHome.plus(fx ? (postedUf.get(p.id) ?? toHome(p.amount, p.exchangeRate ?? 1)) : Money.of(p.amount));
   }
   for (const r of srRows) ufHome = ufHome.plus(Money.of(r.total));
   // Invoice payment lines: the home amount the invoice's own entry put into Undeposited Funds.
-  const postedInvUf = fx ? await postedUndepositedHome(ctx, invRows, ufId) : new Map<string, Decimal>();
+  const postedInvUf = fx && ufId ? await postedUndepositedHome(ctx, invRows, ufId) : new Map<string, Decimal>();
   for (const r of invRows) {
     ufHome = ufHome.plus(
       fx ? (postedInvUf.get(r.id) ?? toHome(r.amount, r.exchangeRate ?? 1)) : Money.round2(r.amount),
     );
   }
-  const extraHome = homeAmounts(
-    extraLines.map((l) => Money.round2(l.amount)),
-    rate,
-  );
+  const extraRounded = extraLines.map((l) => Money.round2(l.amount));
+  const posIdx: number[] = [];
+  const negIdx: number[] = [];
+  extraRounded.forEach((a, i) => {
+    if (a.isNegative()) negIdx.push(i);
+    else posIdx.push(i);
+  });
+  const posHome = posIdx.length ? homeAmounts(posIdx.map((i) => extraRounded[i]), rate) : { total: Money.zero(), lines: [] as Decimal[] };
+  const negHome = negIdx.length ? homeAmounts(negIdx.map((i) => extraRounded[i].abs()), rate) : { total: Money.zero(), lines: [] as Decimal[] };
+  const extraHomeLines: Decimal[] = new Array(extraLines.length);
+  posIdx.forEach((origIdx, k) => {
+    extraHomeLines[origIdx] = posHome.lines[k];
+  });
+  negIdx.forEach((origIdx, k) => {
+    extraHomeLines[origIdx] = negHome.lines[k];
+  });
+  const extraHomeTotal = posHome.total.minus(negHome.total);
   if (fx && !bankHome.greaterThan(0)) throw validation('The deposit is too small to convert to your home currency.');
   // Realized exchange gain (+) / loss (-) on the payments between receipt and deposit.
-  const fxGain = Money.round2(bankHome.plus(cashBackHome).minus(ufHome).minus(extraHome.total));
+  const fxGain = Money.round2(bankHome.plus(cashBackHome).minus(ufHome).minus(extraHomeTotal));
   const cashBackCur = input.cashBack ? await foreignCurrencyOfId(ctx, input.cashBack.accountId, home) : null;
   const extraCur = await Promise.all(extraLines.map((l) => foreignCurrencyOfId(ctx, l.accountId, home)));
 
-  // GL: Dr bank (net) [+ Dr cash-back account] / Cr UF [+ Cr extra-line accounts] [+/- FX]
+  // GL: Dr bank (net) [+ Dr cash-back + Dr negative extra lines] / Cr UF [+ Cr positive extra lines] [+/- FX]
   const glLines: PostingLine[] = [
     {
       accountId: input.depositAccountId,
@@ -878,15 +900,17 @@ async function prepareDeposit(
       ...(cashBackCur ? { foreignAmount: toAmountString(cashBackAmt) } : {}),
     });
   }
-  if (ufTotal.greaterThan(0)) {
+  if (ufTotal.greaterThan(0) && ufId) {
     glLines.push({ accountId: ufId, credit: toAmountString(ufHome), memo: 'Undeposited Funds cleared' });
   }
   for (const [i, l] of extraLines.entries()) {
+    const isNeg = extraRounded[i].isNegative();
     glLines.push({
       accountId: l.accountId,
-      credit: toAmountString(extraHome.lines[i]),
+      ...(isNeg ? { debit: toAmountString(extraHomeLines[i]) } : { credit: toAmountString(extraHomeLines[i]) }),
       memo: l.description ?? 'Additional deposit line',
-      ...(extraCur[i] ? { foreignAmount: toAmountString(Money.round2(l.amount)) } : {}),
+      ...(l.classId ? { classId: l.classId } : {}),
+      ...(extraCur[i] ? { foreignAmount: toAmountString(extraRounded[i].abs()) } : {}),
       ...(l.entityType && l.entityId ? { entityType: l.entityType, entityId: l.entityId } : {}),
     });
   }
@@ -1141,31 +1165,37 @@ export async function updateDeposit(ctx: ServiceContext, id: string, input: Crea
       lines: prep.glLines,
       what: 'deposit',
       allowReconciledEdit: input.allowReconciledEdit,
+      inPlace: true,
     });
     // p1 fx: a foreign deposit whose amount changed re-posts even if its home value did not.
     if (plan === 'unchanged' && prep.currency && !Money.eq(prep.netStr, existing.total)) {
       plan = 'repost';
-      await prepareReconciledRepost(tx, {
-        entryId: existing.postedEntryId,
-        lines: prep.glLines,
-        what: 'deposit',
-        allowReconciledEdit: input.allowReconciledEdit,
-      });
     }
 
     let entryId = existing.postedEntryId;
     if (plan === 'repost') {
-      if (existing.postedEntryId) await voidJournalEntry(tx, existing.postedEntryId);
-      const entry = await postJournalEntry(tx, {
+      const description = input.memo ? `Deposit: ${input.memo}` : 'Bank Deposit';
+      const rewrittenInPlace = await rewriteReconciledOffsetsInPlace(tx, {
+        entryId: existing.postedEntryId,
         date: input.date,
-        description: input.memo ? `Deposit: ${input.memo}` : 'Bank Deposit',
-        sourceRef: `deposit:${id}`,
         lines: prep.glLines,
+        description,
+        sourceRef: `deposit:${id}`,
         ...(prep.currency ? { currency: prep.currency, exchangeRate: prep.rate } : {}),
+        what: 'deposit',
       });
-      entryId = entry.id;
-      // A reconciled deposit the user chose to change stays reconciled at its new amount.
-      await carryReconciledLines(tx, { oldEntryId: existing.postedEntryId, newEntryId: entry.id });
+      if (!rewrittenInPlace) {
+        if (existing.postedEntryId) await voidJournalEntry(tx, existing.postedEntryId);
+        const entry = await postJournalEntry(tx, {
+          date: input.date,
+          description,
+          sourceRef: `deposit:${id}`,
+          lines: prep.glLines,
+          ...(prep.currency ? { currency: prep.currency, exchangeRate: prep.rate } : {}),
+        });
+        entryId = entry.id;
+        await carryReconciledLines(tx, { oldEntryId: existing.postedEntryId, newEntryId: entry.id });
+      }
     } else {
       await retitleEntry(tx, entryId, { description: input.memo ? `Deposit: ${input.memo}` : 'Bank Deposit' });
       // Line descriptions / cash-back memo are the entry lines' memos (register Memo column).
@@ -1349,7 +1379,12 @@ export async function getDeposit(ctx: ServiceContext, id: string) {
     .from(depositLines)
     .where(eq(depositLines.depositId, id));
 
-  return { ...deposit, lines: await withLineSources(ctx, lines) };
+  return {
+    ...deposit,
+    lines: await withLineSources(ctx, lines),
+    cashBackMemo: deposit.postedEntryId ? await savedCashBackMemo(ctx, deposit.postedEntryId, lines) : null,
+    reconciled: await getEntryReconciliationStatus(ctx, deposit.postedEntryId),
+  };
 }
 
 /**

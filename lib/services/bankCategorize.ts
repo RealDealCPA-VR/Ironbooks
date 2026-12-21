@@ -22,8 +22,11 @@ import {
   bankCategorizationHistory,
   bankTransactions,
   classes,
+  customers,
   journalEntries,
   journalEntryLines,
+  otherNames,
+  vendors,
 } from '@/lib/db/schema';
 import {
   type ServiceContext,
@@ -37,21 +40,49 @@ import {
 import { patternOf, pickRule, splitError, type RuleSplit } from '@/lib/bankRules/core';
 import { activeBankRules, noteRuleApplied } from './bankRules';
 import { postJournalEntry, voidJournalEntry } from './posting';
+import { createExpense, voidExpense } from './expenses';
+import { createDeposit, voidDeposit } from './deposits';
+import { createTransfer, voidTransfer } from './transfers';
 import { applyRulesToAccount } from './rules';
 import { accountSigned, foreignCurrencyOfAccount } from './fxLedger';
 import { currencyRate, homeCode, toHome } from './exchangeRates';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
-import { isUndepositedFunds } from '@/lib/accountTypes';
+import {
+  isAccountsPayable,
+  isAccountsReceivable,
+  isBankAccount,
+  isCreditCardAccount,
+  isDepositTargetAccount,
+  isUndepositedFunds,
+} from '@/lib/accountTypes';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
+export interface CategorizeSplitLineInput {
+  accountId: string;
+  amount: string | number;
+  classId?: string | null;
+  memo?: string | null;
+}
+
+export type CreatedBankDocument = {
+  kind: 'expense' | 'deposit' | 'transfer' | 'journal';
+  id: string;
+};
+
 export interface CategorizeInput {
   bankTransactionId: string;
-  /** The offsetting GL account (income, expense, liability, etc.). */
-  accountId: string;
+  /** The offsetting GL account (income, expense, liability, etc.); optional when splits/splitLines given. */
+  accountId?: string | null;
   payee?: string | null;
+  /** Optional linked vendor (expenses/deposits — enables Vendor Center & 1099 tracking). */
+  vendorId?: string | null;
+  /** Optional linked Other Name (expenses/deposits). */
+  otherNameId?: string | null;
+  /** Optional linked customer (billable expense lines / deposit Received From). */
+  customerId?: string | null;
   memo?: string | null;
   /**
    * p1 fx: for a foreign-currency bank / credit-card account the feed amount is in the account's
@@ -66,6 +97,10 @@ export interface CategorizeInput {
    * for learning.
    */
   splits?: RuleSplit[] | null;
+  /**
+   * Manual multi-account split by exact transaction-currency amounts (must sum to abs(txn.amount)).
+   */
+  splitLines?: CategorizeSplitLineInput[] | null;
   /**
    * bankrules: who decided this categorization — recorded in the learning history. 'user' (the
    * default) and 'bulk' (user accepted suggestions in bulk) teach the rules engine; 'rule_auto'
@@ -232,8 +267,37 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
   }
   const bankFx = fx ? { foreignAmount: absAmt } : {};
 
-  // bankrules: class + percentage splits for the offset side.
+  // Optional entity links (vendor / otherName / customer) — validated in-company.
+  if (input.vendorId && input.otherNameId) {
+    throw validation('Pick either a vendor or an Other Names entry as the payee, not both.');
+  }
+  let resolvedEntityPayee: string | null = null;
+  if (input.vendorId) {
+    const [v] = await ctx.db
+      .select({ id: vendors.id, name: vendors.displayName })
+      .from(vendors)
+      .where(and(eq(vendors.id, input.vendorId), eq(vendors.companyId, ctx.companyId)));
+    if (!v) throw notFound('Vendor');
+    resolvedEntityPayee = v.name;
+  }
+  if (input.otherNameId) {
+    const [o] = await ctx.db
+      .select({ id: otherNames.id, name: otherNames.name })
+      .from(otherNames)
+      .where(and(eq(otherNames.id, input.otherNameId), eq(otherNames.companyId, ctx.companyId)));
+    if (!o) throw notFound('Other name');
+    resolvedEntityPayee = o.name;
+  }
+  if (input.customerId) {
+    await assertRefInCompany(ctx, customers, input.customerId, 'Customer');
+  }
+
+  // bankrules: class + percentage splits OR manual exact-amount splitLines for the offset side.
   const splits = input.splits && input.splits.length > 0 ? input.splits : null;
+  const splitLines = input.splitLines && input.splitLines.length > 0 ? input.splitLines : null;
+  if (splits && splitLines) {
+    throw validation('Provide either percentage splits or exact splitLines, not both.');
+  }
   if (splits) {
     const err = splitError(splits);
     if (err) throw validation(err);
@@ -241,61 +305,138 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
       await assertRefInCompany(ctx, accounts, sp.accountId, 'Split account');
       if (sp.classId) await assertRefInCompany(ctx, classes, sp.classId, 'Split class');
     }
+  } else if (splitLines) {
+    let splitSum = Money.zero();
+    for (const [i, sl] of splitLines.entries()) {
+      if (!sl.accountId) throw validation(`Split line ${i + 1}: select an account.`);
+      await assertRefInCompany(ctx, accounts, sl.accountId, `Split line ${i + 1} account`);
+      if (sl.classId) await assertRefInCompany(ctx, classes, sl.classId, `Split line ${i + 1} class`);
+      const lineAmt = Money.round2(sl.amount);
+      if (!lineAmt.greaterThan(0)) {
+        throw validation(`Split line ${i + 1}: amount must be greater than zero.`);
+      }
+      splitSum = splitSum.plus(lineAmt);
+    }
+    if (!Money.eq(splitSum, absAmt)) {
+      throw validation(
+        `Split lines total (${toAmountString(splitSum)}) must equal the transaction amount (${absAmt}).`,
+      );
+    }
   } else if (!input.accountId) {
     throw validation('Choose an account.');
   }
   if (input.classId) await assertRefInCompany(ctx, classes, input.classId, 'Class');
+
+  const offsetAccountIds = splits
+    ? splits.map((sp) => sp.accountId)
+    : splitLines
+      ? splitLines.map((sl) => sl.accountId)
+      : [input.accountId!];
+
   // The offset is the OTHER side of the bank line: categorizing to the feed's own account posts
   // Dr Checking / Cr Checking — the line shows as added but the books never get the money.
-  if ((splits ? splits.map((sp) => sp.accountId) : [input.accountId]).includes(bankGlAccountId)) {
+  if (offsetAccountIds.includes(bankGlAccountId)) {
     throw validation('Choose a different account: this line came from this bank account, so it cannot also be the account it goes to.');
   }
+
+  const [bankGlAcct] = await ctx.db
+    .select({
+      id: accounts.id,
+      name: accounts.name,
+      type: accounts.type,
+      subtype: accounts.subtype,
+      currency: accounts.currency,
+    })
+    .from(accounts)
+    .where(and(eq(accounts.id, bankGlAccountId), eq(accounts.companyId, ctx.companyId)));
+  if (!bankGlAcct) throw notFound('Bank GL account');
+
   // Undeposited Funds / Inventory Asset belong to their own lists (Make Deposits, the inventory
   // valuation). Adding a bank deposit "to Undeposited Funds" took money out of it while every
   // payment stayed in the Make Deposits list — the classic double count; such a line is the bank's
   // side of a deposit already made with Make Deposits, so it is Matched to it instead.
-  for (const accountId of new Set(splits ? splits.map((sp) => sp.accountId) : [input.accountId])) {
-    const [offset] = await ctx.db
-      .select({ name: accounts.name, type: accounts.type, subtype: accounts.subtype })
-      .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.companyId, ctx.companyId)));
-    const reason = offset ? subledgerAccountReason(offset) : null;
+  const uniqueOffsetIds = [...new Set(offsetAccountIds)];
+  const offsetAccts = await ctx.db
+    .select({
+      id: accounts.id,
+      name: accounts.name,
+      type: accounts.type,
+      subtype: accounts.subtype,
+      currency: accounts.currency,
+    })
+    .from(accounts)
+    .where(and(eq(accounts.companyId, ctx.companyId), inArray(accounts.id, uniqueOffsetIds)));
+  const offsetAcctMap = new Map(offsetAccts.map((a) => [a.id, a]));
+  for (const accountId of uniqueOffsetIds) {
+    const offset = offsetAcctMap.get(accountId);
+    if (!offset) throw notFound('Account');
+    const reason = subledgerAccountReason(offset);
     if (reason) {
       throw validation(
-        isUndepositedFunds(offset!)
+        isUndepositedFunds(offset)
           ? `${reason} If this bank line is the deposit of those payments, record it with Make Deposits and then Match the line to that deposit.`
           : reason,
       );
     }
   }
-  // review5 fx: the feed amount split the same way in the account's currency, for offsets on an
-  // account in that same currency (a CAD bank line paying the CAD card) — converting the home share
-  // back at the rate can be a cent off.
-  const foreignShares = fx ? (splits ? allocate(absAmt, splits.map((sp) => sp.percent)) : [Money.of(absAmt)]) : [];
-  const offsets: { accountId: string; classId: string | null; amount: string; foreign?: string }[] = splits
-    ? allocate(homeAmt, splits.map((sp) => sp.percent))
-        .map((a, i) => ({
-          accountId: splits[i].accountId,
-          classId: splits[i].classId ?? input.classId ?? null,
-          amount: toAmountString(a),
-          ...(fx ? { foreign: toAmountString(foreignShares[i]) } : {}),
-        }))
-        .filter((o) => Money.gt(o.amount, 0))
-    : [{ accountId: input.accountId, classId: input.classId ?? null, amount: homeAmt, ...(fx ? { foreign: absAmt } : {}) }];
+
+  // Build resolved offset rows with BOTH transaction-currency (`txnAmount`) and home-currency (`amount`) values.
+  const offsets: {
+    accountId: string;
+    classId: string | null;
+    txnAmount: string;
+    amount: string;
+    memo: string | null;
+    foreign?: string;
+  }[] = splits
+    ? (() => {
+        const homeShares = allocate(homeAmt, splits.map((sp) => sp.percent));
+        const txnShares = allocate(absAmt, splits.map((sp) => sp.percent));
+        return splits
+          .map((sp, i) => ({
+            accountId: sp.accountId,
+            classId: sp.classId ?? input.classId ?? null,
+            txnAmount: toAmountString(txnShares[i]),
+            amount: toAmountString(homeShares[i]),
+            memo: input.memo ?? null,
+            ...(fx ? { foreign: toAmountString(txnShares[i]) } : {}),
+          }))
+          .filter((o) => Money.gt(o.txnAmount, 0) && Money.gt(o.amount, 0));
+      })()
+    : splitLines
+      ? (() => {
+          const txnAmts = splitLines.map((sl) => Money.round2(sl.amount));
+          const homeShares = fx ? allocate(homeAmt, txnAmts) : txnAmts;
+          return splitLines.map((sl, i) => ({
+            accountId: sl.accountId,
+            classId: sl.classId ?? input.classId ?? null,
+            txnAmount: toAmountString(txnAmts[i]),
+            amount: toAmountString(homeShares[i]),
+            memo: sl.memo ?? input.memo ?? null,
+            ...(fx ? { foreign: toAmountString(txnAmts[i]) } : {}),
+          }));
+        })()
+      : [
+          {
+            accountId: input.accountId!,
+            classId: input.classId ?? null,
+            txnAmount: absAmt,
+            amount: homeAmt,
+            memo: input.memo ?? null,
+            ...(fx ? { foreign: absAmt } : {}),
+          },
+        ];
+
   // review5 fx: an offset on a bank / card account in ANOTHER currency than the feed (a home
   // Checking line "to the Euro bank", a EUR line paying a GBP card) has no amount in that account's
   // currency: the ledger would invent one at the list rate. QB needs Transfer Funds (or a check /
   // deposit) with the exchange rate for that, so it is refused here.
-  const offsetAccts = await ctx.db
-    .select({ id: accounts.id, name: accounts.name, currency: accounts.currency })
-    .from(accounts)
-    .where(and(eq(accounts.companyId, ctx.companyId), inArray(accounts.id, [...new Set(offsets.map((o) => o.accountId))])));
+  const home = ((await homeCode(ctx)) ?? '').trim().toUpperCase();
+  const norm = (c: string | null) => {
+    const v = (c ?? '').trim().toUpperCase();
+    return v === '' || v === home ? null : v;
+  };
   {
-    const home = ((await homeCode(ctx)) ?? '').trim().toUpperCase();
-    const norm = (c: string | null) => {
-      const v = (c ?? '').trim().toUpperCase();
-      return v === '' || v === home ? null : v;
-    };
     const other = offsetAccts.find((a) => norm(a.currency) && norm(a.currency) !== (fx?.currency ?? null));
     if (other) {
       throw validation(
@@ -310,58 +451,172 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
     for (const o of offsets) if (!sameCur.has(o.accountId)) delete o.foreign;
   }
   const offsetFx = (o: { foreign?: string }) => (o.foreign != null ? { foreignAmount: o.foreign } : {});
-  const mainAccountId = splits
+  const isSplit = Boolean(splits || splitLines);
+  const mainAccountId = isSplit
     ? [...offsets].sort((a, b) => (Money.gt(b.amount, a.amount) ? 1 : Money.gt(a.amount, b.amount) ? -1 : 0))[0].accountId
-    : input.accountId;
+    : input.accountId!;
 
-  // Build posting lines:
-  //   amount > 0 (deposit / credit): money came IN — debit the bank GL, credit the offset.
-  //   amount < 0 (withdrawal / debit): money went OUT — debit the offset, credit the bank GL.
+  // Fallback GL lines (used only when the linked account is neither a bank nor a credit card).
   const memo = input.memo ?? null;
-  const lines =
+  const fallbackLines =
     amt.greaterThan(0)
       ? [
           { accountId: bankGlAccountId, debit: homeAmt, memo, ...bankFx },
-          ...offsets.map((o) => ({ accountId: o.accountId, credit: o.amount, memo, classId: o.classId, ...offsetFx(o) })),
+          ...offsets.map((o) => ({ accountId: o.accountId, credit: o.amount, memo: o.memo ?? memo, classId: o.classId, ...offsetFx(o) })),
         ]
       : [
-          ...offsets.map((o) => ({ accountId: o.accountId, debit: o.amount, memo, classId: o.classId, ...offsetFx(o) })),
+          ...offsets.map((o) => ({ accountId: o.accountId, debit: o.amount, memo: o.memo ?? memo, classId: o.classId, ...offsetFx(o) })),
           { accountId: bankGlAccountId, credit: homeAmt, memo, ...bankFx },
         ];
 
+  const payeeText = input.payee?.trim() || resolvedEntityPayee || null;
   const description =
-    input.payee
-      ? `${input.payee}${txn.description ? ` — ${txn.description}` : ''}`
+    payeeText
+      ? `${payeeText}${txn.description ? ` — ${txn.description}` : ''}`
       : txn.description ?? 'Bank transaction';
 
-  // Post + flag + audit in ONE transaction (postJournalEntry's internal
-  // inTransaction nests as a savepoint) so a failure after posting cannot leave
-  // a live GL entry with the staging row still unmatched — re-categorizing such
-  // a row would post the same money twice.
+  // Determine the first-class transaction document created by Bank Review "Add":
+  //  - Bank/CC ↔ Bank/CC (single offset, no class/name): Transfer
+  //  - Bank money OUT, or Credit Card charge/credit: Expense (check/cash or credit_card)
+  //  - Bank/deposit-target money IN (no A/R or A/P control line): Bank Deposit
+  //  - Any other linked balance-sheet account (e.g. loan): Journal Entry
+  const isBank = isBankAccount(bankGlAcct);
+  const isDepTarget = isDepositTargetAccount(bankGlAcct) && !isUndepositedFunds(bankGlAcct);
+  const isCC = isCreditCardAccount(bankGlAcct);
+  const singleOffset = offsets.length === 1 ? offsetAcctMap.get(offsets[0].accountId) ?? null : null;
+  const hasControlOffset = offsets.some((o) => {
+    const a = offsetAcctMap.get(o.accountId);
+    return !!a && (isAccountsReceivable(a) || isAccountsPayable(a));
+  });
+  const isTransferPair =
+    (isBank || isCC) &&
+    !!singleOffset &&
+    (isBankAccount(singleOffset) || isCreditCardAccount(singleOffset)) &&
+    !offsets[0].classId &&
+    !input.vendorId &&
+    !input.otherNameId &&
+    !input.customerId;
+
+  // Post real document + flag + audit in ONE transaction so a failure after posting cannot leave
+  // a live GL entry with the staging row still unmatched.
   return inTransaction(ctx, async (tx) => {
     // Post on the feed line's calendar day (UTC midnight): older staged rows may carry a time of
     // day, which would push the entry outside "as of <that day>" reports.
     const feedDay = new Date(txn.date);
-    const entry = await postJournalEntry(tx, {
-      date: new Date(Date.UTC(feedDay.getUTCFullYear(), feedDay.getUTCMonth(), feedDay.getUTCDate())),
-      description,
-      // journal_entries.reference is varchar(100); the full memo is on every line. A rule's memo
-      // (up to 255) or a long typed memo used to fail the post with a database error.
-      reference: input.memo ? input.memo.slice(0, 100) : undefined,
-      sourceRef: `bank_transaction:${txn.id}`,
-      lines,
-      ...(fx ? { currency: fx.currency, exchangeRate: fx.rate.toFixed(8) } : {}),
-    });
+    const feedDate = new Date(Date.UTC(feedDay.getUTCFullYear(), feedDay.getUTCMonth(), feedDay.getUTCDate()));
+
+    let entryId: string;
+    let createdDoc: CreatedBankDocument;
+
+    if (isTransferPair && singleOffset) {
+      const offsetCur = norm(singleOffset.currency);
+      const feedCur = fx?.currency ?? null;
+      const transferMemo = input.memo ?? txn.description ?? null;
+      const tr = amt.lessThan(0)
+        ? await createTransfer(tx, {
+            date: feedDate,
+            fromAccountId: bankGlAccountId,
+            toAccountId: singleOffset.id,
+            amount: absAmt,
+            memo: transferMemo,
+            ...(feedCur && !offsetCur
+              ? { toAmount: homeAmt, homeAmount: homeAmt }
+              : fx
+                ? { exchangeRate: fx.rate.toFixed(8) }
+                : {}),
+          })
+        : await createTransfer(tx, {
+            date: feedDate,
+            fromAccountId: singleOffset.id,
+            toAccountId: bankGlAccountId,
+            amount: feedCur && !offsetCur ? homeAmt : absAmt,
+            memo: transferMemo,
+            ...(feedCur && !offsetCur
+              ? { toAmount: absAmt, homeAmount: homeAmt }
+              : fx
+                ? { exchangeRate: fx.rate.toFixed(8) }
+                : {}),
+          });
+      entryId = tr.postedEntryId!;
+      createdDoc = { kind: 'transfer', id: tr.id };
+    } else if ((isBank && amt.lessThan(0)) || isCC) {
+      const fallbackPayee = (
+        input.payee?.trim() ||
+        txn.payee?.trim() ||
+        txn.description?.trim() ||
+        'Bank transaction'
+      ).slice(0, 255);
+      const exp = await createExpense(tx, {
+        date: feedDate,
+        method: isCC ? 'credit_card' : 'cash',
+        isRefund: isCC && amt.greaterThan(0),
+        paymentAccountId: bankGlAccountId,
+        vendorId: input.vendorId ?? null,
+        otherNameId: input.otherNameId ?? null,
+        payeeName: !input.vendorId && !input.otherNameId ? fallbackPayee : null,
+        memo: input.memo ?? txn.description ?? null,
+        ...(fx ? { currency: fx.currency, exchangeRate: fx.rate.toFixed(8) } : {}),
+        lines: offsets.map((o) => ({
+          accountId: o.accountId,
+          amount: o.txnAmount,
+          description: o.memo ?? input.memo ?? txn.description ?? null,
+          classId: o.classId,
+          customerId: input.customerId ?? null,
+        })),
+      });
+      entryId = exp.postedEntryId!;
+      createdDoc = { kind: 'expense', id: exp.id };
+    } else if (isDepTarget && amt.greaterThan(0) && !hasControlOffset) {
+      const receivedFrom = input.customerId
+        ? { entityType: 'customer' as const, entityId: input.customerId }
+        : input.vendorId
+          ? { entityType: 'vendor' as const, entityId: input.vendorId }
+          : input.otherNameId
+            ? { entityType: 'other' as const, entityId: input.otherNameId }
+            : {};
+      const dep = await createDeposit(tx, {
+        depositAccountId: bankGlAccountId,
+        date: feedDate,
+        memo: input.memo ?? txn.description ?? null,
+        ...(fx ? { exchangeRate: fx.rate.toFixed(8) } : {}),
+        extraLines: offsets.map((o) => ({
+          accountId: o.accountId,
+          amount: o.txnAmount,
+          description: o.memo ?? input.memo ?? txn.description ?? 'Bank deposit',
+          classId: o.classId,
+          ...receivedFrom,
+        })),
+      });
+      entryId = dep.postedEntryId!;
+      createdDoc = { kind: 'deposit', id: dep.id };
+    } else {
+      const je = await postJournalEntry(tx, {
+        date: feedDate,
+        description,
+        reference: input.memo ? input.memo.slice(0, 100) : undefined,
+        sourceRef: `bank_transaction:${txn.id}`,
+        lines: fallbackLines,
+        ...(fx ? { currency: fx.currency, exchangeRate: fx.rate.toFixed(8) } : {}),
+      });
+      entryId = je.id;
+      createdDoc = { kind: 'journal', id: je.id };
+    }
+
+    const [entry] = await tx.db
+      .select()
+      .from(journalEntries)
+      .where(and(eq(journalEntries.id, entryId), eq(journalEntries.companyId, tx.companyId)));
+    if (!entry) throw notFound('Journal entry');
 
     // Mark the staging row as matched. The matched=false guard in the WHERE makes
     // this race-safe: if another caller matched it since our read, zero rows come
-    // back and the whole transaction (including the GL entry) rolls back.
+    // back and the whole transaction (including the created document & GL entry) rolls back.
     const [updated] = await tx.db
       .update(bankTransactions)
       .set({
         matched: true,
         matchedEntryId: entry.id,
-        ...(input.payee ? { payee: input.payee } : {}),
+        ...(payeeText ? { payee: payeeText.slice(0, 255) } : {}),
       })
       .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.matched, false), eq(bankTransactions.excluded, false)))
       .returning();
@@ -375,9 +630,15 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
       newValues: {
         matched: true,
         matchedEntryId: entry.id,
+        createdByCategorize: true,
+        createdDoc,
         ...(fx ? { currency: fx.currency, exchangeRate: fx.rate.toFixed(8), homeAmount: homeAmt } : {}),
         ...(splits ? { splits } : {}),
+        ...(splitLines ? { splitLines } : {}),
         ...(input.classId ? { classId: input.classId } : {}),
+        ...(input.vendorId ? { vendorId: input.vendorId } : {}),
+        ...(input.otherNameId ? { otherNameId: input.otherNameId } : {}),
+        ...(input.customerId ? { customerId: input.customerId } : {}),
       },
     });
 
@@ -392,15 +653,15 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
         pattern,
         direction: amt.greaterThan(0) ? 'in' : 'out',
         accountId: mainAccountId,
-        classId: splits ? null : input.classId ?? null,
-        payee: input.payee ?? null,
-        split: !!splits,
+        classId: isSplit ? null : input.classId ?? null,
+        payee: payeeText,
+        split: isSplit,
         source: input.source ?? 'user',
         ruleId: input.ruleId ?? null,
       });
     }
 
-    return { transaction: updated, entry };
+    return { transaction: updated, entry, document: createdDoc };
   });
 }
 
@@ -1102,7 +1363,7 @@ export async function unmatch(ctx: ServiceContext, bankTransactionId: string) {
     throw new ServiceError('CONFLICT', 'Bank transaction is not currently matched.');
   }
 
-  // Was the linked entry created by categorize for THIS feed line?
+  // Was the linked entry/document CREATED by `categorize` for THIS feed line?
   const [entry] = await ctx.db
     .select({ id: journalEntries.id, sourceRef: journalEntries.sourceRef, status: journalEntries.status })
     .from(journalEntries)
@@ -1112,7 +1373,45 @@ export async function unmatch(ctx: ServiceContext, bankTransactionId: string) {
         eq(journalEntries.companyId, ctx.companyId),
       ),
     );
-  const ownEntry = !!entry && entry.sourceRef === `bank_transaction:${txn.id}`;
+
+  let createdDoc: CreatedBankDocument | null = null;
+  if (entry && entry.sourceRef === `bank_transaction:${txn.id}`) {
+    createdDoc = { kind: 'journal', id: entry.id };
+  } else if (entry) {
+    const recentAudits = await ctx.db
+      .select({ newValues: auditLogs.newValues })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.companyId, ctx.companyId),
+          eq(auditLogs.entityType, 'bank_transaction'),
+          eq(auditLogs.entityId, txn.id),
+        ),
+      )
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(20);
+    for (const a of recentAudits) {
+      const nv = (a.newValues ?? {}) as {
+        matchedEntryId?: string;
+        matchType?: string;
+        createdByCategorize?: boolean;
+        createdDoc?: CreatedBankDocument;
+      };
+      // Stop searching once we hit an explicit Match-to-existing event for this entry.
+      if (nv.matchType === 'matched_existing' && nv.matchedEntryId === txn.matchedEntryId) break;
+      if (nv.createdByCategorize && nv.createdDoc?.id && nv.createdDoc?.kind) {
+        const expectedPrefix =
+          nv.createdDoc.kind === 'journal'
+            ? `bank_transaction:${txn.id}`
+            : `${nv.createdDoc.kind}:${nv.createdDoc.id}`;
+        if (nv.matchedEntryId === txn.matchedEntryId || entry.sourceRef === expectedPrefix) {
+          createdDoc = nv.createdDoc;
+          break;
+        }
+      }
+    }
+  }
+  const ownEntry = !!createdDoc;
 
   // A categorized transfer can also be matched on the other account's feed. Voiding it here would
   // leave that feed line linked to a void entry — unmatch the other line first.
@@ -1136,14 +1435,19 @@ export async function unmatch(ctx: ServiceContext, bankTransactionId: string) {
     }
   }
 
-  // Void + flag-clear + audit in ONE transaction so the GL entry and the staging
-  // row can never diverge. Note: voidJournalEntry throws CONFLICT if any of the
-  // entry's lines were cleared in a completed bank reconciliation — undo the
-  // reconciliation first.
+  // Void + flag-clear + audit in ONE transaction so the document/GL entry and staging row never
+  // diverge. All void helpers throw CONFLICT if any line was cleared in a completed reconciliation.
   return inTransaction(ctx, async (tx) => {
-    if (ownEntry) {
-      // Categorized: void the GL entry we created (reverses balance deltas).
-      await voidJournalEntry(tx, txn.matchedEntryId!);
+    if (createdDoc && entry?.status === 'posted') {
+      if (createdDoc.kind === 'expense') {
+        await voidExpense(tx, createdDoc.id);
+      } else if (createdDoc.kind === 'deposit') {
+        await voidDeposit(tx, createdDoc.id);
+      } else if (createdDoc.kind === 'transfer') {
+        await voidTransfer(tx, createdDoc.id);
+      } else {
+        await voidJournalEntry(tx, txn.matchedEntryId!);
+      }
     }
     // Matched-to-existing: leave the entry posted; just unlink below.
 
@@ -1159,7 +1463,12 @@ export async function unmatch(ctx: ServiceContext, bankTransactionId: string) {
       entityType: 'bank_transaction',
       entityId: txn.id,
       oldValues: { matched: true, matchedEntryId: txn.matchedEntryId },
-      newValues: { matched: false, matchedEntryId: null, voidedEntry: ownEntry },
+      newValues: {
+        matched: false,
+        matchedEntryId: null,
+        voidedEntry: ownEntry,
+        ...(createdDoc ? { voidedDoc: createdDoc } : {}),
+      },
     });
 
     return updated;

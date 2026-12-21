@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { Boxes, Plus, TrendingDown, Calendar, Pencil, Archive, RotateCcw } from 'lucide-react';
+import { Boxes, Plus, TrendingDown, Calendar, Pencil, Archive, RotateCcw, DollarSign } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -9,6 +9,7 @@ import {
   ConfirmDialog,
   Input,
   Label,
+  Select,
   Table,
   Th,
   Td,
@@ -38,7 +39,19 @@ interface FixedAsset {
   accumulatedDepreciation: string;
   method: string;
   isActive: boolean;
+  assetAccountId?: string | null;
+  depreciationExpenseAccountId?: string | null;
+  accumulatedDepreciationAccountId?: string | null;
   createdAt: string;
+}
+
+interface GLAccountOption {
+  id: string;
+  code: string;
+  name: string;
+  type: string;
+  subtype: string;
+  isActive?: boolean;
 }
 
 interface DepreciationEntry {
@@ -67,6 +80,9 @@ interface AssetForm {
   salvageValue: string;
   usefulLifeMonths: string;
   placedInService: string;
+  assetAccountId: string;
+  depreciationExpenseAccountId: string;
+  accumulatedDepreciationAccountId: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -81,6 +97,9 @@ const EMPTY_FORM: AssetForm = {
   salvageValue: '0',
   usefulLifeMonths: '60',
   placedInService: today(),
+  assetAccountId: '',
+  depreciationExpenseAccountId: '',
+  accumulatedDepreciationAccountId: '',
 };
 
 /** Decimal-safe net book value — cost minus accumulated depreciation. */
@@ -94,15 +113,20 @@ function netBookValue(asset: FixedAsset) {
 
 function AddAssetModal({
   open,
+  accounts,
   onClose,
   onCreated,
 }: {
   open: boolean;
+  accounts: GLAccountOption[];
   onClose: () => void;
   onCreated: (asset: FixedAsset) => void;
 }) {
   const [form, setForm] = useState<AssetForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+
+  const fixedAssetAccts = accounts.filter((a) => a.type === 'asset' && ['fixed_assets', 'other_asset'].includes(a.subtype));
+  const depExpenseAccts = accounts.filter((a) => a.type === 'expense' && a.subtype !== 'cost_of_goods_sold');
 
   function set(field: keyof AssetForm, value: string) {
     setForm((f) => ({ ...f, [field]: value }));
@@ -118,6 +142,9 @@ function AddAssetModal({
         salvageValue: form.salvageValue || '0',
         usefulLifeMonths: parseInt(form.usefulLifeMonths, 10),
         placedInService: form.placedInService,
+        ...(form.assetAccountId ? { assetAccountId: form.assetAccountId } : {}),
+        ...(form.depreciationExpenseAccountId ? { depreciationExpenseAccountId: form.depreciationExpenseAccountId } : {}),
+        ...(form.accumulatedDepreciationAccountId ? { accumulatedDepreciationAccountId: form.accumulatedDepreciationAccountId } : {}),
       });
       toast('Asset created', 'success');
       onCreated(asset);
@@ -210,6 +237,51 @@ function AddAssetModal({
             />
           </div>
         </div>
+        {accounts.length > 0 && (
+          <div className="space-y-3 border-t border-slate-100 pt-3">
+            <div>
+              <Label htmlFor="fa-asset-acct">Fixed Asset Account (optional)</Label>
+              <Select
+                id="fa-asset-acct"
+                value={form.assetAccountId}
+                onChange={(e) => set('assetAccountId', e.target.value)}
+              >
+                <option value="">Default (1500 Fixed Assets)</option>
+                {fixedAssetAccts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="fa-dep-exp-acct">Depreciation Expense Account</Label>
+                <Select
+                  id="fa-dep-exp-acct"
+                  value={form.depreciationExpenseAccountId}
+                  onChange={(e) => set('depreciationExpenseAccountId', e.target.value)}
+                >
+                  <option value="">Default (6800 Depreciation Expense)</option>
+                  {depExpenseAccts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="fa-accum-dep-acct">Accumulated Depreciation Account</Label>
+                <Select
+                  id="fa-accum-dep-acct"
+                  value={form.accumulatedDepreciationAccountId}
+                  onChange={(e) => set('accumulatedDepreciationAccountId', e.target.value)}
+                >
+                  <option value="">Default (1590 Accumulated Depreciation)</option>
+                  {fixedAssetAccts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+          </div>
+        )}
         <p className="text-xs text-navy/50">
           Method: Straight-Line. Monthly depreciation = (Cost - Salvage) / Useful Life.
         </p>
@@ -230,15 +302,20 @@ function isoDay(value: string): string {
 
 function EditAssetModal({
   asset,
+  accounts,
   onClose,
   onSaved,
 }: {
   asset: FixedAsset | null;
+  accounts: GLAccountOption[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [form, setForm] = useState<AssetForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+
+  const fixedAssetAccts = accounts.filter((a) => a.type === 'asset' && ['fixed_assets', 'other_asset'].includes(a.subtype));
+  const depExpenseAccts = accounts.filter((a) => a.type === 'expense' && a.subtype !== 'cost_of_goods_sold');
 
   useEffect(() => {
     if (!asset) return;
@@ -248,6 +325,9 @@ function EditAssetModal({
       salvageValue: asset.salvageValue,
       usefulLifeMonths: String(asset.usefulLifeMonths),
       placedInService: isoDay(asset.placedInService),
+      assetAccountId: asset.assetAccountId ?? '',
+      depreciationExpenseAccountId: asset.depreciationExpenseAccountId ?? '',
+      accumulatedDepreciationAccountId: asset.accumulatedDepreciationAccountId ?? '',
     });
   }, [asset]);
 
@@ -266,6 +346,9 @@ function EditAssetModal({
     try {
       await api.patch(`/api/fixed-assets/${asset!.id}`, {
         name: form.name.trim(),
+        assetAccountId: form.assetAccountId || null,
+        depreciationExpenseAccountId: form.depreciationExpenseAccountId || null,
+        accumulatedDepreciationAccountId: form.accumulatedDepreciationAccountId || null,
         ...(locked
           ? {}
           : {
@@ -365,9 +448,54 @@ function EditAssetModal({
             />
           </div>
         </div>
+        {accounts.length > 0 && (
+          <div className="space-y-3 border-t border-slate-100 pt-3">
+            <div>
+              <Label htmlFor="fa-edit-asset-acct">Fixed Asset Account</Label>
+              <Select
+                id="fa-edit-asset-acct"
+                value={form.assetAccountId}
+                onChange={(e) => set('assetAccountId', e.target.value)}
+              >
+                <option value="">Default (1500 Fixed Assets)</option>
+                {fixedAssetAccts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="fa-edit-dep-exp-acct">Depreciation Expense Account</Label>
+                <Select
+                  id="fa-edit-dep-exp-acct"
+                  value={form.depreciationExpenseAccountId}
+                  onChange={(e) => set('depreciationExpenseAccountId', e.target.value)}
+                >
+                  <option value="">Default (6800 Depreciation Expense)</option>
+                  {depExpenseAccts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="fa-edit-accum-dep-acct">Accumulated Depreciation Account</Label>
+                <Select
+                  id="fa-edit-accum-dep-acct"
+                  value={form.accumulatedDepreciationAccountId}
+                  onChange={(e) => set('accumulatedDepreciationAccountId', e.target.value)}
+                >
+                  <option value="">Default (1590 Accumulated Depreciation)</option>
+                  {fixedAssetAccts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+          </div>
+        )}
         {locked && (
           <p className="text-xs text-navy/60" data-testid="fa-edit-locked">
-            Depreciation has been posted for this asset, so only its name can change here. To correct its cost,
+            Depreciation has been posted for this asset, so only its name and accounts can change here. To correct its cost,
             salvage value, useful life or in-service date, first void its depreciation entries in Journal Entries.
           </p>
         )}
@@ -581,15 +709,205 @@ function ScheduleModal({
 }
 
 // ---------------------------------------------------------------------------
+// Dispose / Sell Asset Modal
+// ---------------------------------------------------------------------------
+
+function DisposeAssetModal({
+  asset,
+  accounts,
+  onClose,
+  onDisposed,
+}: {
+  asset: FixedAsset | null;
+  accounts: GLAccountOption[];
+  onClose: () => void;
+  onDisposed: () => void;
+}) {
+  const [date, setDate] = useState(today());
+  const [saleProceeds, setSaleProceeds] = useState('0.00');
+  const [depositAccountId, setDepositAccountId] = useState('');
+  const [assetAccountId, setAssetAccountId] = useState('');
+  const [accumDepAccountId, setAccumDepAccountId] = useState('');
+  const [gainLossAccountId, setGainLossAccountId] = useState('');
+  const [memo, setMemo] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!asset) return;
+    setDate(today());
+    setSaleProceeds('0.00');
+    setDepositAccountId('');
+    setAssetAccountId(asset.assetAccountId ?? '');
+    setAccumDepAccountId(asset.accumulatedDepreciationAccountId ?? '');
+    setGainLossAccountId('');
+    setMemo(`Disposal of ${asset.name}`);
+  }, [asset]);
+
+  if (!asset) return null;
+
+  const bankAccts = accounts.filter((a) => a.type === 'asset' && ['checking', 'savings', 'other_current_asset', 'other_asset'].includes(a.subtype));
+  const fixedAssetAccts = accounts.filter((a) => a.type === 'asset' && ['fixed_assets', 'other_asset'].includes(a.subtype));
+  const gainLossAccts = accounts.filter((a) => a.type === 'revenue' || a.type === 'expense');
+
+  const proceedsNum = Number(saleProceeds) || 0;
+  const nbv = Money.sub(asset.cost, asset.accumulatedDepreciation);
+  const gainOrLoss = Money.sub(proceedsNum.toFixed(2), nbv);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (proceedsNum > 0 && !depositAccountId) {
+      toast('Choose the bank or cash account receiving the sale proceeds.', 'danger');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.post(`/api/fixed-assets/${asset!.id}`, {
+        action: 'dispose',
+        date,
+        saleProceeds: saleProceeds || '0.00',
+        ...(proceedsNum > 0 ? { depositAccountId } : {}),
+        ...(assetAccountId ? { assetAccountId } : {}),
+        ...(accumDepAccountId ? { accumulatedDepreciationAccountId: accumDepAccountId } : {}),
+        ...(gainLossAccountId ? { gainLossAccountId } : {}),
+        ...(memo.trim() ? { memo: memo.trim() } : {}),
+      });
+      toast(`${asset!.name} disposed and GL entry posted`, 'success');
+      onDisposed();
+      onClose();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to dispose asset', 'danger');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Dispose / Sell Asset — ${asset.name}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button form="dispose-asset-form" type="submit" loading={saving}>
+            Post Disposal Entry
+          </Button>
+        </>
+      }
+    >
+      <form id="dispose-asset-form" onSubmit={handleSubmit} className="space-y-4">
+        <div className="rounded-lg bg-slate-50 p-3 text-sm space-y-1">
+          <div className="flex justify-between">
+            <span className="text-navy/60">Original Cost</span>
+            <span className="font-semibold">{formatCurrency(asset.cost)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-navy/60">Accumulated Depreciation</span>
+            <span className="font-semibold">{formatCurrency(asset.accumulatedDepreciation)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-navy/60">Net Book Value</span>
+            <span className="font-semibold">{formatCurrency(nbv)}</span>
+          </div>
+          <div className="flex justify-between border-t border-slate-200 pt-1">
+            <span className="font-semibold text-navy">
+              {Money.isNegative(gainOrLoss) ? 'Loss on Disposal' : 'Gain on Disposal'}
+            </span>
+            <span className={`font-bold ${Money.isNegative(gainOrLoss) ? 'text-red-600' : 'text-emerald'}`}>
+              {formatCurrency(Money.abs(gainOrLoss))}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <Label htmlFor="fa-disp-date">Disposal / Sale Date</Label>
+            <Input id="fa-disp-date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="fa-disp-proceeds">Sale Proceeds ($)</Label>
+            <Input
+              id="fa-disp-proceeds"
+              type="number"
+              min="0"
+              step="0.01"
+              value={saleProceeds}
+              onChange={(e) => setSaleProceeds(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {proceedsNum > 0 && (
+          <div>
+            <Label htmlFor="fa-disp-deposit" required>Deposit Proceeds To</Label>
+            <Select
+              id="fa-disp-deposit"
+              required
+              value={depositAccountId}
+              onChange={(e) => setDepositAccountId(e.target.value)}
+            >
+              <option value="">Select bank / cash account…</option>
+              {bankAccts.map((a) => (
+                <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+              ))}
+            </Select>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <Label htmlFor="fa-disp-asset">Asset Cost Account (Credit)</Label>
+            <Select id="fa-disp-asset" value={assetAccountId} onChange={(e) => setAssetAccountId(e.target.value)}>
+              <option value="">Default (1500 Fixed Assets)</option>
+              {fixedAssetAccts.map((a) => (
+                <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="fa-disp-accum">Accumulated Depr. Account (Debit)</Label>
+            <Select id="fa-disp-accum" value={accumDepAccountId} onChange={(e) => setAccumDepAccountId(e.target.value)}>
+              <option value="">Default (1590 Accumulated Depreciation)</option>
+              {fixedAssetAccts.map((a) => (
+                <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+              ))}
+            </Select>
+          </div>
+        </div>
+
+        <div>
+          <Label htmlFor="fa-disp-gl">Gain / Loss Account</Label>
+          <Select id="fa-disp-gl" value={gainLossAccountId} onChange={(e) => setGainLossAccountId(e.target.value)}>
+            <option value="">Default (Gain/Loss on Disposal of Assets)</option>
+            {gainLossAccts.map((a) => (
+              <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+            ))}
+          </Select>
+        </div>
+
+        <div>
+          <Label htmlFor="fa-disp-memo">Memo</Label>
+          <Input id="fa-disp-memo" value={memo} onChange={(e) => setMemo(e.target.value)} />
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Main page
 // ---------------------------------------------------------------------------
 
 export default function FixedAssetsPage() {
   const [assets, setAssets] = useState<FixedAsset[]>([]);
+  const [accounts, setAccounts] = useState<GLAccountOption[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [addOpen, setAddOpen] = useState(false);
   const [depAsset, setDepAsset] = useState<FixedAsset | null>(null);
+  const [disposeTarget, setDisposeTarget] = useState<FixedAsset | null>(null);
   const [scheduleAssetId, setScheduleAssetId] = useState<string | null>(null);
   const [editAsset, setEditAsset] = useState<FixedAsset | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<FixedAsset | null>(null);
@@ -641,6 +959,13 @@ export default function FixedAssetsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    api
+      .get<GLAccountOption[]>('/api/accounts')
+      .then((rows) => setAccounts(rows.filter((a) => a.isActive !== false)))
+      .catch(() => setAccounts([]));
+  }, []);
 
   // The totals are of the active assets, whether or not inactive ones are shown.
   const activeAssets = assets.filter((a) => a.isActive !== false);
@@ -776,6 +1101,17 @@ export default function FixedAssetsPage() {
                         {fullyDep && !inactive && (
                           <span className="text-xs text-navy/40 italic">Fully depreciated</span>
                         )}
+                        {!inactive && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setDisposeTarget(asset)}
+                            title="Sell or retire this asset and post the gain/loss journal entry"
+                          >
+                            <DollarSign className="h-3.5 w-3.5" />
+                            Dispose
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"
@@ -821,6 +1157,7 @@ export default function FixedAssetsPage() {
       {/* Modals */}
       <AddAssetModal
         open={addOpen}
+        accounts={accounts}
         onClose={() => setAddOpen(false)}
         onCreated={(asset) => setAssets((prev) => [...prev, asset])}
       />
@@ -838,7 +1175,9 @@ export default function FixedAssetsPage() {
         onClose={() => setScheduleAssetId(null)}
       />
 
-      <EditAssetModal asset={editAsset} onClose={() => setEditAsset(null)} onSaved={load} />
+      <EditAssetModal asset={editAsset} accounts={accounts} onClose={() => setEditAsset(null)} onSaved={load} />
+
+      <DisposeAssetModal asset={disposeTarget} accounts={accounts} onClose={() => setDisposeTarget(null)} onDisposed={load} />
 
       <ConfirmDialog
         open={deactivateTarget !== null}

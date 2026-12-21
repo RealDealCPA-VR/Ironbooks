@@ -297,7 +297,14 @@ export default function ReviewReceiptPage() {
   const busy = receipt.status === 'pending' || receipt.status === 'processing';
   const conf = receipt.confidence ?? {};
   const canSave = canDo(me, kind === 'bill' ? 'vendors' : 'banking', 'create');
-  const txnHref = (t: { txnType: string }) => (t.txnType === 'bill' ? '/bills' : '/expenses');
+  const txnHref = (t: { txnType: string; txnId?: string }) =>
+    t.txnType === 'bill'
+      ? t.txnId
+        ? `/bills?open=${t.txnId}`
+        : '/bills'
+      : t.txnId
+        ? `/expenses?focus=${t.txnId}`
+        : '/expenses';
   const done = receipt.status === 'saved' ? { txnType: receipt.txnType ?? 'expense', txnId: receipt.txnId ?? '' } : saved;
 
   return (

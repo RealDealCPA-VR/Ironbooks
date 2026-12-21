@@ -77,8 +77,12 @@ interface SourceExample extends TrainingExample {
 async function collectExamples(ctx: ServiceContext, since: Date | null): Promise<SourceExample[]> {
   const out: SourceExample[] = [];
 
-  // Expenses / checks / CC charges.
-  const expConds = [eq(expenses.companyId, ctx.companyId), isNull(expenses.voidedAt)];
+  // Expenses / checks / CC charges (including Bank Review-added expenses, excluding AI auto-applied ones).
+  const expConds = [
+    eq(expenses.companyId, ctx.companyId),
+    isNull(expenses.voidedAt),
+    sql`NOT EXISTS (SELECT 1 FROM ai_auto_applied aa WHERE aa.company_id = ${ctx.companyId} AND aa.journal_entry_id = ${expenses.postedEntryId})`,
+  ];
   if (since) expConds.push(gt(expenses.createdAt, since));
   const expRows = await ctx.db
     .select({
@@ -87,6 +91,7 @@ async function collectExamples(ctx: ServiceContext, since: Date | null): Promise
       payeeName: expenses.payeeName,
       vendorName: vendors.displayName,
       memo: expenses.memo,
+      expenseTotal: expenses.total,
       description: expenseLines.description,
       amount: expenseLines.amount,
       accountId: expenseLines.accountId,
@@ -105,7 +110,7 @@ async function collectExamples(ctx: ServiceContext, since: Date | null): Promise
       payee: r.vendorName ?? r.payeeName,
       memo: r.description || r.memo,
       amount: r.amount,
-      direction: Money.isNegative(r.amount) ? 'in' : 'out',
+      direction: Money.isNegative(r.expenseTotal) || Money.isNegative(r.amount) ? 'in' : 'out',
       labels: {
         account: r.accountId,
         class: r.classId ?? NONE,
@@ -158,7 +163,9 @@ async function collectExamples(ctx: ServiceContext, since: Date | null): Promise
   const bankConds = [
     eq(journalEntries.companyId, ctx.companyId),
     eq(journalEntries.status, 'posted'),
-    like(journalEntries.sourceRef, 'bank_transaction:%'),
+    // Legacy bank_transaction: entries plus Bank Review-created deposits & transfers (expenses are
+    // already collected above, so excluding expense: prevents double-counting them).
+    sql`(${journalEntries.sourceRef} LIKE 'bank_transaction:%' OR ${journalEntries.sourceRef} LIKE 'deposit:%' OR ${journalEntries.sourceRef} LIKE 'transfer:%')`,
     // Lines the AI auto-applied are not learned from (the model never trains on its own output).
     sql`NOT EXISTS (SELECT 1 FROM ai_auto_applied aa WHERE aa.company_id = ${ctx.companyId} AND aa.journal_entry_id = ${journalEntries.id})`,
   ];

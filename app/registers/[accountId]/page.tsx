@@ -194,12 +194,21 @@ const NEW_TRANSACTION_LINKS = [
   { href: '/journal', label: 'Journal Entry' },
 ];
 
-function NewTransactionMenu() {
+function NewTransactionMenu({ accountId }: { accountId?: string }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   // Up / Down / Home / End and a choice's first letter move through it (Windows menus).
   const picker = usePickerKeys<HTMLDivElement>();
+
+  const links = accountId
+    ? [
+        { href: `/expenses?paymentAccountId=${encodeURIComponent(accountId)}`, label: 'Write Check' },
+        { href: `/deposits?depositAccountId=${encodeURIComponent(accountId)}`, label: 'Make Deposit' },
+        { href: `/transfers?fromAccountId=${encodeURIComponent(accountId)}`, label: 'Transfer Funds' },
+        { href: '/journal', label: 'Journal Entry' },
+      ]
+    : NEW_TRANSACTION_LINKS;
 
   useEffect(() => {
     if (!open) return;
@@ -246,7 +255,7 @@ function NewTransactionMenu() {
           onKeyDown={picker.onKeyDown}
           className="absolute right-0 mt-2 w-48 rounded-xl bg-white shadow-xl border border-slate-100 py-1.5 z-20"
         >
-          {NEW_TRANSACTION_LINKS.map((l) => (
+          {links.map((l) => (
             <Link
               key={l.href}
               href={l.href}
@@ -355,7 +364,7 @@ function RegisterPageInner() {
   }, [result, focusEntry, loading, accountId]);
 
   const handleRowClick = (row: RegisterRow) => {
-    const source = sourceRefLink(row.sourceRef);
+    const source = sourceRefLink(row.sourceRef, row.journalEntryId, `/registers/${accountId}`);
     if (source) {
       router.push(source.href);
     } else {
@@ -378,7 +387,7 @@ function RegisterPageInner() {
       <PageHeader
         title={account ? `Register: ${account.name}` : 'Account Register'}
         icon={BookOpen}
-        action={<NewTransactionMenu />}
+        action={<NewTransactionMenu accountId={accountId} />}
       />
 
       {/* Account summary line */}

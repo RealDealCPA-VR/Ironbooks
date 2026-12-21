@@ -77,6 +77,8 @@ export async function planPostedEdit(
     lines: PostingLine[];
     what: string;
     allowReconciledEdit?: boolean | null;
+    /** When true, the caller rewrites reconciled offsets in place via rewriteReconciledOffsetsInPlace (do not arm a void+repost). */
+    inPlace?: boolean;
   },
 ): Promise<EditPlan> {
   if (!params.entryId) return 'repost';
@@ -104,12 +106,15 @@ export async function planPostedEdit(
     return 'unchanged';
   }
 
-  await prepareReconciledRepost(ctx, {
-    entryId: entry.id,
-    lines: params.lines,
-    what: params.what,
-    allowReconciledEdit: params.allowReconciledEdit,
-  });
+  if (!params.inPlace) {
+    await prepareReconciledRepost(ctx, {
+      entryId: entry.id,
+      date: params.date,
+      lines: params.lines,
+      what: params.what,
+      allowReconciledEdit: params.allowReconciledEdit,
+    });
+  }
   return 'repost';
 }
 

@@ -30,7 +30,7 @@ import { learnRuleFromChoice, offerForTransaction } from '@/lib/services/bankRul
 import { splitSchema } from '@/lib/bankRules/schemas';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
 import { bodyValidationError } from '@/lib/validation/helpers';
-import { categorizeBankLineSchema } from '@/lib/validation/bankTransactions';
+import { categorizeBankLineSchema, splitLineSchema } from '@/lib/validation/bankTransactions';
 
 function errResponse(err: ServiceError): NextResponse {
   return NextResponse.json(
@@ -44,7 +44,19 @@ export async function POST(req: NextRequest) {
     const ctx = await getServerContext();
     const body = await requireJsonObject(req);
 
-    const { bankTransactionId, accountId, payee, memo, exchangeRate, classId, splits } = body ?? {};
+    const {
+      bankTransactionId,
+      accountId,
+      payee,
+      vendorId,
+      otherNameId,
+      customerId,
+      memo,
+      exchangeRate,
+      classId,
+      splits,
+      splitLines,
+    } = body ?? {};
 
     if (!bankTransactionId) {
       return NextResponse.json({ error: 'bankTransactionId is required.' }, { status: 400 });
@@ -53,7 +65,15 @@ export async function POST(req: NextRequest) {
     if (parsedSplits && !parsedSplits.success) {
       return NextResponse.json({ error: 'splits must be a list of { accountId, classId?, percent }.', code: 'VALIDATION' }, { status: 400 });
     }
-    if (!accountId && !parsedSplits) {
+    const parsedSplitLines =
+      Array.isArray(splitLines) && splitLines.length > 0 ? splitLineSchema.array().max(50).safeParse(splitLines) : null;
+    if (parsedSplitLines && !parsedSplitLines.success) {
+      return NextResponse.json(
+        { error: 'splitLines must be a list of { accountId, amount, classId?, memo? }.', code: 'VALIDATION' },
+        { status: 400 },
+      );
+    }
+    if (!accountId && !parsedSplits && !parsedSplitLines) {
       return NextResponse.json({ error: 'accountId is required.' }, { status: 400 });
     }
     // The body as agents read it described (lib/validation/bankTransactions.ts). The checks above
@@ -64,12 +84,16 @@ export async function POST(req: NextRequest) {
     const result = await withVersionCheck(ctx, 'bank_transaction', String(bankTransactionId), expectedVersion(req), (c) =>
       categorize(c, {
         bankTransactionId,
-        accountId,
+        accountId: accountId ?? null,
         payee: payee ?? null,
+        vendorId: typeof vendorId === 'string' && vendorId ? vendorId : null,
+        otherNameId: typeof otherNameId === 'string' && otherNameId ? otherNameId : null,
+        customerId: typeof customerId === 'string' && customerId ? customerId : null,
         memo: memo ?? null,
         exchangeRate: exchangeRate ?? null,
         classId: typeof classId === 'string' && classId ? classId : null,
         splits: parsedSplits?.success ? parsedSplits.data : null,
+        splitLines: parsedSplitLines?.success ? parsedSplitLines.data : null,
         source: 'user',
       }),
     );

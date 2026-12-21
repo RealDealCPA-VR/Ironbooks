@@ -19,7 +19,7 @@
  *    imported over a CSV / QBO download).
  */
 import { and, eq, gte, inArray, isNotNull, like, lte, or, sql } from 'drizzle-orm';
-import { aiAutoApplied, bankAccounts, bankTransactions, journalEntries, journalEntryLines } from '@/lib/db/schema';
+import { aiAutoApplied, auditLogs, bankAccounts, bankTransactions, journalEntries, journalEntryLines } from '@/lib/db/schema';
 import { Money } from '@/lib/money';
 import type { ServiceContext } from './_base';
 
@@ -74,8 +74,9 @@ export async function autoPostBlockers(
     .from(bankTransactions)
     .where(and(eq(bankTransactions.companyId, ctx.companyId), eq(bankTransactions.bankAccountId, bankAccountId), inArray(bankTransactions.id, lineIds)));
 
-  // 1. Posted before and undone.
+  // 1. Posted before and undone (legacy bank_transaction:<id> voided entry, real doc voided on unmatch, or AI auto-applied).
   const refs = lines.map((l) => `bank_transaction:${l.id}`);
+  const lineIdList = lines.map((l) => l.id);
   const undone = new Set<string>();
   if (refs.length) {
     for (const r of await ctx.db
@@ -85,9 +86,22 @@ export async function autoPostBlockers(
       if (r.ref) undone.add(r.ref.slice('bank_transaction:'.length));
     }
     for (const r of await ctx.db
+      .select({ entityId: auditLogs.entityId })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.companyId, ctx.companyId),
+          eq(auditLogs.entityType, 'bank_transaction'),
+          inArray(auditLogs.entityId, lineIdList),
+          sql`${auditLogs.newValues}->>'voidedEntry' = 'true'`,
+        ),
+      )) {
+      if (r.entityId) undone.add(r.entityId);
+    }
+    for (const r of await ctx.db
       .select({ id: aiAutoApplied.bankTransactionId })
       .from(aiAutoApplied)
-      .where(and(eq(aiAutoApplied.companyId, ctx.companyId), inArray(aiAutoApplied.bankTransactionId, lines.map((l) => l.id))))) {
+      .where(and(eq(aiAutoApplied.companyId, ctx.companyId), inArray(aiAutoApplied.bankTransactionId, lineIdList)))) {
       undone.add(r.id);
     }
   }

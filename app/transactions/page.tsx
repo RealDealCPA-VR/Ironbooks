@@ -7,8 +7,9 @@
  * (GET /api/journal-entries/:id/history).
  */
 import { useEffect, useState } from 'react';
-import { TrendingUp } from 'lucide-react';
+import { ExternalLink, TrendingUp } from 'lucide-react';
 import Link from 'next/link';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 import {
   Badge,
   Button,
@@ -104,6 +105,7 @@ export default function TransactionsPage() {
                   <Th>Description</Th>
                   <Th>Reference</Th>
                   <Th>Status</Th>
+                  <Th className="w-20" />
                 </tr>
               </thead>
               <tbody>
@@ -120,6 +122,16 @@ export default function TransactionsPage() {
                     <Td className="text-navy/60">{e.reference ?? ''}</Td>
                     <Td>
                       <Badge tone={STATUS_TONE[e.status] ?? 'neutral'}>{statusLabel(e.status)}</Badge>
+                    </Td>
+                    <Td className="text-right whitespace-nowrap">
+                      <Link
+                        href={sourceFormHref(e.id, '/transactions')}
+                        onClick={(ev) => ev.stopPropagation()}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-electric hover:underline"
+                        title="Open source transaction form"
+                      >
+                        <ExternalLink className="h-3 w-3" /> Open
+                      </Link>
                     </Td>
                   </Tr>
                 ))}

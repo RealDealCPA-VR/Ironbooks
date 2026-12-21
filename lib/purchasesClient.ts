@@ -32,8 +32,7 @@ export async function saveWithDuplicateCheck<T>(send: (allowDuplicate: boolean) 
 }
 
 /**
- * QB "The transaction you are editing has been reconciled … Change it anyway?" (409 with
- * details.reconciledEdit, lib/services/reconciledEdits.ts).
+ * Reconciled transaction conflict (409 with details.reconciledEdit / reconciledLocked).
  */
 export function isReconciledEditError(err: unknown): err is ApiError {
   return (
@@ -43,16 +42,27 @@ export function isReconciledEditError(err: unknown): err is ApiError {
   );
 }
 
+/** True when the server returned a hard reconciled lock (no override allowed; undo reconciliation first). */
+export function isReconciledLockedError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status === 409 &&
+    Boolean((err.details as { reconciledLocked?: unknown } | null | undefined)?.reconciledLocked)
+  );
+}
+
 /**
- * Run `send(false)`; when the transaction was reconciled, show QB's warning and save again with
- * allowReconciledEdit when the user chooses to change it anyway. Returns null when they don't.
- * For forms without the Fix panel (which offers the same "Change it anyway" as a button).
+ * Run `send(false)`. Reconciled amount/date/bank-account edits are unconditionally locked by the
+ * server (`reconciledLocked: true`, no retry fix) and propagate directly so the form displays the
+ * error ("undo the reconciliation first").
  */
 export async function saveWithReconciledCheck<T>(send: (allowReconciledEdit: boolean) => Promise<T>): Promise<T | null> {
   try {
     return await send(false);
   } catch (err) {
-    if (!isReconciledEditError(err)) throw err;
+    if (!isReconciledEditError(err) || isReconciledLockedError(err)) throw err;
+    const hasConfirmFix = Boolean(err.fixes?.some((f) => f.id === 'reconciled-edit-confirm'));
+    if (!hasConfirmFix) throw err;
     const ok = typeof window !== 'undefined' && window.confirm(err.message);
     if (!ok) return null;
     return send(true);

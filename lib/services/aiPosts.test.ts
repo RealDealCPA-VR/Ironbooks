@@ -57,7 +57,8 @@ describe('what the AI posted', () => {
   it('lists each auto-post and undoes it in one step', async () => {
     const id = await line('2026-03-05', '-51.20');
     const r = await autoApplyBankSuggestions(ctx, bankId);
-    expect(r.applied.map((a) => a.bankTransactionId)).toContain(id);
+    const applied = r.applied.find((a) => a.bankTransactionId === id)!;
+    expect(applied).toBeTruthy();
 
     const posts = await listAiPosts(ctx);
     const post = posts.find((p) => p.bankTransactionId === id)!;
@@ -69,7 +70,7 @@ describe('what the AI posted', () => {
     expect(undone.state).toBe('undone');
     const [txn] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, id));
     expect(txn.matched).toBe(false);
-    const [entry] = await db.select({ status: journalEntries.status }).from(journalEntries).where(eq(journalEntries.sourceRef, `bank_transaction:${id}`));
+    const [entry] = await db.select({ status: journalEntries.status }).from(journalEntries).where(eq(journalEntries.id, applied.entryId));
     expect(entry.status).not.toBe('posted');
     expect((await listAiPosts(ctx)).find((p) => p.id === post.id)!.state).toBe('undone');
 

@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { CheckSquare } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { CheckSquare, ExternalLink } from 'lucide-react';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 import {
   Badge,
   Button,
@@ -253,7 +255,7 @@ function StartForm({
       toast(
         kept.length
           ? `Last reconciliation undone. Still in the register: ${kept
-              .map((k) => `${k.description} ${formatCurrency(k.amount)}`)
+              .map((k) => `${k.description} ${formatCurrency(k.amount, info.currency ?? undefined)}`)
               .join(', ')}. Tick ${kept.length === 1 ? 'it' : 'them'} when you reconcile again; do not enter ${kept.length === 1 ? 'it' : 'them'} a second time.`
           : 'Last reconciliation undone.',
         kept.length ? 'info' : 'success',
@@ -351,9 +353,9 @@ function StartForm({
             )}
             {hasDiscrepancy && (
               <div className="mt-2 rounded-md bg-gold/10 border border-gold/40 p-2 text-navy text-xs">
-                <strong>Beginning balance discrepancy of {formatCurrency(info.discrepancy)}.</strong>{' '}
+                <strong>Beginning balance discrepancy of {fmt(info.discrepancy)}.</strong>{' '}
                 A previously reconciled transaction was voided or changed (recomputed cleared
-                balance: {formatCurrency(info.recomputedBalance)}). See the{' '}
+                balance: {fmt(info.recomputedBalance)}). See the{' '}
                 <Link href="/reports/reconciliation" className="underline">
                   Reconciliation Discrepancy report
                 </Link>{' '}
@@ -425,6 +427,7 @@ function ReconcileSession({
   onComplete: () => void;
 }) {
   const [lines, setLines] = useState<ClearableLine[]>([]);
+  const router = useRouter();
   const [progress, setProgress] = useState<Progress | null>(null);
   const [info, setInfo] = useState<ReconcileInfo | null>(null);
   setDisplayCurrency(info); // p1 fx: amounts in the account currency
@@ -445,7 +448,15 @@ function ReconcileSession({
   const inFlight = useRef(0);
   const overlapped = useRef(false);
   const [editBalance, setEditBalance] = useState('');
+  const [editStatementDate, setEditStatementDate] = useState(() =>
+    recon.statementDate ? new Date(recon.statementDate).toISOString().slice(0, 10) : '',
+  );
+  const [displayedStatementDate, setDisplayedStatementDate] = useState(recon.statementDate);
   const [savingBalance, setSavingBalance] = useState(false);
+  // QB Reconcile options: Hide transactions after statement date (checked by default), search, sort.
+  const [hideAfterDate, setHideAfterDate] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [sortBy, setSortBy] = useState<'date' | 'amount' | 'description' | 'reference'>('date');
 
   // Service charge / interest earned inputs
   const [chargeAmount, setChargeAmount] = useState('');
@@ -479,11 +490,14 @@ function ReconcileSession({
       .catch(() => {});
   }, [recon.bankAccountId]);
 
-  const loadLines = useCallback(async () => {
+  const loadLines = useCallback(async (hideAfter = hideAfterDate) => {
     setLoadingLines(true);
     try {
+      const clearableUrl = hideAfter
+        ? `/api/reconciliations/${recon.id}/clearable`
+        : `/api/reconciliations/${recon.id}/clearable?includeAfterStatementDate=true`;
       const [fetchedLines, fetchedProgress] = await Promise.all([
-        api.get<ClearableLine[]>(`/api/reconciliations/${recon.id}/clearable`),
+        api.get<ClearableLine[]>(clearableUrl),
         api.get<Progress>(`/api/reconciliations/${recon.id}`),
       ]);
       setLines(fetchedLines);
@@ -493,7 +507,7 @@ function ReconcileSession({
     } finally {
       setLoadingLines(false);
     }
-  }, [recon.id]);
+  }, [recon.id, hideAfterDate]);
 
   useEffect(() => {
     loadLines();
@@ -512,6 +526,7 @@ function ReconcileSession({
         action: 'toggleCleared',
         journalEntryLineId: id,
         isCleared: want,
+        ...(!hideAfterDate ? { allowAfterStatementDate: true } : {}),
       });
       // The line takes the state this request asked for (lib: applyClearedAnswer), and the
       // totals come from the newest answer only — an older one arriving late is out of date.
@@ -566,6 +581,7 @@ function ReconcileSession({
           action: 'setClearedMany',
           journalEntryLineIds: ids,
           isCleared,
+          ...(!hideAfterDate ? { allowAfterStatementDate: true } : {}),
         });
         setProgress(updated);
         setLines((prev) => prev.map((l) => (ids.includes(l.journalEntryLineId) ? { ...l, isCleared } : l)));
@@ -683,21 +699,28 @@ function ReconcileSession({
   }
 
   async function handleUpdateBalance() {
-    if (!editBalance) {
-      toast('Enter the corrected statement balance.', 'danger');
+    const curDateIso = displayedStatementDate ? new Date(displayedStatementDate).toISOString().slice(0, 10) : '';
+    const dateChanged = Boolean(editStatementDate && editStatementDate !== curDateIso);
+    if (!editBalance && !dateChanged) {
+      toast('Enter a corrected statement balance or statement date.', 'danger');
       return;
     }
     setSavingBalance(true);
     try {
       const updatedProgress = await api.patch<Progress>(`/api/reconciliations/${recon.id}`, {
         action: 'updateStatement',
-        statementBalance: editBalance,
+        ...(editBalance ? { statementBalance: editBalance } : {}),
+        ...(dateChanged ? { statementDate: new Date(editStatementDate).toISOString() } : {}),
       });
       setProgress(updatedProgress);
       setEditBalance('');
-      toast('Statement balance updated.', 'success');
+      if (dateChanged) {
+        setDisplayedStatementDate(new Date(editStatementDate).toISOString());
+        await loadLines(hideAfterDate);
+      }
+      toast(dateChanged && editBalance ? 'Statement balance and date updated.' : dateChanged ? 'Statement date updated.' : 'Statement balance updated.', 'success');
     } catch (err) {
-      toastError(err, 'Failed to update statement balance.');
+      toastError(err, 'Failed to update statement.');
     } finally {
       setSavingBalance(false);
     }
@@ -713,7 +736,7 @@ function ReconcileSession({
       {/* Progress summary */}
       <Card className="p-6">
         <h2 className="text-lg font-bold text-navy mb-1">
-          Reconciliation — {recon.bankName} (statement date: {fmtDate(recon.statementDate)})
+          Reconciliation — {recon.bankName} (statement date: {fmtDate(displayedStatementDate)})
         </h2>
         {info && (
           <p className="text-sm text-navy/60 mb-4">
@@ -728,10 +751,10 @@ function ReconcileSession({
               </span>
             )}
             Last reconciled: {fmtDate(info.lastReconciledDate)}
-            {info.lastReconciledDate ? ` at ${formatCurrency(info.beginningBalance)}` : ' — never'}
+            {info.lastReconciledDate ? ` at ${fmt(info.beginningBalance)}` : ' — never'}
             {!Money.isZero(info.discrepancy) && (
               <span className="ml-2 text-gold font-semibold">
-                Beginning balance discrepancy: {formatCurrency(info.discrepancy)}
+                Beginning balance discrepancy: {fmt(info.discrepancy)}
               </span>
             )}
           </p>
@@ -765,7 +788,16 @@ function ReconcileSession({
           <p className="text-navy/50 text-sm">Loading progress…</p>
         )}
         {recon.status === 'in_progress' && (
-          <div className="mt-4 flex items-end gap-2">
+          <div className="mt-4 flex flex-wrap items-end gap-3">
+            <div>
+              <Label htmlFor="recon-correct-date">Statement Date</Label>
+              <Input
+                id="recon-correct-date"
+                type="date"
+                value={editStatementDate}
+                onChange={(e) => setEditStatementDate(e.target.value)}
+              />
+            </div>
             <div>
               <Label htmlFor="recon-correct-balance">Correct Statement Balance</Label>
               <Input
@@ -781,9 +813,12 @@ function ReconcileSession({
               variant="secondary"
               onClick={handleUpdateBalance}
               loading={savingBalance}
-              disabled={!editBalance}
+              disabled={
+                !editBalance &&
+                editStatementDate === (displayedStatementDate ? new Date(displayedStatementDate).toISOString().slice(0, 10) : '')
+              }
             >
-              Update Balance
+              Update Statement
             </Button>
           </div>
         )}
@@ -1016,9 +1051,9 @@ function ReconcileSession({
         </div>
       </Modal>
 
-      {/* Clearable lines */}
+      {/* Clearable lines — QuickBooks two-pane layout with filter, sort, and post-statement toggle */}
       <Card className="p-6">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-base font-bold text-navy">
             Transactions to Clear
             {!loadingLines && (
@@ -1027,35 +1062,64 @@ function ReconcileSession({
               </span>
             )}
           </h3>
-          {recon.status === 'in_progress' && lines.length > 0 && (
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" onClick={() => handleMarkAll(true)} loading={markingAll} disabled={markingAll || lines.every((l) => l.isCleared)}>
-                Mark All
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                // One tick is undone as easily as it was made; more than one is asked about first.
-                onClick={() => (lines.filter((l) => l.isCleared).length > 1 ? setConfirmUnmarkAll(true) : handleMarkAll(false))}
-                disabled={markingAll || !lines.some((l) => l.isCleared)}
-              >
-                Unmark All
-              </Button>
-              <ConfirmDialog
-                open={confirmUnmarkAll}
-                title="Unmark all?"
-                message={`Clear the ticks on all ${lines.filter((l) => l.isCleared).length} transactions marked so far? You would have to tick each one again from the statement.`}
-                confirmLabel="Unmark All"
-                tone="danger"
-                loading={markingAll}
-                onConfirm={async () => {
-                  await handleMarkAll(false);
-                  setConfirmUnmarkAll(false);
-                }}
-                onClose={() => setConfirmUnmarkAll(false)}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1.5 text-xs text-navy/70 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 rounded border-slate-300 text-electric focus:ring-electric/30"
+                checked={hideAfterDate}
+                onChange={(e) => setHideAfterDate(e.target.checked)}
               />
-            </div>
-          )}
+              Hide transactions after statement date
+            </label>
+            <Input
+              aria-label="Filter transactions"
+              className="w-44 h-8 text-xs"
+              placeholder="Search payee, ref, memo…"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+            <Select
+              aria-label="Sort transactions"
+              className="w-32 h-8 text-xs"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'date' | 'amount' | 'description' | 'reference')}
+            >
+              <option value="date">Sort: Date</option>
+              <option value="reference">Sort: Chk #</option>
+              <option value="description">Sort: Payee</option>
+              <option value="amount">Sort: Amount</option>
+            </Select>
+            {recon.status === 'in_progress' && lines.length > 0 && (
+              <div className="flex gap-2">
+                <Button variant="secondary" size="sm" onClick={() => handleMarkAll(true)} loading={markingAll} disabled={markingAll || lines.every((l) => l.isCleared)}>
+                  Mark All
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  // One tick is undone as easily as it was made; more than one is asked about first.
+                  onClick={() => (lines.filter((l) => l.isCleared).length > 1 ? setConfirmUnmarkAll(true) : handleMarkAll(false))}
+                  disabled={markingAll || !lines.some((l) => l.isCleared)}
+                >
+                  Unmark All
+                </Button>
+                <ConfirmDialog
+                  open={confirmUnmarkAll}
+                  title="Unmark all?"
+                  message={`Clear the ticks on all ${lines.filter((l) => l.isCleared).length} transactions marked so far? You would have to tick each one again from the statement.`}
+                  confirmLabel="Unmark All"
+                  tone="danger"
+                  loading={markingAll}
+                  onConfirm={async () => {
+                    await handleMarkAll(false);
+                    setConfirmUnmarkAll(false);
+                  }}
+                  onClose={() => setConfirmUnmarkAll(false)}
+                />
+              </div>
+            )}
+          </div>
         </div>
         {loadingLines ? (
           <div className="py-10 flex justify-center">
@@ -1065,52 +1129,120 @@ function ReconcileSession({
           <p className="text-navy/50 text-sm py-6 text-center">
             No clearable transactions found for this period.
           </p>
-        ) : (
-          <Table>
-            <thead>
-              <tr>
-                <Th className="w-10">Clear</Th>
-                <Th>Date</Th>
-                <Th>Chk #</Th>
-                <Th>Description</Th>
-                <Th>Memo</Th>
-                <Th numeric>Amount</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {lines.map((line) => (
-                <Tr
-                  key={line.journalEntryLineId}
-                  className={line.isCleared ? 'bg-emerald/10' : ''}
-                >
-                  <Td>
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 rounded border-slate-300 text-electric focus:ring-electric/30 cursor-pointer"
-                      checked={line.isCleared}
-                      disabled={toggling.has(line.journalEntryLineId) || recon.status !== 'in_progress'}
-                      onChange={() => handleToggle(line)}
-                    />
-                  </Td>
-                  <Td>{fmtDate(line.date)}</Td>
-                  <Td className="text-navy/70">{line.reference || ''}</Td>
-                  <Td className="max-w-xs truncate">{line.description}</Td>
-                  <Td className="text-navy/60">{line.memo ?? '—'}</Td>
-                  <Td numeric>
-                    {(() => {
-                      const amount = lineAmount(line, reconcilesAsLiability(info));
-                      return (
-                        <span className={Money.isZero(amount) ? 'text-navy/40' : Money.isNegative(amount) ? 'text-red-500' : 'text-navy'}>
-                          {fmt(amount)}
-                        </span>
-                      );
-                    })()}
-                  </Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
-        )}
+        ) : (() => {
+          const isLiab = reconcilesAsLiability(info);
+          const q = searchTerm.trim().toLowerCase();
+          const filtered = q
+            ? lines.filter((l) =>
+                `${l.description} ${l.reference ?? ''} ${l.memo ?? ''} ${lineAmount(l, isLiab)}`
+                  .toLowerCase()
+                  .includes(q),
+              )
+            : lines;
+          const sortLines = (arr: ClearableLine[]) =>
+            [...arr].sort((a, b) => {
+              if (sortBy === 'amount') {
+                return Math.abs(Number(lineAmount(b, isLiab))) - Math.abs(Number(lineAmount(a, isLiab)));
+              }
+              if (sortBy === 'description') return a.description.localeCompare(b.description);
+              if (sortBy === 'reference') return (a.reference ?? '').localeCompare(b.reference ?? '');
+              return new Date(a.date).getTime() - new Date(b.date).getTime();
+            });
+          // Positive statement lines = Deposits & Credits (or Charges on a Credit Card);
+          // Negative statement lines = Checks & Payments (or Payments/Credits on a Credit Card).
+          const posLines = sortLines(filtered.filter((l) => !Money.isNegative(lineAmount(l, isLiab))));
+          const negLines = sortLines(filtered.filter((l) => Money.isNegative(lineAmount(l, isLiab))));
+          const clearedSum = (arr: ClearableLine[]) =>
+            arr
+              .filter((l) => l.isCleared)
+              .reduce((acc, l) => acc.plus(Money.abs(lineAmount(l, isLiab))), Money.zero());
+
+          const renderPane = (title: string, paneLines: ClearableLine[], orderClass: string) => {
+            const clearedCount = paneLines.filter((l) => l.isCleared).length;
+            return (
+              <div className={`rounded-lg border border-slate-200 overflow-hidden flex flex-col ${orderClass}`}>
+                <div className="flex items-center justify-between bg-slate-50 border-b border-slate-200 px-3 py-2">
+                  <span className="text-xs font-bold uppercase tracking-wide text-navy">
+                    {title} ({clearedCount}/{paneLines.length})
+                  </span>
+                  <span className="text-xs font-semibold tabular-nums text-navy">
+                    Cleared: {fmt(clearedSum(paneLines).toFixed(2))}
+                  </span>
+                </div>
+                {paneLines.length === 0 ? (
+                  <p className="text-xs text-navy/40 text-center py-6">None in this view.</p>
+                ) : (
+                  <Table>
+                    <thead>
+                      <tr>
+                        <Th className="w-8">✓</Th>
+                        <Th>Date</Th>
+                        <Th>Chk #</Th>
+                        <Th>Payee / Desc</Th>
+                        <Th numeric>Amount</Th>
+                        <Th className="w-14" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paneLines.map((line) => (
+                        <Tr
+                          key={line.journalEntryLineId}
+                          className={`${line.isCleared ? 'bg-emerald/10' : ''} cursor-pointer`}
+                          onDoubleClick={() => router.push(sourceFormHref(line.journalEntryId, '/reconcile'))}
+                        >
+                          <Td>
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4 rounded border-slate-300 text-electric focus:ring-electric/30 cursor-pointer"
+                              checked={line.isCleared}
+                              disabled={toggling.has(line.journalEntryLineId) || recon.status !== 'in_progress'}
+                              onChange={() => handleToggle(line)}
+                              onClick={(e) => e.stopPropagation()}
+                            />
+                          </Td>
+                          <Td className="whitespace-nowrap text-xs">{fmtDate(line.date)}</Td>
+                          <Td className="text-navy/70 text-xs">{line.reference || ''}</Td>
+                          <Td className="max-w-[180px] truncate text-xs" title={line.memo ? `${line.description} — ${line.memo}` : line.description}>
+                            <div>{line.description}</div>
+                            {line.memo && <div className="text-[11px] text-navy/50 truncate">{line.memo}</div>}
+                          </Td>
+                          <Td numeric className="whitespace-nowrap text-xs">
+                            {(() => {
+                              const amount = lineAmount(line, isLiab);
+                              return (
+                                <span className={Money.isZero(amount) ? 'text-navy/40' : Money.isNegative(amount) ? 'text-red-500' : 'text-navy'}>
+                                  {fmt(amount)}
+                                </span>
+                              );
+                            })()}
+                          </Td>
+                          <Td className="text-right whitespace-nowrap">
+                            <Link
+                              href={sourceFormHref(line.journalEntryId, '/reconcile')}
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-electric hover:underline"
+                              title="Open transaction form"
+                            >
+                              <ExternalLink className="h-3 w-3" /> Open
+                            </Link>
+                          </Td>
+                        </Tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                )}
+              </div>
+            );
+          };
+
+          return (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+              {/* Deposits/Charges first in DOM (shown on right on wide screens), Checks/Payments on left */}
+              {renderPane(isLiab ? 'Charges and Cash Advances' : 'Deposits and Other Credits', posLines, 'xl:order-2')}
+              {renderPane(isLiab ? 'Payments and Credits' : 'Checks and Payments', negLines, 'xl:order-1')}
+            </div>
+          );
+        })()}
       </Card>
     </div>
   );

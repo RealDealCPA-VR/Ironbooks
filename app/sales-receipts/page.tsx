@@ -182,6 +182,7 @@ interface SalesReceiptDetail extends SalesReceipt {
   toBeEmailed?: boolean;
   /** salesar (B8): Customer Message list entry printed at the foot of the receipt. */
   customerMessageId?: string | null;
+  reconciled?: { isReconciled: true; statementDate: string; glAccountName: string; reconciledAmount: string } | null;
   lines: Array<{
     itemId: string | null;
     description: string | null;
@@ -735,12 +736,23 @@ function NewReceiptModal({
       )}
       <div className="space-y-4" data-qb-tab-order="">
         {nav}
-        {editing && (
+        {editing?.reconciled?.isReconciled ? (
+          <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2.5 text-xs text-amber-950">
+            <p className="font-semibold">
+              Reconciled sales receipt — statement date {formatDate(editing.reconciled.statementDate)} (
+              {editing.reconciled.glAccountName}, {formatCurrency(editing.reconciled.reconciledAmount)})
+            </p>
+            <p className="mt-0.5 text-amber-900/90">
+              Sale date, deposit account, and total amount are locked until you undo the reconciliation. You can
+              recategorize items/lines as long as the total stays {formatCurrency(editing.reconciled.reconciledAmount)}.
+            </p>
+          </div>
+        ) : editing ? (
           <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
             Saving changes re-posts this sale (and puts back / takes out any stock) so your books stay
             balanced. If it is already part of a bank deposit, its total and deposit account can&apos;t change.
           </div>
-        )}
+        ) : null}
         {/* Customer (optional) + date */}
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -780,6 +792,7 @@ function NewReceiptModal({
             <Label htmlFor="sr-date" required>Sale Date</Label>
             <DateInput
               id="sr-date"
+              disabled={Boolean(editing?.reconciled?.isReconciled)}
               value={date}
               onChange={(e) => setDate(e.target.value)}
             />
@@ -812,6 +825,7 @@ function NewReceiptModal({
           <Label htmlFor="sr-deposit">Deposit To <Help term="undeposited-funds" /></Label>
           <Select
             id="sr-deposit"
+            disabled={Boolean(editing?.reconciled?.isReconciled)}
             value={depositAccountId}
             onChange={(e) => setDepositAccountId(e.target.value)}
           >

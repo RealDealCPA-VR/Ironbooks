@@ -130,6 +130,7 @@ interface PaymentDetail extends BillPayment {
   /** I11: General Journal amounts this payment paid / journal credits applied with it. */
   journalApplications?: Array<{ kind: string; journalLineId: string; billId: string | null; amount: string; entryNumber: number }>;
   discountTotal: string;
+  reconciled?: { isReconciled: true; statementDate: string; glAccountName: string; reconciledAmount: string } | null;
 }
 
 /** I11: an open General Journal A/P line (an amount owed, or a vendor credit). */
@@ -1229,16 +1230,28 @@ export default function PayBillsPage() {
                 This payment took an early-payment discount ({formatCurrency(editPay.discountTotal)}), so it can't be
                 changed here. Void it and pay the bills again to change it.
               </p>
+            ) : editPay.reconciled?.isReconciled ? (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+                <p className="font-semibold">
+                  Reconciled bill payment — statement date {formatDate(editPay.reconciled.statementDate)} (
+                  {editPay.reconciled.glAccountName}, {formatCurrency(editPay.reconciled.reconciledAmount)})
+                </p>
+                <p className="mt-0.5 text-amber-900/90">
+                  Date, payment account, and total amount are locked until you undo the reconciliation. You can still
+                  update the check number or re-apply the same total ({formatCurrency(editPay.reconciled.reconciledAmount)})
+                  across bills.
+                </p>
+              </div>
             ) : (
               <p className="text-xs text-navy/50 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
                 Changing only the check number keeps the original entry. Changing amounts, the account, the
-                method or the date replaces the entry (a reconciled payment asks first, as QB does).
+                method or the date updates the posted entry.
               </p>
             )}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label htmlFor="ep-date">Date</Label>
-                <Input id="ep-date" type="date" value={editDate} disabled={editReadOnly} onChange={(e) => setEditDate(e.target.value)} />
+                <Input id="ep-date" type="date" value={editDate} disabled={editReadOnly || Boolean(editPay.reconciled?.isReconciled)} onChange={(e) => setEditDate(e.target.value)} />
               </div>
               <div>
                 <Label htmlFor="ep-ref">Check # / Ref</Label>
@@ -1251,7 +1264,7 @@ export default function PayBillsPage() {
                 <Select
                   id="ep-acct"
                   value={editAccount}
-                  disabled={editReadOnly}
+                  disabled={editReadOnly || Boolean(editPay.reconciled?.isReconciled)}
                   onChange={(e) => {
                     setEditAccount(e.target.value);
                     setEditMethod((m) => methodForAccount(accounts.find((a) => a.id === e.target.value), m));

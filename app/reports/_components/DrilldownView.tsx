@@ -189,7 +189,7 @@ export default function DrilldownView() {
                   </thead>
                   <tbody>
                     {data.transactions.map((t) => {
-                      const doc = sourceRefLink(t.sourceRef);
+                      const doc = sourceRefLink(t.sourceRef, t.entryId, backHref);
                       return (
                         <tr
                           key={t.key}

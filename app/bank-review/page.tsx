@@ -34,7 +34,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { CheckCircle, CreditCard, Inbox, Link2, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { CheckCircle, CreditCard, ExternalLink, Inbox, Link2, Plus, SlidersHorizontal, Sparkles, Split, Trash2 } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -42,6 +42,7 @@ import {
   EmptyState,
   Input,
   Label,
+  Modal,
   PageHeader,
   Select,
   Spinner,
@@ -55,6 +56,7 @@ import { api, ApiError } from '@/lib/client';
 import { usePreferences } from '@/lib/usePreferences';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 import { mergePrefills, patternOf } from '@/lib/bankRules/core';
 import { AccountSelect } from '@/components/AccountSelect';
 import { BankRuleDialog, draftFromRule, emptyDraft, type Draft as RuleDraft, type Rule as BankRule } from '@/components/BankRuleEditor';
@@ -177,6 +179,25 @@ interface ClassRow {
   isActive?: boolean;
 }
 
+interface VendorRow {
+  id: string;
+  displayName: string;
+  isActive?: boolean;
+}
+
+interface OtherNameRow {
+  id: string;
+  name: string;
+  isActive?: boolean;
+}
+
+interface ManualSplitDraftLine {
+  accountId: string;
+  amount: string;
+  classId: string;
+  memo: string;
+}
+
 type ReviewTab = 'unreviewed' | 'matched' | 'excluded';
 type RowMode = 'add' | 'match';
 
@@ -249,6 +270,17 @@ export default function BankReviewPage() {
   const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null);
   const [openingRuleFor, setOpeningRuleFor] = useState<string | null>(null);
   const [classList, setClassList] = useState<ClassRow[]>([]);
+  const [vendorsList, setVendorsList] = useState<VendorRow[]>([]);
+  const [otherNamesList, setOtherNamesList] = useState<OtherNameRow[]>([]);
+  // Optional per-row payee link ("vendor:<id>" | "other:<id>") and memo override.
+  const [rowPayeeRef, setRowPayeeRef] = useState<Record<string, string>>({});
+  const [rowMemo, setRowMemo] = useState<Record<string, string>>({});
+  // Split modal state for splitting a bank feed line across multiple accounts.
+  const [splitTxn, setSplitTxn] = useState<BankTransaction | null>(null);
+  const [splitLinesDraft, setSplitLinesDraft] = useState<ManualSplitDraftLine[]>([]);
+  const [splitPayeeRef, setSplitPayeeRef] = useState('');
+  const [splitMemo, setSplitMemo] = useState('');
+  const [splitSubmitting, setSplitSubmitting] = useState(false);
   // A1: "Use class tracking" off hides the Class picker (unless a class is already chosen).
   const classOn = usePreferences().company.classTrackingEnabled;
   const [rowClassId, setRowClassId] = useState<Record<string, string>>({});
@@ -411,6 +443,14 @@ export default function BankReviewPage() {
       .get<ClassRow[]>('/api/classes')
       .then((rows) => setClassList(rows.filter((c) => c.isActive !== false)))
       .catch(() => setClassList([]));
+    api
+      .get<VendorRow[]>('/api/vendors')
+      .then((rows) => setVendorsList(rows.filter((v) => v.isActive !== false)))
+      .catch(() => setVendorsList([]));
+    api
+      .get<OtherNameRow[]>('/api/lists/other-names')
+      .then((rows) => setOtherNamesList(rows.filter((o) => o.isActive !== false)))
+      .catch(() => setOtherNamesList([]));
   }, [fetchBankAccounts, fetchAccounts, fetchOffers]);
 
   useEffect(() => {
@@ -504,6 +544,13 @@ export default function BankReviewPage() {
     }
   }
 
+  function parsePayeeRef(ref: string | undefined): { vendorId?: string; otherNameId?: string } {
+    if (!ref) return {};
+    if (ref.startsWith('vendor:')) return { vendorId: ref.slice('vendor:'.length) };
+    if (ref.startsWith('other:')) return { otherNameId: ref.slice('other:'.length) };
+    return {};
+  }
+
   const handleAdd = (txn: BankTransaction) => {
     const accountId = rowAccountId[txn.id];
     if (!accountId) {
@@ -513,14 +560,17 @@ export default function BankReviewPage() {
     const sg = sugg[txn.id];
     const keepsSuggestion = !!sg && sg.accountId === accountId;
     const classId = rowClassId[txn.id] || null;
+    const entity = parsePayeeRef(rowPayeeRef[txn.id]);
+    const typedMemo = rowMemo[txn.id]?.trim() || null;
     withBusy(txn.id, async () => {
       const res = await api.post<{ transaction?: BankTransaction; ruleOffer: RuleOffer | null; learnedRule?: LearnedRule | null }>('/api/bank-transactions/categorize', {
         bankTransactionId: txn.id,
         accountId,
+        ...entity,
         ...(classId ? { classId } : {}),
         // bankrules: keep the suggestion's payee / memo / split when the user kept its account.
-        ...(keepsSuggestion && sg.payee ? { payee: sg.payee } : {}),
-        ...(keepsSuggestion && sg.memo ? { memo: sg.memo } : {}),
+        ...(!entity.vendorId && !entity.otherNameId && keepsSuggestion && sg.payee ? { payee: sg.payee } : {}),
+        ...(typedMemo ? { memo: typedMemo } : keepsSuggestion && sg.memo ? { memo: sg.memo } : {}),
         // The row class is the default for split lines that have no class of their own.
         ...(keepsSuggestion && sg.splits ? { splits: sg.splits } : {}),
         // p1 fx: a foreign-currency account posts at the stated rate (blank = currency list rate).
@@ -539,6 +589,74 @@ export default function BankReviewPage() {
       return res?.transaction ?? null;
     });
   };
+
+  function openSplitModal(txn: BankTransaction) {
+    const abs = Math.abs(parseFloat(txn.amount) || 0);
+    const firstAcct = rowAccountId[txn.id] ?? '';
+    const firstClass = rowClassId[txn.id] ?? '';
+    setSplitTxn(txn);
+    setSplitPayeeRef(rowPayeeRef[txn.id] ?? '');
+    setSplitMemo(rowMemo[txn.id] ?? txn.description ?? '');
+    setSplitLinesDraft([
+      { accountId: firstAcct, amount: abs > 0 ? abs.toFixed(2) : '', classId: firstClass, memo: '' },
+      { accountId: '', amount: '', classId: '', memo: '' },
+    ]);
+  }
+
+  async function submitSplit() {
+    if (!splitTxn) return;
+    const targetCents = Math.round(Math.abs(parseFloat(splitTxn.amount) || 0) * 100);
+    const cleaned = splitLinesDraft
+      .map((l) => ({
+        accountId: l.accountId,
+        amount: l.amount.trim(),
+        cents: Math.round((parseFloat(l.amount) || 0) * 100),
+        classId: l.classId || null,
+        memo: l.memo.trim() || null,
+      }))
+      .filter((l) => l.accountId || l.cents > 0);
+    if (cleaned.length < 2) {
+      toast('Enter at least two split lines.', 'danger');
+      return;
+    }
+    if (cleaned.some((l) => !l.accountId || l.cents <= 0)) {
+      toast('Each split line needs an account and an amount greater than zero.', 'danger');
+      return;
+    }
+    const sumCents = cleaned.reduce((s, l) => s + l.cents, 0);
+    if (sumCents !== targetCents) {
+      toast(
+        `Split total (${formatCurrency(sumCents / 100, feedCurrency ?? undefined)}) must equal ${formatCurrency(targetCents / 100, feedCurrency ?? undefined)}.`,
+        'danger',
+      );
+      return;
+    }
+    const entity = parsePayeeRef(splitPayeeRef);
+    setSplitSubmitting(true);
+    try {
+      const res = await api.post<{ transaction?: BankTransaction }>('/api/bank-transactions/categorize', {
+        bankTransactionId: splitTxn.id,
+        ...entity,
+        ...(splitMemo.trim() ? { memo: splitMemo.trim() } : {}),
+        splitLines: cleaned.map((l) => ({
+          accountId: l.accountId,
+          amount: (l.cents / 100).toFixed(2),
+          ...(l.classId ? { classId: l.classId } : {}),
+          ...(l.memo ? { memo: l.memo } : {}),
+        })),
+        ...(feedCurrency && fxRate.trim() ? { exchangeRate: fxRate.trim() } : {}),
+      });
+      toast('Split transaction added to register.', 'success');
+      const updatedRow = res?.transaction ?? null;
+      setSplitTxn(null);
+      if (updatedRow && updatedRow.id === splitTxn.id) await applyRowUpdate(updatedRow);
+      else await fetchTransactions(selectedBankAccountId);
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to add split transaction.', 'danger');
+    } finally {
+      setSplitSubmitting(false);
+    }
+  }
 
   /**
    * "Create rule" / "Edit rule" on a line. A line a rule already covers opens that rule; any other
@@ -886,14 +1004,25 @@ export default function BankReviewPage() {
   function renderActionCell(txn: BankTransaction) {
     if (tab === 'matched') {
       return (
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={busyId === txn.id}
-          onClick={() => handleUnmatch(txn)}
-        >
-          Unmatch
-        </Button>
+        <div className="flex items-center gap-2">
+          {txn.matchedEntryId && (
+            <Link
+              href={sourceFormHref(txn.matchedEntryId, `/bank-review?tab=matched&bankAccountId=${selectedBankAccountId}`)}
+              className="inline-flex items-center gap-1 rounded-md border border-navy/20 bg-white px-2.5 py-1 text-xs font-semibold text-navy hover:bg-navy/5"
+              title="Open the check, charge, deposit, or transfer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" /> Open
+            </Link>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={busyId === txn.id}
+            onClick={() => handleUnmatch(txn)}
+          >
+            Unmatch
+          </Button>
+        </div>
       );
     }
     if (tab === 'excluded') {
@@ -969,6 +1098,41 @@ export default function BankReviewPage() {
                 onAccountCreated={(a) => setAllAccounts((prev) => [...prev, a as unknown as Account])}
               />
             </div>
+            {(vendorsList.length > 0 || otherNamesList.length > 0) && (
+              <Select
+                aria-label={`Vendor or Payee for ${txn.payee || txn.description || 'transaction'}`}
+                className="min-w-[150px] w-auto"
+                value={rowPayeeRef[txn.id] ?? ''}
+                onChange={(e) => setRowPayeeRef((prev) => ({ ...prev, [txn.id]: e.target.value }))}
+              >
+                <option value="">Payee (optional)…</option>
+                {vendorsList.length > 0 && (
+                  <optgroup label="Vendors">
+                    {vendorsList.map((v) => (
+                      <option key={v.id} value={`vendor:${v.id}`}>
+                        {v.displayName}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {otherNamesList.length > 0 && (
+                  <optgroup label="Other Names">
+                    {otherNamesList.map((o) => (
+                      <option key={o.id} value={`other:${o.id}`}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </Select>
+            )}
+            <Input
+              aria-label={`Memo for ${txn.payee || txn.description || 'transaction'}`}
+              className="w-36"
+              placeholder="Memo (optional)"
+              value={rowMemo[txn.id] ?? ''}
+              onChange={(e) => setRowMemo((prev) => ({ ...prev, [txn.id]: e.target.value }))}
+            />
             {classList.length > 0 && (classOn || !!rowClassId[txn.id]) && (
               <Select
                 aria-label="Class"
@@ -994,6 +1158,15 @@ export default function BankReviewPage() {
               onClick={() => handleAdd(txn)}
             >
               Add
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => openSplitModal(txn)}
+              title="Split this transaction across multiple accounts"
+            >
+              <Split className="h-3.5 w-3.5" /> Split
             </Button>
             {renderAiAssist(txn, busy)}
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => handleExclude(txn)}>
@@ -1238,6 +1411,8 @@ export default function BankReviewPage() {
                   setAiSugg({});
                   setSugg({});
                   setRowClassId({});
+                  setRowPayeeRef({});
+                  setRowMemo({});
                   setSelected(new Set());
                   setBulkFailures([]);
                 }}
@@ -1500,6 +1675,181 @@ export default function BankReviewPage() {
           </>
         )}
       </Card>
+
+      {splitTxn && (() => {
+        const targetCents = Math.round(Math.abs(parseFloat(splitTxn.amount) || 0) * 100);
+        const sumCents = splitLinesDraft.reduce((s, l) => s + Math.round((parseFloat(l.amount) || 0) * 100), 0);
+        const remainingCents = targetCents - sumCents;
+        const balanced = remainingCents === 0 && splitLinesDraft.filter((l) => l.accountId && (parseFloat(l.amount) || 0) > 0).length >= 2;
+        return (
+          <Modal
+            open
+            size="lg"
+            title={`Split Transaction — ${formatCurrency(targetCents / 100, feedCurrency ?? undefined)}`}
+            onClose={() => !splitSubmitting && setSplitTxn(null)}
+            footer={
+              <div className="flex items-center justify-between w-full gap-3">
+                <div className={`text-sm font-semibold ${remainingCents === 0 ? 'text-emerald' : 'text-amber-700'}`}>
+                  {remainingCents === 0
+                    ? 'Balanced — ready to add'
+                    : `Remaining to allocate: ${formatCurrency(remainingCents / 100, feedCurrency ?? undefined)}`}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button variant="secondary" disabled={splitSubmitting} onClick={() => setSplitTxn(null)}>
+                    Cancel
+                  </Button>
+                  <Button loading={splitSubmitting} disabled={!balanced} onClick={submitSplit}>
+                    Add Split Transaction
+                  </Button>
+                </div>
+              </div>
+            }
+          >
+            <div className="space-y-4">
+              <div className="text-sm text-navy/70">
+                <span className="font-semibold text-navy">{splitTxn.payee || splitTxn.description || 'Bank line'}</span>
+                {' · '}
+                {formatDate(splitTxn.date)}
+                {' · '}
+                {parseFloat(splitTxn.amount) >= 0 ? 'Money IN' : 'Money OUT'}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {(vendorsList.length > 0 || otherNamesList.length > 0) && (
+                  <div>
+                    <Label htmlFor="split-payee-select">Vendor / Payee (optional)</Label>
+                    <Select
+                      id="split-payee-select"
+                      value={splitPayeeRef}
+                      onChange={(e) => setSplitPayeeRef(e.target.value)}
+                    >
+                      <option value="">None (use bank payee text)</option>
+                      {vendorsList.length > 0 && (
+                        <optgroup label="Vendors">
+                          {vendorsList.map((v) => (
+                            <option key={v.id} value={`vendor:${v.id}`}>
+                              {v.displayName}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherNamesList.length > 0 && (
+                        <optgroup label="Other Names">
+                          {otherNamesList.map((o) => (
+                            <option key={o.id} value={`other:${o.id}`}>
+                              {o.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </Select>
+                  </div>
+                )}
+                <div>
+                  <Label htmlFor="split-memo-input">Memo</Label>
+                  <Input
+                    id="split-memo-input"
+                    value={splitMemo}
+                    onChange={(e) => setSplitMemo(e.target.value)}
+                    placeholder="Optional memo"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {splitLinesDraft.map((line, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                    <div className={classOn && classList.length > 0 ? 'col-span-4' : 'col-span-5'}>
+                      <AccountSelect
+                        aria-label={`Split line ${idx + 1} account`}
+                        placeholder="Account…"
+                        value={line.accountId}
+                        onChange={(id) =>
+                          setSplitLinesDraft((prev) => prev.map((r, i) => (i === idx ? { ...r, accountId: id } : r)))
+                        }
+                        choices={accountChoices}
+                        accounts={allAccounts}
+                        newAccountType={parseFloat(splitTxn.amount) > 0 ? 'income' : 'expense'}
+                        onAccountCreated={(a) => setAllAccounts((prev) => [...prev, a as unknown as Account])}
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <Input
+                        aria-label={`Split line ${idx + 1} amount`}
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        placeholder="0.00"
+                        value={line.amount}
+                        onChange={(e) =>
+                          setSplitLinesDraft((prev) => prev.map((r, i) => (i === idx ? { ...r, amount: e.target.value } : r)))
+                        }
+                      />
+                    </div>
+                    {classOn && classList.length > 0 && (
+                      <div className="col-span-2">
+                        <Select
+                          aria-label={`Split line ${idx + 1} class`}
+                          value={line.classId}
+                          onChange={(e) =>
+                            setSplitLinesDraft((prev) => prev.map((r, i) => (i === idx ? { ...r, classId: e.target.value } : r)))
+                          }
+                        >
+                          <option value="">No class</option>
+                          {classList.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
+                    <div className={classOn && classList.length > 0 ? 'col-span-3' : 'col-span-4'}>
+                      <Input
+                        aria-label={`Split line ${idx + 1} memo`}
+                        placeholder="Line memo"
+                        value={line.memo}
+                        onChange={(e) =>
+                          setSplitLinesDraft((prev) => prev.map((r, i) => (i === idx ? { ...r, memo: e.target.value } : r)))
+                        }
+                      />
+                    </div>
+                    <div className="col-span-1 flex justify-end">
+                      {splitLinesDraft.length > 2 && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Remove split line ${idx + 1}`}
+                          onClick={() => setSplitLinesDraft((prev) => prev.filter((_, i) => i !== idx))}
+                        >
+                          <Trash2 className="h-4 w-4 text-red-500" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setSplitLinesDraft((prev) => [
+                      ...prev,
+                      {
+                        accountId: '',
+                        amount: remainingCents > 0 ? (remainingCents / 100).toFixed(2) : '',
+                        classId: '',
+                        memo: '',
+                      },
+                    ])
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Split Line
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
 
       {ruleDraft && (
         <BankRuleDialog

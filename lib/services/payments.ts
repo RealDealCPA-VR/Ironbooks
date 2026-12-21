@@ -48,7 +48,7 @@ import {
 } from './_base';
 import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertNotControlAccount, postJournalEntry, postPaymentCreditFxPlugs, voidJournalEntry, type PostingLine } from './posting';
-import { armReconciledRepost, confirmReconciledRepost } from './reconciledEdits';
+import { armReconciledRepost, confirmReconciledRepost, getEntryReconciliationStatus } from './reconciledEdits';
 import { paymentCreditEvents, unappliedAsOf } from './customerCredits'; // p1 fx
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { createInvoice, markPaidAmount } from './invoices';
@@ -1439,7 +1439,16 @@ export async function getPayment(ctx: ServiceContext, id: string) {
   // C1: the bank deposit it is in (an edit then has to keep the amount).
   const deposit = await paymentDepositOf(ctx, id);
 
-  return { ...payment, applications, credits, journalApplications, journalOffsets, bounced: bounced ?? null, deposit };
+  return {
+    ...payment,
+    applications,
+    credits,
+    journalApplications,
+    journalOffsets,
+    bounced: bounced ?? null,
+    deposit,
+    reconciled: await getEntryReconciliationStatus(ctx, payment.postedEntryId),
+  };
 }
 
 // ---- Corrections: void / unapply / apply-later / refund -----------------------
@@ -1864,7 +1873,7 @@ export async function updatePayment(ctx: ServiceContext, id: string, input: Rece
     const keptOffsets = input.journalOffsets === undefined ? await journalOffsetsOf(tx, { paymentId: id }) : null;
     // Deposited straight to a bank and reconciled there: the re-post keeps it reconciled, and a
     // changed amount / account gives QB's warning once the new entry is posted (below).
-    await armReconciledRepost(tx, { entryId: payment.postedEntryId, what: 'payment' });
+    await armReconciledRepost(tx, { entryId: payment.postedEntryId, newDate: input.date, what: 'payment' });
     const oldApps = await reversePaymentEffects(tx, payment);
     await writeAudit(tx, {
       action: 'update',

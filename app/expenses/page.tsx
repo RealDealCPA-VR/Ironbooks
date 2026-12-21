@@ -19,7 +19,7 @@
 import { isBankAccount, isCreditCardAccount } from '@/lib/accountTypes';
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
-import { Banknote, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Banknote, Lock, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -53,7 +53,8 @@ import { fetchVendorPrefill, PREFILL_SOURCE_LABEL } from '@/lib/aiClient';
 import { Money, formatCurrency } from '@/lib/money';
 import { useBilledLinesWarning } from '@/lib/billedLines';
 import { formatDate } from '@/lib/utils';
-import { useFocusParam, useNewParam } from '@/lib/useFocusParam';
+import { useFocusId, useNewParam } from '@/lib/useFocusParam';
+import { useOpenParam } from '@/lib/useOpenParam';
 import { type PurchaseVendor, vendorPrefillAccountIds } from '@/lib/purchasesClient';
 import { useErrorFixes } from '@/components/ErrorFixPanel';
 import { FieldError, fieldA11y, focusFirstError } from '@/components/FieldError';
@@ -97,7 +98,18 @@ interface Expense {
   exchangeRate?: string | null;
 }
 
+interface ReconciledInfo {
+  isReconciled: true;
+  reconciliationId: string;
+  statementDate: string;
+  bankAccountId: string;
+  glAccountId: string;
+  glAccountName: string;
+  reconciledAmount: string;
+}
+
 interface ExpenseDetail extends Expense {
+  reconciled?: ReconciledInfo | null;
   lines: Array<{
     accountId: string;
     itemId: string | null;
@@ -293,6 +305,8 @@ function ExpensesPageContent() {
   const [loading, setLoading] = useState(true);
   /** Set while the form edits a saved transaction. */
   const [editingId, setEditingId] = useState<string | null>(null);
+  /** Non-null while editing a check/charge cleared in a completed reconciliation. */
+  const [reconciled, setReconciled] = useState<ReconciledInfo | null>(null);
   const [exchangeRate, setExchangeRate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   // Fix errors where they happen: server fix suggestions + inline field messages.
@@ -330,6 +344,18 @@ function ExpensesPageContent() {
   const [toPrint, setToPrint] = useState(false);
   const [memo, setMemo] = useState('');
   const [lines, setLines] = useState<LineRow[]>([emptyLine()]);
+  // Optional Job list (loaded lazily once any line has a billable customer selected).
+  const [jobsList, setJobsList] = useState<Array<{ id: string; name: string; customerId: string | null }>>([]);
+  const jobsLoadedRef = useRef(false);
+  const anyLineHasCustomer = lines.some((l) => Boolean(l.customerId));
+  useEffect(() => {
+    if (!anyLineHasCustomer || jobsLoadedRef.current) return;
+    jobsLoadedRef.current = true;
+    api
+      .get<Array<{ id: string; name: string; customerId: string | null }>>('/api/jobs')
+      .then((rows) => setJobsList(Array.isArray(rows) ? rows : []))
+      .catch(() => setJobsList([]));
+  }, [anyLineHasCustomer]);
   /** Shown under the payee after accounts were pre-filled (QB vendor pre-fill). */
   const [prefillNote, setPrefillNote] = useState('');
   const prefs = usePreferences();
@@ -411,14 +437,30 @@ function ExpensesPageContent() {
     init();
   }, []);
 
-  // Preferences > Checking: default bank account for Write Checks.
+  // Preferences > Checking: default bank account (or ?paymentAccountId= from Register menu).
   useEffect(() => {
+    if (editingId || paymentAccountId || accounts.length === 0) return;
+    const qp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('paymentAccountId') : null;
+    if (qp) {
+      const target = accounts.find((a) => a.id === qp);
+      if (target) {
+        if (isCreditCard(target)) {
+          setEntryType('cc_charge');
+          setPaymentAccountId(target.id);
+          return;
+        }
+        if (isBankish(target)) {
+          setPaymentAccountId(target.id);
+          return;
+        }
+      }
+    }
     const def = prefs.company.defaultCheckAccountId;
-    if (!def || paymentAccountId || isCC) return;
+    if (!def || isCC) return;
     const acc = accounts.find((a) => a.id === def);
     if (acc && isBankish(acc)) setPaymentAccountId(def);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts, prefs.loaded, isCC]);
+  }, [accounts, prefs.loaded, isCC, editingId]);
 
   // Clear an incompatible payment account when switching entry type.
   useEffect(() => {
@@ -486,11 +528,11 @@ function ExpensesPageContent() {
     document.getElementById('exp-payee')?.focus();
   });
 
-  // Links such as the Inventory Center's item history (/expenses?focus=<id>) open that check /
-  // charge in the form, as double-clicking a transaction does in QB. A void one stays in the list.
-  useFocusParam(expenses, loading, (e) => {
-    if (!e.voidedAt) void startEdit(e);
-  });
+  // QuickZoom links (/expenses?focus=<id> or /expenses?open=<id>) fetch the expense directly by id,
+  // so older checks beyond the 200-row list still open for editing/recategorization.
+  const formReady = !loading && accounts.length > 0;
+  useFocusId(formReady, (id) => void startEditById(id));
+  useOpenParam((id) => void startEditById(id), formReady);
 
   // cmdbar: "check to Shell $45 fuel" fills in a NEW check / expense (once the lists have
   // loaded); the user reviews it and clicks Save.
@@ -555,11 +597,16 @@ function ExpensesPageContent() {
     );
   }
 
-  /** Load a saved check / charge into the form for editing. */
-  async function startEdit(e: Expense) {
+  /** Load a saved check / charge by id into the form for editing (works even beyond the 200-row list). */
+  async function startEditById(id: string) {
     try {
-      const d = await api.get<ExpenseDetail>(`/api/expenses/${e.id}`);
-      setEditingId(e.id);
+      const d = await api.get<ExpenseDetail>(`/api/expenses/${id}`);
+      if (d.voidedAt) {
+        toast('This transaction is void and cannot be edited.', 'info');
+        return;
+      }
+      setEditingId(d.id);
+      setReconciled(d.reconciled ?? null);
       const isCredit = d.method === 'credit_card' && Number(d.total) < 0;
       setEntryType(d.method === 'cash' ? 'cash' : d.method === 'credit_card' ? (isCredit ? 'cc_credit' : 'cc_charge') : 'check');
       setPayeeSel(d.vendorId ?? (d.otherNameId ? `${OTHER_NAME_PREFIX}${d.otherNameId}` : OTHER_PAYEE));
@@ -593,10 +640,16 @@ function ExpensesPageContent() {
     }
   }
 
+  /** Load a saved check / charge into the form for editing. */
+  async function startEdit(e: Expense) {
+    await startEditById(e.id);
+  }
+
   function resetForm() {
     fixer.clear();
     setShowErrors(false);
     setEditingId(null);
+    setReconciled(null);
     setExchangeRate('');
     setPayeeSel('');
     payeeRef.current = '';
@@ -878,6 +931,13 @@ function ExpensesPageContent() {
     return <Badge tone="info">Check</Badge>;
   }
 
+  const isReconciled = Boolean(editingId && reconciled?.isReconciled);
+  const reconciledRemaining = useMemo(() => {
+    if (!isReconciled || !reconciled) return null;
+    return Money.round2(Money.sub(reconciled.reconciledAmount, runningTotal.toFixed(2)));
+  }, [isReconciled, reconciled, runningTotal]);
+  const reconciledAmountMismatch = Boolean(reconciledRemaining && !reconciledRemaining.isZero());
+
   // ── render ────────────────────────────────────────────────────────────────
 
   return (
@@ -911,11 +971,14 @@ function ExpensesPageContent() {
               <button
                 key={t}
                 type="button"
-                onClick={() => setEntryType(t)}
+                disabled={isReconciled && entryType !== t}
+                onClick={() => !isReconciled && setEntryType(t)}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
                   entryType === t
                     ? 'bg-white text-navy shadow-sm'
-                    : 'text-navy/50 hover:text-navy'
+                    : isReconciled
+                      ? 'text-navy/25 cursor-not-allowed'
+                      : 'text-navy/50 hover:text-navy'
                 }`}
               >
                 {ENTRY_LABEL[t]}
@@ -923,6 +986,30 @@ function ExpensesPageContent() {
             ))}
           </div>
         </div>
+
+        {isReconciled && reconciled && (
+          <div
+            className="flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+            data-testid="reconciled-banner"
+          >
+            <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Reconciled transaction — statement date {formatDate(reconciled.statementDate, 'MMM d, yyyy')} (
+                {reconciled.glAccountName}, {formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)})
+              </p>
+              <p className="text-xs text-amber-900/90">
+                Date, bank/card account, and total amount are locked until you{' '}
+                <Link href="/reconcile" className="font-semibold underline hover:text-amber-950">
+                  Undo Reconciliation
+                </Link>
+                . You can change the payee, memo, check number, or recategorize and split the expense lines
+                across as many accounts as needed as long as the lines total{' '}
+                <strong>{formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)}</strong>.
+              </p>
+            </div>
+          </div>
+        )}
 
         {fixer.panel}
         {/* Payee + payment account + date */}
@@ -976,6 +1063,7 @@ function ExpensesPageContent() {
               value={paymentAccountId}
               choices={paymentAccountChoices}
               onChange={setPaymentAccountId}
+              disabled={isReconciled}
               placeholder="Type an account name or number…"
               aria-required="true"
               {...fieldA11y('exp', 'account', fieldErrors)}
@@ -994,6 +1082,7 @@ function ExpensesPageContent() {
             <DateInput
               id="exp-date"
               value={date}
+              disabled={isReconciled}
               onChange={(e) => {
                 dateTouched.current = true;
                 setDate(e.target.value);
@@ -1050,10 +1139,10 @@ function ExpensesPageContent() {
           </div>
         </div>
 
-        {editingId && (
+        {editingId && !isReconciled && (
           <p className="text-xs text-navy/50 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
             Changing only the payee, memo or number keeps the original entry. Changing amounts,
-            accounts or the date replaces the entry (not allowed once the check is reconciled).
+            accounts or the date updates the posted entry.
           </p>
         )}
 
@@ -1190,13 +1279,34 @@ function ExpensesPageContent() {
                   <span />
                 )}
 
-                <TypeaheadSelect
-                  aria-label={`Line ${idx + 1} customer`}
-                  placeholder="Customer…"
-                  value={line.customerId}
-                  onChange={(id) => updateLine(idx, 'customerId', id)}
-                  choices={customerChoices}
-                />
+                <div className="space-y-1">
+                  <TypeaheadSelect
+                    aria-label={`Line ${idx + 1} customer`}
+                    placeholder="Customer…"
+                    value={line.customerId}
+                    onChange={(id) => updateLine(idx, 'customerId', id)}
+                    choices={customerChoices}
+                  />
+                  {line.customerId && (() => {
+                    const custJobs = jobsList.filter((j) => j.customerId === line.customerId);
+                    if (custJobs.length === 0 && !line.jobId) return null;
+                    return (
+                      <Select
+                        aria-label={`Line ${idx + 1} job`}
+                        className="h-8 text-xs"
+                        value={line.jobId ?? ''}
+                        onChange={(e) => updateLine(idx, 'jobId', e.target.value || '')}
+                      >
+                        <option value="">Job (optional)…</option>
+                        {custJobs.map((j) => (
+                          <option key={j.id} value={j.id}>
+                            {j.name}
+                          </option>
+                        ))}
+                      </Select>
+                    );
+                  })()}
+                </div>
 
                 <button
                   type="button"
@@ -1217,12 +1327,26 @@ function ExpensesPageContent() {
               <FieldError key={k} formId="exp" name={k} errors={fieldErrors} />
             ))}
 
-          <div className="mt-3 flex items-center justify-end gap-2">
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
+            {isReconciled && reconciled && reconciledRemaining && (
+              <span
+                className={`text-xs font-medium px-2.5 py-1 rounded-full ${
+                  reconciledAmountMismatch
+                    ? 'bg-red-50 text-red-700 border border-red-200'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                }`}
+                data-testid="reconciled-split-status"
+              >
+                {reconciledAmountMismatch
+                  ? `Reconciled total: ${formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)} — Remaining to allocate: ${formatCurrency(reconciledRemaining.toFixed(2), docCurrency || undefined)}`
+                  : `Matches reconciled total (${formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)})`}
+              </span>
+            )}
             <span className="text-sm text-navy/50">
               {entryType === 'cc_credit' ? 'Total credit:' : 'Total:'}
             </span>
             <span className="text-sm font-bold text-navy tabular-nums">
-              {formatCurrency(runningTotal.toFixed(2))}
+              {formatCurrency(runningTotal.toFixed(2), docCurrency || undefined)}
             </span>
           </div>
         </div>
@@ -1248,7 +1372,16 @@ function ExpensesPageContent() {
               return template;
             }}
           />
-          <Button onClick={handleSubmit} loading={submitting}>
+          <Button
+            onClick={handleSubmit}
+            loading={submitting}
+            disabled={reconciledAmountMismatch}
+            title={
+              reconciledAmountMismatch && reconciled
+                ? `Split lines must total the reconciled amount (${formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)}).`
+                : undefined
+            }
+          >
             {editingId ? 'Save Changes' : `Save ${ENTRY_LABEL[entryType]}`}
           </Button>
         </div>

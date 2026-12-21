@@ -41,7 +41,11 @@ import { planPostedEdit, retitleEntry } from './postedEdit';
 import { currencyRate, foreignCode, homeCode, parseRate, toHome } from './exchangeRates';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
 import { syncLineMemos } from './entryLineMemos';
-import { carryReconciledLines, prepareReconciledRepost } from './reconciledEdits';
+import {
+  carryReconciledLines,
+  getEntryReconciliationStatus,
+  rewriteReconciledOffsetsInPlace,
+} from './reconciledEdits';
 import Decimal from 'decimal.js';
 
 // ---------------------------------------------------------------------------
@@ -354,29 +358,34 @@ export async function updateTransfer(ctx: ServiceContext, id: string, input: Cre
       lines,
       what: 'transfer',
       allowReconciledEdit: input.allowReconciledEdit,
+      inPlace: true,
     });
     // p1 fx: a change of the account-currency amount alone (same home value) still re-posts.
     if (plan === 'unchanged' && (fx.amount !== toAmountString(existing.amount) || fx.toAmount !== toAmountString(existing.toAmount ?? existing.amount))) {
       plan = 'repost';
-      await prepareReconciledRepost(tx, {
-        entryId: existing.postedEntryId,
-        lines,
-        what: 'transfer',
-        allowReconciledEdit: input.allowReconciledEdit,
-      });
     }
     let entryId = existing.postedEntryId;
     if (plan === 'repost') {
-      if (existing.postedEntryId) await voidJournalEntry(tx, existing.postedEntryId);
-      const entry = await postJournalEntry(tx, {
+      const description = transferDescription(input);
+      const rewrittenInPlace = await rewriteReconciledOffsetsInPlace(tx, {
+        entryId: existing.postedEntryId,
         date: input.date,
-        description: transferDescription(input),
-        sourceRef: `transfer:${id}`,
         lines,
+        description,
+        sourceRef: `transfer:${id}`,
+        what: 'transfer',
       });
-      entryId = entry.id;
-      // A reconciled transfer the user chose to change stays reconciled at its new amount.
-      await carryReconciledLines(tx, { oldEntryId: existing.postedEntryId, newEntryId: entry.id });
+      if (!rewrittenInPlace) {
+        if (existing.postedEntryId) await voidJournalEntry(tx, existing.postedEntryId);
+        const entry = await postJournalEntry(tx, {
+          date: input.date,
+          description,
+          sourceRef: `transfer:${id}`,
+          lines,
+        });
+        entryId = entry.id;
+        await carryReconciledLines(tx, { oldEntryId: existing.postedEntryId, newEntryId: entry.id });
+      }
     } else {
       await retitleEntry(tx, entryId, { description: transferDescription(input) });
       // The memo is on both lines too (the register's Memo column): keep them in step.
@@ -469,5 +478,5 @@ export async function getTransfer(ctx: ServiceContext, id: string) {
     .from(transfers)
     .where(and(eq(transfers.companyId, ctx.companyId), eq(transfers.id, id)));
   if (!row) throw notFound('Transfer');
-  return row;
+  return { ...row, reconciled: await getEntryReconciliationStatus(ctx, row.postedEntryId) };
 }

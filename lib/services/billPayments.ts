@@ -57,7 +57,7 @@ import { getOrCreateExchangeGainLossAccount, resolveDocumentCurrency } from './c
 import { effectiveHomeCurrency } from './multiCurrency';
 import { foreignCode } from './fxLines';
 import { assertClosedPeriodEdit } from './postedEdit';
-import { armReconciledRepost, confirmReconciledRepost } from './reconciledEdits';
+import { armReconciledRepost, confirmReconciledRepost, getEntryReconciliationStatus } from './reconciledEdits';
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { applyToBill } from './vendorCredits';
 import { vendorCreditHomeOnBill } from './vendorCreditsFx';
@@ -895,7 +895,7 @@ export async function updateBillPayment(ctx: ServiceContext, id: string, input: 
       // A reconciled payment: re-posted and kept reconciled. The new posting is only known after
       // the bills are rolled back, so QB's warning comes once it is posted (confirmReconciledRepost):
       // re-applying the same total to other bills keeps the bank line and asks nothing.
-      await armReconciledRepost(tx, { entryId: cur.postedEntryId, what: 'bill payment' });
+      await armReconciledRepost(tx, { entryId: cur.postedEntryId, newDate: input.date, what: 'bill payment' });
       if (cur.postedEntryId) await voidJournalEntry(tx, cur.postedEntryId);
       await rollbackApplications(tx, id);
       await reverseJournalApplicationsForBillPayment(tx, id);
@@ -1114,7 +1114,15 @@ export async function getBillPayment(ctx: ServiceContext, id: string) {
   const journalApplications = await listJournalApplications(ctx, { billPaymentId: id });
   const journalOffsets = await journalOffsetsOf(ctx, { billPaymentId: id });
 
-  return { ...payment, applications, journalApplications, journalOffsets, discountTotal, discountAccountId };
+  return {
+    ...payment,
+    applications,
+    journalApplications,
+    journalOffsets,
+    discountTotal,
+    discountAccountId,
+    reconciled: await getEntryReconciliationStatus(ctx, payment.postedEntryId),
+  };
 }
 
 // ---------------------------------------------------------------------------

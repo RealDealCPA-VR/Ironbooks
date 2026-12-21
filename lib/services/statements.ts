@@ -1077,6 +1077,8 @@ export async function openItemStatement(
             invoiceNumber: invoices.invoiceNumber,
             refNumber: invoices.refNumber,
             billed: sql<string>`CAST(${invoices.total} AS NUMERIC) - CAST(COALESCE(${invoices.retainageAmount}, '0') AS NUMERIC)`,
+            currency: invoices.currency,
+            exchangeRate: invoices.exchangeRate,
             isStatementCharge: invoices.isStatementCharge,
           })
           .from(invoices)
@@ -1090,7 +1092,13 @@ export async function openItemStatement(
       : [],
     payIds.length
       ? ctx.db
-          .select({ id: paymentsReceived.id, reference: paymentsReceived.reference, amount: paymentsReceived.amount })
+          .select({
+            id: paymentsReceived.id,
+            reference: paymentsReceived.reference,
+            amount: paymentsReceived.amount,
+            currency: paymentsReceived.currency,
+            exchangeRate: paymentsReceived.exchangeRate,
+          })
           .from(paymentsReceived)
           .where(inArray(paymentsReceived.id, payIds))
       : [],
@@ -1138,7 +1146,11 @@ export async function openItemStatement(
     };
     if (d.docType === 'invoice') {
       const inv = invById.get(d.docId);
-      const total = Money.of(inv?.billed ?? d.openBalance);
+      const rawTotal = Money.of(inv?.billed ?? d.openBalance);
+      const total =
+        inv?.currency && inv.exchangeRate && !Money.eq(inv.exchangeRate, 1)
+          ? Money.round2(rawTotal.times(Money.of(inv.exchangeRate)))
+          : rawTotal;
       const ref = inv ? docRef(inv.refNumber, inv.invoiceNumber) : '';
       return {
         ...base,
@@ -1166,7 +1178,12 @@ export async function openItemStatement(
     }
     if (d.docType === 'payment') {
       const p = payById.get(d.docId);
-      const total = p ? Money.of(p.amount).negated() : open;
+      const rawPay = p ? Money.of(p.amount) : null;
+      const homePay =
+        rawPay && p?.currency && p.exchangeRate && !Money.eq(p.exchangeRate, 1)
+          ? Money.round2(rawPay.times(Money.of(p.exchangeRate)))
+          : rawPay;
+      const total = homePay ? homePay.negated() : open;
       return {
         ...base,
         type: 'payment' as const,
@@ -1895,7 +1912,20 @@ async function feedPaymentsWithoutVendor(
       and(
         eq(journalEntries.companyId, ctx.companyId),
         eq(journalEntries.status, 'posted'),
-        sql`${journalEntries.sourceRef} LIKE 'bank_transaction:%'`,
+        sql`(
+          ${journalEntries.sourceRef} LIKE 'bank_transaction:%'
+          OR EXISTS (
+            SELECT 1 FROM bank_transactions bt
+            INNER JOIN expenses e ON e.posted_entry_id = bt.matched_entry_id
+            WHERE bt.company_id = ${ctx.companyId}
+              AND bt.matched = true
+              AND bt.matched_entry_id = ${journalEntries.id}
+              AND e.company_id = ${ctx.companyId}
+              AND e.vendor_id IS NULL
+              AND e.voided_at IS NULL
+              AND e.method <> 'credit_card'
+          )
+        )`,
         gte(journalEntries.date, yearStart),
         lt(journalEntries.date, yearEnd),
       ),

@@ -37,11 +37,13 @@ export const reconciliationUpdateSchema = z.discriminatedUnion('action', [
       .array(zLenient(z.string()))
       .describe('Ids of the entry lines of this account to mark or unmark (GET /api/reconciliations/:id lists them).'),
     isCleared,
+    allowAfterStatementDate: zLenient(z.boolean()).describe('Allow clearing transactions dated after the statement date when the user unchecked Hide transactions after statement date.'),
   }),
   z.object({
     action: z.literal('toggleCleared').describe('toggleCleared: mark or unmark one line.'),
     journalEntryLineId: z.string().min(1).describe('Id of the entry line to mark or unmark (GET /api/reconciliations/:id lists them).'),
     isCleared,
+    allowAfterStatementDate: zLenient(z.boolean()).describe('Allow clearing a transaction dated after the statement date when the user unchecked Hide transactions after statement date.'),
   }),
   z.object({
     action: z.literal('updateStatement').describe('updateStatement: correct the statement ending balance and/or date; send at least one.'),

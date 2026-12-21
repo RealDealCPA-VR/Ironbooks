@@ -25,12 +25,13 @@ function errResponse(err: ServiceError): NextResponse {
 }
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await params;
     const ctx = await getServerContext();
+    const includeAfterStatementDate = req.nextUrl.searchParams.get('includeAfterStatementDate') === 'true';
 
     // Load the reconciliation row joined to bankAccounts to get bankAccountId +
     // statementDate, and also enforce company scope.
@@ -53,6 +54,7 @@ export async function GET(
       row.bankAccountId,
       row.statementDate,
       id, // pass reconciliationId so isCleared reflects this session
+      { includeAfterStatementDate },
     );
 
     return NextResponse.json(lines);

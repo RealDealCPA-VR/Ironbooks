@@ -47,6 +47,7 @@ import { customerNames, dayStr, entryIdsForSourceRefs, parseDay, resolveRange, s
 import { rangeLabel } from './reportsStandard';
 import { docRef } from './docNumbers';
 import { jobsOfType } from './reportTypeFilters';
+import { resolveTimeEntryRates } from './lists/billingRates';
 
 const amt = (v: Decimal) => toAmountString(v);
 
@@ -288,7 +289,14 @@ async function estimateFacts(ctx: ServiceContext, range: { from?: Date; to?: Dat
   if (range.from) conds.push(gte(estimates.date, range.from));
   if (range.to) conds.push(lte(estimates.date, range.to));
   return ctx.db
-    .select({ customerId: estimates.customerId, itemId: estimateLines.itemId, item: items.name, qty: estimateLines.quantity, amount: estimateLines.amount })
+    .select({
+      customerId: estimates.customerId,
+      jobId: estimates.jobId,
+      itemId: estimateLines.itemId,
+      item: items.name,
+      qty: estimateLines.quantity,
+      amount: estimateLines.amount,
+    })
     .from(estimateLines)
     .innerJoin(estimates, eq(estimateLines.estimateId, estimates.id))
     .leftJoin(items, and(eq(estimateLines.itemId, items.id), eq(items.companyId, ctx.companyId)))
@@ -297,54 +305,61 @@ async function estimateFacts(ctx: ServiceContext, range: { from?: Date; to?: Dat
 
 export async function jobEstimatesVsActuals(ctx: ServiceContext, p: ReportParams): Promise<StdReport> {
   const range = optRange(p);
-  const [allEst, allFacts, { names }] = await Promise.all([estimateFacts(ctx, range), jobFacts(ctx, range), jobLabels(ctx)]);
+  const [allEst, allFacts, { label, names }] = await Promise.all([estimateFacts(ctx, range), jobFacts(ctx, range), jobLabels(ctx)]);
   const jobCustomer = new Map<string, string | null>();
   const jobRows = await ctx.db.select({ id: jobs.id, customerId: jobs.customerId }).from(jobs).where(eq(jobs.companyId, ctx.companyId));
   for (const j of jobRows) jobCustomer.set(j.id, j.customerId);
-  // B4: Job Type — actuals of the jobs of that type; estimates are made out to the customer (not
-  // to a job), so a customer's estimates count when the customer has a job of that type.
+  // B4: Job Type — actuals of the jobs of that type; estimates tagged to a job match that job's
+  // type directly, while customer-level estimates (jobId null) count when the customer has a job of that type.
   const facts = await ofJobType(ctx, p, allFacts);
   let est = allEst;
   if (p.jobTypeId) {
     const typed = await jobsOfType(ctx, p.jobTypeId);
     const owners = new Set(jobRows.filter((j) => typed.has(j.id) && j.customerId).map((j) => j.customerId as string));
-    est = allEst.filter((e) => owners.has(e.customerId));
+    est = allEst.filter((e) => (e.jobId ? typed.has(e.jobId) : owners.has(e.customerId)));
   }
-  const sums = new Map<string, { est: Decimal; rev: Decimal; cost: Decimal }>();
-  const get = (id: string) => sums.get(id) ?? { est: Money.zero(), rev: Money.zero(), cost: Money.zero() };
+  // Customers with job-specific estimates get separate Customer:Job rows; customers with only
+  // customer-level estimates (jobId null) roll up to the customer so actuals compare cleanly.
+  const customersWithJobEst = new Set(est.filter((e) => e.jobId).map((e) => e.customerId));
+  const sums = new Map<string, { est: Decimal; rev: Decimal; cost: Decimal; customerId: string }>();
+  const get = (key: string, customerId: string) =>
+    sums.get(key) ?? { est: Money.zero(), rev: Money.zero(), cost: Money.zero(), customerId };
   for (const e of est) {
-    const s = get(e.customerId);
+    const key = e.jobId ? `job:${e.jobId}` : `cust:${e.customerId}`;
+    const s = get(key, e.customerId);
     s.est = s.est.plus(Money.of(e.amount));
-    sums.set(e.customerId, s);
+    sums.set(key, s);
   }
   for (const f of facts) {
     const [kind, id] = f.jobKey.split(':');
     const cust = kind === 'job' ? jobCustomer.get(id) : id;
     if (!cust) continue;
-    const s = get(cust);
+    const key = customersWithJobEst.has(cust) ? f.jobKey : `cust:${cust}`;
+    const s = get(key, cust);
     if (f.kind === 'revenue') s.rev = s.rev.plus(f.amount);
     else s.cost = s.cost.plus(f.amount);
-    sums.set(cust, s);
+    sums.set(key, s);
   }
   const rows: StdRow[] = [];
   const t = { est: Money.zero(), rev: Money.zero(), cost: Money.zero() };
-  for (const [id, s] of [...sums.entries()].sort((a, b) => (names.get(a[0])?.name ?? '').localeCompare(names.get(b[0])?.name ?? ''))) {
+  const labelFor = (key: string) => (key.startsWith('cust:') ? names.get(key.slice(5))?.name ?? '' : label(key));
+  for (const [key, s] of [...sums.entries()].sort((a, b) => labelFor(a[0]).localeCompare(labelFor(b[0])))) {
     t.est = t.est.plus(s.est);
     t.rev = t.rev.plus(s.rev);
     t.cost = t.cost.plus(s.cost);
     rows.push({
-      id: `jeva:${id}`,
+      id: `jeva:${key}`,
       depth: 0,
       kind: 'data',
       cells: {
-        label: names.get(id)?.name ?? '',
+        label: labelFor(key),
         est: amt(s.est),
         rev: amt(s.rev),
         diff: amt(s.rev.minus(s.est)),
         pct: s.est.isZero() ? null : s.rev.dividedBy(s.est).times(100).toFixed(2),
         cost: amt(s.cost),
       },
-      href: stdHref('job-profitability-detail', { customerId: id, from: p.from, to: p.to }),
+      href: stdHref('job-profitability-detail', { customerId: s.customerId, from: p.from, to: p.to }),
     });
   }
   rows.push({
@@ -453,13 +468,37 @@ export async function unbilledCostsByJob(ctx: ServiceContext, p: ReportParams): 
     const k = keyOf(r.jobId, r.customerId)!;
     out.push({ jobKey: k, date: r.date, type: 'Check', num: r.num ?? '', memo: r.memo ?? '', amount: homeOf(r.amount, r.fx), sourceRef: `expense:${r.id}` });
   }
-  for (const r of await ctx.db
-    .select({ id: timeEntries.id, date: timeEntries.date, customerId: timeEntries.customerId, jobId: timeEntries.jobId, hours: timeEntries.hours, rate: timeEntries.rate, memo: timeEntries.description })
+  const unbilledTime = await ctx.db
+    .select({
+      id: timeEntries.id,
+      date: timeEntries.date,
+      customerId: timeEntries.customerId,
+      jobId: timeEntries.jobId,
+      employeeId: timeEntries.employeeId,
+      vendorId: timeEntries.vendorId,
+      otherNameId: timeEntries.otherNameId,
+      serviceItemId: timeEntries.serviceItemId,
+      hours: timeEntries.hours,
+      rate: timeEntries.rate,
+      memo: timeEntries.description,
+    })
     .from(timeEntries)
-    .where(and(eq(timeEntries.companyId, c), eq(timeEntries.billable, true), isNull(timeEntries.invoicedInvoiceId), ...toCond(timeEntries.date)))) {
+    .where(and(eq(timeEntries.companyId, c), eq(timeEntries.billable, true), isNull(timeEntries.invoicedInvoiceId), ...toCond(timeEntries.date)));
+  // Resolve hourly rates via Billing Rate Levels (entry rate > billing rate level > item price > 0), matching billables.ts.
+  const resolvedRates = await resolveTimeEntryRates(ctx, unbilledTime);
+  for (const r of unbilledTime) {
     const k = keyOf(r.jobId, r.customerId);
     if (!k) continue;
-    out.push({ jobKey: k, date: r.date, type: 'Time', num: '', memo: `${Money.of(r.hours).toFixed(2)} h${r.memo ? ` · ${r.memo}` : ''}`, amount: Money.round2(Money.of(r.hours).times(Money.of(r.rate ?? '0'))), href: `/time-tracking?focus=${r.id}` });
+    const effectiveRate = resolvedRates.get(r.id)?.rate ?? r.rate ?? '0';
+    out.push({
+      jobKey: k,
+      date: r.date,
+      type: 'Time',
+      num: '',
+      memo: `${Money.of(r.hours).toFixed(2)} h${r.memo ? ` · ${r.memo}` : ''}`,
+      amount: Money.round2(Money.of(r.hours).times(Money.of(effectiveRate))),
+      href: `/time-tracking?focus=${r.id}`,
+    });
   }
   // Billable mileage (0102): trips that name the item they are billed as, at miles x its price
   // (what the invoice's Time/Costs list bills, billables.unbilledBillables).

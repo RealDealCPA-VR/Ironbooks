@@ -361,6 +361,28 @@ export async function w2Data(
 }
 
 /**
+ * Aggregate W-2 data for every employee who received a non-voided paycheck in `year`, sorted
+ * alphabetically by last name then first name (used for combined batch W-2 PDF downloads).
+ */
+export async function allW2Data(
+  ctx: ServiceContext,
+  input: { year: number },
+): Promise<W2DataResult[]> {
+  if (!Number.isInteger(input.year)) throw validation('year must be an integer.');
+  const yearStart = new Date(Date.UTC(input.year, 0, 1));
+  const yearEnd   = new Date(Date.UTC(input.year + 1, 0, 1));
+  const yearChecks = await countedChecks(ctx, yearStart, yearEnd);
+  const empIds = [...new Set(yearChecks.map((c) => c.employeeId))];
+  if (empIds.length === 0) return [];
+  const results = await Promise.all(empIds.map((employeeId) => w2Data(ctx, { employeeId, year: input.year })));
+  return results.sort(
+    (a, b) =>
+      a.employee.lastName.localeCompare(b.employee.lastName) ||
+      a.employee.firstName.localeCompare(b.employee.firstName),
+  );
+}
+
+/**
  * W-2 Boxes 15-17 for one employee's year — the ONE rule both the W-2 and the W-3 (whose Box 16
  * must equal the sum of the W-2s) use.
  *  - Box 15: the employee's work state (W-4 state, else address state; employeeWorkState — the

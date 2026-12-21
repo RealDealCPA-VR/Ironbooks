@@ -118,7 +118,7 @@ export async function PATCH(
     }
 
     if (action === 'setClearedMany') {
-      const { journalEntryLineIds, isCleared } = body ?? {};
+      const { journalEntryLineIds, isCleared, allowAfterStatementDate } = body ?? {};
       if (!Array.isArray(journalEntryLineIds)) {
         return NextResponse.json({ error: 'journalEntryLineIds (a list) is required.' }, { status: 400 });
       }
@@ -126,11 +126,17 @@ export async function PATCH(
         return NextResponse.json({ error: 'isCleared (boolean) is required.' }, { status: 400 });
       }
       checkPatchBody(body);
-      return NextResponse.json(await lockedWork(ctx, id, req, (c) => setClearedMany(c, id, journalEntryLineIds, isCleared)));
+      return NextResponse.json(
+        await lockedWork(ctx, id, req, (c) =>
+          setClearedMany(c, id, journalEntryLineIds, isCleared, {
+            allowAfterStatementDate: allowAfterStatementDate === true,
+          }),
+        ),
+      );
     }
 
     if (action === 'toggleCleared') {
-      const { journalEntryLineId, isCleared } = body ?? {};
+      const { journalEntryLineId, isCleared, allowAfterStatementDate } = body ?? {};
       if (!journalEntryLineId) {
         return NextResponse.json({ error: 'journalEntryLineId is required.' }, { status: 400 });
       }
@@ -139,7 +145,9 @@ export async function PATCH(
       }
       checkPatchBody(body);
       const progress = await lockedWork(ctx, id, req, async (c) => {
-        await toggleCleared(c, id, journalEntryLineId, isCleared);
+        await toggleCleared(c, id, journalEntryLineId, isCleared, {
+          allowAfterStatementDate: allowAfterStatementDate === true,
+        });
         // Return updated progress so the client can refresh in one round-trip.
         return getProgress(c, id);
       });

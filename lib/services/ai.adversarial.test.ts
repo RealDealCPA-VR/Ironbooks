@@ -373,7 +373,10 @@ describe('AI layer — adversarial QA', () => {
     for (const l of logs) perTxn.set(l.bankTransactionId, (perTxn.get(l.bankTransactionId) ?? 0) + 1);
     expect([...perTxn.values()].every((n) => n === 1)).toBe(true);
     for (const l of logs) {
-      const jes = await db.select().from(journalEntries).where(eq(journalEntries.sourceRef, `bank_transaction:${l.bankTransactionId}`));
+      const [txnRow] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, l.bankTransactionId));
+      expect(txnRow.matched).toBe(true);
+      expect(txnRow.matchedEntryId).toBe(l.journalEntryId);
+      const jes = await db.select().from(journalEntries).where(eq(journalEntries.id, l.journalEntryId));
       expect(jes.filter((e) => e.status === 'posted')).toHaveLength(1);
     }
     expect((await trialBalance(ctx)).balanced).toBe(true);

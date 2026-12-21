@@ -47,7 +47,12 @@ import { getPreferences } from './company';
 import { nextJournalNumber } from '@/lib/prefBehaviors';
 import { isJournalScreenEntry, isSalesTaxAgencyEntry } from '@/lib/journalScreen';
 import { assertClosedPeriodEdit, lineKey, sameLedgerLines } from './postedEdit';
-import { carryReconciledLines, prepareReconciledRepost } from './reconciledEdits';
+import {
+  carryReconciledLines,
+  type EntryReconciliationStatus,
+  getEntryReconciliationStatus,
+  rewriteReconciledOffsetsInPlace,
+} from './reconciledEdits';
 import { foreignCode, homeCode } from './fxLines';
 import { parseRate } from './exchangeRates';
 import {
@@ -119,6 +124,7 @@ export interface JournalEntryDetail {
   updatedAt: Date;
   voidedAt: Date | null;
   lines: JournalEntryLine[];
+  reconciled?: EntryReconciliationStatus | null;
 }
 
 export interface ListEntriesOptions {
@@ -844,6 +850,7 @@ export async function getEntry(ctx: ServiceContext, id: string): Promise<Journal
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
     voidedAt: entry.voidedAt ?? null,
+    reconciled: await getEntryReconciliationStatus(ctx, entry.id),
     lines: lineRows.map((l) => ({
       id: l.id,
       accountId: l.accountId,
@@ -1144,15 +1151,36 @@ async function updateEntryInner(ctx: ServiceContext, id: string, input: UpdateEn
       });
       return row;
     }
-    // 1. Void the original (reverses cached balances; guards reconciled lines). A line cleared in
-    //    a completed reconciliation gives QB's warning; once confirmed the entry is re-posted and
-    //    stays reconciled at its new amount (the change is on the discrepancy report).
-    await prepareReconciledRepost(tx, {
+    const finalLines = keepForeignAmounts(
+      rateChanged ? before.lines.filter((l) => l.currency !== fx.currency) : before.lines,
+      lines,
+    );
+    const fxArgs = rateChanged ? fx : bookedRate(before.lines);
+    const reference = input.reference === undefined ? before.reference : input.reference;
+
+    // Reconciled manual journal entry: unconditionally locks date, reconciled bank/card account,
+    // and reconciled amount, while allowing offset lines to be recategorized or split in place.
+    const rewrittenInPlace = await rewriteReconciledOffsetsInPlace(tx, {
       entryId: id,
-      lines: input.lines,
+      date: input.date,
+      lines: finalLines,
+      description: input.description.trim(),
+      reference,
+      isAdjusting,
+      sourceRef: 'manual',
+      ...fxArgs,
       what: 'journal entry',
       allowReconciledEdit: input.allowReconciledEdit,
     });
+    if (rewrittenInPlace) {
+      const [row] = await tx.db
+        .select()
+        .from(journalEntries)
+        .where(and(eq(journalEntries.id, id), eq(journalEntries.companyId, tx.companyId)));
+      return row;
+    }
+
+    // 1. Void the original (reverses cached balances).
     await voidJournalEntry(tx, id);
 
     // 2. Re-post the edited version as a fresh manual entry — at the entry's OWN booked rate, with
@@ -1164,10 +1192,10 @@ async function updateEntryInner(ctx: ServiceContext, id: string, input: UpdateEn
     const replacement = await postJournalEntry(tx, {
       date: input.date,
       description: input.description.trim(),
-      reference: input.reference === undefined ? before.reference : input.reference,
+      reference,
       status: 'posted',
-      lines: keepForeignAmounts(rateChanged ? before.lines.filter((l) => l.currency !== fx.currency) : before.lines, lines),
-      ...(rateChanged ? fx : bookedRate(before.lines)),
+      lines: finalLines,
+      ...fxArgs,
       sourceRef: 'manual',
       isAdjusting,
     });

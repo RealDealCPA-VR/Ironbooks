@@ -32,8 +32,9 @@ import {
   validation,
   writeAudit,
 } from './_base';
-import { postJournalEntry } from './posting';
+import { postJournalEntry, type PostingLine } from './posting';
 import { assertListDeleteAllowed } from './accountantCopy/guard';
+import { isBankAccount } from '@/lib/accountTypes';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -103,6 +104,24 @@ const ACCUMULATED_DEPRECIATION: DefaultDepreciationAccount = {
   subtype: 'fixed_assets',
   subtypes: ['fixed_assets', 'other_asset'],
   namePattern: /depreciation|\bdepr\b|\baccum/i,
+};
+
+const FIXED_ASSET_COST: DefaultDepreciationAccount = {
+  code: '1500',
+  name: 'Fixed Assets',
+  type: 'asset',
+  subtype: 'fixed_assets',
+  subtypes: ['fixed_assets', 'other_asset'],
+  namePattern: /fixed\s*asset|equipment|property|machinery|furniture|vehicle/i,
+};
+
+const GAIN_LOSS_DISPOSAL: DefaultDepreciationAccount = {
+  code: '7100',
+  name: 'Gain/Loss on Disposal of Assets',
+  type: 'expense',
+  subtype: 'other_expense',
+  subtypes: ['other_expense', 'operating_expenses'],
+  namePattern: /gain.*disposal|loss.*disposal|disposal.*asset|sale\s+of\s+asset/i,
 };
 
 /**
@@ -651,6 +670,170 @@ export async function postDepreciation(ctx: ServiceContext, input: PostDepreciat
       journalEntry: entry,
       periodAmount: toAmountString(periodAmount),
       newAccumulatedDepreciation: newAccumulated,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// disposeAsset — record sale, retirement, or write-off with full GL posting
+// ---------------------------------------------------------------------------
+
+export interface DisposeAssetInput {
+  /** Disposal / sale date. */
+  date: Date;
+  /** Sale proceeds received (0 for retirement / scrap). */
+  saleProceeds?: string | number | null;
+  /** Bank/cash account receiving sale proceeds (required when saleProceeds > 0). */
+  depositAccountId?: string | null;
+  /** Fixed asset cost account to credit (defaults to asset.assetAccountId or 1500 Fixed Assets). */
+  assetAccountId?: string | null;
+  /** Accumulated depreciation account to debit (defaults to asset.accumulatedDepreciationAccountId or 1590). */
+  accumulatedDepreciationAccountId?: string | null;
+  /** Account for gain or loss on disposal (defaults to 7100 Gain/Loss on Disposal of Assets). */
+  gainLossAccountId?: string | null;
+  memo?: string | null;
+}
+
+/**
+ * Dispose (sell or scrap) an active fixed asset and post the complete retirement journal entry:
+ *   Dr  Deposit / Bank account (saleProceeds, if > 0)
+ *   Dr  Accumulated Depreciation (asset.accumulatedDepreciation, if > 0)
+ *   Dr  Loss on Disposal (if proceeds < netBookValue)
+ *   Cr  Fixed Asset Cost (asset.cost)
+ *   Cr  Gain on Disposal (if proceeds > netBookValue)
+ * Marks the asset inactive so no further depreciation can be posted.
+ */
+export async function disposeAsset(ctx: ServiceContext, id: string, input: DisposeAssetInput) {
+  const proceeds = Money.round2(input.saleProceeds ?? 0);
+  if (proceeds.isNegative()) throw validation('Sale proceeds cannot be negative.');
+  if (proceeds.greaterThan(0) && !input.depositAccountId) {
+    throw validation('Choose the bank or cash account receiving the sale proceeds.');
+  }
+  const disposalDate = input.date;
+  if (!(disposalDate instanceof Date) || Number.isNaN(disposalDate.getTime())) {
+    throw validation('Disposal date is not a valid date.');
+  }
+
+  return inTransaction(ctx, async (tx) => {
+    const [asset] = await tx.db
+      .select()
+      .from(fixedAssets)
+      .where(and(eq(fixedAssets.companyId, tx.companyId), eq(fixedAssets.id, id)))
+      .for('update');
+    if (!asset) throw notFound('Fixed asset');
+    if (!asset.isActive) {
+      throw new ServiceError('CONFLICT', `"${asset.name}" is already inactive or disposed.`);
+    }
+    if (asset.placedInService && disposalDate.getTime() < new Date(asset.placedInService).getTime()) {
+      throw validation(
+        `"${asset.name}" was placed in service on ${new Date(asset.placedInService).toISOString().slice(0, 10)}; disposal date cannot be earlier.`,
+      );
+    }
+
+    await checkAccountOverrides(tx, {
+      assetAccountId: input.assetAccountId,
+      accumulatedDepreciationAccountId: input.accumulatedDepreciationAccountId,
+    });
+
+    let depositAcctId: string | null = null;
+    if (proceeds.greaterThan(0)) {
+      const [dep] = await tx.db
+        .select({ id: accounts.id, name: accounts.name, type: accounts.type, subtype: accounts.subtype })
+        .from(accounts)
+        .where(and(eq(accounts.companyId, tx.companyId), eq(accounts.id, input.depositAccountId!)));
+      if (!dep) throw notFound('Deposit account');
+      if (!isBankAccount(dep) && !(dep.type === 'asset' && ['other_current_asset', 'other_asset'].includes(dep.subtype))) {
+        throw validation(`"${dep.name}" is not a bank or cash asset account for sale proceeds.`);
+      }
+      depositAcctId = dep.id;
+    }
+
+    const assetAcctId =
+      input.assetAccountId ??
+      asset.assetAccountId ??
+      (await getOrCreateDepreciationAccount(tx, FIXED_ASSET_COST));
+
+    const accumDep = Money.round2(asset.accumulatedDepreciation);
+    const accumDepAcctId =
+      accumDep.greaterThan(0)
+        ? (input.accumulatedDepreciationAccountId ??
+          asset.accumulatedDepreciationAccountId ??
+          (await getOrCreateDepreciationAccount(tx, ACCUMULATED_DEPRECIATION)))
+        : null;
+
+    const cost = Money.round2(asset.cost);
+    const netBookValue = cost.minus(accumDep);
+    const gainOrLoss = proceeds.minus(netBookValue);
+
+    let gainLossAcctId: string | null = null;
+    if (!gainOrLoss.isZero()) {
+      if (input.gainLossAccountId) {
+        const [gl] = await tx.db
+          .select({ id: accounts.id, name: accounts.name, type: accounts.type })
+          .from(accounts)
+          .where(and(eq(accounts.companyId, tx.companyId), eq(accounts.id, input.gainLossAccountId)));
+        if (!gl) throw notFound('Gain/Loss account');
+        if (gl.type !== 'revenue' && gl.type !== 'expense') {
+          throw validation(`"${gl.name}" must be an income or expense account for gain/loss on disposal.`);
+        }
+        gainLossAcctId = gl.id;
+      } else {
+        gainLossAcctId = await getOrCreateDepreciationAccount(tx, GAIN_LOSS_DISPOSAL);
+      }
+    }
+
+    const lines: PostingLine[] = [];
+    const note = input.memo?.trim() || `Disposal of ${asset.name}`;
+    if (proceeds.greaterThan(0) && depositAcctId) {
+      lines.push({ accountId: depositAcctId, debit: toAmountString(proceeds), memo: `Sale proceeds — ${asset.name}` });
+    }
+    if (accumDep.greaterThan(0) && accumDepAcctId) {
+      lines.push({ accountId: accumDepAcctId, debit: toAmountString(accumDep), memo: `Remove accumulated depreciation — ${asset.name}` });
+    }
+    if (gainOrLoss.isNegative() && gainLossAcctId) {
+      lines.push({ accountId: gainLossAcctId, debit: toAmountString(gainOrLoss.abs()), memo: `Loss on disposal — ${asset.name}` });
+    }
+    lines.push({ accountId: assetAcctId, credit: toAmountString(cost), memo: `Remove asset cost — ${asset.name}` });
+    if (gainOrLoss.greaterThan(0) && gainLossAcctId) {
+      lines.push({ accountId: gainLossAcctId, credit: toAmountString(gainOrLoss), memo: `Gain on disposal — ${asset.name}` });
+    }
+
+    const entry = await postJournalEntry(tx, {
+      date: disposalDate,
+      description: note,
+      reference: id,
+      sourceRef: `fixed_asset:${id}`,
+      lines,
+    });
+
+    const [updated] = await tx.db
+      .update(fixedAssets)
+      .set({ isActive: false })
+      .where(and(eq(fixedAssets.id, id), eq(fixedAssets.companyId, tx.companyId)))
+      .returning();
+
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'fixed_asset',
+      entityId: id,
+      oldValues: { isActive: true },
+      newValues: {
+        isActive: false,
+        disposed: true,
+        disposalDate,
+        saleProceeds: toAmountString(proceeds),
+        netBookValue: toAmountString(netBookValue),
+        gainOrLoss: toAmountString(gainOrLoss),
+        journalEntryId: entry.id,
+      },
+    });
+
+    return {
+      asset: updated,
+      journalEntry: entry,
+      saleProceeds: toAmountString(proceeds),
+      netBookValue: toAmountString(netBookValue),
+      gainOrLoss: toAmountString(gainOrLoss),
     };
   });
 }

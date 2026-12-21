@@ -927,7 +927,18 @@ export const PAGE_AREAS: Record<string, Area | Area[]> = {
   '/reports/std': [...ANY_REPORT, 'time', 'sales_tax', 'closing'],
   '/reports/commented': [...ANY_REPORT, 'time', 'sales_tax', 'closing'],
   // QuickZoom to the source form: the form page then checks its own area.
-  '/reports/open': [...ANY_REPORT, 'time', 'sales_tax', 'closing'],
+  '/reports/open': [
+    ...ANY_REPORT,
+    'banking',
+    'accounting',
+    'customers',
+    'vendors',
+    'inventory',
+    'payroll',
+    'time',
+    'sales_tax',
+    'closing',
+  ],
   '/reports/drilldown': ANY_REPORT, // reportexplain: QuickZoom list; the API checks the report's area
   '/reports/memorized': ANY_REPORT,
   '/reports/graphs': ['reports_financial', 'reports_sales', 'reports_purchases'],

@@ -343,7 +343,7 @@ export default function WhyChanged({
                 </thead>
                 <tbody>
                   {result.changes.map((c) => {
-                    const link = sourceRefLink(c.sourceRef);
+                    const link = sourceRefLink(c.sourceRef, c.entryId);
                     const k = KIND_LABEL[c.kind];
                     return (
                       <Tr key={c.key}>

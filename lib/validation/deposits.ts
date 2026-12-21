@@ -2,12 +2,15 @@
  * Zod schemas for /api/deposits — mirrors CreateDepositInput.
  */
 import { z } from 'zod';
-import { zDate, zDecimalPositive, zMoneyPositive, zUuid } from './helpers';
+import { zDate, zDecimalPositive, zMoney, zMoneyPositive, zUuid } from './helpers';
 
 export const extraDepositLineSchema = z.object({
-  accountId: zUuid.describe('Id of the account credited by this line (chart of accounts), such as an owner contribution equity account.'),
-  amount: zMoneyPositive.describe('Amount deposited on this line, as decimal text above zero such as "500.00".'),
+  accountId: zUuid.describe('Id of the account credited by this line (or debited when negative, e.g. merchant processing fee).'),
+  amount: zMoney
+    .refine((v) => Number(v) !== 0, { message: 'cannot be zero' })
+    .describe('Signed amount on this line as decimal text (positive adds to the deposit, negative deducts a fee such as "-12.50").'),
   description: z.string().nullish().describe('Text saved on the line.'),
+  classId: zUuid.nullish().describe('Optional class id posted on this deposit line.'),
   /** QB "Received From": the customer / vendor / employee / Other Name the money came from. */
   entityType: z
     .enum(['customer', 'vendor', 'employee', 'other'])

@@ -202,6 +202,9 @@ const PREFIX_TYPE: Record<string, BatchTxnType> = {
   tax_agency: 'journal',
   sales_tax_adj: 'journal',
   adjusting: 'journal',
+  reconciliation: 'journal',
+  'cc-payment': 'journal',
+  bank_transaction: 'journal',
   transfer: 'transfer',
   item_receipt: 'item_receipt',
   item: 'inventory_adjustment',
@@ -859,7 +862,11 @@ async function voidOne(ctx: ServiceContext, type: BatchTxnType, id: string): Pro
         return 'delete';
       }
       const srcKind = kindOf(entry.sourceRef);
-      if (!['manual', 'tax_agency', 'sales_tax_adj', 'adjusting'].includes(srcKind)) {
+      if (
+        !['manual', 'tax_agency', 'sales_tax_adj', 'adjusting', 'reconciliation', 'cc-payment', 'bank_transaction'].includes(
+          srcKind,
+        )
+      ) {
         throw new ServiceError('CONFLICT', 'This entry belongs to a document — void the document instead.');
       }
       // A Pay Liabilities / Pay Sales Tax check is voided as the check (its own right, and the

@@ -115,6 +115,12 @@ export default function PayrollFormsPage() {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
+  function handleDownloadAllW2s() {
+    if (!w2Year) { toast('Please select a year', 'danger'); return; }
+    const url = `/api/payroll/w2?employeeId=all&year=${encodeURIComponent(w2Year)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
   function handleDownload941() {
     if (!q941Quarter) { toast('Please select a quarter', 'danger'); return; }
     if (!q941Year)    { toast('Please select a year', 'danger');   return; }
@@ -204,15 +210,25 @@ export default function PayrollFormsPage() {
             </Select>
           </div>
 
-          <Button
-            onClick={handleDownloadW2}
-            disabled={loadingEmployees || employees.length === 0 || !mayPrintForms}
-            title={printTitle}
-            className="mt-auto"
-          >
-            <FileText className="h-4 w-4" />
-            Download W-2
-          </Button>
+          <div className="mt-auto flex flex-col gap-2">
+            <Button
+              onClick={handleDownloadW2}
+              disabled={loadingEmployees || employees.length === 0 || !mayPrintForms}
+              title={printTitle}
+            >
+              <FileText className="h-4 w-4" />
+              Download W-2
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={handleDownloadAllW2s}
+              disabled={loadingEmployees || employees.length === 0 || !mayPrintForms}
+              title={printTitle ?? 'Download one combined PDF with a W-2 page for every employee paid in the selected year'}
+            >
+              <FileText className="h-4 w-4" />
+              Download All W-2s ({w2Year})
+            </Button>
+          </div>
         </Card>
 
         {/* ---- Form 941 Section ---- */}

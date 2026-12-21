@@ -165,6 +165,7 @@ async function computeClearedBalance(
   let foreign = false;
   const [recon] = await ctx.db
     .select({
+      bankAccountId: reconciliations.bankAccountId,
       opening: bankAccounts.lastReconciledBalance,
       glType: accounts.type,
       glAccountId: accounts.id,
@@ -175,9 +176,52 @@ async function computeClearedBalance(
     .where(eq(reconciliations.id, reconciliationId));
   if (recon) {
     glType = recon.glType;
-    if (recon.opening != null) cleared = Money.of(recon.opening);
     // p1 fx: a foreign-currency account reconciles in its own currency.
     foreign = !!(await foreignCurrencyOfAccount(ctx, recon.glAccountId));
+    // Recompute opening from completed reconciliations' posted cleared lines whenever this account
+    // has prior completed reconciliations so historical discrepancies (e.g. a legacy voided line)
+    // cannot be masked as a $0.00 difference by a stale cached lastReconciledBalance. Fall back to
+    // bankAccounts.lastReconciledBalance only when no completed reconciliations exist yet (e.g. a
+    // pre-conversion seed).
+    const [priorCompleted] = await ctx.db
+      .select({ id: reconciliations.id })
+      .from(reconciliations)
+      .where(
+        and(
+          eq(reconciliations.bankAccountId, recon.bankAccountId),
+          eq(reconciliations.status, 'completed'),
+          ne(reconciliations.id, reconciliationId),
+        ),
+      )
+      .limit(1);
+    if (priorCompleted) {
+      const priorItems = await ctx.db
+        .select({
+          debit: accountDebitSql(foreign),
+          credit: accountCreditSql(foreign),
+        })
+        .from(reconciliationItems)
+        .innerJoin(reconciliations, eq(reconciliationItems.reconciliationId, reconciliations.id))
+        .innerJoin(journalEntryLines, eq(reconciliationItems.journalEntryLineId, journalEntryLines.id))
+        .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
+        .where(
+          and(
+            eq(reconciliations.bankAccountId, recon.bankAccountId),
+            eq(reconciliations.status, 'completed'),
+            ne(reconciliations.id, reconciliationId),
+            eq(reconciliationItems.isCleared, true),
+            eq(journalEntries.status, 'posted'),
+          ),
+        );
+      const isLiab = glType === 'liability';
+      for (const item of priorItems) {
+        const d = Money.of(item.debit);
+        const c = Money.of(item.credit);
+        cleared = isLiab ? cleared.plus(c).minus(d) : cleared.plus(d).minus(c);
+      }
+    } else if (recon.opening != null) {
+      cleared = Money.of(recon.opening);
+    }
   }
 
   // Pull every cleared item for this reconciliation.
@@ -354,6 +398,7 @@ export async function listClearable(
   bankAccountId: string,
   asOf: Date,
   reconciliationId?: string,
+  opts: { includeAfterStatementDate?: boolean } = {},
 ): Promise<ClearableLine[]> {
   // Verify bank account belongs to this company.
   const [bankAcct] = await ctx.db
@@ -395,8 +440,8 @@ export async function listClearable(
         eq(journalEntryLines.accountId, glAccountId),
         eq(journalEntries.companyId, ctx.companyId),
         eq(journalEntries.status, 'posted'),
-        // Whole statement day: entries carrying a time of day belong to their own day.
-        onOrBeforeDay(asOf),
+        // Whole statement day unless user unchecked "Hide transactions after statement date".
+        ...(opts.includeAfterStatementDate ? [] : [onOrBeforeDay(asOf)]),
         notExists(
           ctx.db
             .select({ one: sql`1` })
@@ -458,11 +503,12 @@ export async function toggleCleared(
   reconciliationId: string,
   journalEntryLineId: string,
   isCleared: boolean,
+  opts: { allowAfterStatementDate?: boolean } = {},
 ): Promise<void> {
   // Check-then-insert in one transaction: two clicks at once must not insert two rows for the
   // same line (each would count toward the cleared balance).
   return inTransaction(ctx, async (tx) => {
-    await toggleClearedInTx(tx, reconciliationId, journalEntryLineId, isCleared);
+    await toggleClearedInTx(tx, reconciliationId, journalEntryLineId, isCleared, opts);
     await touchReconciliationVersion(tx, reconciliationId);
   });
 }
@@ -490,13 +536,14 @@ export async function setClearedMany(
   reconciliationId: string,
   journalEntryLineIds: string[],
   isCleared: boolean,
+  opts: { allowAfterStatementDate?: boolean } = {},
 ): Promise<ReconciliationProgress> {
   if (!Array.isArray(journalEntryLineIds) || journalEntryLineIds.some((id) => typeof id !== 'string')) {
     throw validation('journalEntryLineIds must be a list of line ids.');
   }
   if (journalEntryLineIds.length > 20_000) throw validation('Too many lines at once (20,000 at most).');
   return inTransaction(ctx, async (tx) => {
-    for (const id of new Set(journalEntryLineIds)) await toggleClearedInTx(tx, reconciliationId, id, isCleared);
+    for (const id of new Set(journalEntryLineIds)) await toggleClearedInTx(tx, reconciliationId, id, isCleared, opts);
     await touchReconciliationVersion(tx, reconciliationId);
     return getProgress(tx, reconciliationId);
   });
@@ -507,6 +554,7 @@ async function toggleClearedInTx(
   reconciliationId: string,
   journalEntryLineId: string,
   isCleared: boolean,
+  opts: { allowAfterStatementDate?: boolean } = {},
 ): Promise<void> {
   const recon = await loadReconciliation(ctx, reconciliationId);
   if (recon.status !== 'in_progress') {
@@ -543,7 +591,7 @@ async function toggleClearedInTx(
     const nextDay = new Date(
       Date.UTC(recon.statementDate.getUTCFullYear(), recon.statementDate.getUTCMonth(), recon.statementDate.getUTCDate() + 1),
     );
-    if (line.date.getTime() >= nextDay.getTime()) {
+    if (!opts.allowAfterStatementDate && line.date.getTime() >= nextDay.getTime()) {
       throw validation('That transaction is dated after the statement date, so it is not on this statement.');
     }
     const [done] = await ctx.db

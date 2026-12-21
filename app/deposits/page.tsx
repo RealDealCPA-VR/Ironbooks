@@ -1,8 +1,9 @@
 'use client';
 
 import { Suspense, useEffect, useState, useCallback, useMemo } from 'react';
+import Link from 'next/link';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
-import { Landmark, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Landmark, Lock, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Badge,
@@ -29,7 +30,7 @@ import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
 import { usePrefill } from '@/lib/commands/usePrefill';
 import MemorizeButton from '@/components/MemorizeButton';
-import { formatCurrency } from '@/lib/money';
+import { Money, formatCurrency } from '@/lib/money';
 import { formatDate, todayISO } from '@/lib/dates';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
 // wave2 prefs: Checking > default account for Make Deposits; date warnings
@@ -154,6 +155,7 @@ function MakeDepositModal({
   }, [open]);
   const [cashBackAccountId, setCashBackAccountId] = useState('');
   const [cashBackAmount, setCashBackAmount] = useState('');
+  const [cashBackMemo, setCashBackMemo] = useState('');
   // Cash back is tucked behind a link: with it always on screen, money being deposited was typed
   // into it (it is SUBTRACTED from the deposit) and the deposit showed as a negative amount.
   const [showCashBack, setShowCashBack] = useState(false);
@@ -168,14 +170,20 @@ function MakeDepositModal({
       // Editing keeps the deposit's own account; a new deposit starts on the Preferences default.
       const def = prefs.company.defaultDepositAccountId;
       const pre = editing ? null : prefill;
+      const qpAcct =
+        !editing && typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('depositAccountId')
+          : null;
       setDepositAccountId(
         editing
           ? (editing.depositAccountId ?? '')
-          : pre?.depositAccountId && bankAccounts.some((a) => a.id === pre.depositAccountId)
-            ? pre.depositAccountId
-            : def && bankAccounts.some((a) => a.id === def)
-              ? def
-              : '',
+          : qpAcct && bankAccounts.some((a) => a.id === qpAcct)
+            ? qpAcct
+            : pre?.depositAccountId && bankAccounts.some((a) => a.id === pre.depositAccountId)
+              ? pre.depositAccountId
+              : def && bankAccounts.some((a) => a.id === def)
+                ? def
+                : '',
       );
       setDate(editing?.date ?? pre?.date ?? todayISO());
       setMemo(editing?.memo ?? pre?.memo ?? '');
@@ -194,6 +202,7 @@ function MakeDepositModal({
       );
       setCashBackAccountId(editing?.cashBackAccountId ?? '');
       setCashBackAmount(editing?.cashBackAmount ?? '');
+      setCashBackMemo(editing?.cashBackMemo ?? '');
       setShowCashBack(Boolean(editing?.cashBackAmount && Number(editing.cashBackAmount) !== 0));
       setFxRate('');
       fixer.clear();
@@ -254,6 +263,12 @@ function MakeDepositModal({
   const extraTotal = extraLines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
   const cashBackNum = Number(cashBackAmount) || 0;
   const netTotal = selectedTotal + extraTotal - cashBackNum;
+  const isReconciled = Boolean(editing?.reconciled?.isReconciled);
+  const reconciledRemaining =
+    isReconciled && editing?.reconciled
+      ? Money.round2(Money.sub(editing.reconciled.reconciledAmount, netTotal.toFixed(2)))
+      : null;
+  const reconciledAmountMismatch = Boolean(reconciledRemaining && !reconciledRemaining.isZero());
 
   /** Inline field messages (lib/fieldValidation.ts). */
   function validateForm(): FieldErrors {
@@ -267,14 +282,20 @@ function MakeDepositModal({
         selectedIds.size === 0 && filledExtra === 0
           ? 'Select at least one payment or add a deposit line.'
           : netTotal <= 0
-            ? 'Cash back is as much as the deposit itself. Lower the cash back or add more to deposit.'
+            ? 'Net deposit must be greater than zero. Lower deductions or cash back, or add more to deposit.'
             : null,
     };
     extraLines.forEach((l, i) => {
       // A blank line is left out, as in QuickBooks.
       if (isBlankExtraLine(l)) return;
       entries[`extra-${i}-account`] = requiredMessage(l.accountId, `Additional line ${i + 1}: choose where the money came from.`);
-      entries[`extra-${i}-amount`] = amountMessage(l.amount, { label: `Additional line ${i + 1} amount`, required: true });
+      const raw = l.amount.trim();
+      const num = Number(raw);
+      entries[`extra-${i}-amount`] = !raw
+        ? `Additional line ${i + 1} amount is required.`
+        : Number.isNaN(num) || num === 0
+          ? `Additional line ${i + 1} amount must be a non-zero number (use a negative amount for merchant fees).`
+          : null;
     });
     return collectErrors(entries);
   }
@@ -357,7 +378,7 @@ function MakeDepositModal({
         extraLines: kept.map(({ l }) => extraLinePayload(l)),
         cashBack:
           cashBackNum > 0
-            ? { accountId: cashBackAccountId, amount: cashBackAmount }
+            ? { accountId: cashBackAccountId, amount: cashBackAmount, ...(cashBackMemo.trim() ? { memo: cashBackMemo.trim() } : {}) }
             : undefined,
         memo: memo || undefined,
         ...(depCur && fxRate.trim() ? { exchangeRate: fxRate.trim() } : {}),
@@ -394,7 +415,7 @@ function MakeDepositModal({
             getTemplate={() => {
               // Only the "other" lines recur: customer payments are one-time money.
               if (!depositAccountId) return 'Pick the bank account before memorizing.';
-              const rows = extraLines.filter((l) => l.accountId && Number(l.amount) > 0);
+              const rows = extraLines.filter((l) => l.accountId && Number(l.amount) !== 0);
               if (rows.length === 0)
                 return 'Add at least one deposit line (not a customer payment) to memorize a deposit.';
               return {
@@ -407,15 +428,29 @@ function MakeDepositModal({
               };
             }}
           />
+          {editing && (
+            <Button
+              variant="secondary"
+              type="button"
+              onClick={() => window.print()}
+              title="Print a deposit summary"
+            >
+              <Printer className="h-4 w-4" /> Print Summary
+            </Button>
+          )}
           <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <SaveAndNewButton disabled={saving || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))} />
+          <SaveAndNewButton disabled={saving || reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))} />
           <Button
             onClick={handleSubmit}
             loading={saving}
-            disabled={selectedIds.size === 0 && extraLines.every(isBlankExtraLine)}
-            title={`Deposit ${money(netTotal.toFixed(2))}`}
+            disabled={reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))}
+            title={
+              reconciledAmountMismatch && editing?.reconciled
+                ? `Net deposit must match the reconciled amount (${money(editing.reconciled.reconciledAmount)}).`
+                : `Deposit ${money(netTotal.toFixed(2))}`
+            }
           >
             Save &amp; Close
           </Button>
@@ -425,18 +460,37 @@ function MakeDepositModal({
       <div className="space-y-5">
         {nav}
         {fixer.panel}
-        {editing && (
+        {isReconciled && editing?.reconciled ? (
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                Reconciled deposit — statement date {formatDate(editing.reconciled.statementDate)} (
+                {editing.reconciled.glAccountName}, {money(editing.reconciled.reconciledAmount)})
+              </p>
+              <p className="text-xs text-amber-900/90">
+                Deposit account, date, and net total are locked until you{' '}
+                <Link href="/reconcile" className="font-semibold underline">
+                  Undo Reconciliation
+                </Link>
+                . You can recategorize or split the additional lines as long as the net deposit stays{' '}
+                <strong>{money(editing.reconciled.reconciledAmount)}</strong>.
+              </p>
+            </div>
+          </div>
+        ) : editing ? (
           <div className="rounded-lg border border-electric/30 bg-electric/5 px-4 py-3 text-sm text-navy/80">
             You are changing a saved deposit. Uncheck a payment to send it back to Undeposited
             Funds, or check more to add them. Pick the account again for any additional lines.
           </div>
-        )}
+        ) : null}
         {/* Bank account */}
         <div>
           <Label htmlFor="dep-account" required>Deposit To</Label>
           <Select
             id="dep-account"
-            autoFocus
+            autoFocus={!isReconciled}
+            disabled={isReconciled}
             value={depositAccountId}
             onChange={(e) => setDepositAccountId(e.target.value)}
             aria-required="true"
@@ -477,6 +531,7 @@ function MakeDepositModal({
           <Label htmlFor="dep-date" required>Date</Label>
           <DateInput
             id="dep-date"
+            disabled={isReconciled}
             value={date}
             onChange={(e) => setDate(e.target.value)}
             aria-required="true"
@@ -604,6 +659,9 @@ function MakeDepositModal({
               <Plus className="h-3 w-3" /> Add Line
             </button>
           </div>
+          <p className="text-xs text-navy/40 mb-2">
+            Positive amounts add to the deposit; negative amounts (e.g. -12.50) deduct merchant or processing fees.
+          </p>
           {extraLines.length === 0 ? (
             <p className="text-xs text-navy/40">
               Money you are depositing that isn&apos;t in Undeposited Funds: choose the account it came
@@ -685,8 +743,8 @@ function MakeDepositModal({
           <p className="mb-2 text-xs text-navy/50">
             Money you kept out of this deposit; it is subtracted. To deposit money, use a deposit line above.
           </p>
-          <div className="flex gap-2">
-            <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap gap-2">
+            <div className="flex-1 min-w-[180px]">
               <Select
                 value={cashBackAccountId}
                 onChange={(e) => setCashBackAccountId(e.target.value)}
@@ -702,6 +760,14 @@ function MakeDepositModal({
                     </option>
                   ))}
               </Select>
+            </div>
+            <div className="flex-1 min-w-[140px]">
+              <Input
+                placeholder="Cash back memo (optional)"
+                aria-label="Cash back memo"
+                value={cashBackMemo}
+                onChange={(e) => setCashBackMemo(e.target.value)}
+              />
             </div>
             <div className="w-28 shrink-0">
               <AmountInput
@@ -720,7 +786,7 @@ function MakeDepositModal({
         <FieldError formId="dep" name="total" errors={fieldErrors} />
 
         {/* Live total */}
-        {(selectedIds.size > 0 || extraTotal > 0 || cashBackNum > 0) && (
+        {(selectedIds.size > 0 || extraTotal !== 0 || cashBackNum > 0) && (
           <div className="rounded-lg bg-navy/5 px-4 py-3 space-y-1">
             <div className="flex items-center justify-between text-sm text-navy/70">
               <span>
@@ -728,7 +794,7 @@ function MakeDepositModal({
               </span>
               <span className="tabular-nums">{money(selectedTotal.toFixed(2))}</span>
             </div>
-            {extraTotal > 0 && (
+            {extraTotal !== 0 && (
               <div className="flex items-center justify-between text-sm text-navy/70">
                 <span>Additional lines</span>
                 <span className="tabular-nums">{money(extraTotal.toFixed(2))}</span>
@@ -746,6 +812,17 @@ function MakeDepositModal({
                 {money(netTotal.toFixed(2))}
               </span>
             </div>
+            {isReconciled && editing?.reconciled && reconciledRemaining && (
+              <div
+                className={`text-xs font-medium pt-1 ${
+                  reconciledAmountMismatch ? 'text-red-700' : 'text-emerald-700'
+                }`}
+              >
+                {reconciledAmountMismatch
+                  ? `Reconciled total: ${money(editing.reconciled.reconciledAmount)} — Remaining to allocate: ${money(reconciledRemaining.toFixed(2))}`
+                  : `Matches reconciled total (${money(editing.reconciled.reconciledAmount)})`}
+              </div>
+            )}
           </div>
         )}
       </div>

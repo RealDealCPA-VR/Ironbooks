@@ -79,6 +79,7 @@ interface ReconciliationReport {
   uncleared?: ReportLine[];
   unclearedTotal?: string;
   registerBalance?: string;
+  currency?: string | null;
 }
 
 interface ReportChange {
@@ -296,28 +297,33 @@ export default function ReconciliationDetailReportPage() {
               <Badge tone={statusTone(report.status)}>{statusLabel(report.status)}</Badge>
             </div>
 
-            <div className="max-w-xl">
-              <SummaryRow label="Beginning Balance" value={formatCurrency(report.beginningBalance)} />
-              <SummaryRow
-                label={`Deposits and Credits Cleared (${report.depositsCount})`}
-                value={formatCurrency(report.depositsTotal)}
-              />
-              <SummaryRow
-                label={`Checks and Payments Cleared (${report.paymentsCount})`}
-                value={`-${formatCurrency(report.paymentsTotal)}`}
-              />
-              <SummaryRow label="Cleared Balance" value={formatCurrency(report.clearedBalance)} bold />
-              <SummaryRow
-                label="Statement Ending Balance"
-                value={formatCurrency(report.statementBalance)}
-              />
-              <SummaryRow
-                label="Difference"
-                value={formatCurrency(report.difference)}
-                bold
-                danger={!isBalanced}
-              />
-            </div>
+            {(() => {
+              const cur = report.currency ?? undefined;
+              return (
+                <div className="max-w-xl">
+                  <SummaryRow label="Beginning Balance" value={formatCurrency(report.beginningBalance, cur)} />
+                  <SummaryRow
+                    label={`Deposits and Credits Cleared (${report.depositsCount})`}
+                    value={formatCurrency(report.depositsTotal, cur)}
+                  />
+                  <SummaryRow
+                    label={`Checks and Payments Cleared (${report.paymentsCount})`}
+                    value={`-${formatCurrency(report.paymentsTotal, cur)}`}
+                  />
+                  <SummaryRow label="Cleared Balance" value={formatCurrency(report.clearedBalance, cur)} bold />
+                  <SummaryRow
+                    label="Statement Ending Balance"
+                    value={formatCurrency(report.statementBalance, cur)}
+                  />
+                  <SummaryRow
+                    label="Difference"
+                    value={formatCurrency(report.difference, cur)}
+                    bold
+                    danger={!isBalanced}
+                  />
+                </div>
+              );
+            })()}
           </Card>
 
           {/* Discrepancies */}
@@ -348,7 +354,7 @@ export default function ReconciliationDetailReportPage() {
                       </Td>
                       <Td>{l.description}</Td>
                       <Td numeric className="text-red-600">
-                        {formatCurrency(l.amount)}
+                        {formatCurrency(l.amount, report.currency ?? undefined)}
                       </Td>
                     </Tr>
                   ))}
@@ -386,9 +392,9 @@ export default function ReconciliationDetailReportPage() {
                         <EntryLink entryId={c.journalEntryId} entryNumber={c.entryNumber} back={back} />
                       </Td>
                       <Td>{c.description}</Td>
-                      <Td numeric>{formatCurrency(c.reconciledAmount)}</Td>
+                      <Td numeric>{formatCurrency(c.reconciledAmount, report.currency ?? undefined)}</Td>
                       <Td>{c.changeType === 'removed' ? 'Moved to another account' : 'Amount changed'}</Td>
-                      <Td numeric className="text-red-600">{formatCurrency(c.effect)}</Td>
+                      <Td numeric className="text-red-600">{formatCurrency(c.effect, report.currency ?? undefined)}</Td>
                       <Td>{fmtDate(c.changedAt)}</Td>
                     </Tr>
                   ))}
@@ -429,13 +435,13 @@ export default function ReconciliationDetailReportPage() {
                       </Td>
                       <Td className="max-w-xs truncate">{l.description}</Td>
                       <Td className="text-navy/60">{l.memo ?? '—'}</Td>
-                      <Td numeric>{l.debit ? formatCurrency(l.debit) : ''}</Td>
-                      <Td numeric>{l.credit ? formatCurrency(l.credit) : ''}</Td>
+                      <Td numeric>{l.debit ? formatCurrency(l.debit, report.currency ?? undefined) : ''}</Td>
+                      <Td numeric>{l.credit ? formatCurrency(l.credit, report.currency ?? undefined) : ''}</Td>
                       <Td
                         numeric
                         className={Number(l.amount) < 0 ? 'text-red-500' : 'text-navy'}
                       >
-                        {formatCurrency(l.amount)}
+                        {formatCurrency(l.amount, report.currency ?? undefined)}
                       </Td>
                       <Td>{l.isVoided && <Badge tone="danger">Voided</Badge>}</Td>
                     </Tr>
@@ -452,8 +458,8 @@ export default function ReconciliationDetailReportPage() {
                 Uncleared Transactions as of {fmtDate(report.statementDate)} ({report.uncleared.length})
               </h3>
               <p className="text-sm text-navy/60 mb-4">
-                Cleared balance {formatCurrency(report.clearedBalance)} + uncleared {formatCurrency(report.unclearedTotal ?? '0')} ={' '}
-                register balance {formatCurrency(report.registerBalance)}.
+                Cleared balance {formatCurrency(report.clearedBalance, report.currency ?? undefined)} + uncleared {formatCurrency(report.unclearedTotal ?? '0', report.currency ?? undefined)} ={' '}
+                register balance {formatCurrency(report.registerBalance, report.currency ?? undefined)}.
               </p>
               {report.uncleared.length > 0 && (
                 <Table>
@@ -476,7 +482,7 @@ export default function ReconciliationDetailReportPage() {
                         <Td className="max-w-xs truncate">{l.description}</Td>
                         <Td className="text-navy/60">{l.memo ?? '—'}</Td>
                         <Td numeric className={Number(l.amount) < 0 ? 'text-red-500' : 'text-navy'}>
-                          {formatCurrency(l.amount)}
+                          {formatCurrency(l.amount, report.currency ?? undefined)}
                         </Td>
                       </Tr>
                     ))}
@@ -484,8 +490,8 @@ export default function ReconciliationDetailReportPage() {
                 </Table>
               )}
               <div className="mt-3">
-                <SummaryRow label="Total uncleared" value={formatCurrency(report.unclearedTotal ?? '0')} />
-                <SummaryRow label={`Register balance as of ${fmtDate(report.statementDate)}`} value={formatCurrency(report.registerBalance)} bold />
+                <SummaryRow label="Total uncleared" value={formatCurrency(report.unclearedTotal ?? '0', report.currency ?? undefined)} />
+                <SummaryRow label={`Register balance as of ${fmtDate(report.statementDate)}`} value={formatCurrency(report.registerBalance, report.currency ?? undefined)} bold />
               </div>
             </Card>
           )}

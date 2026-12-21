@@ -33,42 +33,89 @@ import { Badge, Button, Modal, Table, Th, Td, Tr, toast, toastError } from '@/co
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 
 // ---------------------------------------------------------------------------
 // sourceRef → route mapping (QuickZoom to the source document)
 // ---------------------------------------------------------------------------
 
-const SOURCE_ROUTES: Record<string, { href: string; label: string }> = {
-  invoice: { href: '/invoices', label: 'Invoice' },
-  bill: { href: '/bills', label: 'Bill' },
-  deposit: { href: '/deposits', label: 'Deposit' },
-  expense: { href: '/expense-reports', label: 'Expense' },
-  expense_report: { href: '/expense-reports', label: 'Expense Report' },
-  credit_memo: { href: '/credit-memos', label: 'Credit Memo' },
-  vendor_credit: { href: '/vendor-credits', label: 'Vendor Credit' },
-  salesreceipt: { href: '/sales-receipts', label: 'Sales Receipt' },
-  sales_receipt: { href: '/sales-receipts', label: 'Sales Receipt' },
-  paycheck: { href: '/pay-stubs', label: 'Paycheck' },
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const DIRECT_ROUTES: Record<string, { path: string; param: 'open' | 'focus'; label: string }> = {
+  invoice: { path: '/invoices', param: 'open', label: 'Invoice' },
+  'invoice-cogs': { path: '/invoices', param: 'open', label: 'Invoice' },
+  bill: { path: '/bills', param: 'open', label: 'Bill' },
+  deposit: { path: '/deposits', param: 'open', label: 'Deposit' },
+  expense: { path: '/expenses', param: 'focus', label: 'Check / Expense' },
+  expense_report: { path: '/expense-reports', param: 'open', label: 'Expense Report' },
+  credit_memo: { path: '/credit-memos', param: 'open', label: 'Credit Memo' },
+  'creditmemo-cogs': { path: '/credit-memos', param: 'open', label: 'Credit Memo' },
+  vendor_credit: { path: '/vendor-credits', param: 'focus', label: 'Vendor Credit' },
+  salesreceipt: { path: '/sales-receipts', param: 'open', label: 'Sales Receipt' },
+  sales_receipt: { path: '/sales-receipts', param: 'open', label: 'Sales Receipt' },
+  payment: { path: '/payments', param: 'open', label: 'Payment Received' },
+  bounced: { path: '/payments', param: 'open', label: 'Payment Received' },
+  paycheck: { path: '/pay-stubs', param: 'open', label: 'Paycheck' },
+  transfer: { path: '/transfers', param: 'open', label: 'Transfer' },
+  item_receipt: { path: '/item-receipts', param: 'open', label: 'Item Receipt' },
+  item_receipt_void: { path: '/item-receipts', param: 'open', label: 'Item Receipt' },
+  item_receipt_edit: { path: '/item-receipts', param: 'open', label: 'Item Receipt' },
+  item: { path: '/items', param: 'focus', label: 'Item Adjustment' },
+  item_opening: { path: '/items', param: 'focus', label: 'Item Opening' },
+};
+
+const PAGE_ROUTES: Record<string, { href: string; label: string }> = {
   bank_transaction: { href: '/bank-review', label: 'Bank Transaction' },
-  item: { href: '/items', label: 'Item Adjustment' },
   fixed_asset: { href: '/fixed-assets', label: 'Fixed Asset' },
   customer: { href: '/payments', label: 'Payment Received' },
-  vendor: { href: '/bills', label: 'Bill Payment' },
+  vendor: { href: '/pay-bills', label: 'Bill Payment' },
   account: { href: '/accounts', label: 'Account Opening Balance' },
-  transfer: { href: '/transfers', label: 'Transfer' },
+  reconciliation: { href: '/reports/reconciliation', label: 'Reconciliation' },
+  loan: { href: '/loans', label: 'Loan' },
+  tax_agency: { href: '/sales-tax', label: 'Sales Tax' },
+  sales_tax_adj: { href: '/sales-tax', label: 'Sales Tax Adjustment' },
 };
 
 /**
- * Map a journal entry sourceRef (e.g. "invoice:<id>") to the page that hosts the
- * source document. Returns null for manual/unknown refs — callers should open
- * the journal-entry detail modal instead.
+ * Map a journal entry sourceRef (e.g. "expense:<id>", "invoice:<id>") to the exact
+ * editable source document form (preserving the record UUID). When `entryId` is given
+ * and the prefix requires a postedEntryId lookup (such as `customer:` received payments,
+ * `vendor:` bill payments, or `manual` journal entries), routes through `/reports/open`.
  */
 export function sourceRefLink(
   sourceRef: string | null | undefined,
+  entryId?: string | null,
+  back?: string | null,
 ): { href: string; label: string } | null {
-  if (!sourceRef || sourceRef === 'manual') return null;
-  const prefix = sourceRef.split(':')[0];
-  return SOURCE_ROUTES[prefix] ?? null;
+  if (!sourceRef || sourceRef === 'manual') {
+    if (entryId && UUID_RE.test(entryId)) {
+      return { href: `/journal?open=${entryId}`, label: 'Journal Entry' };
+    }
+    return null;
+  }
+  const [prefix, rawId] = sourceRef.split(':');
+  const id = rawId && UUID_RE.test(rawId) ? rawId : null;
+  const direct = DIRECT_ROUTES[prefix];
+  if (direct) {
+    return {
+      href: id ? `${direct.path}?${direct.param}=${id}` : direct.path,
+      label: direct.label,
+    };
+  }
+  // Customer payments (`customer:<customerId>`) and bill payments (`vendor:<vendorId>`) carry
+  // the party id in sourceRef rather than the payment id; /reports/open resolves the exact record.
+  if ((prefix === 'customer' || prefix === 'vendor') && entryId && UUID_RE.test(entryId)) {
+    return {
+      href: sourceFormHref(entryId, back),
+      label: prefix === 'customer' ? 'Payment Received' : 'Bill Payment',
+    };
+  }
+  const page = PAGE_ROUTES[prefix];
+  if (page) return page;
+  if (entryId && UUID_RE.test(entryId)) {
+    return { href: sourceFormHref(entryId, back), label: 'Transaction' };
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -291,7 +338,7 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal' }
 
   const totalDebit = (entry?.lines ?? []).reduce((acc, l) => acc + Number(l.debit ?? 0), 0);
   const totalCredit = (entry?.lines ?? []).reduce((acc, l) => acc + Number(l.credit ?? 0), 0);
-  const source = sourceRefLink(entry?.sourceRef);
+  const source = sourceRefLink(entry?.sourceRef, entry?.id);
 
   return (
     <Modal
@@ -300,9 +347,21 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal' }
       size="lg"
       title={entry ? `Journal Entry #${entry.entryNumber}` : 'Journal Entry'}
       footer={
-        <Button variant="secondary" onClick={onClose}>
-          Close
-        </Button>
+        <div className="flex items-center justify-between w-full gap-2">
+          <div>
+            {source && (
+              <Link href={source.href} onClick={onClose}>
+                <Button variant="secondary">
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open {source.label}
+                </Button>
+              </Link>
+            )}
+          </div>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+        </div>
       }
     >
       {loading && <div className="py-10 text-center text-navy/40 text-sm">Loading entry…</div>}

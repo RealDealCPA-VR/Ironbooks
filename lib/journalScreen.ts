@@ -46,7 +46,12 @@ export function isSalesTaxAgencyEntry(sourceRef: string | null | undefined): boo
 export function isJournalScreenEntry(sourceRef: string | null | undefined, op: 'void' | 'reverse'): boolean {
   if (!sourceRef || sourceRef === 'manual') return true;
   if (JOURNAL_SCREEN_EXACT.has(sourceRef)) return true;
-  if (op === 'void' && (sourceRef.startsWith('refund:') || sourceRef.startsWith('fixed_asset:'))) return true;
+  if (
+    op === 'void' &&
+    (sourceRef.startsWith('refund:') || sourceRef.startsWith('fixed_asset:') || sourceRef.startsWith('reconciliation:'))
+  ) {
+    return true;
+  }
   if (op === 'reverse' && sourceRef.startsWith('fiscal-close:')) return false;
   if (op === 'reverse' && isSalesTaxAgencyEntry(sourceRef)) return false;
   return JOURNAL_SCREEN_PREFIXES.some((p) => sourceRef.startsWith(p));

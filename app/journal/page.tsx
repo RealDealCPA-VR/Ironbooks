@@ -1,7 +1,10 @@
 'use client';
 
 import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
+  Lock,
   NotebookPen,
   Plus,
   Trash2,
@@ -12,6 +15,7 @@ import {
   CheckCircle2,
   XCircle,
 } from 'lucide-react';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 import {
   AmountInput,
   Button,
@@ -92,6 +96,17 @@ interface EntryDetailLine {
   foreignAmount?: string | null;
 }
 
+interface EntryReconciledInfo {
+  isReconciled: true;
+  reconciliationId: string;
+  statementDate: string;
+  bankAccountId: string;
+  glAccountId: string;
+  glAccountName: string;
+  reconciledAmount: string;
+  reconciledLines: Array<{ lineId: string; accountId: string; accountName: string }>;
+}
+
 interface EntryDetail {
   id: string;
   entryNumber: number;
@@ -102,6 +117,7 @@ interface EntryDetail {
   sourceRef: string | null;
   isAdjusting?: boolean;
   lines: EntryDetailLine[];
+  reconciled?: EntryReconciledInfo | null;
 }
 
 interface Account {
@@ -144,6 +160,8 @@ interface ClassOption {
 
 interface LineRow {
   id: number; // client-side key only
+  /** Original DB journal_entry_lines.id when loaded for editing (used to lock reconciled lines). */
+  sourceLineId?: string | null;
   accountId: string;
   debit: string;
   credit: string;
@@ -276,6 +294,7 @@ function EntryFormModal({
       setLines(
         editEntry.lines.map((l) => ({
           id: ++lineCounter,
+          sourceLineId: l.id,
           accountId: l.accountId,
           debit: l.debit ?? '',
           credit: l.credit ?? '',
@@ -522,6 +541,8 @@ function EntryFormModal({
     }
   };
 
+  const isReconciled = Boolean(editing && editEntry?.reconciled?.isReconciled);
+  const reconciledLineIds = new Set((editEntry?.reconciled?.reconciledLines ?? []).map((r) => r.lineId));
   const diffIsZero = Number(bal.difference) === 0;
 
   const gridCols = 'grid-cols-[1fr_130px_110px_120px_92px_92px_28px]';
@@ -568,13 +589,29 @@ function EntryFormModal({
       }
     >
       {fixer.panel}
-      {editing && (
+      {isReconciled && editEntry?.reconciled ? (
+        <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+          <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
+          <div>
+            <p className="font-semibold">
+              Reconciled journal entry — statement date {formatDate(editEntry.reconciled.statementDate)}
+            </p>
+            <p className="mt-0.5 text-amber-900/90">
+              Date and reconciled bank/card line(s) are locked until you{' '}
+              <Link href="/reconcile" className="font-semibold underline">
+                Undo Reconciliation
+              </Link>
+              . You can recategorize or split the other lines as long as the entry remains balanced.
+            </p>
+          </div>
+        </div>
+      ) : editing ? (
         <p className="mb-4 rounded-lg bg-gold/10 border border-gold/30 px-3 py-2 text-xs text-navy/80">
           Changing the date or a line&apos;s account, amount, class or name voids the original entry
           and posts a corrected one (the audit trail keeps both versions). Memo, description,
           Entry No. and Adjusting Entry changes keep the same entry.
         </p>
-      )}
+      ) : null}
 
       {/* Header fields */}
       <div className="mb-4">{nav}</div>
@@ -583,7 +620,8 @@ function EntryFormModal({
           <Label htmlFor="je-date" required>Date</Label>
           <DateInput
             id="je-date"
-            autoFocus
+            autoFocus={!isReconciled}
+            disabled={isReconciled}
             value={date}
             onChange={(e) => setDate(e.target.value)}
             onBlur={() => touch('date')}
@@ -684,97 +722,106 @@ function EntryFormModal({
         </div>
 
         <div className="flex flex-col gap-2" onKeyDown={grid.onKeyDown}>
-          {lines.map((line, idx) => (
-            <div key={line.id} data-grid-row className={`grid ${gridCols} gap-2 items-center`}>
-              <AccountSelect
-                aria-label={`Line ${idx + 1} account`}
-                placeholder="— Select account —"
-                value={line.accountId}
-                onChange={(id) => updateLine(line.id, 'accountId', id)}
-                choices={accountChoices}
-                accounts={accounts}
-                onAccountCreated={(a) => onAccountCreated?.(a as unknown as Account)}
-              />
-
-              <TypeaheadSelect
-                aria-label={`Line ${idx + 1} name`}
-                aria-invalid={nameProblemIdx === idx || undefined}
-                placeholder={
-                  requiredNameKind(accountById.get(line.accountId)) === 'customer'
-                    ? '— Pick customer —'
-                    : requiredNameKind(accountById.get(line.accountId)) === 'vendor'
-                      ? '— Pick vendor —'
-                      : '— No name —'
-                }
-                value={line.name}
-                onChange={(id) => updateLine(line.id, 'name', id)}
-                choices={nameChoicesFor(requiredNameKind(accountById.get(line.accountId)), line.name)}
-              />
-
-              {prefs.company.classTrackingEnabled || line.classId ? (
-                <TypeaheadSelect
-                  aria-label={`Line ${idx + 1} class`}
-                  placeholder="— No class —"
-                  value={line.classId}
-                  onChange={(id) => updateLine(line.id, 'classId', id)}
-                  choices={classChoices}
+          {lines.map((line, idx) => {
+            const lineLocked = Boolean(line.sourceLineId && reconciledLineIds.has(line.sourceLineId));
+            return (
+              <div key={line.id} data-grid-row className={`grid ${gridCols} gap-2 items-center`}>
+                <AccountSelect
+                  aria-label={`Line ${idx + 1} account`}
+                  placeholder="— Select account —"
+                  disabled={lineLocked}
+                  value={line.accountId}
+                  onChange={(id) => updateLine(line.id, 'accountId', id)}
+                  choices={accountChoices}
+                  accounts={accounts}
+                  onAccountCreated={(a) => onAccountCreated?.(a as unknown as Account)}
                 />
-              ) : (
-                <span />
-              )}
 
-              <Input
-                aria-label={`Line ${idx + 1} memo`}
-                placeholder="Line memo"
-                value={line.memo}
-                onChange={(e) => updateLine(line.id, 'memo', e.target.value)}
-              />
+                <TypeaheadSelect
+                  aria-label={`Line ${idx + 1} name`}
+                  aria-invalid={nameProblemIdx === idx || undefined}
+                  disabled={lineLocked}
+                  placeholder={
+                    requiredNameKind(accountById.get(line.accountId)) === 'customer'
+                      ? '— Pick customer —'
+                      : requiredNameKind(accountById.get(line.accountId)) === 'vendor'
+                        ? '— Pick vendor —'
+                        : '— No name —'
+                  }
+                  value={line.name}
+                  onChange={(id) => updateLine(line.id, 'name', id)}
+                  choices={nameChoicesFor(requiredNameKind(accountById.get(line.accountId)), line.name)}
+                />
 
-              <AmountInput
-                aria-label={`Line ${idx + 1} debit`}
-                aria-invalid={bal.invalidLines.includes(idx + 1) || undefined}
-                placeholder="0.00"
-                value={line.debit}
-                onChange={(e) => updateLine(line.id, 'debit', e.target.value)}
-                className="text-right"
-              />
-
-              <AmountInput
-                aria-label={`Line ${idx + 1} credit`}
-                aria-invalid={bal.invalidLines.includes(idx + 1) || undefined}
-                placeholder="0.00"
-                value={line.credit}
-                onChange={(e) => updateLine(line.id, 'credit', e.target.value)}
-                className="text-right"
-              />
-
-              <button
-                type="button"
-                onClick={() => removeLine(line.id)}
-                disabled={lines.length <= 2}
-                className="text-red-400 hover:text-red-600 disabled:opacity-20 transition-colors"
-                title="Remove line"
-                aria-label={`Remove line ${idx + 1}`}
-              >
-                <MinusCircle className="h-5 w-5" />
-              </button>
-
-              {foreignOf(line.accountId) && (
-                <div className="col-span-full flex items-center justify-end gap-2 pr-9 text-xs text-navy/60">
-                  <label htmlFor={`je-fx-${line.id}`}>Amount in {foreignOf(line.accountId)}</label>
-                  <AmountInput
-                    id={`je-fx-${line.id}`}
-                    aria-label={`Line ${idx + 1} amount in ${foreignOf(line.accountId)}`}
-                    aria-invalid={fxProblemIdx === idx || undefined}
-                    placeholder={convertedHint(line, foreignOf(line.accountId)!)}
-                    value={line.foreignAmount}
-                    onChange={(e) => updateLine(line.id, 'foreignAmount', e.target.value)}
-                    className="w-40 text-right"
+                {prefs.company.classTrackingEnabled || line.classId ? (
+                  <TypeaheadSelect
+                    aria-label={`Line ${idx + 1} class`}
+                    placeholder="— No class —"
+                    disabled={lineLocked}
+                    value={line.classId}
+                    onChange={(id) => updateLine(line.id, 'classId', id)}
+                    choices={classChoices}
                   />
-                </div>
-              )}
-            </div>
-          ))}
+                ) : (
+                  <span />
+                )}
+
+                <Input
+                  aria-label={`Line ${idx + 1} memo`}
+                  placeholder="Line memo"
+                  value={line.memo}
+                  onChange={(e) => updateLine(line.id, 'memo', e.target.value)}
+                />
+
+                <AmountInput
+                  aria-label={`Line ${idx + 1} debit`}
+                  aria-invalid={bal.invalidLines.includes(idx + 1) || undefined}
+                  placeholder="0.00"
+                  disabled={lineLocked}
+                  value={line.debit}
+                  onChange={(e) => updateLine(line.id, 'debit', e.target.value)}
+                  className="text-right"
+                />
+
+                <AmountInput
+                  aria-label={`Line ${idx + 1} credit`}
+                  aria-invalid={bal.invalidLines.includes(idx + 1) || undefined}
+                  placeholder="0.00"
+                  disabled={lineLocked}
+                  value={line.credit}
+                  onChange={(e) => updateLine(line.id, 'credit', e.target.value)}
+                  className="text-right"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => removeLine(line.id)}
+                  disabled={lines.length <= 2 || lineLocked}
+                  className="text-red-400 hover:text-red-600 disabled:opacity-20 transition-colors"
+                  title={lineLocked ? 'Reconciled line cannot be removed' : 'Remove line'}
+                  aria-label={`Remove line ${idx + 1}`}
+                >
+                  <MinusCircle className="h-5 w-5" />
+                </button>
+
+                {foreignOf(line.accountId) && (
+                  <div className="col-span-full flex items-center justify-end gap-2 pr-9 text-xs text-navy/60">
+                    <label htmlFor={`je-fx-${line.id}`}>Amount in {foreignOf(line.accountId)}</label>
+                    <AmountInput
+                      id={`je-fx-${line.id}`}
+                      aria-label={`Line ${idx + 1} amount in ${foreignOf(line.accountId)}`}
+                      aria-invalid={fxProblemIdx === idx || undefined}
+                      disabled={lineLocked}
+                      placeholder={convertedHint(line, foreignOf(line.accountId)!)}
+                      value={line.foreignAmount}
+                      onChange={(e) => updateLine(line.id, 'foreignAmount', e.target.value)}
+                      className="w-40 text-right"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         <button
@@ -921,6 +968,7 @@ const JOURNAL_PAGE = 100;
 const JOURNAL_MAX_PER_REQUEST = 500;
 
 function JournalPageContent() {
+  const router = useRouter();
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   // The list used to stop at the newest 100 entries with no way to reach an older one, so an
   // older entry could not be opened, voided or reversed from here. Now: From / To dates, and
@@ -1081,7 +1129,7 @@ function JournalPageContent() {
     try {
       const data = await api.get<{ entry: EntryDetail }>(`/api/journal-entries/${entry.id}`);
       if (data.entry.sourceRef && data.entry.sourceRef !== 'manual') {
-        toast('This entry was posted by a source document — edit the document instead.', 'danger');
+        router.push(sourceFormHref(data.entry.id, '/journal'));
         return;
       }
       setEditTarget(data.entry);

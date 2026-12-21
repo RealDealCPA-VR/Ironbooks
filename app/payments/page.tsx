@@ -233,6 +233,7 @@ interface PaymentDetail extends Payment {
   journalOffsets?: Array<{ journalLineId: string; chargeLineId: string; amount: string }>;
   /** C1: the bank deposit this payment is in (edits must keep the amount, or take it out). */
   deposit?: { id: string; date: string; total: string } | null;
+  reconciled?: { isReconciled: true; statementDate: string; glAccountName: string; reconciledAmount: string } | null;
 }
 
 /** I11: an open General Journal A/R line (a charge to pay, or a credit to apply). */
@@ -1103,12 +1104,25 @@ function ReceivePaymentModal({
           </p>
         )}
 
+        {editing?.reconciled?.isReconciled && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+            <p className="font-semibold">
+              Reconciled payment — statement date {formatDate(editing.reconciled.statementDate)} (
+              {editing.reconciled.glAccountName}, {money(editing.reconciled.reconciledAmount, currency)})
+            </p>
+            <p className="mt-0.5 text-amber-900/90">
+              Payment date, deposit account, and amount received are locked until you undo the reconciliation. You can
+              still update the reference, memo, or re-apply the payment across invoices.
+            </p>
+          </div>
+        )}
         {/* Date + Method + Deposit-to */}
         <div className="grid grid-cols-3 gap-3">
           <div>
             <Label htmlFor="pm-date" required>Payment Date</Label>
             <DateInput
               id="pm-date"
+              disabled={Boolean(editing?.reconciled?.isReconciled)}
               value={date}
               onChange={(e) => setDate(e.target.value)}
               aria-required="true"
@@ -1137,6 +1151,7 @@ function ReceivePaymentModal({
             </Label>
             <Select
               id="pm-deposit"
+              disabled={Boolean(editing?.reconciled?.isReconciled)}
               value={depositAccountId}
               onChange={(e) => setDepositAccountId(e.target.value)}
               {...fieldA11y('pm', 'deposit', fieldErrors)}
@@ -1164,6 +1179,7 @@ function ReceivePaymentModal({
             <AmountInput
               id="pm-amount"
               placeholder="0.00"
+              disabled={Boolean(editing?.reconciled?.isReconciled)}
               value={amount}
               onChange={(e) => changeAmount(e.target.value)}
               {...fieldA11y('pm', 'amount', fieldErrors)}

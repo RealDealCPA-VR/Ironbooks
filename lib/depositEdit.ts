@@ -60,6 +60,16 @@ export interface DepositLine {
   } | null;
 }
 
+export interface DepositReconciledInfo {
+  isReconciled: true;
+  reconciliationId: string;
+  statementDate: string;
+  bankAccountId: string;
+  glAccountId: string;
+  glAccountName: string;
+  reconciledAmount: string;
+}
+
 export interface Deposit {
   id: string;
   depositAccountId: string;
@@ -74,6 +84,8 @@ export interface Deposit {
   /** p1 fx: deposit currency (null = home) and its home value. */
   currency?: string | null;
   homeTotal?: string | null;
+  cashBackMemo?: string | null;
+  reconciled?: DepositReconciledInfo | null;
 }
 
 export interface ExtraLine {
@@ -129,6 +141,8 @@ export interface DepositEdit {
   extraLines: ExtraLine[];
   cashBackAccountId: string;
   cashBackAmount: string;
+  cashBackMemo: string;
+  reconciled?: DepositReconciledInfo | null;
 }
 
 /** Rebuild the form state of a saved deposit from its lines. */
@@ -205,6 +219,8 @@ export function depositToEdit(dep: Deposit): DepositEdit {
     extraLines,
     cashBackAccountId,
     cashBackAmount,
+    cashBackMemo: dep.cashBackMemo ?? '',
+    reconciled: dep.reconciled ?? null,
   };
 }
 

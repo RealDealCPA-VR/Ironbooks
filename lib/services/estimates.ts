@@ -230,7 +230,12 @@ async function prepareEstimate(ctx: ServiceContext, input: CreateEstimateInput) 
   // Advanced pricing: fill omitted item rates and record rule/level provenance.
   const pricedLines = await resolveLinePricing(
     ctx,
-    { customerId: input.customerId, date: input.date },
+    {
+      customerId: input.customerId,
+      date: input.date,
+      salesRepId: input.salesRepId ?? null,
+      jobId: input.jobId ?? null,
+    },
     input.lines,
   );
 

@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { ArrowLeftRight, Pencil, Plus, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowLeftRight, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -45,6 +46,17 @@ interface Account {
   currency?: string | null;
 }
 
+interface TransferReconciledInfo {
+  isReconciled: true;
+  reconciliationId: string;
+  statementDate: string;
+  bankAccountId: string;
+  glAccountId: string;
+  glAccountName: string;
+  reconciledAmount: string;
+  reconciledLines: Array<{ accountId: string; accountName: string }>;
+}
+
 interface Transfer {
   id: string;
   date: string;
@@ -61,6 +73,7 @@ interface Transfer {
   toCurrency?: string | null;
   toAmount?: string | null;
   homeAmount?: string | null;
+  reconciled?: TransferReconciledInfo | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -93,11 +106,19 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
   const toCur = accounts.find((a) => a.id === toAccountId)?.currency || null;
   const crossCurrency = !!fromAccountId && !!toAccountId && fromCur !== toCur;
   const sameForeign = !!fromCur && fromCur === toCur;
+  const isReconciled = Boolean(editing?.reconciled?.isReconciled);
+  const reconciledAcctIds = new Set((editing?.reconciled?.reconciledLines ?? []).map((l) => l.accountId));
+  const fromLocked = isReconciled && reconciledAcctIds.has(editing?.fromAccountId ?? '');
+  const toLocked = isReconciled && reconciledAcctIds.has(editing?.toAccountId ?? '');
 
   // Reset form when modal opens.
   useEffect(() => {
     if (open) {
-      setFromAccountId(editing?.fromAccountId ?? '');
+      const qpFrom =
+        !editing && typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('fromAccountId')
+          : null;
+      setFromAccountId(editing?.fromAccountId ?? (qpFrom && accounts.some((a) => a.id === qpFrom) ? qpFrom : ''));
       setToAccountId(editing?.toAccountId ?? '');
       setAmount(editing?.amount ?? '');
       setDate(editing ? editing.date.slice(0, 10) : todayISO());
@@ -181,13 +202,31 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
       }
     >
       <div className="space-y-4">
+        {isReconciled && editing?.reconciled && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+            <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                Reconciled transfer — statement date {formatDate(editing.reconciled.statementDate)}
+              </p>
+              <p className="mt-0.5 text-amber-900/90">
+                Date, amount, and reconciled account(s) are locked until you{' '}
+                <Link href="/reconcile" className="font-semibold underline">
+                  Undo Reconciliation
+                </Link>
+                . You can still edit the memo{!fromLocked || !toLocked ? ' or change the unreconciled account' : ''}.
+              </p>
+            </div>
+          </div>
+        )}
         {/* Date */}
         <div>
           <Label htmlFor="tr-date" required>Date</Label>
           <Input
             id="tr-date"
             type="date"
-            autoFocus
+            autoFocus={!isReconciled}
+            disabled={isReconciled}
             value={date}
             onChange={(e) => setDate(e.target.value)}
           />
@@ -199,6 +238,7 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
             <Label htmlFor="tr-from" required>From Account</Label>
             <Select
               id="tr-from"
+              disabled={fromLocked}
               value={fromAccountId}
               onChange={(e) => setFromAccountId(e.target.value)}
             >
@@ -214,6 +254,7 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
             <Label htmlFor="tr-to" required>To Account</Label>
             <Select
               id="tr-to"
+              disabled={toLocked}
               value={toAccountId}
               onChange={(e) => setToAccountId(e.target.value)}
             >
@@ -233,6 +274,7 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
           <AmountInput
             id="tr-amount"
             placeholder="0.00"
+            disabled={isReconciled}
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
           />
@@ -293,23 +335,23 @@ export default function TransfersPage() {
   const [pendingVoid, setPendingVoid] = useState<Transfer | null>(null);
   const [voiding, setVoiding] = useState(false);
 
+  async function openEditById(id: string) {
+    try {
+      const tr = await api.get<Transfer>(`/api/transfers/${id}`);
+      if (tr.voidedAt) {
+        toast('This transfer is void.', 'info');
+        return;
+      }
+      setEditing(tr);
+      setShowNew(true);
+    } catch (err: unknown) {
+      toastError(err, 'Failed to load the transfer.');
+    }
+  }
+
   // QuickZoom from a report line (/reports/open → ?open=<id>): open that transfer (a voided one
   // cannot be edited, so it is only pointed out).
-  useOpenParam((id) => {
-    void (async () => {
-      try {
-        const tr = transfers.find((t) => t.id === id) ?? (await api.get<Transfer>(`/api/transfers/${id}`));
-        if (tr.voidedAt) {
-          toast('This transfer is void.', 'info');
-          return;
-        }
-        setEditing(tr);
-        setShowNew(true);
-      } catch (err: unknown) {
-        toastError(err, 'Failed to load the transfer.');
-      }
-    })();
-  }, !loading);
+  useOpenParam((id) => void openEditById(id), !loading);
 
   async function handleVoid(tr: Transfer) {
     setVoiding(true);
@@ -417,7 +459,7 @@ export default function TransfersPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => { setEditing(tr); setShowNew(true); }}
+                          onClick={() => void openEditById(tr.id)}
                         >
                           <Pencil className="h-4 w-4" /> Edit
                         </Button>

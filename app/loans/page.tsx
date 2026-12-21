@@ -17,6 +17,7 @@
  * and bills stay on the books); "Show removed loans" lists those again with a Restore button.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Landmark, Plus } from 'lucide-react';
 import {
   Badge,
@@ -121,7 +122,19 @@ interface LoanDetail extends LoanRow {
   principalPaid: string;
   interestPaid: string;
   schedule: ScheduleRow[];
-  payments: Array<{ id: string; paymentNumber: number; date: string; total: string; principal: string; interest: string; kind: string; active: boolean; reference: string | null }>;
+  payments: Array<{
+    id: string;
+    paymentNumber: number;
+    date: string;
+    total: string;
+    principal: string;
+    interest: string;
+    kind: string;
+    active: boolean;
+    reference: string | null;
+    expenseId?: string | null;
+    billId?: string | null;
+  }>;
   balloonAmount: string | null;
   compounding: string;
   dayCount: number;
@@ -648,7 +661,20 @@ export default function LoansPage() {
                       <Td>{p.paymentNumber}</Td>
                       <Td>{formatDate(p.date, 'MMM d, yyyy')}</Td>
                       <Td>
-                        {p.kind === 'check' ? 'Check' : 'Bill'} {p.reference ?? ''} {!p.active && <Badge tone="danger">Void</Badge>}
+                        {p.kind === 'check' && p.expenseId ? (
+                          <Link href={`/expenses?focus=${p.expenseId}`} className="text-electric hover:underline">
+                            Check {p.reference ?? ''}
+                          </Link>
+                        ) : p.kind === 'bill' && p.billId ? (
+                          <Link href={`/bills?open=${p.billId}`} className="text-electric hover:underline">
+                            Bill {p.reference ?? ''}
+                          </Link>
+                        ) : (
+                          <>
+                            {p.kind === 'check' ? 'Check' : 'Bill'} {p.reference ?? ''}
+                          </>
+                        )}{' '}
+                        {!p.active && <Badge tone="danger">Void</Badge>}
                       </Td>
                       <Td numeric>{formatCurrency(p.principal, cur)}</Td>
                       <Td numeric>{formatCurrency(p.interest, cur)}</Td>
@@ -687,11 +713,11 @@ export default function LoansPage() {
                     <Tr key={r.number}>
                       <Td>{r.number}</Td>
                       <Td>{formatDate(r.date, 'MMM d, yyyy')}</Td>
-                      <Td numeric>{formatCurrency(r.principal)}</Td>
-                      <Td numeric>{formatCurrency(r.interest)}</Td>
-                      <Td numeric>{formatCurrency(r.escrow)}</Td>
-                      <Td numeric className="font-semibold">{formatCurrency(r.total)}</Td>
-                      <Td numeric>{formatCurrency(r.balance)}</Td>
+                      <Td numeric>{formatCurrency(r.principal, cur)}</Td>
+                      <Td numeric>{formatCurrency(r.interest, cur)}</Td>
+                      <Td numeric>{formatCurrency(r.escrow, cur)}</Td>
+                      <Td numeric className="font-semibold">{formatCurrency(r.total, cur)}</Td>
+                      <Td numeric>{formatCurrency(r.balance, cur)}</Td>
                     </Tr>
                   ))}
                 </tbody>

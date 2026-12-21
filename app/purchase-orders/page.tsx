@@ -718,38 +718,48 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
                 >
                   <MinusCircle className="h-4 w-4" />
                 </button>
-                {(custJobChoices.length > 0 || classList.length > 0 || line.custJob || line.classId) && (
-                  <div className="col-span-6 grid grid-cols-2 gap-2">
-                    <Select
-                      aria-label={`Line ${idx + 1} customer:job`}
-                      value={line.custJob ?? ''}
-                      onChange={(e) => updateLine(idx, 'custJob', e.target.value)}
-                    >
-                      <option value="">Customer:Job (none)</option>
-                      {line.custJob && !custJobChoices.some((c) => c.value === line.custJob) && (
-                        <option value={line.custJob}>(customer or job)</option>
+                {(() => {
+                  const showLineClass =
+                    (prefs.company.classTrackingEnabled && classList.length > 0) || Boolean(line.classId);
+                  const showCustJob = custJobChoices.length > 0 || Boolean(line.custJob);
+                  if (!showCustJob && !showLineClass) return null;
+                  return (
+                    <div className={`col-span-6 grid gap-2 ${showCustJob && showLineClass ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                      {showCustJob && (
+                        <Select
+                          aria-label={`Line ${idx + 1} customer:job`}
+                          value={line.custJob ?? ''}
+                          onChange={(e) => updateLine(idx, 'custJob', e.target.value)}
+                        >
+                          <option value="">Customer:Job (none)</option>
+                          {line.custJob && !custJobChoices.some((c) => c.value === line.custJob) && (
+                            <option value={line.custJob}>(customer or job)</option>
+                          )}
+                          {custJobChoices.map((c) => (
+                            <option key={c.value} value={c.value}>
+                              {c.label}
+                            </option>
+                          ))}
+                        </Select>
                       )}
-                      {custJobChoices.map((c) => (
-                        <option key={c.value} value={c.value}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </Select>
-                    <Select
-                      aria-label={`Line ${idx + 1} class`}
-                      value={line.classId ?? ''}
-                      onChange={(e) => updateLine(idx, 'classId', e.target.value)}
-                    >
-                      <option value="">Class (none)</option>
-                      {line.classId && !classList.some((c) => c.id === line.classId) && <option value={line.classId}>(class)</option>}
-                      {classList.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                )}
+                      {showLineClass && (
+                        <Select
+                          aria-label={`Line ${idx + 1} class`}
+                          value={line.classId ?? ''}
+                          onChange={(e) => updateLine(idx, 'classId', e.target.value)}
+                        >
+                          <option value="">Class (none)</option>
+                          {line.classId && !classList.some((c) => c.id === line.classId) && <option value={line.classId}>(class)</option>}
+                          {classList.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             ))}
           </div>

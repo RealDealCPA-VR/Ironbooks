@@ -121,17 +121,14 @@ export interface W2PdfInput {
   state?: { code: string | null; wages: string | number; withheld: string | number } | null;
   /** Boxes 18-20: local wages, local income tax and the locality's name, one entry per place. */
   local?: Array<{ locality: string; wages: string | number; withheld: string | number }> | null;
+  /**
+   * When true, render `employee.ssn` verbatim (callers must have already applied role-based
+   * masking via `maskSensitive`). Default false preserves masked rendering for direct callers.
+   */
+  unmaskSsn?: boolean;
 }
 
-/**
- * Render a simplified W-2 statement as a PDF.
- * Returns the PDF bytes as Uint8Array.
- */
-export async function renderW2Pdf(input: W2PdfInput): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.create();
-  const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold    = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-
+function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input: W2PdfInput) {
   const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
 
   // Convenience helpers
@@ -193,9 +190,11 @@ export async function renderW2Pdf(input: W2PdfInput): Promise<Uint8Array> {
 
   // SSN (right side)
   if (input.employee.ssn) {
-    const maskedSsn = input.employee.ssn.replace(/\d(?=\d{4})/g, '*');
+    const displaySsn = input.unmaskSsn
+      ? input.employee.ssn
+      : input.employee.ssn.replace(/\d(?=\d{4})/g, '*');
     txt('d  Employee SSN', MR - 180, cursor + 14, { size: 8, color: C_GRAY });
-    txt(maskedSsn, MR - 180, cursor, { size: 11, color: C_BLACK });
+    txt(displaySsn, MR - 180, cursor, { size: 11, color: C_BLACK });
   }
 
   cursor -= 24;
@@ -364,8 +363,32 @@ export async function renderW2Pdf(input: W2PdfInput): Promise<Uint8Array> {
   const footerStr = winAnsiText(`${input.company.name}  —  W-2 for ${empName}  —  Tax Year ${input.year}`);
   const ftW = regular.widthOfTextAtSize(footerStr, 7);
   page.drawText(footerStr, { x: (PAGE_W - ftW) / 2, y: cursor, font: regular, size: 7, color: C_GRAY });
+}
 
+/**
+ * Render a simplified W-2 statement as a PDF.
+ * Returns the PDF bytes as Uint8Array.
+ */
+export async function renderW2Pdf(input: W2PdfInput): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold    = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  drawW2Page(pdfDoc, regular, bold, input);
   await stampSandbox(pdfDoc); // printed from a sandbox copy: stamped SANDBOX
+  return pdfDoc.save();
+}
+
+/**
+ * Render multiple employees' W-2 statements into one combined multi-page PDF.
+ */
+export async function renderW2BatchPdf(inputs: W2PdfInput[]): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold    = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  for (const item of inputs) {
+    drawW2Page(pdfDoc, regular, bold, item);
+  }
+  await stampSandbox(pdfDoc);
   return pdfDoc.save();
 }
 

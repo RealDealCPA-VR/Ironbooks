@@ -10,7 +10,7 @@
  * zLenient, so what each route accepts is unchanged.
  */
 import { z } from 'zod';
-import { zLenient, zUuid } from './helpers';
+import { zLenient, zMoneyPositive, zUuid } from './helpers';
 import { splitSchema } from '@/lib/bankRules/schemas';
 
 const bankLineId = z
@@ -18,13 +18,23 @@ const bankLineId = z
   .min(1)
   .describe('Id of the bank feed line (GET /api/bank-transactions?bankAccountId=… lists them).');
 
+export const splitLineSchema = z.object({
+  accountId: zUuid.describe('GL account id for this split line.'),
+  amount: zMoneyPositive.describe('Exact positive amount for this split line in the feed account currency.'),
+  classId: zUuid.nullish().describe('Optional class id for this split line.'),
+  memo: z.string().nullish().describe('Optional line memo.'),
+});
+
 /** POST /api/bank-transactions/categorize — add a feed line to the register (QB "Add"). */
 export const categorizeBankLineSchema = z.object({
   bankTransactionId: bankLineId,
   accountId: zLenient(zUuid.nullable()).describe(
-    'Id of the account (chart of accounts) the line goes to, such as an expense or income account; needed unless splits are given. It cannot be the bank account the line came from.',
+    'Id of the account (chart of accounts) the line goes to, such as an expense or income account; needed unless splits or splitLines are given. It cannot be the bank account the line came from.',
   ),
   payee: zLenient(z.string().max(255).nullable()).describe("Payee for the entry (at most 255 characters); leave out to keep the line's own."),
+  vendorId: zLenient(zUuid.nullable()).describe('Optional vendor id (links the created check/expense to a vendor for Vendor Center & 1099 tracking).'),
+  otherNameId: zLenient(zUuid.nullable()).describe('Optional Other Names entry id as the payee (mutually exclusive with vendorId).'),
+  customerId: zLenient(zUuid.nullable()).describe('Optional customer id (billable customer on expense lines or Received From on deposits).'),
   memo: zLenient(z.string().nullable()).describe('Memo for the entry; leave out for none.'),
   exchangeRate: zLenient(z.union([z.string(), z.number()]).nullable()).describe(
     "Foreign-currency bank or card accounts only: home-currency units per 1 unit of the account's currency, as decimal text such as \"1.10\"; leave out for the currency list's rate.",
@@ -32,6 +42,9 @@ export const categorizeBankLineSchema = z.object({
   classId: zLenient(zUuid.nullable()).describe('Id of a class (class list) for the entry; leave out for none.'),
   splits: zLenient(splitSchema.array().max(20).nullable()).describe(
     'Split the line across accounts by percentage (at most 20 shares adding up to 100); when given, accountId is not used.',
+  ),
+  splitLines: zLenient(splitLineSchema.array().max(50).nullable()).describe(
+    'Split the line across accounts by exact amounts summing to the transaction amount; when given, accountId is not used.',
   ),
 });
 

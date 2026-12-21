@@ -74,7 +74,11 @@ import {
   reverseDocumentInventory,
 } from './inventorySites';
 import { assertClosedPeriodEdit, planPostedEdit, retitleEntry } from './postedEdit';
-import { carryReconciledLines, prepareReconciledRepost } from './reconciledEdits';
+import {
+  carryReconciledLines,
+  getEntryReconciliationStatus,
+  rewriteReconciledOffsetsInPlace,
+} from './reconciledEdits';
 import { syncLineMemos } from './entryLineMemos';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
 import { assertLineJobs } from './jobCustomers';
@@ -774,6 +778,7 @@ export async function updateExpense(ctx: ServiceContext, id: string, input: Crea
       lines: glLines,
       what,
       allowReconciledEdit: input.allowReconciledEdit,
+      inPlace: true,
     });
     if (plan === 'unchanged' && !(sameItems && sameCurrency && cur.method === input.method)) plan = 'repost';
 
@@ -828,31 +833,48 @@ export async function updateExpense(ctx: ServiceContext, id: string, input: Crea
           'This check is a Loan Manager payment. To change its amounts, void it and set up the loan payment again.',
         );
       }
-      // Reconciled check / charge: QB's warning (or the user's confirmation) before re-posting it.
-      await prepareReconciledRepost(tx, {
+      // Reconciled check / charge: unconditionally locks date, bank/card account, and reconciled
+      // total, while rewriting non-reconciled category/split lines in place on the same GL entry.
+      const rewrittenInPlace = await rewriteReconciledOffsetsInPlace(tx, {
         entryId: cur.postedEntryId,
-        lines: glLines,
-        what,
-        allowReconciledEdit: input.allowReconciledEdit,
-      });
-      if (cur.postedEntryId) await voidJournalEntry(tx, cur.postedEntryId);
-      await reverseExpenseStock(tx, cur, 'expense_edit');
-      await tx.db.delete(expenseLines).where(eq(expenseLines.expenseId, id));
-      await tx.db.insert(expenseLines).values(lineRowsFor(id, prep));
-      const entry = await postJournalEntry(tx, {
         date: input.date,
+        lines: glLines,
         description: entryDescription(prep, input.method),
         reference,
         sourceRef: `expense:${id}`,
-        lines: glLines,
+        currency: prep.currency,
+        exchangeRate: prep.currency ? prep.rate.toFixed(8) : null,
+        what,
       });
-      entryId = entry.id;
-      await carryReconciledLines(tx, { oldEntryId: cur.postedEntryId, newEntryId: entry.id });
-      await tx.db.update(expenses).set({ ...header, postedEntryId: entry.id }).where(eq(expenses.id, id));
-      await receiveExpenseStock(tx, id, input.date, input, prep, {
-        reason: 'expense_edit_receipt',
-        carryForward: true,
-      });
+      if (rewrittenInPlace) {
+        await reverseExpenseStock(tx, cur, 'expense_edit');
+        await tx.db.delete(expenseLines).where(eq(expenseLines.expenseId, id));
+        await tx.db.insert(expenseLines).values(lineRowsFor(id, prep));
+        await tx.db.update(expenses).set(header).where(eq(expenses.id, id));
+        await receiveExpenseStock(tx, id, input.date, input, prep, {
+          reason: 'expense_edit_receipt',
+          carryForward: true,
+        });
+      } else {
+        if (cur.postedEntryId) await voidJournalEntry(tx, cur.postedEntryId);
+        await reverseExpenseStock(tx, cur, 'expense_edit');
+        await tx.db.delete(expenseLines).where(eq(expenseLines.expenseId, id));
+        await tx.db.insert(expenseLines).values(lineRowsFor(id, prep));
+        const entry = await postJournalEntry(tx, {
+          date: input.date,
+          description: entryDescription(prep, input.method),
+          reference,
+          sourceRef: `expense:${id}`,
+          lines: glLines,
+        });
+        entryId = entry.id;
+        await carryReconciledLines(tx, { oldEntryId: cur.postedEntryId, newEntryId: entry.id });
+        await tx.db.update(expenses).set({ ...header, postedEntryId: entry.id }).where(eq(expenses.id, id));
+        await receiveExpenseStock(tx, id, input.date, input, prep, {
+          reason: 'expense_edit_receipt',
+          carryForward: true,
+        });
+      }
     }
 
     const [updated] = await tx.db.select().from(expenses).where(eq(expenses.id, id));
@@ -948,7 +970,11 @@ export async function getExpense(ctx: ServiceContext, id: string) {
     .where(eq(expenseLines.expenseId, id))
     .orderBy(expenseLines.lineOrder);
 
-  return { ...expense, lines: await attachInventoryDetails(ctx, 'expense', id, lines) };
+  return {
+    ...expense,
+    lines: await attachInventoryDetails(ctx, 'expense', id, lines),
+    reconciled: await getEntryReconciliationStatus(ctx, expense.postedEntryId),
+  };
 }
 
 // ---------------------------------------------------------------------------

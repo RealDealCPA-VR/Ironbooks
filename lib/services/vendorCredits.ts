@@ -62,7 +62,11 @@ import {
   reverseDocumentInventory,
 } from './inventorySites';
 import { assertClosedPeriodEdit, planPostedEdit, retitleEntry } from './postedEdit';
-import { carryReconciledLines } from './reconciledEdits';
+import {
+  carryReconciledLines,
+  getEntryReconciliationStatus,
+  rewriteReconciledOffsetsInPlace,
+} from './reconciledEdits';
 import { syncLineMemos } from './entryLineMemos';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
 import { effectiveHomeCurrency } from './multiCurrency';
@@ -771,6 +775,7 @@ export async function updateVendorCredit(ctx: ServiceContext, id: string, input:
         lines: postingLinesFor(apMemo, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), new Map()),
         what: 'vendor credit',
         allowReconciledEdit: input.allowReconciledEdit,
+        inPlace: true,
       });
       if (plan === 'unchanged' && cur.vendorId !== input.vendorId) plan = 'repost';
     }
@@ -807,35 +812,66 @@ export async function updateVendorCredit(ctx: ServiceContext, id: string, input:
           'Part of this credit was already applied to a bill or refunded. Unapply it first, then change the amount or accounts.',
         );
       }
-      if (cur.postedEntryId) await voidJournalEntry(tx, cur.postedEntryId);
-      await restoreCreditStock(tx, cur);
-      await tx.db.delete(vendorCreditLines).where(eq(vendorCreditLines.vendorCreditId, id));
-      const costs = await relieveCreditStock(tx, id, input.date, prep, input.lines, true);
-      await tx.db.insert(vendorCreditLines).values(lineRowsFor(id, prep, costs));
-      const entry = await postJournalEntry(tx, {
-        date: input.date,
-        description: `Vendor Credit — ${vendor.name}`,
-        reference: refNumber,
-        sourceRef: `vendor_credit:${id}`,
-        lines: postingLinesFor(apMemo, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs),
-        ...vendorCreditEntryFx(fx),
-      });
-      entryId = entry.id;
-      await carryReconciledLines(tx, { oldEntryId: cur.postedEntryId, newEntryId: entry.id });
-      await tx.db
-        .update(vendorCredits)
-        .set({
-          vendorId: input.vendorId,
+      const isReconciled = Boolean(await getEntryReconciliationStatus(tx, cur.postedEntryId));
+      if (isReconciled) {
+        await restoreCreditStock(tx, cur);
+        await tx.db.delete(vendorCreditLines).where(eq(vendorCreditLines.vendorCreditId, id));
+        const costs = await relieveCreditStock(tx, id, input.date, prep, input.lines, true);
+        await tx.db.insert(vendorCreditLines).values(lineRowsFor(id, prep, costs));
+        await rewriteReconciledOffsetsInPlace(tx, {
+          entryId: cur.postedEntryId,
           date: input.date,
-          memo: input.memo ?? null,
-          refNumber,
-          total: totalStr,
-          unapplied: totalStr,
-          status: 'open',
-          postedEntryId: entry.id,
-          ...vendorCreditFxColumns(fx),
-        })
-        .where(eq(vendorCredits.id, id));
+          lines: postingLinesFor(apMemo, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs),
+          description: `Vendor Credit — ${vendor.name}`,
+          reference: refNumber,
+          sourceRef: `vendor_credit:${id}`,
+          ...vendorCreditEntryFx(fx),
+          what: 'vendor credit',
+        });
+        await tx.db
+          .update(vendorCredits)
+          .set({
+            vendorId: input.vendorId,
+            date: input.date,
+            memo: input.memo ?? null,
+            refNumber,
+            total: totalStr,
+            unapplied: totalStr,
+            status: 'open',
+            ...vendorCreditFxColumns(fx),
+          })
+          .where(eq(vendorCredits.id, id));
+      } else {
+        if (cur.postedEntryId) await voidJournalEntry(tx, cur.postedEntryId);
+        await restoreCreditStock(tx, cur);
+        await tx.db.delete(vendorCreditLines).where(eq(vendorCreditLines.vendorCreditId, id));
+        const costs = await relieveCreditStock(tx, id, input.date, prep, input.lines, true);
+        await tx.db.insert(vendorCreditLines).values(lineRowsFor(id, prep, costs));
+        const entry = await postJournalEntry(tx, {
+          date: input.date,
+          description: `Vendor Credit — ${vendor.name}`,
+          reference: refNumber,
+          sourceRef: `vendor_credit:${id}`,
+          lines: postingLinesFor(apMemo, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs),
+          ...vendorCreditEntryFx(fx),
+        });
+        entryId = entry.id;
+        await carryReconciledLines(tx, { oldEntryId: cur.postedEntryId, newEntryId: entry.id });
+        await tx.db
+          .update(vendorCredits)
+          .set({
+            vendorId: input.vendorId,
+            date: input.date,
+            memo: input.memo ?? null,
+            refNumber,
+            total: totalStr,
+            unapplied: totalStr,
+            status: 'open',
+            postedEntryId: entry.id,
+            ...vendorCreditFxColumns(fx),
+          })
+          .where(eq(vendorCredits.id, id));
+      }
     }
 
     const [updated] = await tx.db.select().from(vendorCredits).where(eq(vendorCredits.id, id));
@@ -915,6 +951,7 @@ export async function getVendorCredit(ctx: ServiceContext, id: string) {
     ...credit,
     lines: await attachInventoryDetails(ctx, 'vendor_credit', id, lines),
     applications: await listVendorCreditApplications(ctx, id),
+    reconciled: await getEntryReconciliationStatus(ctx, credit.postedEntryId),
   };
 }
 

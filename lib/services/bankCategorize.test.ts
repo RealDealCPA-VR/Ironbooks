@@ -22,11 +22,20 @@ import {
   accounts,
   bankAccounts,
   bankTransactions,
+  deposits,
+  expenses,
+  expenseLines,
+  journalEntryLines,
+  transfers,
+  vendors,
 } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
 import { ServiceError } from './_base';
 import { trialBalance } from './reports';
 import { createRule } from './rules';
+import { getExpense, updateExpense } from './expenses';
+import { startReconciliation, toggleCleared, completeReconciliation } from './reconcile';
+import { vendor1099Worksheet } from './statements';
 import {
   listStaged,
   categorize,
@@ -439,5 +448,155 @@ describe('Bank categorize service', () => {
     await db.update(accounts).set({ isActive: true }).where(eq(accounts.id, streaming.id));
     await categorizeSuggested(ctx, bankAccountId);
     expect((await read()).matched).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // First-class real documents created by Bank Review "Add"
+  // -------------------------------------------------------------------------
+
+  it('creates real expenses, deposits, transfers, splits, vendor links, and supports post-reconcile split edits + unmatch voiding', async () => {
+    const [savings] = await db
+      .insert(accounts)
+      .values({ companyId: ctx.companyId, code: '1010', name: 'Savings', type: 'asset', subtype: 'savings' })
+      .returning();
+    const [cardGl] = await db
+      .insert(accounts)
+      .values({ companyId: ctx.companyId, code: '2100', name: 'Corporate Card', type: 'liability', subtype: 'credit_card' })
+      .returning();
+    const [travel] = await db
+      .insert(accounts)
+      .values({ companyId: ctx.companyId, code: '6500', name: 'Travel', type: 'expense', subtype: 'operating_expenses' })
+      .returning();
+    const [meals] = await db
+      .insert(accounts)
+      .values({ companyId: ctx.companyId, code: '6510', name: 'Meals', type: 'expense', subtype: 'operating_expenses' })
+      .returning();
+    const [cardFeed] = await db
+      .insert(bankAccounts)
+      .values({ companyId: ctx.companyId, accountId: cardGl.id, bankName: 'Visa Corp', accountNumber: '****2222' })
+      .returning();
+    const [contractor] = await db
+      .insert(vendors)
+      .values({ companyId: ctx.companyId, displayName: 'Acme Contractor LLC', is1099: true, taxId: '99-9999999' })
+      .returning();
+
+    const stage = async (feedId: string, date: string, amount: string, description: string) =>
+      (
+        await db
+          .insert(bankTransactions)
+          .values({ companyId: ctx.companyId, bankAccountId: feedId, date: new Date(`${date}T00:00:00Z`), amount, description, matched: false })
+          .returning()
+      )[0];
+
+    // 1. Bank OUT with explicit vendorId -> real expenses row linked to vendor & counted on 1099-NEC.
+    const tVendor = await stage(bankAccountId, '2025-06-05', '-650.00', 'ACH ACME CONTRACTOR');
+    const rVendor = await categorize(ctx, {
+      bankTransactionId: tVendor.id,
+      accountId: expenseId,
+      vendorId: contractor.id,
+      memo: 'June consulting',
+    });
+    expect(rVendor.document.kind).toBe('expense');
+    expect(rVendor.entry.sourceRef).toBe(`expense:${rVendor.document.id}`);
+    const [expRow] = await db.select().from(expenses).where(eq(expenses.id, rVendor.document.id));
+    expect(expRow.vendorId).toBe(contractor.id);
+    expect(expRow.method).toBe('cash');
+    expect(expRow.total).toBe('650.00');
+    const ws = await vendor1099Worksheet(ctx, { year: 2025 });
+    expect(ws.rows.find((r) => r.vendorId === contractor.id)?.nec1).toBe('650.00');
+
+    // 2. Bank IN -> real deposits row; unmatch voids the deposit & GL entry cleanly.
+    const tDep = await stage(bankAccountId, '2025-06-06', '425.00', 'STRIPE PAYOUT');
+    const rDep = await categorize(ctx, { bankTransactionId: tDep.id, accountId: revenueId });
+    expect(rDep.document.kind).toBe('deposit');
+    expect(rDep.entry.sourceRef).toBe(`deposit:${rDep.document.id}`);
+    const [depRow] = await db.select().from(deposits).where(eq(deposits.id, rDep.document.id));
+    expect(depRow.total).toBe('425.00');
+    await unmatch(ctx, tDep.id);
+    const [depAfter] = await db.select().from(deposits).where(eq(deposits.id, rDep.document.id));
+    expect(depAfter.voidedAt).not.toBeNull();
+
+    // 3. Bank -> Savings -> real transfers row; unmatch voids the transfer cleanly.
+    const tXfer = await stage(bankAccountId, '2025-06-07', '-300.00', 'TRANSFER TO SAVINGS');
+    const rXfer = await categorize(ctx, { bankTransactionId: tXfer.id, accountId: savings.id });
+    expect(rXfer.document.kind).toBe('transfer');
+    expect(rXfer.entry.sourceRef).toBe(`transfer:${rXfer.document.id}`);
+    const [trRow] = await db.select().from(transfers).where(eq(transfers.id, rXfer.document.id));
+    expect(trRow.fromAccountId).toBe(checkingGlId);
+    expect(trRow.toAccountId).toBe(savings.id);
+    await unmatch(ctx, tXfer.id);
+    const [trAfter] = await db.select().from(transfers).where(eq(transfers.id, rXfer.document.id));
+    expect(trAfter.voidedAt).not.toBeNull();
+
+    // 4. Credit card charge (-85) & credit card credit (+20) -> real CC expenses!
+    const tCcCharge = await stage(cardFeed.id, '2025-06-08', '-85.00', 'AIRLINE FEE');
+    const rCcCharge = await categorize(ctx, { bankTransactionId: tCcCharge.id, accountId: travel.id });
+    expect(rCcCharge.document.kind).toBe('expense');
+    const [ccExp] = await db.select().from(expenses).where(eq(expenses.id, rCcCharge.document.id));
+    expect(ccExp.method).toBe('credit_card');
+    expect(ccExp.total).toBe('85.00');
+
+    const tCcCredit = await stage(cardFeed.id, '2025-06-09', '20.00', 'AIRLINE REFUND');
+    const rCcCredit = await categorize(ctx, { bankTransactionId: tCcCredit.id, accountId: travel.id });
+    expect(rCcCredit.document.kind).toBe('expense');
+    const [ccCred] = await db.select().from(expenses).where(eq(expenses.id, rCcCredit.document.id));
+    expect(ccCred.method).toBe('credit_card');
+    expect(ccCred.total).toBe('-20.00');
+
+    // 5. Manual exact-amount splitLines (rejects wrong total; succeeds when sum matches)
+    const tSplit = await stage(cardFeed.id, '2025-06-10', '-100.00', 'HOTEL + DINNER');
+    await expect(
+      categorize(ctx, {
+        bankTransactionId: tSplit.id,
+        splitLines: [
+          { accountId: travel.id, amount: '60.00' },
+          { accountId: meals.id, amount: '30.00' },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    const rSplit = await categorize(ctx, {
+      bankTransactionId: tSplit.id,
+      splitLines: [
+        { accountId: travel.id, amount: '60.00', memo: 'Room' },
+        { accountId: meals.id, amount: '40.00', memo: 'Dinner' },
+      ],
+    });
+    expect(rSplit.document.kind).toBe('expense');
+    const splitExpLines = await db.select().from(expenseLines).where(eq(expenseLines.expenseId, rSplit.document.id));
+    expect(splitExpLines).toHaveLength(2);
+
+    // 6. Reconcile the card, then recategorize/split the Bank-Review-added expense in place!
+    // Card balance: +85 (charge) - 20 (credit) + 100 (split) = 165.00 liability.
+    const recon = await startReconciliation(ctx, {
+      bankAccountId: cardFeed.id,
+      statementDate: new Date('2025-06-30T00:00:00Z'),
+      statementBalance: '165.00',
+    });
+    const cardLines = await db
+      .select({ id: journalEntryLines.id })
+      .from(journalEntryLines)
+      .where(eq(journalEntryLines.accountId, cardGl.id));
+    for (const cl of cardLines) {
+      await toggleCleared(ctx, recon.id, cl.id, true);
+    }
+    await completeReconciliation(ctx, recon.id);
+
+    const detail = await getExpense(ctx, rSplit.document.id);
+    expect(detail.reconciled?.isReconciled).toBe(true);
+    // Reconciled Bank-Review expense can be re-split across accounts in place while date & total stay locked!
+    const edited = await updateExpense(ctx, rSplit.document.id, {
+      payeeName: detail.payeeName,
+      date: new Date(detail.date),
+      method: 'credit_card',
+      paymentAccountId: cardGl.id,
+      lines: [
+        { accountId: travel.id, amount: '50.00' },
+        { accountId: meals.id, amount: '30.00' },
+        { accountId: expenseId, amount: '20.00' },
+      ],
+    });
+    expect(edited.postedEntryId).toBe(rSplit.entry.id);
+    expect((await trialBalance(ctx)).balanced).toBe(true);
   });
 });

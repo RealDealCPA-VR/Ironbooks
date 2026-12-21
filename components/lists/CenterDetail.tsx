@@ -21,6 +21,7 @@ import { formatCurrency } from '@/lib/money';
 import { HIDDEN_BALANCE_TITLE, balanceText } from '@/lib/permissions/balances';
 import { LIST_ACTIVE_ATTR, quickReportHref, setActiveListRow, useListKeys } from '@/lib/shortcuts';
 import { PREFILL_PATHS, stashPrefill } from '@/lib/commands/prefill';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 import type { CellValue, StdReport, StdRow } from '@/lib/reports/types';
 
 export type CenterKind = 'customer' | 'vendor';
@@ -340,7 +341,11 @@ export default function CenterDetail({
                   key={r.id}
                   className={`border-b border-slate-100 text-navy hover:bg-electric/[.04] ${r.entryId ? 'cursor-pointer' : ''}`}
                   data-journal-entry={r.entryId ?? undefined}
-                  onDoubleClick={r.entryId ? () => setEntryId(r.entryId!) : undefined}
+                  onDoubleClick={
+                    r.entryId
+                      ? () => router.push(sourceFormHref(r.entryId!, kind === 'customer' ? '/customers' : '/vendors'))
+                      : undefined
+                  }
                 >
                   {COLUMNS.map((c) => (
                     <td

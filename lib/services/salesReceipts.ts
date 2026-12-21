@@ -51,7 +51,7 @@ import {
   writeAudit,
 } from './_base';
 import { assertNotControlAccount, postJournalEntry, voidJournalEntry } from './posting';
-import { armReconciledRepost, confirmReconciledRepost } from './reconciledEdits';
+import { armReconciledRepost, confirmReconciledRepost, getEntryReconciliationStatus } from './reconciledEdits';
 import { recordCOGS, restoreItemCosts, snapshotItemCosts, valueRemainderAfter } from './inventory';
 import { keptSaleCosts, withKeptSaleCostQueue } from './accountantCopy/inventoryCost';
 import { consumeStock, restoreConsumedStock } from './fifo';
@@ -730,7 +730,11 @@ export async function getSalesReceipt(ctx: ServiceContext, id: string) {
     .where(eq(salesReceiptLines.salesReceiptId, id))
     .orderBy(salesReceiptLines.lineOrder);
 
-  return { ...receipt, lines: await attachInventoryDetails(ctx, 'sales_receipt', id, lines) };
+  return {
+    ...receipt,
+    lines: await attachInventoryDetails(ctx, 'sales_receipt', id, lines),
+    reconciled: await getEntryReconciliationStatus(ctx, receipt.postedEntryId),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,7 +1090,7 @@ async function updateSalesReceiptInTx(
 
     // 1) Reverse the old version. Deposited straight to a bank and reconciled there: the re-post
     //    keeps it reconciled, and a changed amount / account gives QB's warning (step 2).
-    await armReconciledRepost(tx, { entryId: receipt.postedEntryId, what: 'sales receipt' });
+    await armReconciledRepost(tx, { entryId: receipt.postedEntryId, newDate: input.date, what: 'sales receipt' });
     // What each average-cost line was sold at, read before its COGS is voided: a kept line (same
     // item and quantity) is sold again at that cost, not today's average (see keptSaleCosts).
     const soldAt = await receiptSoldCosts(tx, receipt);

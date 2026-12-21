@@ -1,15 +1,20 @@
 /**
- * Feature round (team purchbank): changing a transaction after it was reconciled.
+ * Reconciled transaction edit policy, in-place multi-account splits, and reconcile integrity.
  *
- * QB: "The transaction you are editing has been reconciled. Changing it will make your next
- * reconciliation not balance. Change it anyway?" — the edit is saved after the warning, the
- * transaction stays reconciled at its new amount, and the change is listed on the Previous
- * Reconciliation Discrepancy report. Before this the edit was refused outright.
+ * Strict accounting integrity policy:
+ *  - Reconciled numbers (the reconciled bank/card account, reconciled amount, and transaction
+ *    date) are UNCONDITIONALLY LOCKED until Undo Reconciliation is performed. Even passing
+ *    `allowReconciledEdit: true` cannot bypass them.
+ *  - Everything else MAY be edited freely — including changing the category/offset account(s)
+ *    and splitting a reconciled check, deposit, or journal entry across as many accounts as
+ *    desired, as long as the total matches the reconciled amount.
+ *  - Reconciled check/deposit/transfer/JE offset edits rewrite ONLY the non-reconciled GL lines
+ *    in place, preserving `postedEntryId` and the reconciled `journal_entry_lines.id`.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, like } from 'drizzle-orm';
 import { getDb, closeDb, type DB } from '@/lib/db';
 import {
   accountantCopies,
@@ -24,18 +29,20 @@ import {
 } from '@/lib/db/schema';
 import { ServiceError, type ServiceContext } from './_base';
 import { createCompany } from './company';
-import { createExpense, updateExpense } from './expenses';
+import { createExpense, getExpense, updateExpense } from './expenses';
 import { createBill } from './bills';
-import { payBills, updateBillPayment } from './billPayments';
-import { createDeposit, updateDeposit } from './deposits';
-import { createTransfer, updateTransfer } from './transfers';
-import { createManualEntry, updateEntry } from './journal';
+import { getBillPayment, payBills, updateBillPayment } from './billPayments';
+import { createDeposit, getDeposit, updateDeposit } from './deposits';
+import { createTransfer, getTransfer, updateTransfer } from './transfers';
+import { createManualEntry, getEntry, updateEntry, voidEntry } from './journal';
 import { createBankAccount } from './bankAccounts';
 import { createAccount } from './accounts';
-import { createSalesReceipt, updateSalesReceipt } from './salesReceipts';
-import { receivePayment, updatePayment } from './payments';
+import { createSalesReceipt, getSalesReceipt, updateSalesReceipt } from './salesReceipts';
+import { getPayment, receivePayment, updatePayment } from './payments';
 import {
+  addStatementAdjustments,
   completeReconciliation,
+  getProgress,
   getReconcileInfo,
   getReconciliationReport,
   listClearable,
@@ -44,6 +51,8 @@ import {
   toggleCleared,
   undoLastReconciliation,
 } from './reconcile';
+import { voidOrDeleteEntryTransaction } from './accountant/batchVoid';
+import { trialBalance } from './reports';
 import { COMPANY_BACKUP_TABLE_NAMES } from './backup';
 
 let ctx: ServiceContext;
@@ -110,6 +119,11 @@ const checkInput = (amount: string, accountId = acct['6300'], extra: Record<stri
   ...extra,
 });
 
+async function acctBalance(id: string): Promise<string> {
+  const [row] = await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, id));
+  return row.balance;
+}
+
 beforeAll(async () => {
   fs.rmSync(TEST_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   db = await getDb(TEST_DIR);
@@ -134,109 +148,189 @@ afterAll(async () => {
   }
 });
 
-describe('changing a reconciled check', () => {
-  it("gives QB's warning (with a Change it anyway fix) instead of refusing outright", async () => {
-    await fund();
-    const chk = await writeCheck('200.00');
-    await reconcileAll(acct['1000'], '4800.00');
-    const err = await refusal(updateExpense(ctx, chk.id, checkInput('250.00')));
-    expect(err.code).toBe('CONFLICT');
-    expect(err.message).toMatch(/has been reconciled/);
-    expect(err.message).toMatch(/Change it anyway\?/);
-    expect((err.details as { reconciledEdit?: boolean }).reconciledEdit).toBe(true);
-    expect(err.fixes?.some((f) => f.id === 'reconciled-edit-confirm')).toBe(true);
-    // Nothing changed.
-    const [row] = await db.select().from(reconciliationChanges).where(eq(reconciliationChanges.companyId, ctx.companyId));
-    expect(row).toBeUndefined();
-  });
-
-  it('saves the change once confirmed: still reconciled, and the discrepancy shows in the reports', async () => {
-    await fund();
-    const chk = await writeCheck('200.00');
-    const { bank, reconId } = await reconcileAll(acct['1000'], '4800.00');
-    const saved = await updateExpense(ctx, chk.id, checkInput('250.00', acct['6300'], { allowReconciledEdit: true }));
-    expect(saved.postedEntryId).not.toBe(chk.postedEntryId);
-
-    // The new bank line is cleared in the same (completed) reconciliation.
-    const [bankLine] = await db
-      .select({ id: journalEntryLines.id })
-      .from(journalEntryLines)
-      .where(and(eq(journalEntryLines.journalEntryId, saved.postedEntryId!), eq(journalEntryLines.accountId, acct['1000'])));
-    const [item] = await db.select().from(reconciliationItems).where(eq(reconciliationItems.journalEntryLineId, bankLine.id));
-    expect(item?.reconciliationId).toBe(reconId);
-    expect(item?.isCleared).toBe(true);
-
-    // Next reconciliation: the beginning balance (4,800.00) no longer matches the reconciled
-    // transactions (4,750.00) — the 50.00 difference is the discrepancy.
-    const info = await getReconcileInfo(ctx, bank.id);
-    expect(info.beginningBalance).toBe('4800.00');
-    expect(info.recomputedBalance).toBe('4750.00');
-    expect(info.discrepancy).toBe('50.00');
-
-    // Previous Reconciliation Discrepancy report: one "Amount" change of -50.00 (and the voided old
-    // entry is not listed again as a deleted transaction).
-    const rows = await reconciliationDiscrepancies(ctx, bank.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ changeType: 'amount', reconciledAmount: '-200.00', newAmount: '-250.00', amount: '-50.00' });
-    expect(rows[0].journalEntryId).toBe(saved.postedEntryId);
-
-    // The reconciliation report of that statement keeps its reconciled totals and lists the change.
-    const report = await getReconciliationReport(ctx, reconId);
-    expect(report.clearedBalance).toBe('4800.00');
-    expect(report.difference).toBe('0.00');
-    expect(report.changes).toHaveLength(1);
-    expect(report.changes[0]).toMatchObject({ changeType: 'amount', effect: '-50.00' });
-    expect(report.discrepancies).toHaveLength(0);
-
-    // The changed check is not offered again in the next reconciliation.
-    const next = await startReconciliation(ctx, { bankAccountId: bank.id, statementDate: d('2026-04-30'), statementBalance: '4750.00' });
-    const clearable = await listClearable(ctx, bank.id, d('2026-04-30'), next.id);
-    expect(clearable.some((l) => l.journalEntryLineId === bankLine.id)).toBe(false);
-  });
-
-  it('a change that keeps the bank line (only the expense account) needs no confirmation', async () => {
+describe('strict reconciled check locks & in-place multi-account splits', () => {
+  it('unconditionally blocks changing the amount of a reconciled check (even with allowReconciledEdit: true)', async () => {
     await fund();
     const chk = await writeCheck('200.00');
     const { bank } = await reconcileAll(acct['1000'], '4800.00');
-    const saved = await updateExpense(ctx, chk.id, checkInput('200.00', acct['6400']));
-    expect(saved.postedEntryId).not.toBe(chk.postedEntryId);
-    const info = await getReconcileInfo(ctx, bank.id);
-    expect(info.discrepancy).toBe('0.00');
-    expect(await reconciliationDiscrepancies(ctx, bank.id)).toHaveLength(0);
-  });
 
-  it('moving the check to another bank account takes it out of the reconciliation (a "Deleted" change)', async () => {
-    await fund();
-    await fund(acct['1010'], '1000.00');
-    const chk = await writeCheck('200.00');
-    const { bank } = await reconcileAll(acct['1000'], '4800.00');
-    await updateExpense(ctx, chk.id, { ...checkInput('200.00', acct['6300'], { allowReconciledEdit: true }), paymentAccountId: acct['1010'] });
-    const rows = await reconciliationDiscrepancies(ctx, bank.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ changeType: 'removed', reconciledAmount: '-200.00', amount: '200.00' });
-    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('-200.00');
-  });
+    const err1 = await refusal(updateExpense(ctx, chk.id, checkInput('250.00')));
+    expect(err1.code).toBe('CONFLICT');
+    expect(err1.message).toMatch(/has been reconciled/i);
+    expect(err1.message).toMatch(/undo the reconciliation first/i);
+    expect((err1.details as { reconciledLocked?: boolean; reason?: string }).reconciledLocked).toBe(true);
+    expect((err1.details as { reason?: string }).reason).toBe('amount');
+    expect(err1.fixes).toBeUndefined();
 
-  it('a change made and then rolled back (a later refusal in the same save) leaves nothing behind', async () => {
-    await fund();
-    const chk = await writeCheck('200.00');
-    await reconcileAll(acct['1000'], '4800.00');
-    // An inactive / unknown line account fails after the reconciled check has been prepared.
-    await refusal(updateExpense(ctx, chk.id, checkInput('250.00', '00000000-0000-4000-8000-000000000000', { allowReconciledEdit: true })));
+    // Even allowReconciledEdit: true MUST NOT bypass the lock.
+    const err2 = await refusal(updateExpense(ctx, chk.id, checkInput('250.00', acct['6300'], { allowReconciledEdit: true })));
+    expect(err2.code).toBe('CONFLICT');
+    expect((err2.details as { reconciledLocked?: boolean }).reconciledLocked).toBe(true);
+
+    // Books and reconciliation stay completely intact.
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
     const rows = await db.select().from(reconciliationChanges).where(eq(reconciliationChanges.companyId, ctx.companyId));
     expect(rows).toHaveLength(0);
   });
 
-  it('an undone reconciliation no longer lists the change', async () => {
+  it('unconditionally blocks changing the date of a reconciled check', async () => {
+    await fund();
+    const chk = await writeCheck('200.00');
+    await reconcileAll(acct['1000'], '4800.00');
+
+    const err = await refusal(
+      updateExpense(ctx, chk.id, checkInput('200.00', acct['6300'], { date: d('2026-03-15'), allowReconciledEdit: true })),
+    );
+    expect(err.code).toBe('CONFLICT');
+    expect(err.message).toMatch(/date is locked/i);
+    expect(err.message).toMatch(/undo the reconciliation first/i);
+    expect((err.details as { reconciledLocked?: boolean; reason?: string }).reason).toBe('date');
+  });
+
+  it('unconditionally blocks changing the reconciled payment bank account of a check', async () => {
+    await fund();
+    await fund(acct['1010'], '1000.00');
+    const chk = await writeCheck('200.00');
+    const { bank } = await reconcileAll(acct['1000'], '4800.00');
+
+    const err = await refusal(
+      updateExpense(ctx, chk.id, { ...checkInput('200.00', acct['6300'], { allowReconciledEdit: true }), paymentAccountId: acct['1010'] }),
+    );
+    expect(err.code).toBe('CONFLICT');
+    expect((err.details as { reconciledLocked?: boolean; reason?: string }).reason).toBe('account');
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
+  });
+
+  it('allows changing the expense account in place, preserving entry ID and reconciled bank line ID', async () => {
+    await fund();
+    const chk = await writeCheck('200.00', acct['6300']);
+    const { bank, reconId } = await reconcileAll(acct['1000'], '4800.00');
+
+    const [beforeBankLine] = await db
+      .select({ id: journalEntryLines.id })
+      .from(journalEntryLines)
+      .where(and(eq(journalEntryLines.journalEntryId, chk.postedEntryId!), eq(journalEntryLines.accountId, acct['1000'])));
+
+    // Detail endpoint reports reconciliation status.
+    const detail = await getExpense(ctx, chk.id);
+    expect(detail.reconciled).toMatchObject({
+      isReconciled: true,
+      reconciliationId: reconId,
+      statementDate: '2026-03-31',
+      reconciledAmount: '200.00',
+      glAccountId: acct['1000'],
+    });
+
+    const saved = await updateExpense(ctx, chk.id, checkInput('200.00', acct['6400'], { memo: 'Reclassified to Rent' }));
+    // In-place rewrite: SAME journal entry ID, SAME reconciled bank line ID!
+    expect(saved.postedEntryId).toBe(chk.postedEntryId);
+
+    const [afterBankLine] = await db
+      .select({ id: journalEntryLines.id })
+      .from(journalEntryLines)
+      .where(and(eq(journalEntryLines.journalEntryId, saved.postedEntryId!), eq(journalEntryLines.accountId, acct['1000'])));
+    expect(afterBankLine.id).toBe(beforeBankLine.id);
+
+    // Account balances updated accurately via DB triggers.
+    expect(await acctBalance(acct['6300'])).toBe('0.00');
+    expect(await acctBalance(acct['6400'])).toBe('200.00');
+    expect(await acctBalance(acct['1000'])).toBe('4800.00');
+    expect((await trialBalance(ctx)).balanced).toBe(true);
+
+    // Reconciliation remains spotless with zero discrepancies.
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
+    expect(await reconciliationDiscrepancies(ctx, bank.id)).toHaveLength(0);
+    const report = await getReconciliationReport(ctx, reconId);
+    expect(report.clearedBalance).toBe('4800.00');
+    expect(report.difference).toBe('0.00');
+    expect(report.changes).toHaveLength(0);
+  });
+
+  it('allows splitting a reconciled check across 3+ accounts as long as total matches the reconciled amount', async () => {
+    await fund();
+    const chk = await writeCheck('200.00', acct['6300']);
+    const { bank, reconId } = await reconcileAll(acct['1000'], '4800.00');
+
+    const [beforeBankLine] = await db
+      .select({ id: journalEntryLines.id })
+      .from(journalEntryLines)
+      .where(and(eq(journalEntryLines.journalEntryId, chk.postedEntryId!), eq(journalEntryLines.accountId, acct['1000'])));
+
+    // Split $200.00 across 3 different expense accounts: $100 + $60 + $40 = $200.00.
+    const saved = await updateExpense(ctx, chk.id, {
+      payeeName: 'Landlord',
+      date: d('2026-03-10'),
+      method: 'check',
+      reference: '101',
+      paymentAccountId: acct['1000'],
+      memo: 'Split across 3 accounts',
+      lines: [
+        { accountId: acct['6400'], amount: '100.00', description: 'Office space' },
+        { accountId: acct['6200'], amount: '60.00', description: 'Supplies' },
+        { accountId: acct['6300'], amount: '40.00', description: 'Utilities share' },
+      ],
+    });
+
+    expect(saved.postedEntryId).toBe(chk.postedEntryId);
+    const updatedDetail = await getExpense(ctx, chk.id);
+    expect(updatedDetail.lines).toHaveLength(3);
+    expect(updatedDetail.reconciled?.isReconciled).toBe(true);
+
+    // Bank line stayed untouched and cleared in the original reconciliation.
+    const [afterBankLine] = await db
+      .select({ id: journalEntryLines.id })
+      .from(journalEntryLines)
+      .where(and(eq(journalEntryLines.journalEntryId, saved.postedEntryId!), eq(journalEntryLines.accountId, acct['1000'])));
+    expect(afterBankLine.id).toBe(beforeBankLine.id);
+    const [item] = await db.select().from(reconciliationItems).where(eq(reconciliationItems.journalEntryLineId, afterBankLine.id));
+    expect(item?.reconciliationId).toBe(reconId);
+    expect(item?.isCleared).toBe(true);
+
+    // Balances match exact split amounts & trial balance holds.
+    expect(await acctBalance(acct['6400'])).toBe('100.00');
+    expect(await acctBalance(acct['6200'])).toBe('60.00');
+    expect(await acctBalance(acct['6300'])).toBe('40.00');
+    expect(await acctBalance(acct['1000'])).toBe('4800.00');
+    expect((await trialBalance(ctx)).balanced).toBe(true);
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
+
+    // A split whose sum != $200.00 ($100 + $60 + $50 = $210) MUST be blocked!
+    const mismatchErr = await refusal(
+      updateExpense(ctx, chk.id, {
+        payeeName: 'Landlord',
+        date: d('2026-03-10'),
+        method: 'check',
+        reference: '101',
+        paymentAccountId: acct['1000'],
+        lines: [
+          { accountId: acct['6400'], amount: '100.00' },
+          { accountId: acct['6200'], amount: '60.00' },
+          { accountId: acct['6300'], amount: '50.00' },
+        ],
+      }),
+    );
+    expect(mismatchErr.code).toBe('CONFLICT');
+    expect((mismatchErr.details as { reconciledLocked?: boolean; reason?: string }).reason).toBe('amount');
+  });
+
+  it('unlocks amount and date edits after Undo Reconciliation is performed', async () => {
     await fund();
     const chk = await writeCheck('200.00');
     const { bank } = await reconcileAll(acct['1000'], '4800.00');
-    await updateExpense(ctx, chk.id, checkInput('250.00', acct['6300'], { allowReconciledEdit: true }));
+
+    await refusal(updateExpense(ctx, chk.id, checkInput('250.00', acct['6300'], { date: d('2026-03-12') })));
+
     await undoLastReconciliation(ctx, bank.id);
-    expect(await reconciliationDiscrepancies(ctx, bank.id)).toHaveLength(0);
+
+    // No longer reconciled: detail reports null and amount + date edits succeed.
+    expect((await getExpense(ctx, chk.id)).reconciled).toBeNull();
+    const edited = await updateExpense(ctx, chk.id, checkInput('250.00', acct['6300'], { date: d('2026-03-12') }));
+    expect(edited.total).toBe('250.00');
+    expect(edited.date.toISOString().slice(0, 10)).toBe('2026-03-12');
+    expect((await trialBalance(ctx)).balanced).toBe(true);
   });
 
-  it('PATCH /api/expenses/:id passes the confirmation through', async () => {
+  it('PATCH /api/expenses/:id blocks reconciled amount/date changes (409 reconciledLocked) and allows splits (200)', async () => {
     await fund();
     const chk = await writeCheck('200.00');
     await reconcileAll(acct['1000'], '4800.00');
@@ -249,13 +343,34 @@ describe('changing a reconciled check', () => {
         }) as never,
         { params: Promise.resolve({ id: chk.id }) },
       );
-    const base = { payeeName: 'Landlord', date: '2026-03-10', method: 'check', reference: '101', paymentAccountId: acct['1000'], lines: [{ accountId: acct['6300'], amount: '275.00' }] };
-    const refused = await patch(base);
-    expect(refused.status).toBe(409);
-    const body = (await refused.json()) as { details?: { reconciledEdit?: boolean } };
-    expect(body.details?.reconciledEdit).toBe(true);
-    const ok = await patch({ ...base, allowReconciledEdit: true });
-    expect(ok.status).toBe(200);
+
+    // Amount change is refused 409 even with allowReconciledEdit: true.
+    const amtBad = await patch({
+      payeeName: 'Landlord',
+      date: '2026-03-10',
+      method: 'check',
+      reference: '101',
+      paymentAccountId: acct['1000'],
+      lines: [{ accountId: acct['6300'], amount: '275.00' }],
+      allowReconciledEdit: true,
+    });
+    expect(amtBad.status).toBe(409);
+    const badBody = (await amtBad.json()) as { details?: { reconciledLocked?: boolean } };
+    expect(badBody.details?.reconciledLocked).toBe(true);
+
+    // Multi-account split matching $200.00 succeeds 200.
+    const splitOk = await patch({
+      payeeName: 'Landlord',
+      date: '2026-03-10',
+      method: 'check',
+      reference: '101',
+      paymentAccountId: acct['1000'],
+      lines: [
+        { accountId: acct['6400'], amount: '125.00' },
+        { accountId: acct['6200'], amount: '75.00' },
+      ],
+    });
+    expect(splitOk.status).toBe(200);
   });
 
   it("is refused in an Accountant's Copy (the change could not be sent back to the client)", async () => {
@@ -269,65 +384,95 @@ describe('changing a reconciled check', () => {
       dividingDate: '2026-12-31',
       fileToken: `tok-${seq}`,
     });
-    const err = await refusal(updateExpense(ctx, chk.id, checkInput('250.00', acct['6300'], { allowReconciledEdit: true })));
+    const err = await refusal(updateExpense(ctx, chk.id, checkInput('200.00', acct['6400'])));
     expect(err.code).toBe('FORBIDDEN');
     expect(err.message).toMatch(/Accountant's Copy/);
   });
 });
 
 describe('other reconciled transactions', () => {
-  it('deposit: the amount changes after the warning', async () => {
+  it('deposit: blocks amount & date changes; allows splitting/recategorizing extra lines in place', async () => {
     const dep = await createDeposit(ctx, {
       depositAccountId: acct['1000'],
       date: d('2026-03-05'),
       extraLines: [{ accountId: acct['3000'], amount: '300.00' }],
     });
     const { bank } = await reconcileAll(acct['1000'], '300.00');
-    const input = { depositAccountId: acct['1000'], date: d('2026-03-05'), extraLines: [{ accountId: acct['3000'], amount: '330.00' }] };
-    expect((await refusal(updateDeposit(ctx, dep.id, input))).message).toMatch(/has been reconciled/);
-    await updateDeposit(ctx, dep.id, { ...input, allowReconciledEdit: true });
-    const rows = await reconciliationDiscrepancies(ctx, bank.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ changeType: 'amount', reconciledAmount: '300.00', newAmount: '330.00', amount: '30.00' });
+    expect((await getDeposit(ctx, dep.id)).reconciled?.isReconciled).toBe(true);
+
+    // Amount change blocked even with allowReconciledEdit: true.
+    await refusal(
+      updateDeposit(ctx, dep.id, {
+        depositAccountId: acct['1000'],
+        date: d('2026-03-05'),
+        extraLines: [{ accountId: acct['3000'], amount: '330.00' }],
+        allowReconciledEdit: true,
+      }),
+    );
+    // Date change blocked.
+    await refusal(
+      updateDeposit(ctx, dep.id, {
+        depositAccountId: acct['1000'],
+        date: d('2026-03-09'),
+        extraLines: [{ accountId: acct['3000'], amount: '300.00' }],
+      }),
+    );
+
+    // Splitting extra lines to total $300.00 succeeds IN PLACE!
+    const saved = await updateDeposit(ctx, dep.id, {
+      depositAccountId: acct['1000'],
+      date: d('2026-03-05'),
+      extraLines: [
+        { accountId: acct['4000'], amount: '200.00', description: 'Sales' },
+        { accountId: acct['3000'], amount: '100.00', description: 'Contribution' },
+      ],
+    });
+    expect(saved.postedEntryId).toBe(dep.postedEntryId);
+    expect(await acctBalance(acct['4000'])).toBe('200.00');
+    expect(await acctBalance(acct['3000'])).toBe('100.00');
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
   });
 
-  it('transfer: the amount changes after the warning', async () => {
+  it('transfer: blocks amount, date, and reconciled side; allows changing unreconciled side in place', async () => {
     await fund();
+    const petty = await createAccount(ctx, { code: '1020', name: 'Petty Cash', type: 'asset' as never, subtype: 'checking' });
     const t = await createTransfer(ctx, { date: d('2026-03-07'), fromAccountId: acct['1000'], toAccountId: acct['1010'], amount: '100.00' });
     const { bank } = await reconcileAll(acct['1000'], '4900.00');
-    const input = { date: d('2026-03-07'), fromAccountId: acct['1000'], toAccountId: acct['1010'], amount: '150.00' };
-    expect((await refusal(updateTransfer(ctx, t.id, input))).message).toMatch(/has been reconciled/);
-    await updateTransfer(ctx, t.id, { ...input, allowReconciledEdit: true });
-    expect((await reconciliationDiscrepancies(ctx, bank.id))[0]).toMatchObject({ changeType: 'amount', amount: '-50.00' });
+    expect((await getTransfer(ctx, t.id)).reconciled?.isReconciled).toBe(true);
+
+    // Amount & date blocked.
+    await refusal(updateTransfer(ctx, t.id, { date: d('2026-03-07'), fromAccountId: acct['1000'], toAccountId: acct['1010'], amount: '150.00', allowReconciledEdit: true }));
+    await refusal(updateTransfer(ctx, t.id, { date: d('2026-03-08'), fromAccountId: acct['1000'], toAccountId: acct['1010'], amount: '100.00' }));
+
+    // Changing the unreconciled destination account (Savings -> Petty Cash) succeeds IN PLACE!
+    const saved = await updateTransfer(ctx, t.id, { date: d('2026-03-07'), fromAccountId: acct['1000'], toAccountId: petty.id, amount: '100.00' });
+    expect(saved.postedEntryId).toBe(t.postedEntryId);
+    expect(await acctBalance(acct['1010'])).toBe('0.00');
+    expect(await acctBalance(petty.id)).toBe('100.00');
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
   });
 
-  it('bill payment check: the amount changes after the warning', async () => {
+  it('bill payment check: blocks amount & date changes; allows re-applying same total to other bills', async () => {
     await fund();
     const [v] = await db.insert(vendors).values({ companyId: ctx.companyId, displayName: `Supplier ${seq}` }).returning();
-    const bill = await createBill(ctx, { vendorId: v.id, date: d('2026-03-02'), lines: [{ accountId: acct['6300'], amount: '400.00' }] });
-    const pay = await payBills(ctx, {
-      vendorId: v.id,
-      date: d('2026-03-12'),
-      method: 'check',
-      reference: '2001',
-      paymentAccountId: acct['1000'],
-      applications: [{ billId: bill.id, amountApplied: '300.00' }],
-    });
+    const b1 = await createBill(ctx, { vendorId: v.id, date: d('2026-03-02'), lines: [{ accountId: acct['6300'], amount: '400.00' }] });
+    const b2 = await createBill(ctx, { vendorId: v.id, date: d('2026-03-02'), lines: [{ accountId: acct['6300'], amount: '400.00' }] });
+    const base = { vendorId: v.id, date: d('2026-03-12'), method: 'check' as const, reference: '2001', paymentAccountId: acct['1000'] };
+    const pay = await payBills(ctx, { ...base, applications: [{ billId: b1.id, amountApplied: '300.00' }] });
     const { bank } = await reconcileAll(acct['1000'], '4700.00');
-    const input = {
-      vendorId: v.id,
-      date: d('2026-03-12'),
-      method: 'check' as const,
-      reference: '2001',
-      paymentAccountId: acct['1000'],
-      applications: [{ billId: bill.id, amountApplied: '400.00' }],
-    };
-    expect((await refusal(updateBillPayment(ctx, pay.id, input))).message).toMatch(/has been reconciled/);
-    await updateBillPayment(ctx, pay.id, { ...input, allowReconciledEdit: true });
-    expect((await reconciliationDiscrepancies(ctx, bank.id))[0]).toMatchObject({ changeType: 'amount', reconciledAmount: '-300.00', amount: '-100.00' });
+    expect((await getBillPayment(ctx, pay.id)).reconciled?.isReconciled).toBe(true);
+
+    // Amount & date changes blocked unconditionally.
+    await refusal(updateBillPayment(ctx, pay.id, { ...base, applications: [{ billId: b1.id, amountApplied: '400.00' }], allowReconciledEdit: true }));
+    await refusal(updateBillPayment(ctx, pay.id, { ...base, date: d('2026-03-14'), applications: [{ billId: b1.id, amountApplied: '300.00' }] }));
+
+    // Re-applying exact $300.00 to another bill on the same date succeeds with 0 discrepancies.
+    await updateBillPayment(ctx, pay.id, { ...base, applications: [{ billId: b2.id, amountApplied: '300.00' }] });
+    expect(await reconciliationDiscrepancies(ctx, bank.id)).toHaveLength(0);
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
   });
 
-  it('General Journal entry: the amount changes after the warning', async () => {
+  it('General Journal entry: blocks reconciled line amount & date; allows splitting offset lines in place', async () => {
     const je = await createManualEntry(ctx, {
       date: d('2026-03-03'),
       description: 'Loan proceeds',
@@ -337,54 +482,74 @@ describe('other reconciled transactions', () => {
       ],
     });
     const { bank } = await reconcileAll(acct['1000'], '1000.00');
-    const input = {
-      date: d('2026-03-03'),
-      description: 'Loan proceeds',
-      lines: [
-        { accountId: acct['1000'], debit: '1200.00' },
-        { accountId: acct['3000'], credit: '1200.00' },
-      ],
-    };
-    expect((await refusal(updateEntry(ctx, je.id, input))).message).toMatch(/has been reconciled/);
-    const replaced = await updateEntry(ctx, je.id, { ...input, allowReconciledEdit: true });
-    const rows = await reconciliationDiscrepancies(ctx, bank.id);
-    expect(rows[0]).toMatchObject({ changeType: 'amount', reconciledAmount: '1000.00', newAmount: '1200.00', amount: '200.00' });
-    expect(rows[0].journalEntryId).toBe(replaced.id);
-    const [old] = await db.select({ status: journalEntries.status }).from(journalEntries).where(eq(journalEntries.id, je.id));
-    expect(old.status).toBe('void');
-  });
-});
+    expect((await getEntry(ctx, je.id)).reconciled?.isReconciled).toBe(true);
 
-describe('post-merge fixes: more reconciled transactions', () => {
-  it("sales receipt deposited straight to the bank: QB's warning, then saved and still reconciled", async () => {
-    const input = (rate: number, memo?: string) => ({
-      date: d('2026-03-04'),
+    // Amount & date blocked unconditionally.
+    await refusal(
+      updateEntry(ctx, je.id, {
+        date: d('2026-03-03'),
+        description: 'Loan proceeds',
+        lines: [
+          { accountId: acct['1000'], debit: '1200.00' },
+          { accountId: acct['3000'], credit: '1200.00' },
+        ],
+        allowReconciledEdit: true,
+      }),
+    );
+    await refusal(
+      updateEntry(ctx, je.id, {
+        date: d('2026-03-09'),
+        description: 'Loan proceeds',
+        lines: [
+          { accountId: acct['1000'], debit: '1000.00' },
+          { accountId: acct['3000'], credit: '1000.00' },
+        ],
+      }),
+    );
+
+    // Splitting credit side across 2 accounts totaling $1000 succeeds IN PLACE (same id!).
+    const updated = await updateEntry(ctx, je.id, {
+      date: d('2026-03-03'),
+      description: 'Split proceeds',
+      lines: [
+        { accountId: acct['1000'], debit: '1000.00' },
+        { accountId: acct['3000'], credit: '600.00' },
+        { accountId: acct['4000'], credit: '400.00' },
+      ],
+    });
+    expect(updated.id).toBe(je.id);
+    expect(await acctBalance(acct['3000'])).toBe('600.00');
+    expect(await acctBalance(acct['4000'])).toBe('400.00');
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
+  });
+
+  it('sales receipt deposited straight to bank: blocks amount & date; allows income recategorization', async () => {
+    const input = (rate: number, accountId = acct['4000'], date = d('2026-03-04'), memo?: string) => ({
+      date,
       depositAccountId: acct['1000'],
       memo,
-      lines: [{ accountId: acct['4000'], description: 'Counter sale', quantity: 1, rate }],
+      lines: [{ accountId, description: 'Counter sale', quantity: 1, rate }],
     });
     const sr = await createSalesReceipt(ctx, input(250));
     const { bank } = await reconcileAll(acct['1000'], '250.00');
-    // A memo-only change keeps the bank line: no question, still reconciled, nothing listed.
-    await updateSalesReceipt(ctx, sr.id, input(250, 'memo only'));
+    expect((await getSalesReceipt(ctx, sr.id)).reconciled?.isReconciled).toBe(true);
+
+    // Memo + income account change for exact same total succeeds.
+    const otherInc = await createAccount(ctx, { code: '4050', name: 'Service Income', type: 'revenue' as never, subtype: 'service_revenue' });
+    await updateSalesReceipt(ctx, sr.id, input(250, otherInc.id, d('2026-03-04'), 'recategorized'));
     expect(await reconciliationDiscrepancies(ctx, bank.id)).toHaveLength(0);
-    // The amount: QB's warning (it used to be refused with "Undo the reconciliation first").
-    const err = await refusal(updateSalesReceipt(ctx, sr.id, input(275)));
-    expect(err.code).toBe('CONFLICT');
-    expect(err.message).toMatch(/sales receipt has been reconciled/);
-    expect((err.details as { reconciledEdit?: boolean }).reconciledEdit).toBe(true);
-    await updateSalesReceipt(ctx, sr.id, { ...input(275), allowReconciledEdit: true } as never);
-    const rows = await reconciliationDiscrepancies(ctx, bank.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ changeType: 'amount', reconciledAmount: '250.00', newAmount: '275.00', amount: '25.00' });
-    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('-25.00');
+
+    // Amount & date blocked unconditionally.
+    await refusal(updateSalesReceipt(ctx, sr.id, { ...input(275), allowReconciledEdit: true } as never));
+    await refusal(updateSalesReceipt(ctx, sr.id, input(250, otherInc.id, d('2026-03-09'))));
+    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
   });
 
-  it("customer payment deposited straight to the bank: QB's warning, then saved and still reconciled", async () => {
+  it('customer payment deposited straight to bank: blocks amount & date; allows reference edit', async () => {
     const [c] = await db.insert(customers).values({ companyId: ctx.companyId, displayName: `Walk-in ${seq}` }).returning();
-    const input = (amount: string, reference = 'CHK-1') => ({
+    const input = (amount: string, reference = 'CHK-1', date = d('2026-03-06')) => ({
       customerId: c.id,
-      date: d('2026-03-06'),
+      date,
       method: 'check' as const,
       reference,
       amount,
@@ -393,33 +558,99 @@ describe('post-merge fixes: more reconciled transactions', () => {
     });
     const { payment: pay } = await receivePayment(ctx, input('120.00'));
     const { bank } = await reconcileAll(acct['1000'], '120.00');
+    expect((await getPayment(ctx, pay.id)).reconciled?.isReconciled).toBe(true);
+
     await updatePayment(ctx, pay.id, input('120.00', 'CHK-2'));
     expect(await reconciliationDiscrepancies(ctx, bank.id)).toHaveLength(0);
-    const err = await refusal(updatePayment(ctx, pay.id, input('100.00')));
-    expect(err.message).toMatch(/payment has been reconciled/);
-    await updatePayment(ctx, pay.id, { ...input('100.00'), allowReconciledEdit: true } as never);
-    expect((await reconciliationDiscrepancies(ctx, bank.id))[0]).toMatchObject({ changeType: 'amount', reconciledAmount: '120.00', amount: '-20.00' });
-  });
 
-  it('bill payment re-applied to other bills with the same total: no question (the bank line is unchanged)', async () => {
-    await fund();
-    const [v] = await db.insert(vendors).values({ companyId: ctx.companyId, displayName: `Supplier ${seq}` }).returning();
-    const b1 = await createBill(ctx, { vendorId: v.id, date: d('2026-03-02'), lines: [{ accountId: acct['6300'], amount: '300.00' }] });
-    const b2 = await createBill(ctx, { vendorId: v.id, date: d('2026-03-02'), lines: [{ accountId: acct['6300'], amount: '300.00' }] });
-    const base = { vendorId: v.id, date: d('2026-03-12'), method: 'check' as const, reference: '2002', paymentAccountId: acct['1000'] };
-    const pay = await payBills(ctx, { ...base, applications: [{ billId: b1.id, amountApplied: '300.00' }] });
-    const { bank } = await reconcileAll(acct['1000'], '4700.00');
-    await updateBillPayment(ctx, pay.id, { ...base, applications: [{ billId: b2.id, amountApplied: '300.00' }] });
-    expect(await reconciliationDiscrepancies(ctx, bank.id)).toHaveLength(0);
-    // Still reconciled: the next reconciliation starts with no discrepancy.
-    expect((await getReconcileInfo(ctx, bank.id)).discrepancy).toBe('0.00');
+    await refusal(updatePayment(ctx, pay.id, { ...input('100.00'), allowReconciledEdit: true } as never));
+    await refusal(updatePayment(ctx, pay.id, input('120.00', 'CHK-2', d('2026-03-08'))));
   });
+});
 
-  it('a voided reconciled transaction: Effect of Change is minus the reconciled amount (as for changed rows)', async () => {
+describe('reconciliation integrity fixes', () => {
+  it('computeClearedBalance exposes historical discrepancies instead of masking them as $0.00', async () => {
     await fund();
     const chk = await writeCheck('200.00');
     const { bank } = await reconcileAll(acct['1000'], '4800.00');
-    // Legacy data (voided before the posting guard): mark the check's entry void directly.
+
+    // Simulate a legacy voided reconciled transaction directly in DB.
+    await db
+      .update(journalEntries)
+      .set({ status: 'void', voidedAt: new Date() })
+      .where(eq(journalEntries.id, chk.postedEntryId!));
+
+    // Recomputed reconciled balance is now $5,000 (missing the -$200 check), vs stamped $4,800.
+    const info = await getReconcileInfo(ctx, bank.id);
+    expect(info.beginningBalance).toBe('4800.00');
+    expect(info.recomputedBalance).toBe('5000.00');
+    expect(info.discrepancy).toBe('-200.00');
+
+    // Starting next reconciliation with statement balance $4,800 MUST surface the -$200 discrepancy!
+    const next = await startReconciliation(ctx, {
+      bankAccountId: bank.id,
+      statementDate: d('2026-04-30'),
+      statementBalance: '4800.00',
+    });
+    const prog = await getProgress(ctx, next.id);
+    expect(prog.clearedBalance).toBe('5000.00');
+    expect(prog.difference).toBe('-200.00');
+    // Cannot silently finish while out of balance!
+    await refusal(completeReconciliation(ctx, next.id));
+  });
+
+  it('reconciliation service charge & interest entries can be voided in register/journal while in progress, blocked once completed', async () => {
+    await fund();
+    const bank = await createBankAccount(ctx, { accountId: acct['1000'], bankName: `Bank ${seq}`, accountNumber: `999${seq}` });
+    const recon = await startReconciliation(ctx, {
+      bankAccountId: bank.id,
+      statementDate: d('2026-03-31'),
+      statementBalance: '4990.00',
+    });
+    await addStatementAdjustments(ctx, recon.id, {
+      serviceCharge: { amount: '15.00', accountId: acct['6300'] },
+      interestEarned: { amount: '5.00', accountId: acct['4000'] },
+    });
+
+    const adjEntries = await db
+      .select()
+      .from(journalEntries)
+      .where(and(eq(journalEntries.companyId, ctx.companyId), like(journalEntries.sourceRef, `reconciliation:${recon.id}:%`)));
+    const chargeEntry = adjEntries.find((e) => e.sourceRef?.endsWith(':charge'))!;
+    const interestEntry = adjEntries.find((e) => e.sourceRef?.endsWith(':interest'))!;
+
+    // Void the service charge via register Void (batchVoid) and interest via Journal screen (voidEntry)!
+    const regVoid = await voidOrDeleteEntryTransaction(ctx, chargeEntry.id, 'void');
+    expect(regVoid.ok).toBe(true);
+    const jVoid = await voidEntry(ctx, interestEntry.id);
+    expect(jVoid.status).toBe('void');
+
+    // Now re-add the service charge (no longer blocked by duplicate!), clear funding, and complete.
+    await addStatementAdjustments(ctx, recon.id, {
+      serviceCharge: { amount: '10.00', accountId: acct['6300'] },
+    });
+    const lines = await listClearable(ctx, bank.id, d('2026-03-31'), recon.id);
+    for (const l of lines) await toggleCleared(ctx, recon.id, l.journalEntryLineId, true);
+    await completeReconciliation(ctx, recon.id);
+
+    // Once completed, voiding the new service charge MUST be blocked until Undo Reconciliation.
+    const [completedCharge] = await db
+      .select()
+      .from(journalEntries)
+      .where(
+        and(
+          eq(journalEntries.companyId, ctx.companyId),
+          eq(journalEntries.sourceRef, `reconciliation:${recon.id}:charge`),
+          eq(journalEntries.status, 'posted'),
+        ),
+      );
+    await refusal(voidEntry(ctx, completedCharge.id));
+  });
+
+  it('a voided reconciled transaction: Effect of Change is minus the reconciled amount', async () => {
+    await fund();
+    const chk = await writeCheck('200.00');
+    const { bank } = await reconcileAll(acct['1000'], '4800.00');
     const [e] = await db.select().from(journalEntries).where(eq(journalEntries.id, chk.postedEntryId!));
     await db.update(journalEntries).set({ status: 'void', voidedAt: new Date() }).where(eq(journalEntries.id, e.id));
     const rows = await reconciliationDiscrepancies(ctx, bank.id);

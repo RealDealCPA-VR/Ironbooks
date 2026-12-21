@@ -345,7 +345,12 @@ async function prepareCreditMemo(ctx: ServiceContext, input: CreateCreditMemoInp
   // and record which rule or level priced each line, exactly as invoices and sales receipts do.
   const pricedLines = await resolveLinePricing(
     ctx,
-    { customerId: input.customerId, date: input.date },
+    {
+      customerId: input.customerId,
+      date: input.date,
+      classId: input.classId ?? null,
+      jobId: input.jobId ?? null,
+    },
     input.lines,
   );
 

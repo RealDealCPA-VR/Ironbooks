@@ -11,6 +11,7 @@ import {
   getAsset,
   depreciationSchedule,
   postDepreciation,
+  disposeAsset,
   updateAsset,
   deactivateAsset,
   reactivateAsset,
@@ -59,6 +60,19 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
     const parsed = fixedAssetActionSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
+    }
+
+    if (parsed.data.action === 'dispose') {
+      const result = await disposeAsset(ctx, id, {
+        date: parsed.data.date,
+        saleProceeds: parsed.data.saleProceeds ?? '0.00',
+        depositAccountId: parsed.data.depositAccountId ?? null,
+        assetAccountId: parsed.data.assetAccountId ?? null,
+        accumulatedDepreciationAccountId: parsed.data.accumulatedDepreciationAccountId ?? null,
+        gainLossAccountId: parsed.data.gainLossAccountId ?? null,
+        memo: parsed.data.memo ?? null,
+      });
+      return NextResponse.json(result, { status: 201 });
     }
 
     // action === 'depreciate'

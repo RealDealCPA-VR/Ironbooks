@@ -59,6 +59,8 @@ interface Vendor {
   phone: string | null;
   terms: string | null;
   is1099: boolean;
+  taxId?: string | null;
+  address?: Record<string, string> | null;
   balance: string;
   isActive: boolean;
   notes: string | null;
@@ -120,6 +122,13 @@ interface VendorFormState {
   terms: string;
   termsId: string;
   is1099: boolean;
+  taxId: string;
+  addrLine1: string;
+  addrLine2: string;
+  addrCity: string;
+  addrState: string;
+  addrZip: string;
+  addrCountry: string;
   notes: string;
   printOnCheckAs: string;
   accountNumber: string;
@@ -140,6 +149,13 @@ const EMPTY_FORM: VendorFormState = {
   terms: 'net_30',
   termsId: '',
   is1099: false,
+  taxId: '',
+  addrLine1: '',
+  addrLine2: '',
+  addrCity: '',
+  addrState: '',
+  addrZip: '',
+  addrCountry: '',
   notes: '',
   printOnCheckAs: '',
   accountNumber: '',
@@ -271,6 +287,13 @@ function VendorsPageContent() {
       terms: vendor.terms ?? '',
       termsId: vendor.termsId ?? '',
       is1099: vendor.is1099,
+      taxId: vendor.taxId ?? '',
+      addrLine1: vendor.address?.line1 ?? vendor.address?.street ?? '',
+      addrLine2: vendor.address?.line2 ?? '',
+      addrCity: vendor.address?.city ?? '',
+      addrState: vendor.address?.state ?? '',
+      addrZip: vendor.address?.zip ?? vendor.address?.postalCode ?? '',
+      addrCountry: vendor.address?.country ?? '',
       notes: vendor.notes ?? '',
       printOnCheckAs: vendor.printOnCheckAs ?? '',
       accountNumber: vendor.accountNumber ?? '',
@@ -316,14 +339,23 @@ function VendorsPageContent() {
     }
     setSaving(true);
     try {
+      const addrObj: Record<string, string> = {};
+      if (form.addrLine1.trim()) addrObj.line1 = form.addrLine1.trim();
+      if (form.addrLine2.trim()) addrObj.line2 = form.addrLine2.trim();
+      if (form.addrCity.trim()) addrObj.city = form.addrCity.trim();
+      if (form.addrState.trim()) addrObj.state = form.addrState.trim();
+      if (form.addrZip.trim()) addrObj.zip = form.addrZip.trim();
+      if (form.addrCountry.trim()) addrObj.country = form.addrCountry.trim();
       const payload = {
         displayName: form.displayName.trim(),
         companyName: form.companyName.trim() || null,
         email: form.email.trim() || null,
         phone: form.phone.trim() || null,
+        address: Object.keys(addrObj).length > 0 ? addrObj : null,
         // Terms change only when a Terms list entry is picked (an older setting is kept otherwise).
         ...(form.termsId ? { termsId: form.termsId } : {}),
         is1099: form.is1099,
+        taxId: form.taxId.trim() || null,
         notes: form.notes.trim() || null,
         printOnCheckAs: form.printOnCheckAs.trim() || null,
         accountNumber: form.accountNumber.trim() || null,
@@ -834,25 +866,85 @@ function VendorsPageContent() {
             </div>
           )}
 
-          {/* 1099 Contractor */}
-          <div className="flex items-center gap-3 rounded-lg border border-slate-200 px-4 py-3 bg-slate-50">
-            <input
-              id="is1099"
-              type="checkbox"
-              className="h-4 w-4 rounded border-slate-300 text-electric accent-electric cursor-pointer"
-              checked={form.is1099}
-              onChange={(e) => setField('is1099', e.target.checked)}
+          {/* Address (printed on checks & 1099s) */}
+          <div className="space-y-2">
+            <Label>Address</Label>
+            <Input
+              id="addrLine1"
+              placeholder="Street address"
+              value={form.addrLine1}
+              onChange={(e) => setField('addrLine1', e.target.value)}
             />
+            <Input
+              id="addrLine2"
+              placeholder="Suite / Unit (optional)"
+              value={form.addrLine2}
+              onChange={(e) => setField('addrLine2', e.target.value)}
+            />
+            <div className="grid grid-cols-6 gap-2">
+              <Input
+                className="col-span-3"
+                placeholder="City"
+                aria-label="City"
+                value={form.addrCity}
+                onChange={(e) => setField('addrCity', e.target.value)}
+              />
+              <Input
+                className="col-span-1"
+                placeholder="State"
+                aria-label="State"
+                value={form.addrState}
+                onChange={(e) => setField('addrState', e.target.value)}
+              />
+              <Input
+                className="col-span-2"
+                placeholder="ZIP / Postal"
+                aria-label="ZIP or postal code"
+                value={form.addrZip}
+                onChange={(e) => setField('addrZip', e.target.value)}
+              />
+            </div>
+            <Input
+              id="addrCountry"
+              placeholder="Country (optional)"
+              value={form.addrCountry}
+              onChange={(e) => setField('addrCountry', e.target.value)}
+            />
+          </div>
+
+          {/* 1099 Contractor & Tax ID */}
+          <div className="space-y-3 rounded-lg border border-slate-200 px-4 py-3 bg-slate-50">
+            <div className="flex items-center gap-3">
+              <input
+                id="is1099"
+                type="checkbox"
+                className="h-4 w-4 rounded border-slate-300 text-electric accent-electric cursor-pointer"
+                checked={form.is1099}
+                onChange={(e) => setField('is1099', e.target.checked)}
+              />
+              <div>
+                <label
+                  htmlFor="is1099"
+                  className="text-sm font-medium text-navy cursor-pointer select-none"
+                >
+                  1099 Contractor
+                </label>
+                <p className="text-xs text-navy/50 mt-0.5">
+                  Include this vendor in the year-end 1099 reports. With no accounts mapped on the 1099 report, payments
+                  count as 1099-NEC Box 1; once accounts are mapped, only payments to a mapped account count, in its box.
+                </p>
+              </div>
+            </div>
             <div>
-              <label
-                htmlFor="is1099"
-                className="text-sm font-medium text-navy cursor-pointer select-none"
-              >
-                1099 Contractor
-              </label>
-              <p className="text-xs text-navy/50 mt-0.5">
-                Include this vendor in the year-end 1099 reports. With no accounts mapped on the 1099 report, payments
-                count as 1099-NEC Box 1; once accounts are mapped, only payments to a mapped account count, in its box.
+              <Label htmlFor="taxId">Vendor Tax ID (EIN or SSN)</Label>
+              <Input
+                id="taxId"
+                placeholder="XX-XXXXXXX or XXX-XX-XXXX"
+                value={form.taxId}
+                onChange={(e) => setField('taxId', e.target.value)}
+              />
+              <p className="text-xs text-navy/50 mt-1">
+                Used on year-end 1099-NEC / 1099-MISC forms.
               </p>
             </div>
           </div>

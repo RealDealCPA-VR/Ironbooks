@@ -282,11 +282,11 @@ describe('AI layer — integration', () => {
     expect(res.applied.every((a) => a.confidence >= 0.7)).toBe(true);
     expect(res.applied.some((a) => a.accountId === acct['6000'])).toBe(true);
 
-    // Posted via categorize → normal journal entries with the bank sourceRef.
+    // Posted via categorize → real first-class document (expense / deposit / transfer) posted to the GL.
     for (const a of res.applied) {
       const [e] = await db.select().from(journalEntries).where(eq(journalEntries.id, a.entryId));
       expect(e.status).toBe('posted');
-      expect(e.sourceRef).toBe(`bank_transaction:${a.bankTransactionId}`);
+      expect(e.sourceRef).toMatch(/^(expense|deposit|transfer|bank_transaction):/);
     }
     const logged = await db.select().from(aiAutoApplied).where(eq(aiAutoApplied.companyId, ctx.companyId));
     expect(logged).toHaveLength(res.applied.length);

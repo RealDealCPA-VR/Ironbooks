@@ -68,13 +68,35 @@ export const updateAssetSchema = z.object({
 });
 export type UpdateAssetBody = z.infer<typeof updateAssetSchema>;
 
-/** POST /api/fixed-assets/:id — { action: 'depreciate', date }. */
+/** POST /api/fixed-assets/:id — { action: 'depreciate', date } or { action: 'dispose', ... }. */
 export const fixedAssetActionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z
       .literal('depreciate')
       .describe('depreciate: post one month of straight-line depreciation (never past cost less salvage).'),
     date: zDate.describe('Date of the depreciation entry, YYYY-MM-DD.'),
+  }),
+  z.object({
+    action: z
+      .literal('dispose')
+      .describe('dispose: sell or retire the fixed asset, posting proceeds, accumulated depreciation removal, cost removal, and gain/loss to the GL.'),
+    date: zDate.describe('Disposal / sale date, YYYY-MM-DD.'),
+    saleProceeds: zMoney
+      .nullish()
+      .describe('Sale proceeds received (0 or omitted for scrap/retirement).'),
+    depositAccountId: zUuid
+      .nullish()
+      .describe('Bank or cash account receiving sale proceeds (required when saleProceeds > 0).'),
+    assetAccountId: zUuid
+      .nullish()
+      .describe('Fixed asset cost account credited on disposal (defaults to asset.assetAccountId or 1500).'),
+    accumulatedDepreciationAccountId: zUuid
+      .nullish()
+      .describe('Accumulated depreciation account debited on disposal (defaults to asset.accumulatedDepreciationAccountId or 1590).'),
+    gainLossAccountId: zUuid
+      .nullish()
+      .describe('Income or expense account for gain/loss on disposal (defaults to Gain/Loss on Disposal of Assets).'),
+    memo: z.string().max(255).nullish().describe('Optional disposal memo.'),
   }),
 ]);
 export type FixedAssetActionBody = z.infer<typeof fixedAssetActionSchema>;
