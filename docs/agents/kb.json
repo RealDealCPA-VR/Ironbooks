@@ -4015,7 +4015,7 @@
           "text": "Practice or test anything. Emails, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy."
         },
         {
-          "text": "To practice the bank feed without a statement file: on Review bank transactions, pick a bank account with nothing to review and click \"Load sample transactions\" (it shows only in a practice copy). Eight made-up bank lines come in to review.",
+          "text": "To practice reviewing bank lines without a statement file: on Review bank transactions, pick a bank account with nothing to review and click \"Load sample transactions\" (it shows only in a practice copy). Eight made-up bank lines come in to review.",
           "link": {
             "label": "Review bank transactions",
             "href": "/bank-review"

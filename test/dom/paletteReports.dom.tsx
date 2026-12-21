@@ -61,7 +61,8 @@ domTest('a report not named in full is offered under Reports, after the pages', 
   stub();
   await mount(<CommandPalette />);
   await commandBarWith('scheduled rep');
-  check(groupRows('Reports').some((o) => o.startsWith('Scheduled Reports')), `Scheduled Reports is offered (got ${JSON.stringify(options())})`);
+  // Scheduled Reports is on the Reports menu now (as "Report schedules"), so it is offered as a page.
+  check(options().some((o) => o.startsWith('Report schedules')), `Scheduled Reports is offered, as its menu page (got ${JSON.stringify(options())})`);
   await closeBar();
   await commandBarWith('transaction list');
   check(groupRows('Reports').some((o) => o.startsWith('Transaction List by Date')), `a catalog report (got ${JSON.stringify(options())})`);

@@ -163,7 +163,7 @@ Yes. "Try it on a copy" opens Ironbooks on a throwaway copy of your whole compan
 
 1. Click "Try it on a copy". The copy opens straight away. → **Setup › Try it on a copy** (`/sandbox`)
 2. Practice or test anything. Emails, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy.
-3. To practice the bank feed without a statement file: on Review bank transactions, pick a bank account with nothing to review and click "Load sample transactions" (it shows only in a practice copy). Eight made-up bank lines come in to review. → **Banking › Review bank transactions** (`/bank-review`)
+3. To practice reviewing bank lines without a statement file: on Review bank transactions, pick a bank account with nothing to review and click "Load sample transactions" (it shows only in a practice copy). Eight made-up bank lines come in to review. → **Banking › Review bank transactions** (`/bank-review`)
 4. When you are done: discard the sandbox (the copy is deleted) or keep it as a training file with a name you choose. Nothing is ever copied back into your real books.
 
 *In the app: Help & Glossary → "Can I try something without changing my real books?", or ask Ask AI.*

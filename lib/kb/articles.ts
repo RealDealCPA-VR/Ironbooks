@@ -1521,12 +1521,12 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Click "Try it on a copy". The copy opens straight away.', link: L('Try it on a copy', '/sandbox') },
       { text: 'Practice or test anything. Emails, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy.' },
-      { text: 'To practice the bank feed without a statement file: on Review bank transactions, pick a bank account with nothing to review and click "Load sample transactions" (it shows only in a practice copy). Eight made-up bank lines come in to review.', link: L('Review bank transactions', '/bank-review') },
+      { text: 'To practice reviewing bank lines without a statement file: on Review bank transactions, pick a bank account with nothing to review and click "Load sample transactions" (it shows only in a practice copy). Eight made-up bank lines come in to review.', link: L('Review bank transactions', '/bank-review') },
       { text: 'When you are done: discard the sandbox (the copy is deleted) or keep it as a training file with a name you choose. Nothing is ever copied back into your real books.' },
     ],
     go: L('Try it on a copy', '/sandbox'),
     asks: ['try it on a copy', 'practice', 'sandbox', 'test without changing my books', 'training file', 'try something safely', 'sample company', 'sample bank transactions'],
-    keywords: 'sandbox practice training test copy sample bank feed',
+    keywords: 'sandbox practice training test copy sample bank lines transactions',
   },
   {
     id: 'privacy-network',

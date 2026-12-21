@@ -122,6 +122,7 @@ export const AUDIT_ENTITY_REFS: Record<string, AccessRef> = {
   // Sensitive Accounting
   reconciliation: 'accounting.reconcile',
   error_correction: 'accounting.error_check',
+  error_detection: 'accounting.error_check',
   month_end_close: 'accounting.month_end',
   home_currency_adjustment: 'accounting.currency_adjust',
   ai_proposal: 'accounting.ai_proposals',
