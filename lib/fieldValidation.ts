@@ -91,13 +91,6 @@ export function hasErrors(errors: FieldErrors): boolean {
   return Object.keys(errors).length > 0;
 }
 
-/** One-line summary for the Save button / screen readers: "3 fields need fixing: …". */
-export function errorSummary(errors: FieldErrors): string | null {
-  const msgs = Object.values(errors);
-  if (msgs.length === 0) return null;
-  return msgs.length === 1 ? msgs[0] : `${msgs.length} fields need fixing. First: ${msgs[0]}`;
-}
-
 /** DOM id for a field's message (aria-describedby target). */
 export function fieldErrorId(formId: string, key: string): string {
   return `${formId}-${key}-error`.replace(/[^A-Za-z0-9_-]/g, '-');

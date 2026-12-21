@@ -5,8 +5,11 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+  FEDERAL_TAX_YEARS,
   computeEmployerTaxes,
+  computeFederalIncomeTax,
   computeWithholding,
+  futaCreditReductionFor,
   hasTaxYearTable,
   normalizeFilingStatus,
   ssWageBaseFor,
@@ -20,11 +23,13 @@ describe('Social Security wage base by year', () => {
     expect(ssWageBaseFor(2024)).toBe(168600);
     expect(ssWageBaseFor(2025)).toBe(176100);
     expect(ssWageBaseFor(2026)).toBe(184500);
+    expect(ssWageBaseFor(2027)).toBe(192300);
   });
 
   it('uses the nearest year for years without a table', () => {
+    const latest = Math.max(...FEDERAL_TAX_YEARS.map((t) => t.year));
     expect(hasTaxYearTable(2031)).toBe(false);
-    expect(taxYearTable(2031).year).toBe(2026);
+    expect(taxYearTable(2031).year).toBe(latest);
     expect(taxYearTable(2010).year).toBe(2022);
   });
 
@@ -63,6 +68,57 @@ describe('2025 / 2026 withholding and filing statuses', () => {
     expect(normalizeFilingStatus('married')).toBe('married');
     expect(normalizeFilingStatus('married_separately')).toBe('single');
     expect(normalizeFilingStatus(undefined)).toBe('single');
+  });
+});
+
+describe('2027 (Rev. Proc. 2026-35, Pub 15-T 2027)', () => {
+  it('has its own table: a January 2027 paycheck is not figured on 2026 numbers', () => {
+    expect(hasTaxYearTable(2027)).toBe(true);
+    expect(taxYearTable(2027).year).toBe(2027);
+    const w = computeWithholding({ grossPerPeriod: 1000, periodsPerYear: 26, filingStatus: 'single', ytdGrossBefore: 191800, year: 2027 });
+    expect(w.tableYear).toBe(2027);
+    expect(w.socialSecurity).toBe('31.00'); // 500 left under the 192,300 base × 6.2%
+  });
+
+  it('the tax at the top of each bracket is the figure printed in the Revenue Procedure', () => {
+    const top = (filingStatus: 'single' | 'married' | 'head_of_household', annualTaxable: number) =>
+      computeFederalIncomeTax({ annualTaxable, filingStatus, year: 2027 }).toFixed(2);
+    // Table 1 (married filing jointly): "$213,290.50 plus 37% of the excess over $793,650".
+    expect(top('married', 25600)).toBe('2560.00');
+    expect(top('married', 529100)).toBe('120698.00');
+    expect(top('married', 793650)).toBe('213290.50');
+    // Table 2 (heads of households): "$197,360.00 plus 37% of the excess over $661,350".
+    expect(top('head_of_household', 69650)).toBe('7993.00');
+    expect(top('head_of_household', 661350)).toBe('197360.00');
+    // Table 3 (single): "$199,237.75 plus 37% of the excess over $661,375".
+    expect(top('single', 52025)).toBe('5987.00');
+    expect(top('single', 661375)).toBe('199237.75');
+  });
+
+  it('withholding starts where the 2027 Pub 15-T annual table starts', () => {
+    const annual = (filingStatus: 'single' | 'married' | 'head_of_household', wages: number) =>
+      computeWithholding({ grossPerPeriod: wages, periodsPerYear: 1, filingStatus, year: 2027 }).federalIncomeTax;
+    // Standard deduction: married 33,200, single 16,600, head of household 24,925.
+    expect(annual('married', 33200)).toBe('0.00');
+    expect(annual('married', 34200)).toBe('100.00');
+    expect(annual('single', 16600)).toBe('0.00');
+    expect(annual('single', 17600)).toBe('100.00');
+    expect(annual('head_of_household', 24925)).toBe('0.00');
+    expect(annual('head_of_household', 25925)).toBe('100.00');
+  });
+});
+
+describe('FUTA credit reduction states (Schedule A, Form 940)', () => {
+  it('has each year as the IRS printed it', () => {
+    expect(futaCreditReductionFor(2022)).toEqual({ CA: '0.003', CT: '0.003', IL: '0.003', NY: '0.003', VI: '0.036' });
+    expect(futaCreditReductionFor(2023)).toEqual({ CA: '0.006', NY: '0.006', VI: '0.039' });
+    expect(futaCreditReductionFor(2024)).toEqual({ CA: '0.009', NY: '0.009', VI: '0.042' });
+    expect(futaCreditReductionFor(2025)).toEqual({ CA: '0.012', VI: '0.045' });
+    expect(futaCreditReductionFor(2026)).toEqual({ CA: '0.015' });
+  });
+
+  it('a year not announced yet is unknown, not "none"', () => {
+    expect(futaCreditReductionFor(2027)).toBeNull();
   });
 });
 

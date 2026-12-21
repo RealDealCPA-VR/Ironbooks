@@ -345,10 +345,3 @@ export async function refreshEstimateBilling(
     .returning();
   return updated;
 }
-
-/** Re-stamp every estimate the given invoice bills (after a void or edit of that invoice). */
-export async function refreshEstimatesForInvoice(ctx: ServiceContext, invoiceId: string) {
-  for (const estimateId of await estimatesBilledByInvoice(ctx, invoiceId)) {
-    await refreshEstimateBilling(ctx, estimateId);
-  }
-}

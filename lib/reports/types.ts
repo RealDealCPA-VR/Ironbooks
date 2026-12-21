@@ -11,6 +11,8 @@
  * them with the user's number-format preferences (lib/reports/format.ts).
  */
 import { csvQuoted } from '@/lib/csv';
+import { withNoteRows } from './exportNotes';
+import { formatAmount, type NumberFormat } from './format';
 
 export type CellValue = string | number | null;
 
@@ -108,7 +110,64 @@ export function reportToTable(report: StdReport): {
   return { columns, rows };
 }
 
-/** Build the CSV text for a report (title line, blank line, header, rows). */
+/**
+ * The headings "Collapse rows" folds: sub-account roll-ups and grouped detail that have rolled-up
+ * amounts to show (sections fold only one at a time). The viewer's useCollapse picks the same.
+ */
+export function collapsibleRowIds(report: StdReport): string[] {
+  return report.rows.filter((r) => r.collapsedCells && (r.collapseKind === 'account' || r.collapseKind === 'group')).map((r) => r.id);
+}
+
+/**
+ * The report as it reads with these headings collapsed, as the viewer draws it (StdReportTable): a
+ * collapsed heading shows its rolled-up amounts, and the rows nested under it and its "Total …"
+ * row are left out. Exports use it so that a file of a collapsed report, from the report window
+ * or from a schedule, is the report people saw and not the expanded one.
+ */
+export function collapseReportRows(report: StdReport, collapsed: ReadonlySet<string> | readonly string[]): StdReport {
+  const folded = new Set(collapsed);
+  if (folded.size === 0) return report;
+  const byId = new Map(report.rows.map((r) => [r.id, r]));
+  const hidden = (r: StdRow): boolean => {
+    if (r.totalOf && folded.has(r.totalOf)) return true;
+    const seen = new Set<string>();
+    for (let p = r.parentId; p && !seen.has(p); p = byId.get(p)?.parentId) {
+      seen.add(p);
+      if (folded.has(p)) return true;
+    }
+    return false;
+  };
+  const rows: StdRow[] = [];
+  for (const r of report.rows) {
+    // Spacers stay, as on screen (the export table drops them anyway).
+    if (r.kind !== 'spacer' && hidden(r)) continue;
+    if (folded.has(r.id) && r.collapsedCells) {
+      const { collapsedCells, ...rest } = r;
+      rows.push({ ...rest, cells: collapsedCells });
+    } else rows.push(r);
+  }
+  return { ...report, rows };
+}
+
+/**
+ * The export table's rows with every amount written as the report shows it in a number format
+ * (Fonts & Numbers: separators, negatives, cents, thousands, zeros, $ sign). A PDF is a printed
+ * copy of the report, so it uses these; CSV and Excel keep the plain amounts of reportToTable,
+ * which a spreadsheet can add up.
+ */
+export function formattedTableRows(report: StdReport, fmt: NumberFormat): CellValue[][] {
+  return reportToTable(report).rows.map((row) =>
+    row.map((v, i) => {
+      const type = report.columns[i]?.type;
+      return type === 'money' || type === 'number' || type === 'percent' ? formatAmount(v, fmt, type).text : v;
+    }),
+  );
+}
+
+/**
+ * Build the CSV text for a report (title line, blank line, header, rows, then its notes after a
+ * blank line: a scheduled file of a report that was cut short says so, as the screen does).
+ */
 export function reportToCsv(report: StdReport): string {
   const t = reportToTable(report);
   // Always quoted, formula-safe (lib/csv.ts).
@@ -118,6 +177,6 @@ export function reportToCsv(report: StdReport): string {
     esc(title),
     '',
     t.columns.map((c) => esc(c.header)).join(','),
-    ...t.rows.map((r) => r.map(esc).join(',')),
+    ...withNoteRows(t.rows, report.notes).map((r) => r.map(esc).join(',')),
   ].join('\r\n');
 }

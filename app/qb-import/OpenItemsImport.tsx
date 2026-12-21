@@ -120,6 +120,9 @@ export function OpenItemsImport() {
   // Once the person has ticked or unticked the box themselves, "Check the balances" leaves it
   // alone. A ref, not state: a check on its way must see a tick made after it was started.
   const glChosen = useRef(false);
+  // Customers / vendors the books do not have yet are added (the default). Unticked, their
+  // documents are left out and listed as skipped, e.g. when a name is spelled differently here.
+  const [createNames, setCreateNames] = useState(true);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -149,7 +152,7 @@ export function OpenItemsImport() {
       mode === 'report'
         ? { file, side: side || undefined }
         : { side: manualSide, items: manualOpenItems(manual, manualSide) };
-    return { action, ...base, alreadyInGl };
+    return { action, ...base, alreadyInGl, createMissingNames: createNames };
   }
 
   async function runPreview() {
@@ -187,6 +190,8 @@ export function OpenItemsImport() {
   }
 
   const newItems = preview?.items.filter((i) => !i.exists) ?? [];
+  // What Create brings in: a document of a name the books lack only when such names are added.
+  const toCreate = newItems.filter((i) => createNames || i.nameFound !== false);
   // The A/R (or A/P) accounts with a balance; when none has one, the account the books would use.
   const withBalance = preview?.controlAccounts.filter((a) => Number(a.balance) !== 0) ?? [];
   const heldIn = withBalance.length > 0 ? withBalance : preview?.controlAccount ? [preview.controlAccount] : [];
@@ -300,9 +305,18 @@ export function OpenItemsImport() {
           )}
           {alreadyInGl && preview.heldElsewhere && <p className="text-sm text-yellow-800">{preview.heldElsewhere}</p>}
           {preview.missingNames.length > 0 && (
-            <p className="text-sm text-navy/70">
-              New {preview.side === 'ar' ? 'customers' : 'vendors'} will be added: {preview.missingNames.join(', ')}.
-            </p>
+            <label className="flex items-start gap-2 text-sm text-navy">
+              <input type="checkbox" className="mt-1" checked={createNames} onChange={(e) => setCreateNames(e.target.checked)} />
+              <span>
+                Add the {preview.side === 'ar' ? 'customers' : 'vendors'} that are not in my books yet:{' '}
+                {preview.missingNames.join(', ')}.
+                <span className="block text-xs text-navy/50">
+                  Untick to leave their {preview.side === 'ar' ? 'invoices and credits' : 'bills and credits'} out, for
+                  example when the name is spelled differently here. They are listed as skipped; add or rename the
+                  name and import the report again to bring them in.
+                </span>
+              </span>
+            </label>
           )}
           {preview.warnings.map((w, i) => (
             <p key={i} className="text-xs text-yellow-800">{w}</p>
@@ -337,6 +351,8 @@ export function OpenItemsImport() {
                         <Badge tone="warning">Changed</Badge>
                       ) : it.exists ? (
                         <Badge tone="neutral">Already in</Badge>
+                      ) : !createNames && it.nameFound === false ? (
+                        <Badge tone="neutral">Left out</Badge>
                       ) : (
                         <Badge tone="info">New</Badge>
                       )}
@@ -346,8 +362,8 @@ export function OpenItemsImport() {
               </tbody>
             </Table>
           </div>
-          <Button onClick={runImport} loading={busy} disabled={newItems.length === 0}>
-            Create {newItems.length} document{newItems.length === 1 ? '' : 's'}
+          <Button onClick={runImport} loading={busy} disabled={toCreate.length === 0}>
+            Create {toCreate.length} document{toCreate.length === 1 ? '' : 's'}
           </Button>
         </Card>
       )}

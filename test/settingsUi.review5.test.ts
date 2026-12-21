@@ -24,6 +24,8 @@ describe('Preferences: next invoice number', () => {
       'shows the number the numbering service hands out next (INV-0100 after INV-0099)',
       'a starting number set in Document Numbers is shown as is, whatever the invoices say',
       'when the numbering service cannot answer, the box says N/A rather than guessing',
+      // Gap audit G8: the Users & Roles tab is read-only and points at the Users screen.
+      'Users & Roles lists the real roles, links to the Users screen and cannot change a role',
     ]);
   }, 180_000);
 });

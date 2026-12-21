@@ -4,7 +4,7 @@
  * Several people can have the same record open at once: invoices, bills, journal entries,
  * customers, vendors, items, estimates, sales orders, sales receipts, credit memos, purchase
  * orders, checks/expenses, deposits, transfers, payments, bill payments, vendor credits, item
- * receipts, paychecks, employees and accounts (QB Enterprise record locking). The record's `updated_at` is its version: the UI sends the version it loaded
+ * receipts, paychecks, employees, accounts and expense reports (QB Enterprise record locking). The record's `updated_at` is its version: the UI sends the version it loaded
  * (header `x-expected-updated-at`, attached automatically by lib/client.ts) and the save is
  * refused with 409 CONFLICT if someone else saved in between:
  *
@@ -24,6 +24,8 @@ import {
   agents,
   accounts,
   auditLogs,
+  bankAccounts,
+  bankTransactions,
   billPayments,
   bills,
   creditMemos,
@@ -31,6 +33,7 @@ import {
   deposits,
   employees,
   estimates,
+  expenseReports,
   expenses,
   invoices,
   itemReceipts,
@@ -39,6 +42,7 @@ import {
   paychecks,
   paymentsReceived,
   purchaseOrders,
+  reconciliations,
   salesOrders,
   salesReceipts,
   transfers,
@@ -78,6 +82,8 @@ const TABLES = {
   paycheck: paychecks,
   employee: employees,
   account: accounts,
+  // 0108: expense reports (Undo checks that the report did not change after the action).
+  expense_report: expenseReports,
 } as const;
 
 export type VersionedEntity = keyof typeof TABLES;
@@ -107,14 +113,42 @@ const LABELS: Record<VersionedEntity, string> = {
   paycheck: 'paycheck',
   employee: 'employee',
   account: 'account',
+  expense_report: 'expense report',
 };
+
+/**
+ * Bank feed lines and reconciliations carry a version too (0101: updated_at moved by a
+ * bka_version_* trigger on every change), so the banking routes and the agent's banking tools can
+ * refuse a change made on top of a copy someone else changed since. They are kept out of TABLES on
+ * purpose: a person's Banking and Reconcile windows send no version (lib/client.ts
+ * VERSIONED_RESOURCES), the agent bridge's staleness key reads TABLES with a company_id of each
+ * table, and a reconciliation has none of its own (it belongs to the company through its bank
+ * account).
+ */
+export type BankVersionedEntity = 'bank_transaction' | 'reconciliation';
+
+/** Every record type a save can name its version for. */
+export type LockedEntity = VersionedEntity | BankVersionedEntity;
+
+const BANK_LABELS: Record<BankVersionedEntity, string> = {
+  bank_transaction: 'bank feed line',
+  reconciliation: 'reconciliation',
+};
+
+function isBankEntity(entity: LockedEntity): entity is BankVersionedEntity {
+  return entity === 'bank_transaction' || entity === 'reconciliation';
+}
+
+function labelOf(entity: LockedEntity): string {
+  return isBankEntity(entity) ? BANK_LABELS[entity] : LABELS[entity];
+}
 
 /**
  * The record field carrying the version. Accounts use editedAt: their updated_at also moves when
  * a posting changes the cached balance, which must not make an open account form stale. Items
  * likewise (0067): every sale / receipt writes their quantity on hand and average cost.
  */
-export function versionField(entity: VersionedEntity): 'updatedAt' | 'editedAt' {
+export function versionField(entity: LockedEntity): 'updatedAt' | 'editedAt' {
   return entity === 'account' || entity === 'item' ? 'editedAt' : 'updatedAt';
 }
 
@@ -136,7 +170,22 @@ function table(entity: VersionedEntity) {
   return { t, col };
 }
 
-async function loadVersion(ctx: ServiceContext, entity: VersionedEntity, id: string) {
+async function loadVersion(ctx: ServiceContext, entity: LockedEntity, id: string): Promise<{ updatedAt: Date } | null> {
+  if (entity === 'bank_transaction') {
+    const [row] = await ctx.db
+      .select({ updatedAt: bankTransactions.updatedAt })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.id, id), eq(bankTransactions.companyId, ctx.companyId)));
+    return row ?? null;
+  }
+  if (entity === 'reconciliation') {
+    const [row] = await ctx.db
+      .select({ updatedAt: reconciliations.updatedAt })
+      .from(reconciliations)
+      .innerJoin(bankAccounts, eq(bankAccounts.id, reconciliations.bankAccountId))
+      .where(and(eq(reconciliations.id, id), eq(bankAccounts.companyId, ctx.companyId)));
+    return row ?? null;
+  }
   const { t, col } = table(entity);
   const [row] = await ctx.db
     .select({ updatedAt: col })
@@ -149,7 +198,7 @@ async function loadVersion(ctx: ServiceContext, entity: VersionedEntity, id: str
  * Who last changed the record: the newest audit-trail entry for it (every mutation writes one).
  * The time shown is the record's own updated_at, which the services set from the app clock.
  */
-async function lastChangedBy(ctx: ServiceContext, entity: VersionedEntity, id: string): Promise<string | null> {
+async function lastChangedBy(ctx: ServiceContext, entity: LockedEntity, id: string): Promise<string | null> {
   const [row] = await ctx.db
     .select({ userName: users.name, agentName: agents.name })
     .from(auditLogs)
@@ -174,7 +223,7 @@ function formatWhen(d: Date): string {
 }
 
 /** The record's current version (null when it does not exist in this company). */
-export async function currentVersion(ctx: ServiceContext, entity: VersionedEntity, id: string): Promise<Date | null> {
+export async function currentVersion(ctx: ServiceContext, entity: LockedEntity, id: string): Promise<Date | null> {
   return (await loadVersion(ctx, entity, id))?.updatedAt ?? null;
 }
 
@@ -184,14 +233,15 @@ export async function currentVersion(ctx: ServiceContext, entity: VersionedEntit
  */
 export async function assertCurrentVersion(
   ctx: ServiceContext,
-  entity: VersionedEntity,
+  entity: LockedEntity,
   id: string,
   expected: Date | string | null | undefined,
 ): Promise<void> {
   const want = parseVersion(expected);
   if (!want) return;
   const row = await loadVersion(ctx, entity, id);
-  if (!row) throw new ServiceError('NOT_FOUND', `${LABELS[entity][0].toUpperCase()}${LABELS[entity].slice(1)} not found`);
+  const label = labelOf(entity);
+  if (!row) throw new ServiceError('NOT_FOUND', `${label[0].toUpperCase()}${label.slice(1)} not found`);
   if (row.updatedAt.getTime() === want.getTime()) return;
 
   const changedBy = await lastChangedBy(ctx, entity, id);
@@ -219,7 +269,7 @@ export async function assertCurrentVersion(
  */
 export async function withVersionCheck<T>(
   ctx: ServiceContext,
-  entity: VersionedEntity,
+  entity: LockedEntity,
   id: string,
   expected: Date | string | null | undefined,
   fn: (ctx: ServiceContext) => Promise<T>,
@@ -239,16 +289,28 @@ export async function withVersionCheck<T>(
 /** The record's version after the save (bumped when the service didn't move it forward). */
 async function bumpVersion(
   ctx: ServiceContext,
-  entity: VersionedEntity,
+  entity: LockedEntity,
   id: string,
   previous: Date,
 ): Promise<Date | null> {
-  const { t } = table(entity);
   const row = await loadVersion(ctx, entity, id);
   if (!row) return null;
   const floor = Math.max(previous.getTime(), row.updatedAt.getTime());
   if (row.updatedAt.getTime() > previous.getTime() && row.updatedAt.getTime() <= Date.now()) return row.updatedAt;
   const next = new Date(Math.max(Date.now(), floor + 1));
+  if (entity === 'bank_transaction') {
+    await ctx.db
+      .update(bankTransactions)
+      .set({ updatedAt: next })
+      .where(and(eq(bankTransactions.id, id), eq(bankTransactions.companyId, ctx.companyId)));
+    return next;
+  }
+  if (entity === 'reconciliation') {
+    // loadVersion found it through a bank account of this company, so its id alone names it.
+    await ctx.db.update(reconciliations).set({ updatedAt: next }).where(eq(reconciliations.id, id));
+    return next;
+  }
+  const { t } = table(entity);
   await ctx.db
     .update(t)
     .set({ [versionField(entity)]: next } as never)

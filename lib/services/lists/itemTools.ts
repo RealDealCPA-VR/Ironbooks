@@ -7,7 +7,7 @@
  *  - stockStatusByVendor — QB "Inventory Stock Status by Vendor".
  * Prices and POs are not postings: no GL impact.
  */
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import Decimal from 'decimal.js';
 import { items, vendors } from '@/lib/db/schema';
 import { Money } from '@/lib/money';
@@ -242,12 +242,4 @@ export async function stockStatusByVendor(ctx: ServiceContext): Promise<{ groups
   return {
     groups: [...groups.values()].sort((a, b) => (a.vendorId === null ? 1 : b.vendorId === null ? -1 : a.vendorName.localeCompare(b.vendorName))),
   };
-}
-
-/** Items using a vendor as preferred vendor (vendor detail / merge preview). */
-export async function itemsWithPreferredVendor(ctx: ServiceContext, vendorId: string) {
-  return ctx.db
-    .select({ id: items.id, name: items.name })
-    .from(items)
-    .where(and(eq(items.companyId, ctx.companyId), eq(items.preferredVendorId, vendorId), ne(items.isActive, false)));
 }

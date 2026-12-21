@@ -2,9 +2,9 @@
  * System accounts by ROLE instead of by number (review round 5 leftover, purchases -> ledger /
  * imports).
  *
- * The posting services find the accounts they post to on their own by number: Accounts Payable
- * 2000, Inventory Asset 1300, Cost of Goods Sold 5000, Sales Tax Payable 2200 and Payroll
- * Liabilities 2300. On Ironbooks' own chart those numbers are right. A chart converted from
+ * The posting services find the accounts they post to on their own by number: Accounts Receivable
+ * 1200, Accounts Payable 2000, Inventory Asset 1300, Cost of Goods Sold 5000, Sales Tax Payable
+ * 2200 and Payroll Liabilities 2300. On Ironbooks' own chart those numbers are right. A chart converted from
  * QuickBooks numbers accounts its own way, so "whatever account holds 2000" could be a loan, and
  * a QuickBooks A/P account ("A/P - Trade", 20000) that holds the converted balances was never
  * used by new bills.
@@ -36,6 +36,7 @@ import { type ServiceContext, ServiceError, inTransaction, notFound, validation,
 import { requirePermission } from './access';
 
 export type AccountRole =
+  | 'accounts_receivable'
   | 'accounts_payable'
   | 'inventory_asset'
   | 'cost_of_goods_sold'
@@ -63,6 +64,13 @@ interface RoleDef {
   named: (a: Pick<AccountShape, 'name'>) => boolean;
   /** True when a candidate can be found by its kind alone (distinct subtype). */
   byKind: boolean;
+  /**
+   * Inactive accounts count too (flagged on System Accounts), as the lookup by number did before
+   * the role existed: the account with the usual number is used when it is the right kind even if
+   * inactive, and when no ACTIVE account fits, an inactive one that does is used before the
+   * number's other kind of account. So an existing file's account does not change on upgrade.
+   */
+  inactiveFallback?: boolean;
 }
 
 const lc = (s: string) => s.trim().toLowerCase();
@@ -70,6 +78,21 @@ const OTHER_LIABILITY = (a: { type: string; subtype: string }) =>
   a.type === 'liability' && a.subtype !== 'accounts_payable' && a.subtype !== 'credit_card' && a.subtype !== 'non_posting';
 
 export const ACCOUNT_ROLES: Record<AccountRole, RoleDef> = {
+  // Gap F04-05: A/R was found by number and kind only, so a converted chart could not name the
+  // account its invoices post to the way it can for A/P.
+  accounts_receivable: {
+    code: '1200',
+    label: 'Accounts Receivable',
+    usedFor: 'Invoices, statement and finance charges, credit memos and the customer payments applied to them',
+    fits: (a) => a.type === 'asset' && a.subtype === 'accounts_receivable',
+    named: (a) => /^(accounts receivable|a\/r)\b/i.test(a.name.trim()),
+    byKind: true,
+    // Before A/R was a role, a chart import made the starter A/R inactive when it was unused (on
+    // 1200, or moved aside when the file's own account took 1200); the lookup by number, then by
+    // kind, still posted there. Keep posting there, never to another A/R account the file brought
+    // or to the other kind of account now numbered 1200.
+    inactiveFallback: true,
+  },
   accounts_payable: {
     code: '2000',
     label: 'Accounts Payable',
@@ -173,13 +196,22 @@ function resolveFrom(role: AccountRole, rows: AccountShape[], chosen: Partial<Re
   const pick = chosen[role] ? rows.find((r) => r.id === chosen[role]) : undefined;
   if (pick && pick.isActive && def.fits(pick)) return { role, account: pick, source: 'chosen' };
   const byNumber = rows.find((r) => r.code === def.code);
-  if (byNumber && byNumber.isActive && def.fits(byNumber)) return { role, account: byNumber, source: 'number' };
+  if (byNumber && (byNumber.isActive || def.inactiveFallback) && def.fits(byNumber)) return { role, account: byNumber, source: 'number' };
   const fitting = rows.filter((r) => r.isActive && def.fits(r) && (def.byKind || def.named(r)));
   if (fitting.length > 0) {
     const named = fitting.filter((r) => def.named(r));
     const pool = named.length ? named : fitting;
     const best = [...pool].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))[0];
     return { role, account: best, source: 'detected' };
+  }
+  if (def.inactiveFallback) {
+    const asleep = rows.filter((r) => !r.isActive && def.fits(r));
+    if (asleep.length > 0) {
+      const named = asleep.filter((r) => def.named(r));
+      const pool = named.length ? named : asleep;
+      const best = [...pool].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))[0];
+      return { role, account: best, source: 'detected' };
+    }
   }
   if (byNumber) return { role, account: byNumber, source: 'number_other_kind' };
   return { role, account: null, source: 'missing' };
@@ -201,7 +233,7 @@ export async function resolveSystemAccount(ctx: ServiceContext, role: AccountRol
     const chosen = chosenIds(row.settings);
     if (!chosen[role] && row.id) {
       const a = row as unknown as AccountShape;
-      if (a.isActive && def.fits(a)) return { role, account: a, source: 'number' };
+      if ((a.isActive || def.inactiveFallback) && def.fits(a)) return { role, account: a, source: 'number' };
     }
   }
   const { rows, chosen } = await loadAll(ctx);
@@ -222,7 +254,8 @@ export async function systemAccountIdOrNull(ctx: ServiceContext, role: AccountRo
 
 /**
  * The other system numbers the posting services use, by KIND, for a chart that replaced
- * Ironbooks' starter chart (a client's QuickBooks chart numbers its A/R 11000, not 1200).
+ * Ironbooks' starter chart (a client's QuickBooks chart numbers its Undeposited Funds 12000, not
+ * 1050). Accounts Receivable (1200) is a role above.
  * `byKind`: any account of that kind will do (a distinct subtype); otherwise it must also carry
  * the usual name (4000 is only the fallback income account, never "whatever income comes first").
  */
@@ -235,11 +268,6 @@ const NUMBER_KINDS: Record<string, { fits: (a: KindShape) => boolean; named: (a:
   '1050': {
     fits: (a) => a.type === 'asset' && (a.subtype === 'undeposited_funds' || /undeposited/i.test(a.name)),
     named: (a) => /undeposited/i.test(a.name),
-    byKind: true,
-  },
-  '1200': {
-    fits: (a) => a.type === 'asset' && a.subtype === 'accounts_receivable',
-    named: (a) => /^(accounts receivable|a\/r)\b/i.test(a.name.trim()),
     byKind: true,
   },
   '3900': {
@@ -344,10 +372,11 @@ export async function systemAccountIdByCodeOrNull(ctx: ServiceContext, code: str
 }
 
 /**
- * Accounts the posting services find by their NUMBER: invoices / credit memos / receipts (1200
- * A/R, 4000 income fallback), payments and deposits (1050 Undeposited Funds), retainage (1250),
- * item receipts (2050 accrual), payroll (6500, 6510, and 1000 as the fallback bank), fiscal close
- * (3900 Retained Earnings), realized exchange gain/loss (6900) — plus the role numbers above.
+ * Accounts the posting services find by their NUMBER: invoices / credit memos / receipts (4000
+ * income fallback), payments and deposits (1050 Undeposited Funds), retainage (1250), item
+ * receipts (2050 accrual), payroll (6500, 6510, and 1000 as the fallback bank), fiscal close (3900
+ * Retained Earnings), realized exchange gain/loss (6900) — plus the role numbers above (1200 A/R,
+ * 2000 A/P, 1300, 5000, 2200, 2300).
  */
 export const SYSTEM_ACCOUNT_CODES: ReadonlySet<string> = new Set([
   '1000', '1050', '1200', '1250', '1300', '2000', '2050', '2200', '2300', '3900', '4000', '5000', '6500', '6510', '6900',
@@ -417,6 +446,12 @@ export async function listAccountRoles(ctx: ServiceContext): Promise<AccountRole
     if (withBalance.length > 0 && r.account && Money.isZero(r.account.balance) && withBalance.every((c) => c.id !== r.account!.id)) {
       notes.push(
         `"${withBalance[0].code} ${withBalance[0].name}" holds a balance (${withBalance[0].balance}) but new transactions post to "${r.account.code} ${r.account.name}". If it is your ${def.label} account from QuickBooks, choose it here.`,
+      );
+    }
+    if (r.account && !r.account.isActive) {
+      const why = r.source === 'number' ? `it has the usual number (${def.code})` : `no active account is an ${def.label} account`;
+      notes.push(
+        `"${r.account.code} ${r.account.name}" is inactive, but ${why}, so Ironbooks posts there. Make it active in the Chart of Accounts, or choose another account here.`,
       );
     }
     if (r.source === 'missing') notes.push(`There is no ${def.label} account. Add one in the Chart of Accounts or choose one here.`);

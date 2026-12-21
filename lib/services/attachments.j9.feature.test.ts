@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeGrant, type EffectiveAccess, type PermissionGrant } from '@/lib/permissions/model';
 import type { ServiceContext } from './_base';
-import { attachmentArea, listAttachments, saveAttachment } from './attachments';
+import { listAttachments, saveAttachment } from './attachments';
 import { createDeposit } from './deposits';
 import { makeTestCompany, type TestCompany } from './testkit.prefs';
 
@@ -44,7 +44,6 @@ describe('J9 Doc Center on every form and list', () => {
   });
 
   it('a document filed to a deposit needs Banking, like a check', async () => {
-    expect(attachmentArea('deposit', 'view')).toBe('banking');
     const listsOnly = withAccess({ lists: ['full'] });
     await expect(
       saveAttachment(listsOnly, { entityType: 'deposit', entityId: depositId, filename: 'slip.pdf', mimeType: 'application/pdf', base64: b64('slip') }),

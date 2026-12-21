@@ -95,7 +95,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/accountant-copy/open/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'bytes', output: 'json', serverContext: true, sessionGate: false, bodyDoc: 'POST /api/accountant-copy/open — body: the client\'s .ibac transfer file (raw bytes).' },
+      POST: { bodySchema: null, querySchema: null, body: 'bytes', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['byteLength'], bodyDoc: 'POST /api/accountant-copy/open — body: the client\'s .ibac transfer file (raw bytes).' },
     },
   },
   '/api/accountant/batch-enter': {
@@ -734,6 +734,14 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       POST: { bodySchema: '@/lib/validation/bankTransactions#createBankAccountSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/bank-accounts/[id]': {
+    file: 'app/api/bank-accounts/[id]/route.ts',
+    params: ['id'],
+    methods: {
+      PATCH: { bodySchema: '@/lib/validation/bankTransactions#updateBankAccountSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/bank-rules': {
     file: 'app/api/bank-rules/route.ts',
     params: [],
@@ -812,7 +820,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/bank-transactions/bulk/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['action', 'bankAccountId'], bodyDoc: 'Request body: {; bankAccountId: string;; action: \'applyRules\' | \'categorizeSuggested\';; }' },
+      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['action', 'bankAccountId', 'exchangeRate'], bodyDoc: 'Request body: {; bankAccountId: string;; action: \'applyRules\' | \'categorizeSuggested\';; exchangeRate?: string | number; — categorizeSuggested on a foreign-currency account:; the rate for the lines added (else the list\'s rate); }' },
     },
   },
   '/api/bank-transactions/bulk-accept': {
@@ -1002,7 +1010,9 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: ['id'],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+      PUT: { bodySchema: '@/lib/validation/budgets#renameBudgetSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
       PATCH: { bodySchema: '@/lib/validation/budgets#setBudgetLineSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/budgets/[id]/adjust': {
@@ -1097,6 +1107,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/classes/[id]/route.ts',
     params: ['id'],
     methods: {
+      PUT: { bodySchema: '@/lib/validation/dimensions#updateClassSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
       PATCH: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
@@ -1285,7 +1296,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/condense/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['beforeDate', 'dryRun'], bodyDoc: 'Request body: {; beforeDate: "YYYY-MM-DD"; // entries strictly before this date are condensed; dryRun?: boolean; // true = read-only preview, nothing modified; }' },
+      POST: { bodySchema: '@/lib/validation/condense#condenseSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/condense/archives': {
@@ -1343,7 +1354,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['date', 'memo', 'preview', 'rates', 'updateCurrencyList'] },
+      POST: { bodySchema: '@/lib/validation/currencies#homeCurrencyAdjustmentSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/currencies/home-currency-adjustment/[id]': {
@@ -1538,6 +1549,20 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       POST: { bodySchema: '@/lib/validation/ai#applyCorrectionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/errors/[id]/dismiss': {
+    file: 'app/api/errors/[id]/dismiss/route.ts',
+    params: ['id'],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/ai#dismissDetectionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/errors/[id]/reject': {
+    file: 'app/api/errors/[id]/reject/route.ts',
+    params: ['id'],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/ai#rejectCorrectionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/estimates': {
     file: 'app/api/estimates/route.ts',
     params: [],
@@ -1584,6 +1609,8 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
       POST: { bodySchema: '@/lib/validation/expenseReports#expenseReportActionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      PATCH: { bodySchema: '@/lib/validation/expenseReports#updateExpenseReportSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/expenses': {
@@ -1622,6 +1649,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       POST: { bodySchema: '@/lib/validation/reports#exportReportSchema', querySchema: null, body: 'json', output: 'file', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/export/reports/email': {
+    file: 'app/api/export/reports/email/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/reports#emailReportSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/export/statements/batch': {
@@ -1687,7 +1721,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/finance-charges/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['asOf', 'customerIds', 'settings'], bodyDoc: 'Body: asOf (required) — ISO date the charges are assessed as of.; customerIds (optional) — subset of preview customers to assess.; settings (optional) — per-run override { annualRate, minCharge, graceDays }.' },
+      POST: { bodySchema: '@/lib/validation/financeCharges#assessFinanceChargesSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/finance-charges/preview': {
@@ -1718,7 +1752,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['periodEnd', 'periodStart'] },
+      POST: { bodySchema: '@/lib/validation/fiscalClose#closeFiscalPeriodSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/fiscal-periods/[id]': {
@@ -1726,6 +1760,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: ['id'],
     methods: {
       PATCH: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/fixed-assets': {
@@ -1742,6 +1777,8 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
       POST: { bodySchema: '@/lib/validation/fixedAssets#fixedAssetActionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      PATCH: { bodySchema: '@/lib/validation/fixedAssets#updateAssetSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/form-templates': {
@@ -1809,7 +1846,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/import/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['bankAccountId', 'content', 'csvMapping', 'fileType', 'filename', 'rows', 'statement'], bodyDoc: 'Request body: {; bankAccountId: string; // UUID of the bankAccounts row; fileType: "ofx" | "qfx" | "qbo" | "csv";; content: string; // raw file text (base64 is NOT required; send as-is); csvMapping?: { // required when fileType === "csv"; dateCol: string | number;; descriptionCol: string | number;; amountCol: string | number;; debitCol?: string | number;' },
+      POST: { bodySchema: '@/lib/validation/bankImport#importBankFileSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/import/csv-preview': {
@@ -1824,6 +1861,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       POST: { bodySchema: '@/lib/validation/statementImport#extractStatementSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/import/history': {
+    file: 'app/api/import/history/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/import/qb': {
@@ -1859,7 +1903,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/income-tracker/actions/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['action', 'items', 'overrideCreditLimit'], bodyDoc: 'Body: { action: \'email\' | \'queue_print\' | \'queue_email\' | \'convert\', items: [{ type, id }], overrideCreditLimit? }' },
+      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['action', 'items', 'overrideCreditLimit'], bodyDoc: 'Body: { action: \'email\' | \'queue_print\' | \'queue_email\' | \'convert\', items: [{ type, id, version? }], overrideCreditLimit? }' },
     },
   },
   '/api/integrity': {
@@ -1957,7 +2001,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/inventory/batch-count/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['adjustmentAccountId', 'classId', 'counts', 'customerId', 'date', 'jobId'], bodyDoc: 'Body: { date: string; counts: Array<{ itemId: string; countedQty: string | number }>; adjustmentAccountId?: string; // default "Inventory Adjustments" classId?: string; customerId?: string; jobId?: string; }' },
+      POST: { bodySchema: '@/lib/validation/inventory#batchCountSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/inventory/center': {
@@ -2378,6 +2422,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/loans/[id]/restore': {
+    file: 'app/api/loans/[id]/restore/route.ts',
+    params: ['id'],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/purchases#loanRestoreSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/loans/[id]/what-if': {
     file: 'app/api/loans/[id]/what-if/route.ts',
     params: ['id'],
@@ -2404,6 +2455,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/locations/[id]/route.ts',
     params: ['id'],
     methods: {
+      PUT: { bodySchema: '@/lib/validation/dimensions#updateLocationSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
       PATCH: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
@@ -2466,6 +2518,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/mileage/[id]/route.ts',
     params: ['id'],
     methods: {
+      PATCH: { bodySchema: '@/lib/validation/mileage#updateMileageSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
@@ -2590,6 +2643,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       PUT: { bodySchema: '@/lib/validation/payments#receivePaymentSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
       PATCH: { bodySchema: '@/lib/validation/payments#receivePaymentSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/payments/[id]/adjacent': {
+    file: 'app/api/payments/[id]/adjacent/route.ts',
+    params: ['id'],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/payments/credits': {
@@ -2992,7 +3052,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/qb-import/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['content', 'format', 'kind', 'mapping'], bodyDoc: 'Body (JSON): {; format: \'iif\' | \'csv\',; kind?: \'customers\' | \'vendors\', // required when format === \'csv\'; content: string, // raw file text; mapping?: CsvColumnMapping, // required when format === \'csv\'; }' },
+      POST: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/qb-import/gl': {
@@ -3008,7 +3068,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['action', 'alreadyInGl', 'apAccountId', 'arAccountId', 'createMissingNames', 'file', 'items', 'side'] },
+      POST: { bodySchema: '@/lib/validation/openItemsImport#openItemsImportSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/receipts': {
@@ -3106,7 +3166,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['bankAccountId', 'statementBalance', 'statementDate'], bodyDoc: 'POST request body: { bankAccountId: string, statementDate: string (ISO), statementBalance: string }' },
+      POST: { bodySchema: '@/lib/validation/reconciliations#startReconciliationSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/reconciliations/[id]': {
@@ -3157,7 +3217,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/reconciliations/undo/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['bankAccountId', 'expectStatementDate'], bodyDoc: 'Body: { bankAccountId: string }' },
+      POST: { bodySchema: '@/lib/validation/reconciliations#undoReconciliationSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/recurring': {
@@ -3808,6 +3868,14 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/tax-agencies/[id]': {
+    file: 'app/api/tax-agencies/[id]/route.ts',
+    params: ['id'],
+    methods: {
+      PATCH: { bodySchema: '@/lib/validation/salesTax#taxAgencyPatchSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/tax-rates': {
     file: 'app/api/tax-rates/route.ts',
     params: [],
@@ -4097,7 +4165,8 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/year-end-close/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['fiscalYear'], bodyDoc: 'Body: { fiscalYear: number }' },
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+      POST: { bodySchema: '@/lib/validation/fiscalClose#yearEndCloseSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
 };

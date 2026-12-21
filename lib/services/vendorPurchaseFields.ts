@@ -142,15 +142,3 @@ export async function resolveVendorPurchaseFields(
   }
   return out;
 }
-
-/** The vendor's pre-fill accounts (for bills / checks), in order. */
-export async function vendorPrefillAccounts(ctx: ServiceContext, vendorId: string): Promise<string[]> {
-  const [row] = await ctx.db
-    .select({ ids: vendors.prefillAccountIds, def: vendors.defaultExpenseAccountId })
-    .from(vendors)
-    .where(and(eq(vendors.companyId, ctx.companyId), eq(vendors.id, vendorId)));
-  if (!row) return [];
-  const ids = (row.ids ?? []).filter(Boolean);
-  if (ids.length > 0) return ids;
-  return row.def ? [row.def] : [];
-}

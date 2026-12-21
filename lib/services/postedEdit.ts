@@ -22,13 +22,8 @@
  *     report (reconciledEdits.ts). An edit that keeps the reconciled lines as they are needs no
  *     confirmation.
  */
-import { and, eq, inArray } from 'drizzle-orm';
-import {
-  journalEntries,
-  journalEntryLines,
-  reconciliationItems,
-  reconciliations,
-} from '@/lib/db/schema';
+import { and, eq } from 'drizzle-orm';
+import { journalEntries, journalEntryLines } from '@/lib/db/schema';
 import { Money } from '@/lib/money';
 import { type ServiceContext, ServiceError } from './_base';
 import type { PostingLine } from './posting';
@@ -62,31 +57,6 @@ export function sameLedgerLines(a: PostingLine[], b: PostingLine[]): boolean {
 
 function sameDay(a: Date, b: Date): boolean {
   return new Date(a).toISOString().slice(0, 10) === new Date(b).toISOString().slice(0, 10);
-}
-
-/** True when any line of the entry is cleared in a COMPLETED reconciliation. */
-export async function entryHasReconciledLines(ctx: ServiceContext, entryId: string): Promise<boolean> {
-  const lines = await ctx.db
-    .select({ id: journalEntryLines.id })
-    .from(journalEntryLines)
-    .where(eq(journalEntryLines.journalEntryId, entryId));
-  if (lines.length === 0) return false;
-  const [hit] = await ctx.db
-    .select({ id: reconciliationItems.id })
-    .from(reconciliationItems)
-    .innerJoin(reconciliations, eq(reconciliationItems.reconciliationId, reconciliations.id))
-    .where(
-      and(
-        inArray(
-          reconciliationItems.journalEntryLineId,
-          lines.map((l) => l.id),
-        ),
-        eq(reconciliationItems.isCleared, true),
-        eq(reconciliations.status, 'completed'),
-      ),
-    )
-    .limit(1);
-  return Boolean(hit);
 }
 
 export type EditPlan = 'unchanged' | 'repost';

@@ -30,6 +30,8 @@ export interface ReportPdfInput {
   totals?: PdfCell[][];
   /** Landscape US Letter (792x612) instead of portrait (612x792). */
   landscape?: boolean;
+  /** The report's notes ("only the first 50,000 lines…"), printed in full under the table. */
+  notes?: string[];
   /**
    * The company brand (lib/services/branding.ts loadBrand): its logo prints at the top right of
    * the first page, and the title and heading rule take its color. Omitted or empty: the plain
@@ -118,24 +120,82 @@ export function fitText(text: string, font: Pick<PDFFont, 'widthOfTextAtSize' | 
 }
 
 /**
- * Distribute the available width across columns, weighted by the wider of the
- * header and the longest sampled cell, with a sane minimum per column.
+ * Break text into lines no wider than maxWidth, at spaces. A single word wider than the line is
+ * cut where it stops fitting; nothing is dropped or shortened (a note is printed in full).
  */
-function computeColumnWidths(
+export function wrapText(text: string, font: Pick<PDFFont, 'widthOfTextAtSize' | 'getCharacterSet'>, size: number, maxWidth: number): string[] {
+  const fits = (t: string) => font.widthOfTextAtSize(t, size) <= maxWidth;
+  const lines: string[] = [];
+  let line = '';
+  for (let word of pdfSafeText(text, font as PDFFont).split(' ').filter((w) => w !== '')) {
+    if (line && fits(`${line} ${word}`)) {
+      line = `${line} ${word}`;
+      continue;
+    }
+    if (line) lines.push(line);
+    while (!fits(word) && word.length > 1) {
+      let n = word.length - 1;
+      while (n > 1 && !fits(word.slice(0, n))) n--;
+      lines.push(word.slice(0, n));
+      word = word.slice(n);
+    }
+    line = word;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+/** Smallest size an amount is drawn at when its column is too narrow for the normal size. */
+const MIN_AMOUNT_FONT_SIZE = 5;
+/** Space kept clear inside a column (drawRow draws into `width - CELL_INSET`). */
+const CELL_INSET = 6;
+
+type Measure = Pick<PDFFont, 'widthOfTextAtSize' | 'getCharacterSet'>;
+
+/**
+ * An amount is never cut short: "1,234,5…" reads as a number, and a wrong one. When it does not
+ * fit at the normal size it is drawn smaller (down to MIN_AMOUNT_FONT_SIZE); below that it is
+ * drawn whole at that size and runs over the column's left edge rather than lose digits.
+ */
+export function fitAmount(text: string, font: Measure, size: number, maxWidth: number): { text: string; size: number } {
+  const t = pdfSafeText(text, font as PDFFont);
+  const w = font.widthOfTextAtSize(t, size);
+  if (w <= maxWidth || w === 0) return { text: t, size };
+  return { text: t, size: Math.max(MIN_AMOUNT_FONT_SIZE, Math.floor(((size * maxWidth) / w) * 10) / 10) };
+}
+
+/**
+ * Distribute the available width across columns, weighted by the wider of the header and the
+ * longest cell, with a sane minimum per column.
+ *
+ * Amount columns come first: each is measured over EVERY row and the totals (in bold, as they are
+ * drawn) and gets the width its widest amount needs, taken from the text columns, which can be
+ * shortened with an ellipsis without changing what they say. The widths used to come from the
+ * first 200 rows in the regular font, shared out in proportion: a wide memo column squeezed the
+ * amount columns, and a grand total (the widest amount, last, in bold) was cut to "1,234,5…".
+ */
+export function computeColumnWidths(
   columns: PdfColumn[],
   rows: PdfCell[][],
-  font: PDFFont,
+  font: Measure,
   available: number,
+  totals: PdfCell[][] = [],
+  bold: Measure = font,
 ): number[] {
   const sample = rows.slice(0, 200);
-  const weights = columns.map((col, i) => {
-    let max = font.widthOfTextAtSize(pdfSafeText(col.header, font), HEADER_FONT_SIZE);
-    for (const row of sample) {
+  const widest = (i: number, from: PdfCell[][], f: Measure) => {
+    let max = 0;
+    for (const row of from) {
       const text = cellText(row[i]);
       if (!text) continue;
-      const w = font.widthOfTextAtSize(pdfSafeText(text, font), BODY_FONT_SIZE);
+      const w = f.widthOfTextAtSize(pdfSafeText(text, f as PDFFont), BODY_FONT_SIZE);
       if (w > max) max = w;
     }
+    return max;
+  };
+  const header = (i: number) => bold.widthOfTextAtSize(pdfSafeText(columns[i].header, bold as PDFFont), HEADER_FONT_SIZE);
+  const weights = columns.map((col, i) => {
+    const max = Math.max(header(i), widest(i, col.numeric ? rows : sample, font), widest(i, totals, bold));
     return Math.min(max + 10, available); // padding; cap runaway columns
   });
   const totalWeight = weights.reduce((s, w) => s + w, 0) || 1;
@@ -144,6 +204,36 @@ function computeColumnWidths(
   // Re-normalize after the min-width clamp so the table still fits the page.
   const sum = widths.reduce((s, w) => s + w, 0);
   if (sum > available) widths = widths.map((w) => (w / sum) * available);
+
+  // What each amount column needs for its widest amount (not its header: a header may be cut).
+  const need = columns.map((col, i) =>
+    col.numeric ? Math.max(widest(i, rows, font), widest(i, totals, bold)) + CELL_INSET + 1 : 0,
+  );
+  let short = 0;
+  for (let i = 0; i < columns.length; i++) if (need[i] > widths[i]) short += need[i] - widths[i];
+  if (short > 0) {
+    // Room the text columns can give up (down to the minimum), then the amount columns that
+    // have more than they need.
+    const spare = columns.map((col, i) => (col.numeric ? Math.max(0, widths[i] - need[i]) : Math.max(0, widths[i] - minWidth)));
+    let given = 0;
+    const give = (isNumeric: boolean) => {
+      const pool = spare.reduce((s2, v, i) => (Boolean(columns[i].numeric) === isNumeric ? s2 + v : s2), 0);
+      if (pool <= 0 || short <= 0) return;
+      const take = Math.min(pool, short);
+      for (let i = 0; i < columns.length; i++) {
+        if (Boolean(columns[i].numeric) !== isNumeric || spare[i] <= 0) continue;
+        widths[i] -= (spare[i] / pool) * take;
+      }
+      short -= take;
+      given += take;
+    };
+    give(false);
+    give(true);
+    // Hand what was freed to the amount columns that are short, in proportion to what they lack.
+    const lack = columns.map((_, i) => Math.max(0, need[i] - widths[i]));
+    const lacking = lack.reduce((s2, v) => s2 + v, 0);
+    if (lacking > 0) for (let i = 0; i < columns.length; i++) widths[i] += (lack[i] / lacking) * Math.min(given, lacking);
+  }
   return widths;
 }
 
@@ -156,7 +246,7 @@ export async function buildReportPdf(input: ReportPdfInput): Promise<Uint8Array>
 
   const [pw, ph] = input.landscape ? [LETTER[1], LETTER[0]] : LETTER;
   const available = pw - MARGIN * 2;
-  const widths = computeColumnWidths(input.columns, input.rows, font, available);
+  const widths = computeColumnWidths(input.columns, input.rows, font, available, input.totals ?? [], bold);
   // X offset of each column's left edge.
   const xOffsets: number[] = [];
   let acc = MARGIN;
@@ -244,10 +334,13 @@ export async function buildReportPdf(input: ReportPdfInput): Promise<Uint8Array>
     input.columns.forEach((col, i) => {
       const raw = cellText(cells[i]);
       if (!raw) return;
-      const text = fitText(raw, f, BODY_FONT_SIZE, widths[i] - 6);
-      const tw = f.widthOfTextAtSize(text, BODY_FONT_SIZE);
+      // Text is shortened with an ellipsis; an amount never is (fitAmount draws it smaller).
+      const fitted = col.numeric
+        ? fitAmount(raw, f, BODY_FONT_SIZE, widths[i] - CELL_INSET)
+        : { text: fitText(raw, f, BODY_FONT_SIZE, widths[i] - CELL_INSET), size: BODY_FONT_SIZE };
+      const tw = f.widthOfTextAtSize(fitted.text, fitted.size);
       const x = col.numeric ? xOffsets[i] + widths[i] - 3 - tw : xOffsets[i];
-      page.drawText(text, { x, y, size: BODY_FONT_SIZE, font: f, color: NAVY });
+      page.drawText(fitted.text, { x, y, size: fitted.size, font: f, color: NAVY });
     });
     y -= ROW_HEIGHT;
   };
@@ -263,6 +356,27 @@ export async function buildReportPdf(input: ReportPdfInput): Promise<Uint8Array>
       color: RULE,
     });
     for (const row of input.totals) drawRow(row, true);
+  }
+
+  // --- Notes ----------------------------------------------------------------
+  // What the screen shows under the report (a list cut short, a basis caveat): in full, wrapped
+  // across the page, so a printed report never looks more complete than it is.
+  const notes = (input.notes ?? []).filter((n) => typeof n === 'string' && n.trim() !== '');
+  if (notes.length > 0) {
+    const NOTE_SIZE = 8;
+    const NOTE_LINE = 11;
+    y -= 4;
+    for (const note of notes) {
+      for (const line of wrapText(note, font, NOTE_SIZE, available)) {
+        if (y < MARGIN + NOTE_LINE) {
+          page = doc.addPage([pw, ph]);
+          y = ph - MARGIN;
+        }
+        page.drawText(line, { x: MARGIN, y, size: NOTE_SIZE, font, color: GRAY });
+        y -= NOTE_LINE;
+      }
+      y -= 3;
+    }
   }
 
   // --- Page numbers + footer (second pass, page count is now known) --------

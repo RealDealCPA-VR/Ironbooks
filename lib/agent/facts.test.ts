@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { OperationInput } from './contract';
-import { UNREADABLE_ID, amountOf, amountShown, factsOf, withLedgerAccounts } from './facts';
+import { UNREADABLE_ID, amountOf, amountShown, classForInput, factsOf, withLedgerAccounts } from './facts';
 import type { Operation } from './operations/types';
 
 function op(over: Partial<Operation> = {}): Operation {
@@ -302,6 +302,50 @@ describe('factsOf: whatever it is given', () => {
       date: null,
       closedPeriod: false,
     });
+  });
+});
+
+describe('factsOf: the class a request\'s own input gives it (classForInput)', () => {
+  const byAction = op({
+    class: 'change',
+    classByInput: { from: 'body', field: 'action', classes: { setClearedMany: 'prepare', complete: 'change' }, otherwise: 'change' },
+  });
+  const byQuery = op({ class: 'outside', classByInput: { from: 'query', field: 'ai', classes: { '1': 'outside' }, otherwise: 'read' } });
+
+  it.each([
+    [{ body: { action: 'setClearedMany' } }, 'prepare'],
+    [{ body: { action: 'complete' } }, 'change'],
+    // Exactly as the route compares it: another spelling, another type or none is what the route then does.
+    [{ body: { action: 'SetClearedMany' } }, 'change'],
+    [{ body: { action: ' setClearedMany' } }, 'change'],
+    [{ body: { action: ['setClearedMany'] } }, 'change'],
+    [{ body: { action: 1 } }, 'change'],
+    [{ body: {} }, 'change'],
+    [{ query: { action: 'setClearedMany' } }, 'change'],
+    // An inherited name is not a value the table names.
+    [{ body: { action: 'toString' } }, 'change'],
+    [{ body: { action: '__proto__' } }, 'change'],
+    [{}, 'change'],
+  ])('a body field: %j is %s', (input, cls) => {
+    expect(facts(byAction, input as OperationInput).inputClass).toBe(cls);
+  });
+
+  it.each([
+    [{ query: { ai: '1' } }, 'outside'],
+    [{ query: { ai: ['1', '0'] } }, 'outside'],
+    [{ query: { ai: ['0', '1'] } }, 'read'],
+    [{ query: { ai: '0' } }, 'read'],
+    [{ query: {} }, 'read'],
+    [{ body: { ai: '1' } }, 'read'],
+    [{}, 'read'],
+  ])('a query parameter, its first value as searchParams.get reads it: %j is %s', (input, cls) => {
+    expect(facts(byQuery, input as OperationInput).inputClass).toBe(cls);
+  });
+
+  it('has no input class for an operation without a table, or for a request of the wrong shape', () => {
+    expect('inputClass' in facts(op(), { body: { action: 'setClearedMany' } })).toBe(false);
+    expect(classForInput(op(), { body: { action: 'complete' } })).toBeNull();
+    expect(factsOf(byAction, null as never, { closingDate: null }).inputClass).toBe('change');
   });
 });
 

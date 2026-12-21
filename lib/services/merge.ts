@@ -40,6 +40,7 @@ import {
   timeEntries,
   mileageLogs,
   accounts,
+  journalEntries,
   journalEntryLines,
   bankAccounts,
   items,
@@ -294,6 +295,8 @@ export async function mergeCustomers(
     // other customer-named lines follow the customer. Only the name changes — amounts and
     // accounts stay put — but posted lines are immutable outside a sanctioned rewrite.
     const jelRows = await repointJournalNames(tx, 'customer', fromId, toId);
+    // Payment entries are tagged "customer:<id>" (payments.ts): they follow the customer as well.
+    await repointJournalSources(tx, 'customer', fromId, toId);
     // Wave-2 lists: sweep every remaining foreign key to the customer (sales receipts, tables
     // added by other modules, ...) and carry dated notes / to-dos over. The sub-customer
     // hierarchy is handled explicitly so the survivor can never become its own parent.
@@ -445,6 +448,8 @@ export async function mergeVendors(
 
     // Named General Journal lines follow the vendor (A/P open items from journal entries).
     const jelRows = await repointJournalNames(tx, 'vendor', fromId, toId);
+    // Bill payment entries are tagged "vendor:<id>" (billPayments.ts).
+    await repointJournalSources(tx, 'vendor', fromId, toId);
     // Wave-2 lists: sweep every remaining foreign key to the vendor (items' preferred vendor,
     // item receipts, tables added by other modules, ...) and carry notes / to-dos over.
     const sweptVendor = await repointForeignKeys(tx, 'vendors', fromId, toId);
@@ -521,6 +526,28 @@ async function repointJournalNames(
     .set({ entityId: toId })
     .where(and(eq(journalEntryLines.entityType, entityType), eq(journalEntryLines.entityId, fromId)))
     .returning({ id: journalEntryLines.id });
+  return rows.length;
+}
+
+/**
+ * Entries that name the customer or vendor in their source ("customer:<id>" on a received
+ * payment's entry, "vendor:<id>" on a bill payment's) follow the merge too. Reports and the
+ * customer statement find the name through it: left behind, the merged-away customer's payments
+ * kept showing under the old (inactive) name and were missing from the survivor's statement.
+ * Only the source text changes; lines, accounts and amounts are untouched.
+ */
+async function repointJournalSources(
+  tx: ServiceContext,
+  entityType: 'customer' | 'vendor',
+  fromId: string,
+  toId: string,
+): Promise<number> {
+  await allowLedgerRewrite(tx, 'merge');
+  const rows = await tx.db
+    .update(journalEntries)
+    .set({ sourceRef: `${entityType}:${toId}` })
+    .where(and(eq(journalEntries.companyId, tx.companyId), eq(journalEntries.sourceRef, `${entityType}:${fromId}`)))
+    .returning({ id: journalEntries.id });
   return rows.length;
 }
 

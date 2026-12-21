@@ -25,7 +25,7 @@ import { salesTaxLiabilityReport } from './accountant/salesTaxLedger';
 import type { ServiceContext } from './_base';
 import { postJournalEntry } from './posting';
 import { condensePeriod } from './condense';
-import { paySalesTax } from './liabilityPayments';
+import { legacyUnattributedSalesTaxCheck } from '@/test/helpers/salesTaxPayments';
 import {
   saveAttachment, deleteAttachment, getAttachmentFile, safeAttachmentPath, attachmentAbsolutePath,
 } from './attachments';
@@ -83,7 +83,8 @@ describe('condense releases every foreign key to the removed entries', () => {
         { accountId: rev, credit: '500.00' },
       ],
     });
-    const taxEntry = await paySalesTax(ctx, {
+    // A check that names no agency (as older versions wrote): condense may remove its entry.
+    const taxEntry = await legacyUnattributedSalesTaxCheck(ctx, {
       amount: '25.00',
       date: new Date('2024-01-31T00:00:00Z'),
       paymentAccountId: bank,

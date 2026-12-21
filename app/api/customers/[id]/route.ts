@@ -1,6 +1,7 @@
 /**
  * GET    /api/customers/[id]  — fetch a single customer.
- * PATCH  /api/customers/[id]  — update mutable fields.
+ * PATCH  /api/customers/[id]  — update mutable fields; { isActive: true } makes an inactive
+ *                               customer active again.
  * DELETE /api/customers/[id]  — soft-deactivate (isActive = false).
  */
 import { NextRequest, NextResponse } from 'next/server';
@@ -10,6 +11,7 @@ import {
   getCustomer,
   updateCustomer,
   deactivateCustomer,
+  reactivateCustomer,
 } from '@/lib/services/customers';
 import { ServiceError } from '@/lib/services/_base';
 import { expectedVersion, withVersionCheck } from '@/lib/services/concurrency';
@@ -51,9 +53,16 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
     }
     // Multi-user: 409 if someone else saved this customer since it was loaded.
-    const customer = await withVersionCheck(ctx, 'customer', id, expectedVersion(req), (c) =>
-      updateCustomer(c, id, parsed.data),
-    );
+    const { isActive, ...fields } = parsed.data;
+    const customer = await withVersionCheck(ctx, 'customer', id, expectedVersion(req), async (c) => {
+      // Make Active (the list's "Show inactive" view): the only way back for a customer made
+      // inactive once the Undo of that has gone.
+      if (isActive === true) {
+        const row = await reactivateCustomer(c, id);
+        if (Object.keys(fields).length === 0) return row;
+      }
+      return updateCustomer(c, id, fields);
+    });
     return NextResponse.json(customer);
   } catch (err) {
     return errorResponse(err);

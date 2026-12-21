@@ -13,11 +13,6 @@
     "agent:registry": "node scripts/agent-registry.mjs",
     "agent:registry:check": "node scripts/agent-registry.mjs --check",
     "start": "next start",
-    "lint": "next lint",
-    "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "node scripts/e2e.mjs",
@@ -143,7 +138,7 @@
       "drizzle/**/*",
       "build/icon.png",
       "build/icon.ico",
-      "!node_modules/{next,@next,@img,sharp,@swc,react,react-dom,scheduler,@electric-sql,pdfjs-dist,pdf-lib,@pdf-lib,@anthropic-ai,@neondatabase,drizzle-orm,next-auth,@auth,date-fns,lucide-react,zod,nodemailer,papaparse,fast-xml-parser,xml2js,decimal.js,qrcode.react,adm-zip,bcryptjs,tailwind-merge,tailwindcss-animate,clsx,typescript,tesseract.js,tesseract.js-core,@tesseract.js-data}/**"
+      "!node_modules/{next,@next,@img,sharp,@swc,react,react-dom,scheduler,@electric-sql,pdfjs-dist,pdf-lib,@pdf-lib,@anthropic-ai,drizzle-orm,date-fns,lucide-react,zod,nodemailer,papaparse,fast-xml-parser,decimal.js,qrcode.react,adm-zip,bcryptjs,tailwind-merge,tailwindcss-animate,clsx,typescript,tesseract.js,tesseract.js-core,@tesseract.js-data}/**"
     ],
     "extraResources": [
       {

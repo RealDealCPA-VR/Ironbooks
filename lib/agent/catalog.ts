@@ -203,7 +203,7 @@ const unwrap = (v: Any, key: string) => (v && typeof v === 'object' && v[key] &&
 const TRANSACTIONS: RecordKind[] = [
   {
     type: 'journal_entry', label: 'journal entry', entity: 'journal_entry', path: '/api/journal-entries', editMethod: 'PATCH', editSchema: updateJournalEntrySchema,
-    edit: (ctx, id, c) => updateEntry(ctx, id, { date: c.date, description: c.description, reference: c.reference ?? null, lines: c.lines, isAdjusting: c.isAdjusting, allowReconciledEdit: c.allowReconciledEdit }),
+    edit: (ctx, id, c) => updateEntry(ctx, id, { date: c.date, description: c.description, reference: c.reference ?? null, lines: c.lines, isAdjusting: c.isAdjusting, currency: c.currency ?? null, exchangeRate: c.exchangeRate ?? null, allowReconciledEdit: c.allowReconciledEdit }),
     remove: (ctx, id) => voidEntry(ctx, id),
     shape: (r) => documentResult('journal_entry', unwrap(r, 'entry')),
   },
@@ -351,7 +351,7 @@ const ENTER: AgentActionDef<Any>[] = [
     schema: createJournalEntrySchema,
     describe: (_ctx, i) => `Journal entry ${day(i.date)}: ${i.description} (${linesTotal(i.lines)})`,
     answer: (r) => documentResult('journal_entry', unwrap(r, 'entry')),
-    run: async (ctx, i) => documentResult('journal_entry', await createManualEntry(ctx, { date: i.date, description: i.description, reference: i.reference ?? null, lines: i.lines, isAdjusting: i.isAdjusting })),
+    run: async (ctx, i) => documentResult('journal_entry', await createManualEntry(ctx, { date: i.date, description: i.description, reference: i.reference ?? null, lines: i.lines, isAdjusting: i.isAdjusting, currency: i.currency ?? null, exchangeRate: i.exchangeRate ?? null })),
   },
   {
     name: 'enter_invoice',

@@ -363,11 +363,9 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
         matchedEntryId: entry.id,
         ...(input.payee ? { payee: input.payee } : {}),
       })
-      .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.matched, false)))
+      .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.matched, false), eq(bankTransactions.excluded, false)))
       .returning();
-    if (!updated) {
-      throw new ServiceError('CONFLICT', 'Bank transaction is already matched/categorized.');
-    }
+    if (!updated) throw await lineNoLongerOpen(tx, txn.id);
 
     await writeAudit(tx, {
       action: 'update',
@@ -442,15 +440,26 @@ export async function bulkApplyRules(
 export async function categorizeSuggested(
   ctx: ServiceContext,
   bankAccountId: string,
+  /**
+   * Foreign-currency account only: the rate typed on the review screen, used for every line this
+   * run adds (as single Add and bulk accept do). Left out, each line takes the currency list's rate.
+   */
+  opts: { exchangeRate?: string | number | null } = {},
 ): Promise<number> {
   // Validate ownership.
   const [ba] = await ctx.db
-    .select({ id: bankAccounts.id })
+    .select({ id: bankAccounts.id, accountId: bankAccounts.accountId })
     .from(bankAccounts)
     .where(
       and(eq(bankAccounts.id, bankAccountId), eq(bankAccounts.companyId, ctx.companyId)),
     );
   if (!ba) throw notFound('Bank account');
+  // A rate that cannot be used is said once, up front: below, a line that fails is only skipped,
+  // so a mistyped rate would otherwise add nothing and say nothing.
+  if (opts.exchangeRate != null && opts.exchangeRate !== '') {
+    const feedCurrency = await foreignCurrencyOfAccount(ctx, ba.accountId);
+    if (feedCurrency) await currencyRate(ctx, feedCurrency, opts.exchangeRate);
+  }
 
   const candidates = await ctx.db
     .select()
@@ -473,6 +482,16 @@ export async function categorizeSuggested(
   // A bulk post: never double-book or redo an Unmatch (lib/services/autoPostGuard.ts).
   const { autoPostBlockers } = await import('./autoPostGuard');
   const blockers = await autoPostBlockers(ctx, bankAccountId, candidates.map((t) => t.id));
+  // Accounts made inactive since the rule was written. A person can still choose one on a line;
+  // a rule must not go on posting there unseen, so its lines stay in review with the suggestion.
+  const inactiveAccounts = new Set(
+    (
+      await ctx.db
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.isActive, false)))
+    ).map((a) => a.id),
+  );
   let count = 0;
   for (const txn of candidates) {
     if (!txn.suggestedAccountId || blockers.has(txn.id)) continue;
@@ -486,6 +505,7 @@ export async function categorizeSuggested(
         .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.companyId, ctx.companyId)));
       continue;
     }
+    if (inactiveAccounts.has(rule.setAccountId!)) continue;
     try {
       await inTransaction(ctx, async (tx) => {
         await categorize(tx, {
@@ -494,6 +514,7 @@ export async function categorizeSuggested(
           classId: rule.setClassId ?? null,
           payee: rule.setPayee ?? null,
           memo: rule.setMemo ?? null,
+          exchangeRate: opts.exchangeRate ?? null,
           source: 'rule',
           ruleId: rule.id,
         });
@@ -837,11 +858,9 @@ async function matchTransactionInTx(
     const [updated] = await tx.db
       .update(bankTransactions)
       .set({ matched: true, matchedEntryId: entry.id })
-      .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.matched, false)))
+      .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.matched, false), eq(bankTransactions.excluded, false)))
       .returning();
-    if (!updated) {
-      throw new ServiceError('CONFLICT', 'Bank transaction is already matched/categorized.');
-    }
+    if (!updated) throw await lineNoLongerOpen(tx, txn.id);
 
     await writeAudit(tx, {
       action: 'update',
@@ -863,6 +882,26 @@ async function matchTransactionInTx(
  * Exclude a staged bank transaction from review (duplicate / personal charge).
  * Excluded rows leave the review queue but stay in the table for restore.
  */
+/**
+ * Why a line that was open when it was read can no longer be marked. The writes that match,
+ * categorize or exclude a line all require it to be still unmatched AND still not excluded: with
+ * only "unmatched" checked, a line excluded in another window between the read and the write was
+ * categorized anyway and ended up excluded with a posted entry behind it.
+ */
+async function lineNoLongerOpen(ctx: ServiceContext, id: string, doing: 'categorizing' | 'excluding' = 'categorizing'): Promise<ServiceError> {
+  const [now] = await ctx.db
+    .select({ matched: bankTransactions.matched, excluded: bankTransactions.excluded })
+    .from(bankTransactions)
+    .where(eq(bankTransactions.id, id));
+  if (now?.excluded && !now.matched) {
+    return new ServiceError(
+      'CONFLICT',
+      doing === 'excluding' ? 'Bank transaction is already excluded.' : 'Bank transaction is excluded. Restore it before categorizing.',
+    );
+  }
+  return new ServiceError('CONFLICT', 'Bank transaction is already matched/categorized.');
+}
+
 export async function excludeTransaction(ctx: ServiceContext, bankTransactionId: string) {
   const txn = await loadTransaction(ctx, bankTransactionId);
   if (txn.matched) {
@@ -879,11 +918,9 @@ export async function excludeTransaction(ctx: ServiceContext, bankTransactionId:
     const [updated] = await tx.db
       .update(bankTransactions)
       .set({ excluded: true })
-      .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.matched, false)))
+      .where(and(eq(bankTransactions.id, txn.id), eq(bankTransactions.matched, false), eq(bankTransactions.excluded, false)))
       .returning();
-    if (!updated) {
-      throw new ServiceError('CONFLICT', 'Bank transaction is already matched/categorized.');
-    }
+    if (!updated) throw await lineNoLongerOpen(tx, txn.id, 'excluding');
 
     await writeAudit(tx, {
       action: 'update',

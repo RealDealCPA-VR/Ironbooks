@@ -209,6 +209,11 @@ const bulkItemSchema = z.object({
     .nullable()
     .optional()
     .describe("Foreign-currency accounts only: home-currency units per 1 unit, as decimal text; leave out for the currency list's rate."),
+  addAnyway: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe('true: add the line although a transaction already in the books looks like the same payment (the Match suggestion). Leave out and such a line is refused, so it is not booked twice.'),
 });
 
 const bulkExchangeRate = z

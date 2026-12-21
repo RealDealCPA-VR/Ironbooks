@@ -15,6 +15,7 @@ import { isWindows1252 } from '@/lib/textEncode';
 import { stampSandbox } from './sandboxStamp';
 import {
   MONEY_COLUMNS,
+  NOT_RECORDED_YET,
   NUMERIC_COLUMNS,
   defaultDesign,
   normalizeDesign,
@@ -404,8 +405,26 @@ export async function renderFormPdf(
   return pdf.save();
 }
 
-/** Sample document for template previews (the designer page). */
+/**
+ * Sample document for template previews (the designer page). Fields and columns the form does not
+ * record yet (NOT_RECORDED_YET) are left empty, so the preview shows what a printed form shows:
+ * the sample used to fill a Rep, Project or Serviced date that no real form ever printed.
+ */
 export function sampleFormDocument(formType: FormType, companyName = 'Your Company'): FormDocument {
+  const doc = sampleWithEveryField(formType, companyName);
+  const unrecorded = NOT_RECORDED_YET[formType];
+  if (unrecorded.length === 0) return doc;
+  const drop = <T extends Record<string, unknown>>(o: T): T =>
+    Object.fromEntries(Object.entries(o).filter(([k]) => !unrecorded.includes(k))) as T;
+  return {
+    ...doc,
+    fields: drop(doc.fields),
+    lines: doc.lines.map(drop),
+    memo: unrecorded.includes('memo') ? null : doc.memo,
+  };
+}
+
+function sampleWithEveryField(formType: FormType, companyName: string): FormDocument {
   const company = {
     name: companyName,
     addressLines: ['123 Main Street', 'Springfield, IL 62701'],

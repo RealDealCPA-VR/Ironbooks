@@ -20,6 +20,7 @@
 
 import { PDFDocument, StandardFonts, rgb, PageSizes } from 'pdf-lib';
 import { stampSandbox } from './sandboxStamp';
+import { pdfSafe } from './template';
 
 // ---------------------------------------------------------------------------
 // Data types
@@ -94,12 +95,26 @@ const COLOR_GRAY = rgb(0.45, 0.45, 0.5);
 // renderPackingSlipPdf
 // ---------------------------------------------------------------------------
 
-export async function renderPackingSlipPdf(data: PackingSlipData): Promise<Uint8Array> {
+/**
+ * Every text in the data made safe for the standard PDF fonts. A character they cannot draw
+ * (Chinese, Cyrillic, an emoji in an item name) made pdf-lib throw, so no packing slip printed.
+ */
+function safeText<T>(value: T): T {
+  if (typeof value === 'string') return pdfSafe(value) as T;
+  if (Array.isArray(value)) return value.map((v) => safeText(v)) as T;
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, safeText(v)])) as T;
+  }
+  return value;
+}
+
+export async function renderPackingSlipPdf(input: PackingSlipData): Promise<Uint8Array> {
+  const data = safeText(input);
   const pdfDoc = await PDFDocument.create();
   const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-  const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+  let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
 
   let cursor = PAGE_H - 48;
 
@@ -278,8 +293,14 @@ export async function renderPackingSlipPdf(data: PackingSlipData): Promise<Uint8
         size: 8,
         color: COLOR_GRAY,
       });
-      cursor -= ROW_H;
-      break;
+      // Carry on on a new page. The loop used to stop here: the rest of the lines were not
+      // printed and Total units counted only the first page.
+      page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      cursor = PAGE_H - 48;
+      page.drawText(`${trunc(data.customerName, 45)} (continued)`, { x: MARGIN_L, y: cursor, font: regular, size: 9, color: COLOR_GRAY });
+      cursor -= 10;
+      drawRule(cursor);
+      cursor -= 16;
     }
 
     const itemStr = trunc(String(line.itemName ?? ''), 24);

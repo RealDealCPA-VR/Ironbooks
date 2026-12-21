@@ -256,3 +256,21 @@ describe('agent operation registry: completeness', () => {
     ).toBe(0);
   });
 });
+
+// A coding agent adding a route reads AGENTS.md and docs/agents/README.md, not this file. If
+// their rules forget the registry step, the new route fails the two tests above with no hint
+// of what to do (gap audit 2026-12-20, F25-06).
+describe('agent operation registry: the step is in the rules for coding agents', () => {
+  for (const doc of ['AGENTS.md', 'docs/agents/README.md']) {
+    it(`${doc} says to classify a new route and run npm run agent:registry`, () => {
+      const text = fs.readFileSync(path.join(root, doc), 'utf8');
+      expect(text).toContain('lib/agent/operations/classes/<bucket>.ts');
+      expect(text).toContain('npm run agent:registry');
+    });
+  }
+
+  it('names a script that package.json has', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+    expect(pkg.scripts['agent:registry']).toContain('scripts/agent-registry.mjs');
+  });
+});

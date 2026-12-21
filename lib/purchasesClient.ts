@@ -83,3 +83,28 @@ export interface PurchaseVendor {
 export function vendorPrefillAccountIds(v: PurchaseVendor | undefined | null): string[] {
   return (v?.prefillAccountIds ?? []).filter(Boolean).slice(0, 3);
 }
+
+/** A liability payment refused because it pays more than is owed (409, details.overpayment). */
+export function isOverpaymentError(err: unknown): err is ApiError {
+  return (
+    err instanceof ApiError &&
+    err.status === 409 &&
+    Boolean((err.details as { overpayment?: unknown } | null | undefined)?.overpayment)
+  );
+}
+
+/**
+ * Run `send(false)`; when the payment is more than the liability account shows owed (it may
+ * already be paid), show the server's message, ask, and send again with `send(true)`. Returns
+ * null when the person chose not to record it (or `send` itself returned null).
+ */
+export async function saveWithOverpaymentCheck<T>(send: (allowOverpayment: boolean) => Promise<T | null>): Promise<T | null> {
+  try {
+    return await send(false);
+  } catch (err) {
+    if (!isOverpaymentError(err)) throw err;
+    const ok = typeof window !== 'undefined' && window.confirm(`${err.message}\n\nRecord this payment anyway?`);
+    if (!ok) return null;
+    return send(true);
+  }
+}

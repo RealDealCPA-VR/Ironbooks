@@ -49,6 +49,7 @@ import {
   RULE_OPERATORS,
   RULE_TEXT_FIELDS,
   patternOf,
+  patternNamesNoPayee,
   pickRule,
   ruleMatches,
   sortRules,
@@ -379,10 +380,6 @@ function staleRule(r: BankRule) {
   });
 }
 
-export async function setBankRuleEnabled(ctx: ServiceContext, id: string, enabled: boolean): Promise<BankRule> {
-  return updateBankRule(ctx, id, { enabled });
-}
-
 /** Delete a rule (soft: is_active = false, kept for the audit trail). */
 export async function deleteBankRule(ctx: ServiceContext, id: string): Promise<void> {
   const before = await getBankRule(ctx, id);
@@ -416,6 +413,7 @@ export async function refreshStaleSuggestions(ctx: ServiceContext, opts: { bankA
       id: bankTransactions.id,
       description: bankTransactions.description,
       payee: bankTransactions.payee,
+      bankPayee: bankTransactions.bankPayee,
       amount: bankTransactions.amount,
       bankAccountId: bankTransactions.bankAccountId,
       suggestedAccountId: bankTransactions.suggestedAccountId,
@@ -536,7 +534,7 @@ export async function testBankRule(
 
   const hits: RuleTestHit[] = [];
   for (const t of rows) {
-    const txn = { description: t.description, payee: t.payee, amount: t.amount, bankAccountId: t.bankAccountId };
+    const txn = { description: t.description, payee: t.payee, bankPayee: t.bankPayee, amount: t.amount, bankAccountId: t.bankAccountId };
     if (!ruleMatches(probe, txn)) continue;
     const winner = pickRule([...others, probe], txn);
     hits.push({
@@ -842,6 +840,9 @@ export async function learnRuleFromChoice(ctx: ServiceContext, bankTransactionId
     .orderBy(desc(bankCategorizationHistory.createdAt))
     .limit(1);
   if (!h || h.split || !h.pattern || (h.source !== 'user' && h.source !== 'bulk')) return null;
+  // "CHECK 1234" leaves the pattern "CHECK": a rule on it would send every later check to the
+  // account of this one, ahead of every other rule (a new rule goes on top).
+  if (patternNamesNoPayee(h.pattern)) return null;
   const pattern = h.pattern.slice(0, MAX_TEXT);
   const direction: 'in' | 'out' = h.direction === 'in' ? 'in' : 'out';
 

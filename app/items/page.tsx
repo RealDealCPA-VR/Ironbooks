@@ -1,10 +1,12 @@
 'use client';
 
 import { Suspense, useEffect, useState } from 'react';
+import { CustomFieldInputs, saveCustomFieldValues, useCustomFieldNames } from '@/components/CustomFieldInputs';
 import {
   Package,
   Plus,
   Pencil,
+  Power,
   PowerOff,
   Download,
 } from 'lucide-react';
@@ -33,6 +35,7 @@ import { isInventoryAssetAccount } from '@/lib/accountTypes';
 import { useFocusParam } from '@/lib/useFocusParam';
 import { usePreferences } from '@/lib/usePreferences';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { Help } from '@/components/Help';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
 
@@ -65,6 +68,8 @@ interface Item {
   preferredVendorId?: string | null;
   salesTaxCodeId?: string | null;
   uomSetId?: string | null;
+  /** Values of the company's custom fields for items (Preferences > Custom Fields). */
+  customFields?: Record<string, string> | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -108,6 +113,15 @@ interface FormState {
   openingQuantity: string;
   openingValue: string;
   openingAsOf: string;
+  /** How the opening stock is costed: average cost, or a first FIFO cost layer. */
+  openingCosting: 'average' | 'fifo';
+}
+
+/** A part of a bundle (GET /api/items/:id/components). */
+interface BundlePart {
+  componentItemId: string;
+  name: string;
+  quantity: string;
 }
 
 const EMPTY_FORM: FormState = {
@@ -132,6 +146,7 @@ const EMPTY_FORM: FormState = {
   openingQuantity: '',
   openingValue: '',
   openingAsOf: '',
+  openingCosting: 'average',
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -200,6 +215,10 @@ function ItemsPageContent() {
   // Deactivate confirmation
   const [confirmItem, setConfirmItem] = useState<Item | null>(null);
   const [deactivating, setDeactivating] = useState(false);
+  // Show inactive: lists deactivated items too, each with Make Active. A link to an inactive item
+  // (Item Listing: /items?focus=<id>&inactive=1) starts with it on, so ?focus finds the item.
+  const searchParams = useSearchParams();
+  const [includeInactive, setIncludeInactive] = useState(() => searchParams.get('inactive') === '1');
 
   // ── Data fetching ──────────────────────────────────────────────────────────
 
@@ -207,7 +226,7 @@ function ItemsPageContent() {
     setLoading(true);
     try {
       const [data, acctList] = await Promise.all([
-        api.get<{ items: Item[] }>('/api/items'),
+        api.get<{ items: Item[] }>(includeInactive ? '/api/items?includeInactive=true' : '/api/items'),
         api.get<Account[]>('/api/accounts'),
       ]);
       setItems(data.items);
@@ -221,7 +240,51 @@ function ItemsPageContent() {
 
   useEffect(() => {
     fetchItems();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [includeInactive]);
+
+  // The parts of the bundle being edited (they are kept in Build products, /assemblies).
+  const [bundleParts, setBundleParts] = useState<BundlePart[] | null>(null);
+  const editingBundleId = editingItem?.type === 'bundle' ? editingItem.id : null;
+  useEffect(() => {
+    setBundleParts(null);
+    if (!editingBundleId) return;
+    let cancelled = false;
+    api
+      .get<{ components: BundlePart[] }>(`/api/items/${editingBundleId}/components`)
+      .then((d) => {
+        if (!cancelled) setBundleParts(d.components ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setBundleParts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editingBundleId]);
+
+  // An inventory item with parts (a bill of materials, kept in Build products) is an assembly.
+  // QuickBooks names an assembly's Reorder Point its Build Point, and Reminders lists the assembly
+  // under Assemblies to Build when on hand falls to it (lib/services/reminders.ts), so the field
+  // is labelled that way here (gap audit F40-09).
+  const [isAssembly, setIsAssembly] = useState(false);
+  const editingInventoryId = editingItem?.type === 'inventory' ? editingItem.id : null;
+  useEffect(() => {
+    setIsAssembly(false);
+    if (!editingInventoryId) return;
+    let cancelled = false;
+    api
+      .get<{ components: BundlePart[] }>(`/api/items/${editingInventoryId}/components`)
+      .then((d) => {
+        if (!cancelled) setIsAssembly((d.components ?? []).length > 0);
+      })
+      .catch(() => {
+        // Without the parts list the field keeps its plain Reorder Point label.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editingInventoryId]);
 
   const incomeAccounts = accounts.filter((a) => a.type === 'revenue');
   const expenseAccounts = accounts.filter((a) => a.type === 'expense');
@@ -232,9 +295,14 @@ function ItemsPageContent() {
 
   // ── Modal helpers ──────────────────────────────────────────────────────────
 
+  // Custom fields defined for items, and this item's values.
+  const customFieldNames = useCustomFieldNames('item');
+  const [customValues, setCustomValues] = useState<Record<string, string>>({});
+
   function openCreate() {
     setEditingItem(null);
     setForm(EMPTY_FORM);
+    setCustomValues({});
     setModalOpen(true);
   }
 
@@ -262,7 +330,9 @@ function ItemsPageContent() {
       openingQuantity: '',
       openingValue: '',
       openingAsOf: '',
+      openingCosting: 'average',
     });
+    setCustomValues({ ...(item.customFields ?? {}) });
     setModalOpen(true);
   }
 
@@ -310,23 +380,38 @@ function ItemsPageContent() {
       preferredVendorId: form.preferredVendorId || null,
       salesTaxCodeId: form.salesTaxCodeId || null,
       uomSetId: form.uomSetId || null,
-      // Opening quantity on hand: new inventory items only (posts vs Opening Balance Equity).
-      ...(!editingItem && form.type === 'inventory' && form.openingQuantity.trim()
+      // Opening quantity on hand: new untracked inventory items only (posts vs Opening Balance
+      // Equity; serial- or lot-tracked stock needs its numbers, so it is added after the item).
+      ...(!editingItem && form.type === 'inventory' && form.trackingMode === 'none' && form.openingQuantity.trim()
         ? {
             openingQuantity: form.openingQuantity.trim(),
             openingValue: form.openingValue.trim() || null,
             openingAsOf: form.openingAsOf ? new Date(form.openingAsOf).toISOString() : undefined,
+            openingCosting: form.openingCosting,
           }
         : {}),
     };
 
     setSaving(true);
     try {
+      // The item is saved first; its custom-field values go with it (a failure there is said,
+      // and the item stays saved).
+      const saveCustom = async (id: string | undefined, original?: Record<string, string> | null) => {
+        if (!id) return;
+        try {
+          await saveCustomFieldValues('item', id, customFieldNames, customValues, original !== undefined ? { original } : undefined);
+        } catch (cfErr) {
+          toast(`The item was saved, but its custom fields were not: ${cfErr instanceof Error ? cfErr.message : 'the save failed'}`, 'danger');
+        }
+      };
       if (editingItem) {
         await api.patch(`/api/items/${editingItem.id}`, payload);
+        // Only what changed; a field cleared on the form is cleared on the item.
+        await saveCustom(editingItem.id, editingItem.customFields ?? null);
         toast('Item updated.', 'success');
       } else {
-        await api.post('/api/items', payload);
+        const created = await api.post<{ item?: { id?: string } }>('/api/items', payload);
+        await saveCustom(created?.item?.id);
         toast('Item created.', 'success');
       }
       closeModal();
@@ -355,6 +440,17 @@ function ItemsPageContent() {
     }
   }
 
+  /** Make an inactive item active again (shown on the rows of "Show inactive"). */
+  async function handleMakeActive(item: Item) {
+    try {
+      await api.patch(`/api/items/${item.id}`, { isActive: true });
+      toast(`"${item.name}" is active again.`, 'success');
+      await fetchItems();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not make the item active.', 'danger');
+    }
+  }
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   const showAccountPickers = !NO_ACCOUNT_TYPES.includes(form.type);
@@ -367,6 +463,15 @@ function ItemsPageContent() {
         icon={Package}
         action={
           <div className="flex items-center gap-2">
+            <label className="flex items-center gap-2 text-sm text-navy/60 cursor-pointer select-none mr-1">
+              <input
+                type="checkbox"
+                checked={includeInactive}
+                onChange={(e) => setIncludeInactive(e.target.checked)}
+                className="rounded border-slate-300 text-electric focus:ring-electric/40"
+              />
+              Show inactive
+            </label>
             <Button
               variant="secondary"
               onClick={() => window.open('/api/export/items.csv', '_blank')}
@@ -421,9 +526,19 @@ function ItemsPageContent() {
             </thead>
             <tbody>
               {items.map((item) => (
-                <Tr key={item.id} data-use-prefill={listItemPrefill({ item })}>
+                <Tr
+                  key={item.id}
+                  data-use-prefill={listItemPrefill({ item })}
+                  data-item-row={item.id}
+                  className={item.isActive === false ? 'opacity-60' : undefined}
+                >
                   <Td className="font-semibold text-navy">
                     <span title={item.description ?? undefined}>{item.name}</span>
+                    {item.isActive === false && (
+                      <Badge tone="neutral" className="ml-2">
+                        Inactive
+                      </Badge>
+                    )}
                   </Td>
                   <Td className="text-navy/50 text-sm">{item.sku ?? '—'}</Td>
                   <Td>
@@ -463,15 +578,27 @@ function ItemsPageContent() {
                       >
                         <Pencil className="h-4 w-4" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        title="Deactivate item"
-                        onClick={() => setConfirmItem(item)}
-                        className="text-red-400 hover:text-red-600 hover:bg-red-50"
-                      >
-                        <PowerOff className="h-4 w-4" />
-                      </Button>
+                      {item.isActive === false ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Make this item active again"
+                          onClick={() => handleMakeActive(item)}
+                        >
+                          <Power className="h-4 w-4" />
+                          Make Active
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Deactivate item"
+                          onClick={() => setConfirmItem(item)}
+                          className="text-red-400 hover:text-red-600 hover:bg-red-50"
+                        >
+                          <PowerOff className="h-4 w-4" />
+                        </Button>
+                      )}
                     </div>
                   </Td>
                 </Tr>
@@ -564,6 +691,48 @@ function ItemsPageContent() {
               Payment items record money already received on the invoice itself:
               Dr Undeposited Funds / Cr Accounts Receivable. No account links apply.
             </p>
+          )}
+          {form.type === 'bundle' && (
+            <div className="rounded-lg bg-navy/5 px-3 py-2 text-xs text-navy/60" data-bundle-parts>
+              <p>
+                A bundle is a group of items sold together. On an invoice, sales receipt, estimate, sales
+                order or credit memo it becomes one line for each of its parts. Its parts are kept in Build
+                products.
+              </p>
+              {editingItem && editingItem.type === 'bundle' ? (
+                <>
+                  <p className="mt-2 font-semibold text-navy/70">Parts in this bundle</p>
+                  {bundleParts === null ? (
+                    <p className="mt-1">Loading the parts…</p>
+                  ) : bundleParts.length === 0 ? (
+                    <p className="mt-1">No parts yet: the bundle adds nothing to a sales form until it has some.</p>
+                  ) : (
+                    <ul className="mt-1 space-y-0.5">
+                      {bundleParts.map((p) => (
+                        <li key={p.componentItemId}>
+                          {p.name} × {Number(p.quantity)}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <Link
+                    href={`/assemblies?focus=${editingItem.id}`}
+                    className="mt-2 inline-block font-semibold text-electric hover:underline"
+                  >
+                    Add or change the parts
+                  </Link>
+                </>
+              ) : (
+                <p className="mt-2">
+                  Create the bundle first, then add its parts: open{' '}
+                  <Link href="/assemblies" className="font-semibold text-electric hover:underline">
+                    Build products
+                  </Link>
+                  , pick the bundle and click &quot;Add Component&quot; for each part, then &quot;Save BOM&quot;. Editing
+                  the bundle here later shows its parts and a link to change them.
+                </p>
+              )}
+            </div>
           )}
 
           <div className="grid grid-cols-2 gap-4">
@@ -687,7 +856,7 @@ function ItemsPageContent() {
                 </Select>
               </div>
               <div>
-                <Label htmlFor="item-reorder-point">Reorder Point</Label>
+                <Label htmlFor="item-reorder-point">{isAssembly ? 'Build Point' : 'Reorder Point'}</Label>
                 <Input
                   id="item-reorder-point"
                   type="number"
@@ -697,6 +866,11 @@ function ItemsPageContent() {
                   onChange={(e) => setField('reorderPoint', e.target.value)}
                   placeholder="e.g. 10"
                 />
+                {isAssembly && (
+                  <p className="mt-1 text-xs text-navy/50">
+                    Reminders lists this product under Assemblies to Build when on hand falls to this number.
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -780,7 +954,22 @@ function ItemsPageContent() {
             </div>
           )}
 
-          {!editingItem && form.type === 'inventory' && (
+          {!editingItem && form.type === 'inventory' && form.trackingMode !== 'none' && (
+            <p className="rounded-lg border border-slate-200 p-3 text-xs text-navy/60" data-opening-tracked>
+              Serial- or lot-tracked stock needs its serial or lot numbers, so it is added after the item is
+              created: use Receive Stock on{' '}
+              <Link href="/fifo" className="font-semibold text-electric hover:underline">
+                FIFO Inventory
+              </Link>{' '}
+              for FIFO cost, or Adjust Quantity on{' '}
+              <Link href="/inventory-sites" className="font-semibold text-electric hover:underline">
+                Inventory Sites
+              </Link>{' '}
+              for average cost.
+            </p>
+          )}
+
+          {!editingItem && form.type === 'inventory' && form.trackingMode === 'none' && (
             <div className="rounded-lg border border-slate-200 p-3">
               <p className="mb-2 text-sm font-semibold text-navy">
                 Already have some in stock? <Help term="opening-balance-equity" />
@@ -803,7 +992,32 @@ function ItemsPageContent() {
                   <Input id="item-open-asof" type="date" value={form.openingAsOf} onChange={(e) => setField('openingAsOf', e.target.value)} />
                 </div>
               </div>
+              <div className="mt-3 max-w-xs">
+                <Label htmlFor="item-open-costing">Costing</Label>
+                <Select
+                  id="item-open-costing"
+                  value={form.openingCosting}
+                  onChange={(e) => setField('openingCosting', e.target.value as FormState['openingCosting'])}
+                >
+                  <option value="average">Average cost</option>
+                  <option value="fifo">FIFO (first in, first out)</option>
+                </Select>
+              </div>
+              <p className="mt-1 text-xs text-navy/50">
+                Average cost values every unit at the running average, as stock received on a bill does. FIFO keeps
+                this stock as a cost layer, and sales use the oldest cost first.
+              </p>
             </div>
+          )}
+
+          {form.type === 'inventory' && (
+            <p className="text-xs text-navy/50" data-costing-hint>
+              An item is costed at average cost until it has FIFO cost layers. Receive Stock on{' '}
+              <Link href="/fifo" className="font-semibold text-electric hover:underline">
+                FIFO Inventory
+              </Link>{' '}
+              starts FIFO costing for an item you already have.
+            </p>
           )}
 
           {editingItem && editingItem.type === 'inventory' && (
@@ -831,6 +1045,13 @@ function ItemsPageContent() {
             />
             Taxable by default on sales forms
           </label>
+
+          <CustomFieldInputs
+            names={customFieldNames}
+            values={customValues}
+            onChange={(name, value) => setCustomValues((prev) => ({ ...prev, [name]: value }))}
+            idPrefix="item-cf"
+          />
         </form>
         <AttachmentPanel className="mt-4" entityType="item" entityId={editingItem?.id} />
       </Modal>
@@ -843,7 +1064,8 @@ function ItemsPageContent() {
           <>
             Are you sure you want to deactivate{' '}
             <span className="font-semibold text-navy">{confirmItem?.name}</span>? It will be hidden
-            from active lists but preserved on historical documents. You can reactivate it later.
+            from active lists but preserved on historical documents. You can make it active again later: tick
+            Show inactive and click Make Active on its row.
           </>
         }
         confirmLabel="Deactivate"

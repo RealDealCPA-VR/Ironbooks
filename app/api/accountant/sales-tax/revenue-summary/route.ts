@@ -1,6 +1,11 @@
 /**
  * GET /api/accountant/sales-tax/revenue-summary?from=YYYY-MM-DD&to=YYYY-MM-DD&basis=accrual|cash
  * Sales Tax Revenue Summary: total / non-taxable / taxable sales and tax per tax rate.
+ *
+ * Agent-only: no screen calls this route. The screens show the standard report
+ * sales-tax-revenue-summary (/reports/std/sales-tax-revenue-summary), which reads the same
+ * salesTaxRevenueSummary. It stays as the agent read accountant.sales-tax.revenue-summary (gap audit
+ * F28-09; agentOnlyReportRoutes.gf-B049.test.ts).
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

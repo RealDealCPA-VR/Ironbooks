@@ -21,6 +21,7 @@
  * and unpaidTimeForPayroll + the [payroll:<id>] description tag link time entries
  * to paychecks (time_entries has no paycheck FK — see timeTracking.ts).
  */
+import { stripLineDetail } from '@/lib/payrollLineNames';
 import { systemAccountIdByCode } from './accountRoles';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { Money, toAmountString } from '@/lib/money';
@@ -31,6 +32,7 @@ import {
   journalEntries,
   paychecks,
   paycheckLines,
+  paymentChecks,
   payRuns,
   payrollItems,
   payrollStateSettings,
@@ -46,6 +48,7 @@ import {
   writeAudit,
 } from './_base';
 import { postJournalEntry, voidJournalEntry } from './posting';
+import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { assertListDeleteAllowed } from './accountantCopy/guard';
 import { maskForContext } from './access';
 import {
@@ -71,6 +74,7 @@ import {
   type TaxTracking,
 } from './payrollTaxTracking';
 import { sickVacationBalances } from './payrollReports';
+import { LEAVE_LINE_LABELS } from '@/lib/payrollLeave';
 import { PAYROLL_PAID_TAG, markTimeEntriesPaidInPayroll, releaseTimeEntriesFromPaycheck } from './timeTracking';
 import { getPreferences } from './preferences';
 import { type PrefAccountKind, assertPreferenceAccount } from './prefAccounts';
@@ -144,12 +148,21 @@ export interface TaxOverrideInput {
   amount: string | number;
 }
 
-export type EarningKind = 'regular' | 'overtime' | 'bonus' | 'commission';
+export type EarningKind = 'regular' | 'overtime' | 'bonus' | 'commission' | 'sick' | 'vacation';
 
 /**
  * One itemized earning row. `amount` wins when provided; otherwise it is computed
  * as hours x rate (both must then be present). Hours/rate are embedded in the
  * persisted line name (paycheck_lines has only kind/name/amount columns).
+ *
+ * `sick` and `vacation` are paid leave taken in the period: their hours come off the employee's
+ * sick or vacation balance (payrollReports.sickVacationBalances reads them back from the line
+ * name), so they must carry hours. They are wages like regular pay: IRS Publication 15 (2027),
+ * section 5 "Sick pay" (subject to income tax, Social Security, Medicare and FUTA) and section 7
+ * "Vacation pay" ("subject to withholding as if it were a regular wage payment"),
+ * https://www.irs.gov/publications/p15, read 2026-12-20. Not handled here: sick pay more than six
+ * calendar months after the employee last worked (no Social Security, Medicare or FUTA) and
+ * third-party sick pay; a payout of unused vacation on top of regular wages is supplemental pay.
  */
 export interface EarningLineInput {
   kind: EarningKind;
@@ -165,6 +178,8 @@ const EARNING_LABELS: Record<EarningKind, string> = {
   overtime: 'Overtime',
   bonus: 'Bonus',
   commission: 'Commission',
+  sick: LEAVE_LINE_LABELS.sick,
+  vacation: LEAVE_LINE_LABELS.vacation,
 };
 
 export interface RunPaycheckInput {
@@ -178,7 +193,7 @@ export interface RunPaycheckInput {
    * persists as one 'Gross Pay' earning line (legacy behavior).
    */
   grossPay?: string | number;
-  /** Itemized earnings (regular / overtime / bonus / commission). Gross = sum. */
+  /** Itemized earnings (regular / overtime / bonus / commission / sick / vacation). Gross = sum. */
   earnings?: EarningLineInput[];
   /**
    * Itemized tax withholdings. When OMITTED (undefined), taxes are AUTO-COMPUTED via
@@ -215,6 +230,11 @@ export interface RunPaycheckInput {
   periodsPerYear?: number;
   /** Batch pay run this check belongs to (stamped on paychecks.pay_run_id). */
   payRunId?: string | null;
+  /**
+   * Print later (QB "To be printed"): the check waits in Print Checks, which assigns its number
+   * when it prints. Ignored for a $0 net check, which has no check to print. A preview ignores it.
+   */
+  toPrint?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -539,7 +559,8 @@ export async function listPaychecks(ctx: ServiceContext, opts?: ListPaychecksOpt
     .from(paychecks)
     .leftJoin(journalEntries, eq(paychecks.postedEntryId, journalEntries.id))
     .where(eq(paychecks.companyId, ctx.companyId))
-    .orderBy(desc(paychecks.payDate));
+    // Checks of one day: the one entered later first, so "the newest" is the same every time.
+    .orderBy(desc(paychecks.payDate), desc(paychecks.createdAt));
 
   const all = rows.map((r) => ({
     ...r.paycheck,
@@ -586,6 +607,47 @@ export async function listPaychecks(ctx: ServiceContext, opts?: ListPaychecksOpt
 }
 
 /**
+ * What to tell the person who just voided or changed a paycheck when payroll liabilities were
+ * paid on or after its pay date: that payment may already hold this check's taxes and
+ * deductions, and a form filed for the period no longer matches. Nothing said so before; the
+ * by-item balance simply went negative. A notice, never a refusal: voiding a wrong check is the
+ * right thing to do. Null when no such payment exists (a Liability Check that is not voided).
+ */
+async function liabilitiesPaidNotice(tx: ServiceContext, payDate: Date, did: 'voided' | 'changed'): Promise<string | null> {
+  const from = new Date(Date.UTC(payDate.getUTCFullYear(), payDate.getUTCMonth(), payDate.getUTCDate()));
+  const [paid] = await tx.db
+    .select({ date: paymentChecks.date, amount: paymentChecks.amount, payeeName: paymentChecks.payeeName })
+    .from(paymentChecks)
+    .where(
+      and(
+        eq(paymentChecks.companyId, tx.companyId),
+        eq(paymentChecks.kind, 'payroll_liability'),
+        isNull(paymentChecks.voidedAt),
+        gte(paymentChecks.date, from),
+      ),
+    )
+    .orderBy(paymentChecks.date)
+    .limit(1);
+  if (!paid) return null;
+  const day = paid.date.toISOString().slice(0, 10);
+  return (
+    `Payroll liabilities were paid on ${day} (${toAmountString(Money.of(paid.amount))} to ${paid.payeeName}), on or after this paycheck's pay date, ` +
+    `so that payment may already include the taxes and deductions of the paycheck you just ${did}. ` +
+    'Open Payroll Liability Balances before the next payment: what was paid for this check now counts toward what is owed next. ' +
+    'If a payroll form (941, state) was already filed for that period, it no longer matches the paychecks and may need to be amended.'
+  );
+}
+
+/** The lines of a check that become a payroll liability: everything but the earnings. */
+function liabilityLinesKey(lines: Array<{ kind: string; name: string; amount: string | number }>): string {
+  return lines
+    .filter((l) => l.kind !== 'earning')
+    .map((l) => `${l.kind}|${l.name}|${toAmountString(Money.of(l.amount))}`)
+    .sort()
+    .join('\n');
+}
+
+/**
  * Void a paycheck: voids the underlying GL entry (which enforces the closed-period
  * and completed-reconciliation guards) and stamps paychecks.voided_at so the check
  * drops out of W-2 / 941 / pay-stub aggregations.
@@ -604,6 +666,17 @@ export async function voidPaycheck(ctx: ServiceContext, paycheckId: string) {
     // so a guarded failure leaves the paycheck untouched (same transaction).
     if (pc.postedEntryId) {
       await voidJournalEntry(tx, pc.postedEntryId);
+    } else {
+      // Nothing posted (a year-to-date adjustment that did not affect accounts): there is no
+      // journal entry to run the closing-date check, yet the void still changes the closed
+      // period's W-2 / 941 figures. Checked here, as voidPayrollAdjustment does; this path (the
+      // paycheck list's Void) used to skip it.
+      await recordClosingDateException(tx, await assertPeriodOpen(tx, pc.payDate, { movable: false }), {
+        entryId: pc.id,
+        operation: 'void',
+        transactionDate: pc.payDate,
+        sourceRef: `paycheck:${pc.id}`,
+      });
     }
 
     const [updated] = await tx.db
@@ -624,7 +697,9 @@ export async function voidPaycheck(ctx: ServiceContext, paycheckId: string) {
       newValues: { voidedAt: updated.voidedAt },
     });
 
-    return updated;
+    // Only a check that posted to the accounts can have had its liabilities paid.
+    const liabilityNotice = pc.postedEntryId ? await liabilitiesPaidNotice(tx, pc.payDate, 'voided') : null;
+    return liabilityNotice ? { ...updated, liabilityNotice } : updated;
   });
 }
 
@@ -634,7 +709,7 @@ export async function voidPaycheck(ctx: ServiceContext, paycheckId: string) {
 
 /** Strip the "(… hrs @ …)" detail suffix so YTD grouping matches across checks. */
 function lineGroupName(name: string): string {
-  return name.replace(/\s*\(.*\)\s*$/, '');
+  return stripLineDetail(name);
 }
 
 export interface PayStubLineWithYtd {
@@ -984,9 +1059,17 @@ async function preparePaycheck(
       if (amount.isNegative()) throw validation(`Earning "${label}" cannot be negative.`);
       total = total.plus(amount);
 
+      // Leave taken comes off the balance by its hours, which the name must therefore carry.
+      const isLeave = e.kind === 'sick' || e.kind === 'vacation';
+      if (isLeave && (!hours || !hours.greaterThan(0))) {
+        throw validation(`Earning "${label}" needs the hours taken, so they come off the ${e.kind} balance.`);
+      }
+      // A leave line typed as hours and an amount shows the rate the amount works out to.
+      const shownRate = rate ?? (isLeave && hours ? Money.round2(amount.div(hours)) : null);
+
       // hours x rate ride along in the name — paycheck_lines has only kind/name/amount.
       const name =
-        hours && rate ? `${label} (${hours.toFixed(2)} hrs @ ${rate.toFixed(2)})` : label;
+        hours && shownRate ? `${label} (${hours.toFixed(2)} hrs @ ${shownRate.toFixed(2)})` : label;
       earningLines.push({
         kind: 'earning',
         name,
@@ -1108,6 +1191,8 @@ async function preparePaycheck(
   const year = input.payDate.getUTCFullYear();
   type TaxCtx = {
     ytdFicaBefore: string;
+    /** Every wage total paid this year before this check (a local tax with a yearly wage limit). */
+    ytdBefore: Awaited<ReturnType<typeof ytdWagesPaid>>;
     state: string | null;
     stateSettings: Awaited<ReturnType<typeof stateSettingsFor>> | null;
   };
@@ -1118,6 +1203,7 @@ async function preparePaycheck(
       const state = employeeWorkState(employee);
       taxCtx = {
         ytdFicaBefore: ytd.fica,
+        ytdBefore: ytd,
         state: state ?? null,
         stateSettings: state ? await stateSettingsFor(ctx, state, year) : null,
       };
@@ -1170,7 +1256,7 @@ async function preparePaycheck(
     // overrides the filing status): federal income tax on income-tax wages; Social Security and
     // Medicare on FICA wages. The SS wage base and Additional Medicare threshold apply against
     // ACTUAL YTD FICA wages, which include historical YTD amounts entered at mid-year setup.
-    const { ytdFicaBefore, state, stateSettings } = await getTaxCtx();
+    const { ytdFicaBefore, ytdBefore, state, stateSettings } = await getTaxCtx();
     const w4 = (employee.w4 ?? {}) as W4Data;
     const withholding = computeWithholding({
       grossPerPeriod: incomeTaxWages.toNumber(),
@@ -1212,6 +1298,13 @@ async function preparePaycheck(
           ficaTaxPerPeriod: Money.of(withholding.socialSecurity).plus(Money.of(withholding.medicare)),
           periodsPerYear,
           stateW4: (w4 as Record<string, unknown>).stateW4 as StateW4 | undefined,
+          // A state that changed its figures part-way through the year (Georgia, Ohio, Utah,
+          // Virginia) needs the check's own dates to pick the right set.
+          payDate: input.payDate,
+          periodStart: input.periodStart ?? null,
+          // Colorado's DR 1098 subtracts an amount by the federal W-4 filing status when DR 0004
+          // Line 2 is blank; the same status the federal withholding above used.
+          federalFilingStatus: input.filingStatus ?? normalizeFilingStatus(w4.filingStatus),
         });
       } catch (err) {
         throw validation(err instanceof Error ? err.message : 'The state withholding could not be calculated.');
@@ -1257,6 +1350,8 @@ async function preparePaycheck(
             periodsPerYear,
             stateTaxPerPeriod: stateFormulaTax,
             stateW4: (w4 as { stateW4?: StateW4 }).stateW4 ?? null,
+            // Covington and Florence stop the tax at the year's Social Security wage limit.
+            ytdWagesBefore: ytdBefore,
           });
         } catch (err) {
           throw validation(err instanceof Error ? err.message : 'The local tax could not be calculated.');
@@ -1575,6 +1670,12 @@ export async function runPaycheck(ctx: ServiceContext, input: RunPaycheckInput) 
   // under the base.
   return inTransaction(ctx, async (tx) => {
     const prep = await preparePaycheck(tx, input);
+    // Read before this check is inserted: only checks paid earlier count. Every caller (Run
+    // Payroll on Employees, POST /api/payroll for agents and the API, a pay run) is told.
+    const secondCheck = await samePayDateWarning(tx, input.employeeId, input.payDate);
+    // Print later puts the check straight into the Print Checks queue (lib/services/printQueue.ts
+    // lists paychecks.toPrint). A $0 net check has nothing to print, as queuePaychecks says.
+    const toPrint = input.toPrint === true && prep.netPay.greaterThan(0);
     // 1) Insert paycheck header.
     const [paycheck] = await tx.db
       .insert(paychecks)
@@ -1591,6 +1692,7 @@ export async function runPaycheck(ctx: ServiceContext, input: RunPaycheckInput) 
         payRunId: input.payRunId ?? null,
         entryType: 'paycheck',
         periodsPerYear: prep.periodsPerYear,
+        toPrint,
         // postedEntryId set below
       })
       .returning();
@@ -1622,10 +1724,11 @@ export async function runPaycheck(ctx: ServiceContext, input: RunPaycheckInput) 
         grossPay: toAmountString(prep.gross),
         netPay: toAmountString(prep.netPay),
         postedEntryId: entry.id,
+        ...(toPrint ? { toPrint: true } : {}),
       },
     });
 
-    return { ...updated, lines: lineValues, notes: prep.notes };
+    return { ...updated, lines: lineValues, notes: prep.notes, ...(secondCheck ? { warning: secondCheck } : {}) };
   });
 }
 
@@ -1633,7 +1736,8 @@ export async function runPaycheck(ctx: ServiceContext, input: RunPaycheckInput) 
 // Edit a paycheck (sanctioned void + repost)
 // ---------------------------------------------------------------------------
 
-export type EditPaycheckInput = Omit<RunPaycheckInput, 'employeeId' | 'payRunId'>;
+// An edit does not move the check in or out of the print queue: Print Checks does (reprint).
+export type EditPaycheckInput = Omit<RunPaycheckInput, 'employeeId' | 'payRunId' | 'toPrint'>;
 
 /**
  * Edit a posted paycheck in place (QB "Edit Paycheck"). Same sanctioned pattern as
@@ -1750,7 +1854,10 @@ export async function editPaycheck(ctx: ServiceContext, paycheckId: string, inpu
       },
     });
 
-    return { ...updated, lines: lineValues };
+    // Said only when what the check withheld (or the employer owes on it) changed.
+    const liabilityNotice =
+      liabilityLinesKey(oldLines) !== liabilityLinesKey(lineValues) ? await liabilitiesPaidNotice(tx, pc.payDate, 'changed') : null;
+    return { ...updated, lines: lineValues, ...(liabilityNotice ? { liabilityNotice } : {}) };
   });
 }
 
@@ -1845,12 +1952,54 @@ export interface PayRunEmployeeInput {
   /** Itemized deductions; lines may carry payrollItemId (pre-tax / garnishment / GL mapping). */
   deductions?: PaycheckLineInput[];
   /**
+   * Earning payroll item of the check's wage line: the wages debit its expense account instead
+   * of the default payroll expense account. Null or omitted: the default account.
+   */
+  payrollItemId?: string | null;
+  /**
    * Time entries pulled into this check. For an hourly employee, hours = sum of entry hours,
    * paid at the employee's pay rate (the hourly earning line); a salaried employee is paid the
    * period's salary. Entries are tagged
    * `[payroll:<paycheckId>]` after the check posts so they cannot be paid twice.
    */
   timeEntryIds?: string[];
+}
+
+/**
+ * What to tell the caller of runPaycheck (and so of a pay run) when the employee already has a
+ * paycheck (not voided) for the same pay date. The Pay Runs screen leaves an employee it just paid
+ * unticked and names anyone being paid twice before it runs (REVIEW-TODO F3), but a single
+ * paycheck, an API or an agent caller was told nothing. A second check on one day can be right
+ * (a separate bonus check), so it is a warning on the result, never a refusal. Null when there is
+ * no earlier check that day.
+ */
+async function samePayDateWarning(tx: ServiceContext, employeeId: string, payDate: Date): Promise<string | null> {
+  // The whole calendar day of the pay date, as liabilitiesPaidNotice reads dates.
+  const from = new Date(Date.UTC(payDate.getUTCFullYear(), payDate.getUTCMonth(), payDate.getUTCDate()));
+  const to = new Date(Date.UTC(payDate.getUTCFullYear(), payDate.getUTCMonth(), payDate.getUTCDate() + 1));
+  const earlier = await tx.db
+    .select({ netPay: paychecks.netPay })
+    .from(paychecks)
+    .where(
+      and(
+        eq(paychecks.companyId, tx.companyId),
+        eq(paychecks.employeeId, employeeId),
+        // Year-to-date and liability adjustments are not checks paid to the employee.
+        eq(paychecks.entryType, 'paycheck'),
+        isNull(paychecks.voidedAt),
+        gte(paychecks.payDate, from),
+        lt(paychecks.payDate, to),
+      ),
+    )
+    .orderBy(paychecks.createdAt);
+  if (!earlier.length) return null;
+  const day = from.toISOString().slice(0, 10);
+  const nets = earlier.map((p) => toAmountString(Money.of(p.netPay))).join(', ');
+  const what = earlier.length === 1 ? `a paycheck dated ${day} (net pay ${nets})` : `${earlier.length} paychecks dated ${day} (net pay ${nets})`;
+  return (
+    `This employee already had ${what}, so this is a second paycheck for the same pay date. ` +
+    "If it was not meant, void it from the employee's paychecks under Employees & payroll."
+  );
 }
 
 export interface CreatePayRunInput {
@@ -1860,6 +2009,8 @@ export interface CreatePayRunInput {
   memo?: string | null;
   /** Pay periods per year used for salary defaults and withholding (default 26). */
   periodsPerYear?: number;
+  /** Print later: every check that posts waits in Print Checks for its number (runPaycheck). */
+  toPrint?: boolean;
   employees: PayRunEmployeeInput[];
 }
 
@@ -1871,10 +2022,12 @@ export interface PayRunEmployeeResult {
   grossPay?: string;
   netPay?: string;
   error?: string;
-  /** Non-fatal issue (e.g. paycheck posted but time entries could not be marked). */
+  /** Non-fatal issue: the check posted, but it is the employee's second for this pay date (samePayDateWarning). */
   warning?: string;
   /** Calculation notes (state withholding not set up, nearest-year tables, local taxes). */
   notes?: string[];
+  /** The check is waiting in Print Checks (the run asked for Print later and it has net pay). */
+  toPrint?: boolean;
 }
 
 /**
@@ -1889,6 +2042,7 @@ export interface PayRunEmployeeResult {
  *   commission: requires an explicit amount
  * Pulled time entries are marked as used by the check for every pay type.
  * Withholding uses the employee's W-4 filing status and is auto-computed.
+ * With toPrint (Print later) every check that posts with net pay waits in Print Checks.
  */
 export async function createPayRun(ctx: ServiceContext, input: CreatePayRunInput) {
   if (!(input.payDate instanceof Date) || isNaN(input.payDate.getTime())) {
@@ -1928,7 +2082,7 @@ export async function createPayRun(ctx: ServiceContext, input: CreatePayRunInput
       action: 'create',
       entityType: 'pay_run',
       entityId: created.id,
-      newValues: { payDate: input.payDate, employees: input.employees.length },
+      newValues: { payDate: input.payDate, employees: input.employees.length, ...(input.toPrint ? { toPrint: true } : {}) },
     });
     run = created;
     return created;
@@ -1987,8 +2141,10 @@ export async function createPayRun(ctx: ServiceContext, input: CreatePayRunInput
         // $2,080,000 for a 40-hour week); a commission check still needs its amount. The time is
         // marked as used by the check either way.
         const earnings: EarningLineInput[] = [];
+        // The wage item picked on the pay run line decides which expense account the wages hit.
+        const payrollItemId = empInput.payrollItemId || null;
         if (empInput.amount != null && empInput.amount !== '') {
-          earnings.push({ kind: 'regular', amount: empInput.amount });
+          earnings.push({ kind: 'regular', amount: empInput.amount, payrollItemId });
         } else if (employee.payType === 'hourly') {
           // No hours, no amount and no pulled time: refused, never a hidden 80 hours (a cleared
           // hours box — "not this week" — used to post a full two-week check).
@@ -2000,10 +2156,11 @@ export async function createPayRun(ctx: ServiceContext, input: CreatePayRunInput
             kind: 'regular',
             hours: hours.toFixed(2),
             rate: employee.payRate,
+            payrollItemId,
           });
         } else if (employee.payType === 'salary') {
           const perPeriod = Money.round2(Money.div(employee.payRate, periodsPerYear));
-          earnings.push({ kind: 'regular', amount: toAmountString(perPeriod) });
+          earnings.push({ kind: 'regular', amount: toAmountString(perPeriod), payrollItemId });
         } else {
           throw validation('Commission employees need an explicit amount.');
         }
@@ -2019,6 +2176,7 @@ export async function createPayRun(ctx: ServiceContext, input: CreatePayRunInput
           deductions: empInput.deductions ?? [],
           periodsPerYear,
           payRunId: (await ensureRun(tx)).id,
+          toPrint: input.toPrint === true,
         });
 
         const done: PayRunEmployeeResult = {
@@ -2028,7 +2186,10 @@ export async function createPayRun(ctx: ServiceContext, input: CreatePayRunInput
           paycheckId: paycheck.id,
           grossPay: paycheck.grossPay,
           netPay: paycheck.netPay,
+          // runPaycheck read it in this transaction before the check posted (samePayDateWarning).
+          ...(paycheck.warning ? { warning: paycheck.warning } : {}),
           ...(paycheck.notes.length ? { notes: paycheck.notes } : {}),
+          ...(paycheck.toPrint ? { toPrint: true } : {}),
         };
 
         // Tag pulled time entries AFTER the check posts (in the same transaction).

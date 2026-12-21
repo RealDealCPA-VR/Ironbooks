@@ -28,7 +28,11 @@ export interface ActivityDef {
   area: Area;
   label: string;
   description: string;
-  /** Rights this activity has besides View (which every activity has). */
+  /**
+   * Rights this activity has besides View (which every activity has). List only rights something
+   * checks: a Create / Modify / Delete box that no route or service demands changes nothing, and
+   * lib/permissions/activities.test.ts fails on one.
+   */
   actions: Exclude<Action, 'view'>[];
   /** Has QB's View Balance right (balances are hidden without it). */
   viewBalance?: boolean;
@@ -54,17 +58,17 @@ export const ACTIVITIES = [
   // ---- Banking ----
   act('banking', 'write_checks', 'Write Checks & Expenses', 'Checks, credit card charges, cash and EFT expenses', [C, M, D, P]),
   act('banking', 'deposits', 'Make Deposits', 'Deposits, Undeposited Funds', [C, M, D, P]),
-  act('banking', 'registers', 'Use Register', 'Open account registers and enter transactions in them', [C, M, D, P], true),
-  act('banking', 'bank_accounts', 'Bank Accounts', 'Bank and credit card accounts list and their balances', [C, M, D, P], true),
-  act('banking', 'bank_feeds', 'Bank Feeds', 'Import statements, match, add and exclude downloaded lines', [C, M, D, P]),
+  act('banking', 'registers', 'Use Register', 'Open account registers and enter transactions in them', [C, D, P], true),
+  act('banking', 'bank_accounts', 'Bank Accounts', 'Bank and credit card accounts list and their balances', [C, M, P], true),
+  act('banking', 'bank_feeds', 'Bank Feeds', 'Import statements, match, add and exclude downloaded lines', [C, M, P]),
   act('banking', 'bank_rules', 'Bank Rules', 'Rules that categorize downloaded bank lines', [C, M, D]),
-  act('banking', 'print_checks', 'Print Checks', 'Check print queue, check layouts and printer set-up', [C, M, P]),
+  act('banking', 'print_checks', 'Print Checks', 'Check print queue, check layouts and printer set-up', [M, P]),
   act('banking', 'loans', 'Loan Manager', 'Loans and loan payments', [C, M, D]),
   // ---- Lists / Centers ----
   act('lists', 'chart_of_accounts', 'Chart of Accounts', 'See the chart of accounts (editing it is under Sensitive Accounting)', [P], true),
   act('lists', 'items', 'Item List', 'Items, prices, barcodes, assembly components', [C, M, D, P]),
   act('lists', 'classes', 'Class List', 'Classes for class tracking', [C, M, D]),
-  act('lists', 'locations', 'Locations', 'Location list', [C, M, D]),
+  act('lists', 'locations', 'Locations', 'Location list', [C, M]),
   act('lists', 'price_levels', 'Price Levels & Price Rules', 'Price levels and advanced price rules', [C, M, D]),
   act('lists', 'type_lists', 'Customer & Vendor Types', 'Customer type and vendor type lists', [C, M, D]),
   act('lists', 'other_lists', 'Other Lists', 'Terms, Ship Via, payment methods, customer messages, Other Names, job types, vehicles', [C, M, D, P]),
@@ -72,8 +76,8 @@ export const ACTIVITIES = [
   act('lists', 'fixed_assets', 'Fixed Asset Items', 'Fixed asset item list', [C, M, D]),
   act('lists', 'sales_reps', 'Sales Reps', 'Sales rep list', [C, M, D]),
   act('lists', 'doc_center', 'Doc Center & Receipts', 'Documents, receipt capture and phone upload links', [C, M, D]),
-  act('lists', 'custom_fields', 'Custom Fields', 'Custom field definitions and values', [M]),
-  act('lists', 'currencies', 'Currency List', 'Currencies and exchange rates', [C, M]),
+  act('lists', 'custom_fields', 'Custom Fields', 'Custom field definitions (the values go with each customer, vendor, item or invoice)', [M]),
+  act('lists', 'currencies', 'Currency List', 'Currencies and exchange rates', [C]),
   act('lists', 'letters', 'Letter Templates', 'Letter and label templates', [C, M, D]),
   act('lists', 'billing_rates', 'Billing Rate Levels', 'Billing rate levels for time', [C, M, D]),
   act('lists', 'uom', 'Units of Measure', 'Unit of measure sets', [C, M, D]),
@@ -90,11 +94,11 @@ export const ACTIVITIES = [
   act('customers', 'payments', 'Receive Payments', 'Customer payments, discounts and credits applied to invoices', [C, M, D, P]),
   act('customers', 'credit_memos', 'Credit Memos & Refunds', 'Credit memos and customer refunds', [C, M, D, P]),
   act('customers', 'statements', 'Statements', 'Create, print and email customer statements', [P]),
-  act('customers', 'statement_charges', 'Statement Charges', 'Statement charges', [C, M, D]),
+  act('customers', 'statement_charges', 'Statement Charges', 'Statement charges', [C, M]),
   act('customers', 'finance_charges', 'Assess Finance Charges', 'Assess finance charges on overdue balances', [C]),
   act('customers', 'income_tracker', 'Income Tracker', 'Income Tracker and its batch actions', [C]),
   act('customers', 'collections', 'Collections Center', 'Collections Center and collection notes', [C, M]),
-  act('customers', 'pricing', 'Customer Pricing', 'Special prices per customer and price quotes', [C, M, D]),
+  act('customers', 'pricing', 'Customer Pricing', 'Special prices per customer and price quotes', [C, D]),
   act('customers', 'time_billing', 'Invoice for Time & Costs', 'Add billable time and costs to invoices', [C]),
   act('customers', 'write_off', 'Write Off Invoices', 'Write off small open balances', [C]),
   act('customers', 'send_forms', 'Print & Send Forms (batch)', 'The "To be printed" and "To be emailed" queues', [P]),
@@ -105,19 +109,19 @@ export const ACTIVITIES = [
   act('vendors', 'vendor_credits', 'Vendor Credits', 'Vendor credits', [C, M, D, P]),
   act('vendors', 'purchase_orders', 'Purchase Orders', 'Purchase orders, including POs from the reorder list', [C, M, D, P]),
   act('vendors', 'receive_bill', 'Receive Items & Enter Bill', 'Bill received items against purchase orders', [C]),
-  act('vendors', 'expense_reports', 'Expense Reports', 'Employee expense reports', [C, M]),
+  act('vendors', 'expense_reports', 'Expense Reports', 'Employee expense reports', [C, M, D]),
   act('vendors', 'tax_1099', '1099 Set-up', 'Map accounts to 1099 boxes', [M]),
   // ---- Employees & Payroll ----
   act('payroll', 'employees', 'Employee Center', 'Employees and their portal passwords', [C, M, D, P]),
-  act('payroll', 'payroll_items', 'Payroll Items', 'Payroll item list', [C, M, D]),
+  act('payroll', 'payroll_items', 'Payroll Items', 'Payroll item list', [C, M]),
   act('payroll', 'paychecks', 'Pay Employees', 'Paychecks, pay runs and paycheck printing', [C, M, D, P]),
-  act('payroll', 'liabilities', 'Pay Payroll Liabilities', 'Payroll liability payments', [C, M, D]),
+  act('payroll', 'liabilities', 'Pay Payroll Liabilities', 'Payroll liability payments', [C, D]),
   act('payroll', 'adjustments', 'Adjust Payroll Liabilities', 'Liability adjustments', [C, D]),
-  act('payroll', 'setup', 'Payroll Set-up', 'State settings, workers comp and accruals', [C, M, D]),
+  act('payroll', 'setup', 'Payroll Set-up', 'State settings, workers comp and accruals', [C, M]),
   act('payroll', 'paystubs', 'Pay Stubs', 'Print pay stubs', [P]),
   // ---- Inventory ----
   act('inventory', 'adjust', 'Adjust Quantity / Value on Hand', 'Inventory adjustments and physical counts', [C, M]),
-  act('inventory', 'center', 'Inventory Center', 'Inventory Center and reorder list', [C, M]),
+  act('inventory', 'center', 'Inventory Center', 'Inventory Center and reorder list', []),
   act('inventory', 'item_receipts', 'Receive Items', 'Item receipts', [C, M]),
   act('inventory', 'assemblies', 'Build Assemblies', 'Assemblies and pending builds', [C, M]),
   act('inventory', 'sites', 'Inventory Sites & Bins', 'Sites, bins, reorder points per site', [C, M]),
@@ -131,7 +135,7 @@ export const ACTIVITIES = [
   act('sales_tax', 'reports', 'Sales Tax Reports', 'Sales tax liability and revenue summary', []),
   // ---- Time & Mileage ----
   act('time', 'timesheets', 'Timesheets', 'Time entries and billing rates', [C, M, D]),
-  act('time', 'mileage', 'Mileage', 'Vehicle mileage', [C, D]),
+  act('time', 'mileage', 'Mileage', 'Vehicle mileage', [C, M, D]),
   // ---- Reports ----
   act('reports_financial', 'company', 'Company & Financial', 'P&L, balance sheet, cash flow, budgets vs actual, the Home snapshot', [P]),
   act('reports_financial', 'accountant', 'Accountant & Taxes', 'Trial balance, general ledger, transaction detail, voided/deleted', [P]),
@@ -143,7 +147,7 @@ export const ACTIVITIES = [
   act('reports_sales', 'sales', 'Sales', 'Sales by customer / item / rep, commissions', [P]),
   act('reports_purchases', 'payables', 'Vendors & Payables', 'A/P aging', [P]),
   act('reports_purchases', 'purchases', 'Purchases', 'Purchases by vendor / item', [P]),
-  act('reports_purchases', 'tax_1099', '1099 Reports', '1099 summary, PDF and e-file', [P]),
+  act('reports_purchases', 'tax_1099', '1099 Reports', '1099 summary, PDF and data file', [P]),
   act('reports_payroll', 'payroll', 'Payroll Reports', 'Payroll summary, state wage worksheet', [P]),
   act('reports_payroll', 'tax_forms', 'Payroll Tax Forms', 'W-2, W-3, 940, 941', [P]),
   act('reports_inventory', 'valuation', 'Inventory Valuation', 'Inventory valuation summary and detail', [P]),
@@ -184,7 +188,7 @@ export const ACTIVITIES = [
   act('file_utilities', 'backup', 'Back Up', 'Back up now, backup schedule and history', [C, M]),
   act('file_utilities', 'restore', 'Restore', 'Restore a backup, portable file or condensed archive', [D]),
   act('file_utilities', 'condense', 'Condense Data', 'Condense (archive) old transactions', [D]),
-  act('file_utilities', 'import', 'Import', 'Import from QuickBooks and other files', [C, M]),
+  act('file_utilities', 'import', 'Import', 'Import from QuickBooks and other files', [C]),
   act('file_utilities', 'export', 'Export & Portable Files', 'Export lists, portable company files, shareable ledger', [C, P]),
   act('file_utilities', 'accountants_copy', "Create Accountant's Copy", "Create, cancel and open Accountant's Copies and period copies", [C, M]),
   act('file_utilities', 'integrity', 'Verify & Rebuild Data', 'Verify data, rebuild, books-in-balance check', [M]),
@@ -196,6 +200,28 @@ export const ACTIVITIES = [
 
 export type ActivityKey = (typeof ACTIVITIES)[number]['key'];
 export const ACTIVITY_KEYS: ActivityKey[] = ACTIVITIES.map((a) => a.key);
+
+/**
+ * The parts of an activity that need an Admin whatever a role allows: they reach every company in
+ * the file, so the server asks for an Admin of every company (lib/services/access.ts
+ * requireFileAdmin) on top of the role's right. The role editor shows the note under the activity,
+ * so a grant is not mistaken for one that opens them (gap audit F31-06).
+ */
+export const FILE_ADMIN_NOTES: Partial<Record<ActivityKey, string>> = {
+  'users.password_rules': 'Changing the rules needs an Admin of every company in this file, whatever this role allows.',
+  'users.file_password':
+    'Setting, changing or removing the file password needs an Admin of every company in this file, whatever this role allows.',
+  'file_utilities.backup':
+    'Back up now, the backup schedule and a backup of the whole company file need an Admin of every company in this file. With this right, a person can back up one company (Back Up & Restore > Company Backup).',
+  'file_utilities.restore':
+    "Restoring a full backup or an archive copy over this company file needs an Admin of every company in this file, and opening a portable company file needs an Admin. With this right, a person can restore one company's backup as a new company (Back Up & Restore > Company Backup).",
+  'file_utilities.export':
+    'Making a portable company file needs an Admin of every company in this file, whatever this role allows. Exporting lists works with this right.',
+  'file_utilities.accountants_copy':
+    "Creating an Accountant's Copy or a period copy needs an Admin of every company in this file, and opening an Accountant's Copy needs an Admin, whatever this role allows.",
+  'file_utilities.sandbox':
+    'Starting, resuming and leaving a practice copy need an Admin of every company in this file, whatever this role allows.',
+};
 
 const BY_KEY = new Map<string, ActivityDef>(ACTIVITIES.map((a) => [a.key, a as ActivityDef]));
 const BY_AREA = new Map<Area, ActivityDef[]>();

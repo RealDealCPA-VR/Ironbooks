@@ -19,7 +19,7 @@
  */
 import { appliedExceedsPaymentFixes, fixMoney, overAppliedFixes } from '@/lib/errorFixes';
 import { isCustomerRefundSourceAccount } from '@/lib/accountTypes';
-import { and, desc, eq, gte, ilike, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import {
   accounts,
   bouncedChecks,
@@ -882,11 +882,12 @@ async function postPayment(
   const checkInvoice = (invoiceId: string) => {
     const inv = invoiceById.get(invoiceId);
     if (!inv) throw notFound(`Invoice ${invoiceId}`);
+    // Named by the number people see on the invoice, not its internal id.
     if (inv.customerId !== input.customerId) {
-      throw validation(`Invoice ${invoiceId} does not belong to the specified customer.`);
+      throw validation(`Invoice #${docRef(inv.refNumber, inv.invoiceNumber)} does not belong to the specified customer.`);
     }
     if (inv.status === 'void') {
-      throw validation(`Invoice ${invoiceId} is voided and cannot receive payments.`);
+      throw validation(`Invoice #${docRef(inv.refNumber, inv.invoiceNumber)} is voided and cannot receive payments.`);
     }
     if (inv.status === 'draft') {
       // A draft (pending) invoice has not been posted to A/R yet, so paying it would take
@@ -1361,9 +1362,45 @@ export async function searchPayments(
   return { payments, total: n, limit, offset };
 }
 
-/** List payments received for the company, newest first (one page; see searchPayments). */
-export async function listPayments(ctx: ServiceContext, opts?: PaymentListOptions) {
-  return (await searchPayments(ctx, { limit: 100, ...opts })).payments;
+export interface AdjacentPayment {
+  id: string;
+  date: Date;
+}
+
+/**
+ * The payments just before and just after one, for Previous / Next on the Receive Payment form:
+ * date order, then the order they were entered in (the list's order, read the other way round),
+ * over EVERY payment of the company, as QuickBooks walks them. The form used to walk only the
+ * page of 50 the list had loaded (and only what its filters let through), so Previous stopped at
+ * the bottom of the page. Voided and bounced payments are included, as the list shows them.
+ */
+export async function adjacentPayments(
+  ctx: ServiceContext,
+  paymentId: string,
+): Promise<{ previous: AdjacentPayment | null; next: AdjacentPayment | null }> {
+  const [current] = await ctx.db
+    .select({ id: paymentsReceived.id })
+    .from(paymentsReceived)
+    .where(and(eq(paymentsReceived.id, paymentId), eq(paymentsReceived.companyId, ctx.companyId)));
+  if (!current) throw notFound('Payment');
+  // Compared as a row (date, entered at, id) with the current payment's own row, read in the
+  // same statement, so two payments of one day keep their entry order and none is skipped.
+  const key = sql`(${paymentsReceived.date}, ${paymentsReceived.createdAt}, ${paymentsReceived.id})`;
+  const currentKey = sql`(SELECT p.date, p.created_at, p.id FROM payments_received p WHERE p.id = ${paymentId})`;
+  const neighbour = async (before: boolean) => {
+    const [row] = await ctx.db
+      .select({ id: paymentsReceived.id, date: paymentsReceived.date })
+      .from(paymentsReceived)
+      .where(and(eq(paymentsReceived.companyId, ctx.companyId), before ? sql`${key} < ${currentKey}` : sql`${key} > ${currentKey}`))
+      .orderBy(
+        ...(before
+          ? [desc(paymentsReceived.date), desc(paymentsReceived.createdAt), desc(paymentsReceived.id)]
+          : [asc(paymentsReceived.date), asc(paymentsReceived.createdAt), asc(paymentsReceived.id)]),
+      )
+      .limit(1);
+    return row ?? null;
+  };
+  return { previous: await neighbour(true), next: await neighbour(false) };
 }
 
 /** Fetch a single payment (and its applications) by id. Throws NOT_FOUND if missing. */
@@ -2115,12 +2152,6 @@ export async function recordBouncedCheck(ctx: ServiceContext, input: RecordBounc
   });
 }
 
-export async function listBouncedChecks(ctx: ServiceContext, opts?: { customerId?: string }) {
-  const conds = [eq(bouncedChecks.companyId, ctx.companyId)];
-  if (opts?.customerId) conds.push(eq(bouncedChecks.customerId, opts.customerId));
-  return ctx.db.select().from(bouncedChecks).where(and(...conds));
-}
-
 export interface UnapplyFromInvoiceInput {
   paymentId: string;
   invoiceId: string;
@@ -2349,6 +2380,8 @@ async function applyPaymentInTx(ctx: ServiceContext, input: ApplyPaymentInput, o
   const invoiceRows = await ctx.db
     .select({
       id: invoices.id,
+      invoiceNumber: invoices.invoiceNumber,
+      refNumber: invoices.refNumber,
       customerId: invoices.customerId,
       balanceDue: invoices.balanceDue,
       status: invoices.status,
@@ -2366,24 +2399,26 @@ async function applyPaymentInTx(ctx: ServiceContext, input: ApplyPaymentInput, o
   for (const app of input.applications) {
     const inv = invoiceById.get(app.invoiceId);
     if (!inv) throw notFound(`Invoice ${app.invoiceId}`);
+    // Named by the number people see on the invoice ("Invoice #1042"), not its internal id.
+    const invNo = `#${docRef(inv.refNumber, inv.invoiceNumber)}`;
     if (inv.customerId !== payment.customerId) {
-      throw validation(`Invoice ${app.invoiceId} does not belong to the payment's customer.`);
+      throw validation(`Invoice ${invNo} does not belong to the payment's customer.`);
     }
     if (inv.status === 'void') {
-      throw validation(`Invoice ${app.invoiceId} is voided and cannot receive payments.`);
+      throw validation(`Invoice ${invNo} is voided and cannot receive payments.`);
     }
     if (inv.status === 'draft') {
       // A pending invoice posted nothing to A/R; paying it would credit A/R with no matching charge.
-      throw validation('That invoice is still a draft. Post it before applying a payment to it.');
+      throw validation(`Invoice ${invNo} is still a draft. Post it before applying a payment to it.`);
     }
     if ((inv.currency ?? null) !== paymentCurrency) {
       throw validation(
-        `Invoice ${app.invoiceId} currency (${inv.currency ?? 'home'}) does not match payment currency (${paymentCurrency ?? 'home'}).`,
+        `Invoice ${invNo} currency (${inv.currency ?? 'home'}) does not match payment currency (${paymentCurrency ?? 'home'}).`,
       );
     }
     if (Money.of(app.amountApplied).greaterThan(inv.balanceDue)) {
       throw validation(
-        `Applied amount (${toAmountString(app.amountApplied)}) for invoice ${app.invoiceId} exceeds its balance due (${toAmountString(inv.balanceDue)}).`,
+        `Applied amount (${toAmountString(app.amountApplied)}) for invoice ${invNo} exceeds its balance due (${toAmountString(inv.balanceDue)}).`,
       );
     }
   }

@@ -11,6 +11,7 @@
  *     PO status moves open → partial → closed as quantities are billed.
  *   action = 'void'     → voidPurchaseOrder (refused once anything was received or billed)
  *   action = 'close'    → updateStatus to 'closed' (stop further billing)
+ *   action = 'reopen'   → reopenPurchaseOrder (undo a close made by hand; back to open / partial)
  * DELETE /api/purchase-orders/:id             — delete the PO (same refusal as void)
  */
 import { NextRequest, NextResponse } from 'next/server';
@@ -23,6 +24,7 @@ import {
   updatePurchaseOrder,
   voidPurchaseOrder,
   deletePurchaseOrder,
+  reopenPurchaseOrder,
 } from '@/lib/services/purchaseOrders';
 import { routeError, serviceErrorStatus } from '@/lib/routeErrors';
 import { updatePurchaseOrderSchema } from '@/lib/validation/purchaseOrders';
@@ -76,6 +78,11 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
 
     if (parsed.data.action === 'void') {
       const po = await withVersionCheck(ctx, 'purchase_order', id, expectedVersion(req), (c) => voidPurchaseOrder(c, id));
+      return NextResponse.json(po);
+    }
+
+    if (parsed.data.action === 'reopen') {
+      const po = await withVersionCheck(ctx, 'purchase_order', id, expectedVersion(req), (c) => reopenPurchaseOrder(c, id));
       return NextResponse.json(po);
     }
 

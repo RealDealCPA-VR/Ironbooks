@@ -18,10 +18,20 @@
  *   CO  each city's occupational privilege tax page.
  * Wage bases: Ohio R.C. 718.01(R), KRS 67.750, RSMo 92.113 and Philadelphia's wage tax guidance
  * are read from the source; Pennsylvania EIT, Michigan, Indiana, Wilmington and Alabama follow
- * the usual rule for those taxes and are NOT confirmed from a primary source.
+ * the usual rule for those taxes and are NOT confirmed from a primary source. A check figured on
+ * them says so (LOCAL_UNCONFIRMED_BY_STATE).
+ *
+ * Checked on 2026-12-20 for pay dates in 2027 (LOCAL_RATES_THROUGH_YEAR_BY_STATE):
+ *   IN  Departmental Notice #1 (R48 / 01-27), effective Jan 1, 2027: every county, four changed;
+ *   NY  NYS-50-T-NYC (1/27) and NYS-50-T-Y (1/27): New York City and Yonkers unchanged;
+ *   MO  Kansas City and St. Louis earnings tax pages: 1%, both renewed by their voters on
+ *       April 7, 2026 for five more years (see the Missouri entries below).
+ * The other states' places were not yet checked for 2027 (Philadelphia changes July 1; most
+ * cities publish later), so a 2027 check there keeps the 2026 rate with a note.
  *
  * To update a rate, add a dated entry to the place's `rates` (the entry in force on the pay
- * date is used) and move LOCAL_RATES_THROUGH_YEAR on once the whole list has been checked.
+ * date is used) and move LOCAL_RATES_THROUGH_YEAR on once the whole list has been checked (or a
+ * state's entry in LOCAL_RATES_THROUGH_YEAR_BY_STATE once all of that state's places are).
  */
 import Decimal from 'decimal.js';
 
@@ -67,6 +77,13 @@ export interface LocalJurisdiction {
    * exemption, $1,500 for each dependent) — the same taxable wages as Indiana's own withholding.
    */
   exemptions?: 'indiana';
+  /**
+   * 'social_security': the place stops the tax once the year's wages (on the place's wage base)
+   * pass the Social Security wage base of the pay date's year (payrollTax.ts ssWageBaseFor).
+   * Applied when the caller gives the wages already paid this year (LocalWithholdingInput
+   * ytdWagesBefore).
+   */
+  wageLimit?: 'social_security';
   /** Plain-language note shown with the place on the employee form. */
   note?: string;
 }
@@ -82,6 +99,21 @@ export interface NycResidentTable {
 /** The last calendar year the list below was checked against the places' published rates. */
 export const LOCAL_RATES_THROUGH_YEAR = 2026;
 
+/**
+ * States whose every place was checked for a later year than LOCAL_RATES_THROUGH_YEAR (see the
+ * header): a check there in that year uses the place's own rate with no "not in this version" note.
+ */
+export const LOCAL_RATES_THROUGH_YEAR_BY_STATE: Record<string, number> = {
+  IN: 2027,
+  MO: 2027,
+  NY: 2027,
+};
+
+/** The last calendar year a state's places were checked for. */
+export function localRatesThroughYear(state: string | null | undefined): number {
+  return Math.max(LOCAL_RATES_THROUGH_YEAR, LOCAL_RATES_THROUGH_YEAR_BY_STATE[(state ?? '').trim().toUpperCase()] ?? 0);
+}
+
 /** The usual wage base of local taxes in a state (a place can override it). Default 'income'. */
 export const LOCAL_WAGE_BASE_BY_STATE: Record<string, LocalWageBase> = {
   AL: 'gross',
@@ -91,22 +123,46 @@ export const LOCAL_WAGE_BASE_BY_STATE: Record<string, LocalWageBase> = {
   PA: 'fica',
 };
 
+/**
+ * What is NOT confirmed from a primary source, by state (see the header). A check whose local tax
+ * is a percent of wages in one of these states carries a check-the-amount note, as the state
+ * engine does for its unconfirmed tables. Remove an entry once it is read from the source.
+ *   - every state listed: the wages the tax is figured on (LOCAL_WAGE_BASE_BY_STATE or the place's
+ *     own base) follow the usual rule for that kind of tax;
+ *   - rates: also why the built-in rates are not confirmed, in words for the note;
+ *   - confirmedPlaces: places of the state whose own wage base IS read from the source.
+ */
+export const LOCAL_UNCONFIRMED_BY_STATE: Record<string, { rates?: string; confirmedPlaces?: string[] }> = {
+  AL: {},
+  DE: { rates: "Wilmington's own regulations could not be read, so the rate is the 1.25% limit in state law" },
+  IN: {},
+  MI: { rates: "the city rates are from Michigan's 2025 list of cities with an income tax (no 2026 edition was out)" },
+  PA: { confirmedPlaces: ['PA-PHILADELPHIA'] },
+};
+
+/** New York City's 2026 schedule: NYS-50-T-NYC (1/26). */
+const NYC_2026: NycResidentTable = {
+  deductionSingle: 5000,
+  deductionMarried: 5500,
+  exemptionPerAllowance: 1000,
+  // The same schedule for single and married.
+  rows: [
+    { over: 0, rate: '0.0205', add: '0' },
+    { over: 8000, rate: '0.028', add: '164' },
+    { over: 8700, rate: '0.0325', add: '184' },
+    { over: 15000, rate: '0.0395', add: '388' },
+    { over: 25000, rate: '0.0415', add: '783' },
+    { over: 60000, rate: '0.0425', add: '2236' },
+  ],
+};
+
 /** New York City resident withholding (NYS-50-T-NYC Method II, exact calculation), by year. */
 export const NYC_RESIDENT_TABLES: Record<number, NycResidentTable> = {
-  2026: {
-    deductionSingle: 5000,
-    deductionMarried: 5500,
-    exemptionPerAllowance: 1000,
-    // The same schedule for single and married.
-    rows: [
-      { over: 0, rate: '0.0205', add: '0' },
-      { over: 8000, rate: '0.028', add: '164' },
-      { over: 8700, rate: '0.0325', add: '184' },
-      { over: 15000, rate: '0.0395', add: '388' },
-      { over: 25000, rate: '0.0415', add: '783' },
-      { over: 60000, rate: '0.0425', add: '2236' },
-    ],
-  },
+  2026: NYC_2026,
+  // NYS-50-T-NYC (1/27), effective January 1 - December 31, 2027: Table B ($5,000 / $5,500 annual),
+  // Table C ($1,000) and the annual Method 2 schedule are the same as 2026's,
+  // https://www.tax.ny.gov/forms/publications/wt/nys50-t-nyc.htm (fetched 2026-12-20).
+  2027: NYC_2026,
 };
 
 const Y2026 = '2026-01-01';
@@ -119,7 +175,7 @@ function place(
   name: string,
   resident: string | null,
   nonresident: string | null,
-  extra: Partial<Pick<LocalJurisdiction, 'base' | 'note' | 'exemptions'>> = {},
+  extra: Partial<Pick<LocalJurisdiction, 'base' | 'note' | 'exemptions' | 'wageLimit'>> = {},
 ): LocalJurisdiction {
   return { id: idOf(state, name), state, name, rates: [{ from: Y2026, resident, nonresident }], ...extra };
 }
@@ -132,8 +188,9 @@ const PA_NOTE =
   'Pennsylvania: when the home and work municipality both tax wages, withhold the higher of the home resident rate and the work nonresident rate, not both. The Local Services Tax is separate.';
 const OH_NOTE =
   "Ohio: this is the tax of the city where the work is done. A home city's tax and a school district tax are separate: add them as their own lines if you withhold them.";
+// Paychecks pass the year's wages so far (payroll.ts ytdWagesPaid), so the limit is applied.
 const KY_CAP_NOTE =
-  "This city stops the tax once the year's wages pass the Social Security wage limit. The app does not stop it for you.";
+  "This city stops the tax once the year's wages pass the Social Security wage limit. The app stops it for you, counting the wages this company paid the employee this year (and any year-to-date amounts entered at setup).";
 
 // ---- Michigan: 20 cities at 1% / 0.5% ----
 const MI_STANDARD = [
@@ -173,6 +230,12 @@ const IN_COUNTIES: Array<[string, string]> = [
   ['Warren', '0.0212'], ['Warrick', '0.01'], ['Washington', '0.02'], ['Wayne', '0.0125'], ['Wells', '0.021'],
   ['White', '0.0232'], ['Whitley', '0.016829'],
 ];
+// The counties whose rate changes on January 1, 2027 (marked * in Departmental Notice #1, R48 /
+// 01-27, "Indiana County Tax Rates: Effective Jan. 1, 2027", https://www.in.gov/dor/files/dn01.pdf,
+// fetched 2026-12-20). Every other county's 2027 rate in that notice is the one above.
+const IN_COUNTIES_2027: Record<string, string> = {
+  LaPorte: '0.0165', Miami: '0.024', Monroe: '0.02205', Tippecanoe: '0.0138',
+};
 const asPercent = (decimal: string) => new Decimal(decimal).times(100).toString();
 
 function indianaCounty([name, rate]: [string, string]): LocalJurisdiction {
@@ -184,6 +247,8 @@ function indianaCounty([name, rate]: [string, string]): LocalJurisdiction {
       { from: '2026-10-01', resident: '1.71', nonresident: '1.71' },
     ];
   }
+  const rate2027 = IN_COUNTIES_2027[name];
+  if (rate2027) j.rates.push({ from: '2027-01-01', resident: asPercent(rate2027), nonresident: asPercent(rate2027) });
   return j;
 }
 
@@ -211,8 +276,8 @@ export const LOCAL_JURISDICTIONS: LocalJurisdiction[] = [
 
   // ---- Kentucky (occupational license tax; gross wages including 401(k) and cafeteria-plan amounts) ----
   place('KY', 'Bowling Green', '2', '2'),
-  place('KY', 'Covington', '2.45', '2.45', { note: KY_CAP_NOTE }),
-  place('KY', 'Florence', '2', '2', { note: KY_CAP_NOTE }),
+  place('KY', 'Covington', '2.45', '2.45', { note: KY_CAP_NOTE, wageLimit: 'social_security' }),
+  place('KY', 'Florence', '2', '2', { note: KY_CAP_NOTE, wageLimit: 'social_security' }),
   place('KY', 'Frankfort', '1.95', '1.95'),
   place('KY', 'Lexington-Fayette', '2.75', '2.25', { note: 'The resident rate includes the 0.5% Fayette County school tax.' }),
   place('KY', 'Louisville Metro', '2.2', '1.45', { note: 'The resident rate includes the 0.75% school boards tax.' }),
@@ -228,11 +293,19 @@ export const LOCAL_JURISDICTIONS: LocalJurisdiction[] = [
   ...MI_STANDARD.map((name) => place('MI', name, '1', '0.5')),
 
   // ---- Missouri (earnings tax) ----
+  // Checked for 2027 on 2026-12-20: each city's own page still states "a 1 percent tax"
+  // (https://www.kcmo.gov/city-hall/departments/finance/earnings-tax) and "The one percent earnings
+  // tax" (https://www.stlouis-mo.gov/government/departments/collector/earnings-tax/), and the
+  // voters of both cities renewed the tax on April 7, 2026 for five more years (state law puts it to
+  // a vote every five years), so it is not phasing out in 2027.
   place('MO', 'Kansas City', '1', '1'),
   place('MO', 'St. Louis', '1', '1'),
 
   // ---- New York ----
   { id: 'NY-NEW-YORK-CITY', state: 'NY', name: 'New York City', method: 'nyc', rates: [] },
+  // NYS-50-T-Y (1/27), effective January 1 - December 31, 2027, keeps these: residents 16.75% of
+  // the state tax, nonresidents 0.50% after the same annualized exclusions,
+  // https://www.tax.ny.gov/forms/publications/wt/nys50-t-y.htm (fetched 2026-12-20).
   {
     id: 'NY-YONKERS',
     state: 'NY',

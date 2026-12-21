@@ -158,6 +158,38 @@ async function timeHealth(fn: () => Promise<unknown>): Promise<HealthResult> {
 // Ollama — POST /api/chat, GET /api/tags
 // ---------------------------------------------------------------------------
 
+/** The smallest context window Ironbooks asks Ollama for (see ollamaContextSize). */
+const OLLAMA_MIN_CONTEXT = 8192;
+/** The largest; Ollama itself lowers a request above what the model was trained on. */
+const OLLAMA_MAX_CONTEXT = 131_072;
+/** Room kept for the reply when the caller sets no maxTokens. */
+const OLLAMA_DEFAULT_REPLY_TOKENS = 2048;
+/** Room kept for each image sent to a local vision model (receipts). */
+const OLLAMA_IMAGE_TOKENS = 2048;
+
+/**
+ * The context window (`num_ctx`) to ask Ollama for on one chat call. Without it Ollama uses its
+ * own default, which is 4k tokens on a computer with under 24 GiB of video memory
+ * (https://docs.ollama.com/context-length, read 2026-12-20), and a longer prompt loses its
+ * beginning without any error: a bank statement of up to 24,000 characters
+ * (statementImport.ts) or a long Ask AI conversation was cut.
+ *
+ * The prompt is counted at 2 characters a token, on the generous side, because dates, amounts
+ * and reference numbers split into short tokens; the reply's room (maxTokens) comes on top, as
+ * Ollama needs both in the window. The size is rounded up to a power of two from 8,192, so most
+ * calls ask for the same size: Ollama reloads the model whenever the size changes.
+ */
+export function ollamaContextSize(messages: ChatMessage[], maxTokens?: number): number {
+  const chars = messages.reduce((n, m) => n + m.content.length, 0);
+  const images = messages.reduce((n, m) => n + (m.images?.length ?? 0), 0);
+  // Each message also carries the model's chat template (role markers): a few tokens.
+  const need =
+    Math.ceil(chars / 2) + messages.length * 8 + images * OLLAMA_IMAGE_TOKENS + (maxTokens ?? OLLAMA_DEFAULT_REPLY_TOKENS);
+  let size = OLLAMA_MIN_CONTEXT;
+  while (size < need && size < OLLAMA_MAX_CONTEXT) size *= 2;
+  return size;
+}
+
 export function createOllamaProvider(cfg: ProviderRuntimeConfig, deps: ProviderDeps = {}): AiProvider {
   const fetchImpl = guardedFetch(deps);
   if (!cfg.baseUrl) throw new AiError('CONFIG', 'Ollama provider needs a base URL.');
@@ -177,6 +209,7 @@ export function createOllamaProvider(cfg: ProviderRuntimeConfig, deps: ProviderD
         options: {
           temperature: opts.temperature ?? 0.1,
           ...(opts.maxTokens ? { num_predict: opts.maxTokens } : {}),
+          num_ctx: ollamaContextSize(messages, opts.maxTokens),
         },
       };
       // Ollama >= 0.5 accepts a JSON schema as `format`; older builds accept 'json'.

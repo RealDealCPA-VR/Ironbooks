@@ -483,20 +483,6 @@ function assertList(list: string): asserts list is ExportableList {
 // Public API
 // ---------------------------------------------------------------------------
 
-/**
- * Export one of the lists to CSV. Throws VALIDATION on an unknown list name. Returns the
- * suggested download filename alongside the CSV body.
- */
-export async function exportListCsv(ctx: ServiceContext, list: string): Promise<{ filename: string; csv: string }> {
-  assertList(list);
-  const today = new Date().toISOString().slice(0, 10);
-  const t = await tableFor(ctx, list);
-  return {
-    filename: `${FILE_BASE[list] ?? list.replace(/_/g, '-')}-${today}.csv`,
-    csv: buildCsv(t.header, t.rows),
-  };
-}
-
 export interface ExportedFile {
   filename: string;
   contentType: string;

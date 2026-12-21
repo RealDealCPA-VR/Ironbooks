@@ -135,8 +135,40 @@ export function operationKey(method: HttpMethod, pattern: string): OperationKey 
   return `${method} ${pattern}`;
 }
 
+/**
+ * How one value of a request classes it, for a route whose one request does different kinds of
+ * work (the Reconcile window's PATCH ticks lines or completes the reconciliation, by body.action).
+ * The operation's own `class` is the strictest the route can do; a request is judged by the class
+ * its value names (lib/agent/facts.ts classForInput, read by lib/agent/policy.ts requestBaseClass),
+ * never stricter than the operation's own. A value that names a read class makes the request a
+ * read: the route bridge then runs it on its read-only path, whatever the operation's own class
+ * (lib/agent/bridge.ts runOperation), so it can only read and sends nothing.
+ */
+export interface ClassByInput {
+  /** Where the value is: a body field, or a query parameter (its first value, as the route reads it). */
+  from: 'body' | 'query';
+  field: string;
+  /** The class for each value the route acts on, compared exactly as the route compares it. */
+  classes: Readonly<Record<string, RiskClass>>;
+  /** Any other value, or none: what the route then does. */
+  otherwise: RiskClass;
+  /**
+   * How a request with one of these values is tried ahead and committed, where that differs from
+   * the operation's own dryRun. The operation's own is the strictest any of its values needs (the
+   * bank feed's AI door is 'none', because a rolled-back try of asking the AI would already send);
+   * a value whose work can be rolled back names 'transaction' here, so the door tries that request
+   * ahead and the policy decides again on what it would really do (lib/agent/facts.ts
+   * dryRunForInput, read per request by lib/agent/bridge.ts and lib/agent/operate.ts). Only a value
+   * of `classes` whose class is not a read may have one (the registry drops any other); any other
+   * value, or none, goes by the operation's own dryRun.
+   */
+  dryRuns?: Readonly<Partial<Record<string, DryRunKind>>>;
+}
+
 export interface OperationClassification {
   class: RiskClass;
+  /** The class a request's own input gives it, where one route does different kinds of work. */
+  classByInput?: ClassByInput;
   /**
    * One line in plain words saying what a request does, for the approval card and the answer.
    * `{name}` placeholders are filled from route params, then the request, then the route's own
@@ -155,7 +187,8 @@ export interface OperationClassification {
    * How a request is previewed. 'transaction': really run, in a transaction that is rolled back.
    * 'preview': the route has its own preview mode. 'none': described only (services that open
    * their own database handle, shell actions, outside-only work).
-   * Default: 'transaction' for every class that writes; ignored for 'read'.
+   * Default: 'transaction' for every class that writes; ignored for 'read'. Where one request
+   * of the route does different work by its input, classByInput.dryRuns can name a kind per value.
    */
   dryRun?: DryRunKind;
   /** Default: 'json' for POST/PUT/PATCH, 'none' for GET/DELETE. */
@@ -168,7 +201,11 @@ export interface OperationClassification {
   sensitiveFields?: string[];
   /**
    * The answer is masked by default and a request with `reveal: true` asks for the full values.
-   * Names what is revealed. A revealed call is class 'read_sensitive'.
+   * Names what is revealed: one kind per operation, so the approver is asked for one View right.
+   * Where an answer also holds the other kind, that kind stays masked on an approved reveal
+   * (lib/agent/guards.ts revealedKinds), as AGENT_ACCESS.md "One kind of value per reveal" tells
+   * agents; only a 'read_sensitive' operation also shows, and asks the approver's right for, each
+   * field its sensitiveFields lists (a document download). A revealed call is class 'read_sensitive'.
    */
   reveal?: 'ssn' | 'account_numbers' | 'payroll';
   /** The route is host-only (lib/net/hostOnly.ts): approvable only at the host's own window. */
@@ -185,6 +222,13 @@ export interface OperationClassification {
   countField?: string;
   /** Dotted path in the body (or the answer) of the money amount, for limits and grants. */
   amountField?: string;
+  /**
+   * The run can post to the ledger although its class is not one that writes the books (an
+   * `outside` request that also posts), and nothing in the request tells the amount before it
+   * runs. With a two-person amount set, such a request of unknown amount needs two people, as a
+   * book-writing one does (D8, lib/agent/policy.ts needsTwoPerson).
+   */
+  mayPost?: boolean;
   /** Ask even where the policy says Allow (a recurring definition, a pay run). */
   alwaysAsk?: boolean;
   /** The zod schema of the body when the generator cannot find it: "@/lib/validation/x#name". */
@@ -223,9 +267,15 @@ export interface Operation {
   /** False when no hand-written classification exists: treated as class 'admin', always Ask. */
   classified: boolean;
   class: RiskClass;
+  /** OperationClassification.classByInput; present only when the classification has one. */
+  classByInput?: ClassByInput;
   describe: string;
   availability: Availability;
   why: string | null;
+  /**
+   * The operation's own: how every request of it may be tried. One request's own, where its input
+   * names another (classByInput.dryRuns), is lib/agent/facts.ts dryRunForInput.
+   */
   dryRun: DryRunKind;
   body: BodyKind;
   output: OutputKind;
@@ -239,6 +289,8 @@ export interface Operation {
   effects: EffectKind[];
   countField: string | null;
   amountField: string | null;
+  /** OperationClassification.mayPost; present only when true. */
+  mayPost?: boolean;
   alwaysAsk: boolean;
   /** "@/lib/validation/x#name" of the body schema, or null when the route parses by hand. */
   bodySchema: string | null;
@@ -329,6 +381,13 @@ export interface RequestFacts {
   date: string | null;
   /** The date is on or before the closing date. */
   closedPeriod: boolean;
+  /**
+   * The class the request's own input gives it (Operation.classByInput, lib/agent/facts.ts
+   * classForInput). Absent for an operation without such a table. The policy uses it only where
+   * it is no stricter than the operation's own class (policy.ts requestBaseClass); it is never kept
+   * with a request put to a person, which is judged by the operation's own class.
+   */
+  inputClass?: RiskClass;
 }
 
 export interface ApprovalNeeds {

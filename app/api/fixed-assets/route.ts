@@ -1,5 +1,6 @@
 /**
- * GET  /api/fixed-assets  — list all fixed assets for the active company.
+ * GET  /api/fixed-assets  — list the active company's active fixed assets
+ *                           (?includeInactive=true: inactive ones too).
  * POST /api/fixed-assets  — create a new fixed asset.
  */
 import { NextRequest, NextResponse } from 'next/server';
@@ -19,10 +20,12 @@ function errorResponse(err: unknown) {
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
 }
 
-export async function GET(_req: NextRequest) {
+export async function GET(req: NextRequest) {
   try {
     const ctx = await getServerContext();
-    const assets = await listAssets(ctx);
+    const assets = await listAssets(ctx, {
+      includeInactive: req.nextUrl.searchParams.get('includeInactive') === 'true',
+    });
     return NextResponse.json(assets);
   } catch (err) {
     return errorResponse(err);

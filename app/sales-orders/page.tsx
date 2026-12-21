@@ -1,11 +1,12 @@
 'use client';
 
 import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
-import { FileCheck, Plus, ArrowRight, Printer, PackageCheck, Pencil } from 'lucide-react';
+import { FileCheck, Plus, ArrowRight, Printer, PackageCheck, Pencil, CheckSquare } from 'lucide-react';
 import Link from 'next/link';
 import {
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Input,
   Select,
@@ -142,10 +143,11 @@ function statusTone(status: string): StatusTone {
   return 'warning';
 }
 
-function statusLabel(status: string): string {
+function statusLabel(status: string, convertedInvoiceId?: string | null): string {
   if (status === 'open') return 'Open';
   if (status === 'partial') return 'Partially Invoiced';
-  if (status === 'closed') return 'Invoiced';
+  // Closed with no closing invoice = closed by hand (Close), whatever was left was cancelled.
+  if (status === 'closed') return convertedInvoiceId ? 'Invoiced' : 'Closed';
   if (status === 'void') return 'VOID';
   return status;
 }
@@ -767,6 +769,37 @@ function SalesOrdersPageContent() {
     status: o.status,
   });
 
+  // Close (QB: mark the sales order closed): cancels whatever is still on backorder. It is the way
+  // out for a partly invoiced order, which can't be voided or deleted. Asks first: the server
+  // never reopens a closed order.
+  const [closeTarget, setCloseTarget] = useState<SalesOrder | null>(null);
+  const [closing, setClosing] = useState(false);
+  async function handleClose(order: SalesOrder) {
+    setClosing(true);
+    try {
+      await api.post(`/api/sales-orders/${order.id}`, { action: 'status', status: 'closed' });
+      toast(`Sales Order #${docNo(order.refNumber, order.orderNumber)} closed.`, 'success');
+      if (editTarget?.id === order.id) setEditTarget(null);
+      await fetchData();
+    } catch (err: unknown) {
+      toast(err instanceof Error ? err.message : 'Could not close the sales order.', 'danger');
+    } finally {
+      setClosing(false);
+      setCloseTarget(null);
+    }
+  }
+  const closeButton = (order: SalesOrder, compact: boolean) => (
+    <Button
+      type="button"
+      variant={compact ? 'ghost' : 'secondary'}
+      size="sm"
+      onClick={() => setCloseTarget(order)}
+      title="Close the sales order: nothing more is invoiced from it and whatever is on backorder is cancelled"
+    >
+      {compact && <CheckSquare className="h-3.5 w-3.5" />} Close Order
+    </Button>
+  );
+
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
@@ -870,11 +903,12 @@ function SalesOrdersPageContent() {
                     {formatCurrency(order.total)}
                   </Td>
                   <Td>
-                    <Badge tone={statusTone(order.status)}>{statusLabel(order.status)}</Badge>
+                    <Badge tone={statusTone(order.status)}>{statusLabel(order.status, order.convertedInvoiceId)}</Badge>
                   </Td>
                   <Td className="text-right">
                     <div className="flex items-center justify-end gap-1">
-                      <FormSendButtons kind="sales_order" id={order.id} />
+                      {/* A voided sales order prints marked VOID and is not emailed */}
+                      <FormSendButtons kind="sales_order" id={order.id} canEmail={order.status !== 'void'} />
                       {(order.status === 'open' || order.status === 'partial') && (
                         <Button
                           variant="ghost"
@@ -901,6 +935,7 @@ function SalesOrdersPageContent() {
                           {order.status === 'partial' ? 'Invoice Backorder' : 'Invoice'}
                         </Button>
                       )}
+                      {(order.status === 'open' || order.status === 'partial') && closeButton(order, true)}
                       {order.convertedInvoiceId && (
                         <Button
                           variant="ghost"
@@ -915,9 +950,6 @@ function SalesOrdersPageContent() {
                         >
                           <Printer className="h-3.5 w-3.5" /> Packing Slip
                         </Button>
-                      )}
-                      {order.status === 'closed' && !order.convertedInvoiceId && (
-                        <span className="text-xs text-navy/30 italic">Closed</span>
                       )}
                       {!orderLocked(order) && (
                         <VoidDeleteButtons
@@ -992,17 +1024,38 @@ function SalesOrdersPageContent() {
         taxRates={taxRates}
         onCreated={fetchData}
         footerExtra={
-          editTarget && !orderLocked(editTarget) ? (
-            <VoidDeleteButtons
-              target={voidDeleteTarget(editTarget)}
-              allowed={canVoidDelete}
-              canVoid={editTarget.status !== 'void'}
-              request={voidDelete.request}
-            />
+          editTarget ? (
+            <>
+              {(editTarget.status === 'open' || editTarget.status === 'partial') && closeButton(editTarget, false)}
+              {!orderLocked(editTarget) && (
+                <VoidDeleteButtons
+                  target={voidDeleteTarget(editTarget)}
+                  allowed={canVoidDelete}
+                  canVoid={editTarget.status !== 'void'}
+                  request={voidDelete.request}
+                />
+              )}
+            </>
           ) : null
         }
       />
       {voidDelete.dialog}
+
+      <ConfirmDialog
+        open={!!closeTarget}
+        title={`Close Sales Order #${docNo(closeTarget?.refNumber, closeTarget?.orderNumber ?? '')}?`}
+        message={
+          closeTarget?.status === 'partial'
+            ? 'Nothing more can be invoiced from it, and whatever is still on backorder is cancelled. The invoices already made from it are not changed. A closed sales order cannot be reopened or edited.'
+            : 'Nothing can be invoiced from it any more. A closed sales order cannot be reopened or edited.'
+        }
+        confirmLabel="Close Order"
+        loading={closing}
+        onConfirm={() => {
+          if (closeTarget) void handleClose(closeTarget);
+        }}
+        onClose={() => setCloseTarget(null)}
+      />
 
       <InvoiceModal
         open={!!invoiceTarget}

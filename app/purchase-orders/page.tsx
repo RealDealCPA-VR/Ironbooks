@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
 import {
   ShoppingCart,
   Plus,
@@ -11,10 +12,12 @@ import {
   CheckSquare,
   Pencil,
   Mail,
+  RotateCcw,
 } from 'lucide-react';
 import {
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Input,
   Select,
@@ -34,6 +37,8 @@ import {
 import { api } from '@/lib/client';
 import { useFocusParam, useNewParam } from '@/lib/useFocusParam';
 import { todayISO } from '@/lib/dates';
+import { usePreferences } from '@/lib/usePreferences';
+import { confirmClassAssigned } from '@/lib/formPrefs';
 // wave2 prefs: Memorize (Ctrl+M)
 import MemorizeButton from '@/components/MemorizeButton';
 import { VoidDeleteButtons, useCanVoidDelete, useVoidDelete } from '@/components/sales/VoidDeleteButtons';
@@ -87,10 +92,15 @@ interface PurchaseOrder {
   total: string;
   status: PoStatus;
   convertedBillId: string | null;
+  /** Closed with the Close button (not by billing everything): it can be reopened. */
+  closedManually?: boolean;
   memo: string | null;
   /** purchbank: Ship To typed on the P.O. or a drop-ship customer's (null = the company address). */
   shipTo?: ShipTo | null;
   shipToCustomerId?: string | null;
+  /** 0106: Ship Via and F.O.B. (printed in the template's fields of the same names). */
+  shipVia?: string | null;
+  fob?: string | null;
 }
 
 interface ShipTo {
@@ -213,6 +223,8 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
   const [date, setDate] = useState(() => todayISO());
   const [expectedDate, setExpectedDate] = useState('');
   const [memo, setMemo] = useState('');
+  const [shipVia, setShipVia] = useState('');
+  const [fob, setFob] = useState('');
   const [lines, setLines] = useState<LineRow[]>([{ ...EMPTY_LINE }]);
   const [saving, setSaving] = useState(false);
   // purchbank: Ship To, and the Customer:Job / Class lists for the lines.
@@ -223,6 +235,7 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
   const [customerList, setCustomerList] = useState<NamedRow[]>([]);
   const [jobList, setJobList] = useState<NamedRow[]>([]);
   const [classList, setClassList] = useState<NamedRow[]>([]);
+  const prefs = usePreferences();
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -260,6 +273,8 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
     setDate(todayISO());
     setExpectedDate('');
     setMemo('');
+    setShipVia('');
+    setFob('');
     setLines([{ ...EMPTY_LINE }]);
     setEditRef(null);
     setShipMode('company');
@@ -278,6 +293,8 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
         setDate(String(po.date).slice(0, 10));
         setExpectedDate(po.expectedDate ? String(po.expectedDate).slice(0, 10) : '');
         setMemo(po.memo ?? '');
+        setShipVia(po.shipVia ?? '');
+        setFob(po.fob ?? '');
         const ship = po.shipTo ?? null;
         setSavedShip(ship);
         if (po.shipToCustomerId) {
@@ -374,6 +391,8 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
       toast('Pick the customer to ship to, or choose another Ship To.', 'danger');
       return;
     }
+    // Class tracking "Warn me when a transaction has no class": a PO's classes are on its lines.
+    if (!confirmClassAssigned(null, prefs, validLines)) return;
     setSaving(true);
     try {
       const lineBody = validLines.map((l) => ({
@@ -402,6 +421,8 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
               date,
               expectedDate: expectedDate || null,
               memo: memo || null,
+              shipVia: shipVia.trim() || null,
+              fob: fob.trim() || null,
               lines: lineBody,
               ...shipBody,
             })
@@ -412,6 +433,8 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
               date,
               expectedDate: expectedDate || undefined,
               memo: memo || undefined,
+              shipVia: shipVia.trim() || undefined,
+              fob: fob.trim() || undefined,
               lines: lineBody,
               ...shipBody,
             }),
@@ -452,6 +475,8 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
                 date,
                 expectedDate: expectedDate || undefined,
                 memo: memo || undefined,
+                shipVia: shipVia.trim() || undefined,
+                fob: fob.trim() || undefined,
                 lines: valid.map((l) => ({
                   itemId: l.itemId || null,
                   accountId: l.accountId || null,
@@ -593,6 +618,18 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
               ))}
             </div>
           )}
+        </div>
+
+        {/* QB P.O. Ship Via and F.O.B. (printed in the template's fields of the same names). */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <Label htmlFor="po-ship-via">Ship Via</Label>
+            <Input id="po-ship-via" value={shipVia} maxLength={100} placeholder="e.g. UPS Ground" onChange={(e) => setShipVia(e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="po-fob">F.O.B.</Label>
+            <Input id="po-fob" value={fob} maxLength={100} onChange={(e) => setFob(e.target.value)} />
+          </div>
         </div>
 
         {/* Line items */}
@@ -743,8 +780,13 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
 }
 
 // ---------------------------------------------------------------------------
-// Receive & Bill modal — per-line billed/remaining with quantity inputs
+// Receive & Bill modal — per-line received/billed/remaining with quantity inputs
 // ---------------------------------------------------------------------------
+
+/** GET /api/receiving/po/:id (lib/services/receiving.ts poReceivingStatus): quantities as decimal strings. */
+interface PoReceivingStatus {
+  lines: { lineId: string; ordered: string; received: string; billed: string }[];
+}
 
 interface ReceiveBillModalProps {
   po: PurchaseOrder | null;
@@ -756,6 +798,12 @@ interface ReceiveBillModalProps {
 
 function ReceiveBillModal({ po, onClose, onBilled, accounts, items }: ReceiveBillModalProps) {
   const [detail, setDetail] = useState<PoDetail | null>(null);
+  /**
+   * Received and billed apart, per line id. A line's quantityBilled counts what an item receipt
+   * received but nobody has billed yet, so on its own it cannot say what is billed (gap audit
+   * F28-06). Null when the status could not be read: the columns then show the merged figure.
+   */
+  const [receiving, setReceiving] = useState<Record<string, { received: number; billed: number }> | null>(null);
   const [loading, setLoading] = useState(false);
   const [billing, setBilling] = useState(false);
   /** lineId → quantity-to-bill input value */
@@ -768,17 +816,33 @@ function ReceiveBillModal({ po, onClose, onBilled, accounts, items }: ReceiveBil
   const accountMap = Object.fromEntries(accounts.map((a) => [a.id, `${a.code} — ${a.name}`]));
   const itemMap = Object.fromEntries(items.map((it) => [it.id, it.name]));
 
-  // Load PO detail (lines with quantityBilled) when the modal opens.
+  // Load PO detail (lines with quantityBilled) when the modal opens, and what each line received
+  // and billed. The status is only shown: without it the modal still bills, as before.
   useEffect(() => {
     if (!po) {
       setDetail(null);
+      setReceiving(null);
       setQtyInputs({});
       return;
     }
     let cancelled = false;
     setLoading(true);
+    setReceiving(null);
     setBillDate(todayISO());
     setBillNumber('');
+    api
+      .get<PoReceivingStatus>(`/api/receiving/po/${po.id}`)
+      .then((s) => {
+        if (cancelled) return;
+        setReceiving(
+          Object.fromEntries(
+            s.lines.map((l) => [l.lineId, { received: parseFloat(l.received) || 0, billed: parseFloat(l.billed) || 0 }]),
+          ),
+        );
+      })
+      .catch(() => {
+        // Shown without the split (the merged figure under Received).
+      });
     api
       .get<PoDetail>(`/api/purchase-orders/${po.id}`)
       .then((d) => {
@@ -909,10 +973,26 @@ function ReceiveBillModal({ po, onClose, onBilled, accounts, items }: ReceiveBil
             </div>
           </div>
 
+          {(() => {
+            // Received on an item receipt and not billed yet: billed from that receipt, not here.
+            const waiting = receiving ? detail.lines.filter((l) => (receiving[l.id]?.received ?? 0) > (receiving[l.id]?.billed ?? 0)).length : 0;
+            return waiting > 0 ? (
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800" data-received-not-billed>
+                {waiting === 1 ? 'One line has' : `${waiting} lines have`} items received on an item receipt that are not
+                billed yet. Bill them with{' '}
+                <Link href="/receive-bill" className="font-medium underline">
+                  Enter Bill for Received Items
+                </Link>
+                . Remaining is what has not been received yet.
+              </p>
+            ) : null;
+          })()}
+
           <div className="rounded-lg border border-slate-200 overflow-hidden">
-            <div className="grid grid-cols-[1.4fr_70px_70px_80px_90px] gap-2 bg-slate-50 px-3 py-2 text-xs font-semibold text-navy/60 border-b border-slate-200">
+            <div className="grid grid-cols-[1.4fr_70px_70px_70px_80px_90px] gap-2 bg-slate-50 px-3 py-2 text-xs font-semibold text-navy/60 border-b border-slate-200">
               <span>Item / Account</span>
               <span className="text-right">Ordered</span>
+              <span className="text-right">Received</span>
               <span className="text-right">Billed</span>
               <span className="text-right">Remaining</span>
               <span className="text-right">Bill Now</span>
@@ -925,10 +1005,12 @@ function ReceiveBillModal({ po, onClose, onBilled, accounts, items }: ReceiveBil
                 : l.accountId
                   ? accountMap[l.accountId] ?? 'Account'
                   : '—';
+              const status = receiving?.[l.id];
               return (
                 <div
                   key={l.id}
-                  className="grid grid-cols-[1.4fr_70px_70px_80px_90px] gap-2 items-center px-3 py-2 border-b border-slate-100 last:border-b-0"
+                  data-po-line={l.id}
+                  className="grid grid-cols-[1.4fr_70px_70px_70px_80px_90px] gap-2 items-center px-3 py-2 border-b border-slate-100 last:border-b-0"
                 >
                   <div className="min-w-0">
                     <div className="truncate text-sm font-medium text-navy">{label}</div>
@@ -939,8 +1021,15 @@ function ReceiveBillModal({ po, onClose, onBilled, accounts, items }: ReceiveBil
                   <span className="text-right text-sm tabular-nums text-navy/70">
                     {parseFloat(l.quantity) || 0}
                   </span>
-                  <span className="text-right text-sm tabular-nums text-navy/70">
-                    {parseFloat(l.quantityBilled) || 0}
+                  <span className="text-right text-sm tabular-nums text-navy/70" data-col="received">
+                    {status ? status.received : parseFloat(l.quantityBilled) || 0}
+                  </span>
+                  <span
+                    className="text-right text-sm tabular-nums text-navy/70"
+                    data-col="billed"
+                    title={status ? undefined : 'Could not read what is billed apart from what is received.'}
+                  >
+                    {status ? status.billed : '—'}
                   </span>
                   <span
                     className={`text-right text-sm tabular-nums font-medium ${
@@ -1011,8 +1100,10 @@ function PurchaseOrdersPageContent() {
   // Receive & Bill state
   const [billTarget, setBillTarget] = useState<PurchaseOrder | null>(null);
 
-  // Close state
+  // Close state: Close asks first (it stops all receiving and billing on the PO); Reopen undoes it.
   const [closingId, setClosingId] = useState<string | null>(null);
+  const [closeTarget, setCloseTarget] = useState<PurchaseOrder | null>(null);
+  const [reopeningId, setReopeningId] = useState<string | null>(null);
   // salesar: QB Edit > Void / Delete Purchase Order (Ctrl+D), with QB's confirmation. A PO
   // received or billed against can't be voided or deleted (the server says so too); a PO closed
   // by hand with nothing billed can.
@@ -1101,6 +1192,21 @@ function PurchaseOrdersPageContent() {
       toast(msg, 'danger');
     } finally {
       setClosingId(null);
+      setCloseTarget(null);
+    }
+  }
+
+  // A PO closed by hand by mistake goes back to open (or partly received) as its lines show.
+  async function handleReopen(po: PurchaseOrder) {
+    setReopeningId(po.id);
+    try {
+      await api.post(`/api/purchase-orders/${po.id}`, { action: 'reopen' });
+      toast(`PO #${docNo(po.refNumber, po.poNumber)} reopened.`, 'success');
+      await fetchData();
+    } catch (err: unknown) {
+      toastError(err, 'Could not reopen the purchase order.');
+    } finally {
+      setReopeningId(null);
     }
   }
 
@@ -1201,12 +1307,23 @@ function PurchaseOrdersPageContent() {
                             variant="ghost"
                             size="sm"
                             loading={closingId === po.id}
-                            onClick={() => handleClose(po)}
+                            onClick={() => setCloseTarget(po)}
                             title="Close the PO — no further billing"
                           >
                             <CheckSquare className="h-3.5 w-3.5" /> Close
                           </Button>
                         </>
+                      )}
+                      {po.status === 'closed' && po.closedManually && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={reopeningId === po.id}
+                          onClick={() => void handleReopen(po)}
+                          title="Reopen the PO so it can be received and billed again"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" /> Reopen
+                        </Button>
                       )}
                       {po.status === 'closed' && po.convertedBillId && (
                         <span className="text-xs text-navy/30 italic">Bill created</span>
@@ -1322,6 +1439,18 @@ function PurchaseOrdersPageContent() {
           (Purchase Order).
         </p>
       </Modal>
+
+      <ConfirmDialog
+        open={!!closeTarget}
+        title={`Close PO #${docNo(closeTarget?.refNumber, closeTarget?.poNumber ?? '')}?`}
+        message="Nothing more can be received or billed against it, and whatever is still open on it is left unbilled. You can reopen it later from this list."
+        confirmLabel="Close PO"
+        loading={!!closeTarget && closingId === closeTarget.id}
+        onConfirm={() => {
+          if (closeTarget) void handleClose(closeTarget);
+        }}
+        onClose={() => setCloseTarget(null)}
+      />
 
       {voidDelete.dialog}
     </main>

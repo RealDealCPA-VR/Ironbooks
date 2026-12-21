@@ -179,6 +179,31 @@ export const FORM_COLUMNS: Record<FormType, Array<[string, string, boolean, numb
   ],
 };
 
+/**
+ * Header fields and line columns a form offers that its documents do not record yet, so they
+ * print nothing. They stay in the designer (a saved template keeps its choice and prints them
+ * once they are recorded), but the preview leaves them empty and the designer says so, so the
+ * preview matches the printed form.
+ *  - Statement Message: a statement has no message to print.
+ * Take a key out of this list in the change that makes the form record and print it (the invoice
+ * Serviced column, estimate Rep and Project, credit memo P.O. Number and purchase order Ship Via
+ * and F.O.B. left it when migrations 0104 to 0107 gave the documents those fields).
+ */
+export const NOT_RECORDED_YET: Record<FormType, readonly string[]> = {
+  invoice: [],
+  estimate: [],
+  sales_receipt: [],
+  credit_memo: [],
+  sales_order: [],
+  purchase_order: [],
+  statement: ['memo'],
+};
+
+/** True when `key` (a header field or column of `formType`) prints nothing yet (NOT_RECORDED_YET). */
+export function notRecordedYet(formType: FormType, key: string): boolean {
+  return NOT_RECORDED_YET[formType].includes(key);
+}
+
 /** Columns rendered as money and right-aligned. */
 export const MONEY_COLUMNS = new Set(['rate', 'amount', 'charges', 'credits', 'balance']);
 /** Columns right-aligned (numbers). */

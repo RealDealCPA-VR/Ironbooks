@@ -655,8 +655,8 @@ describe('the tools that change the books, against the real services', () => {
     expect(readCustomer.updated_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     const renamed = await ok(poster, 'edit_list_entry', { type: 'customer', id: customer.id, expected_updated_at: readCustomer.updated_at, changes: { name: 'Tool Made Customer LLC', phone: '555-0100' }, request_id: 'mcp-cust-1-edit' });
     expect(renamed.result.name).toBe('Tool Made Customer LLC');
-    // What the registry says of each (lib/agent/operations/classes/lists.ts): nothing in the app
-    // makes a class active again, so PATCH /api/classes/[id] is class 'remove', which always asks a
+    // What the registry says of each (lib/agent/operations/classes/lists.ts): an inactive class drops
+    // off every form at once, so PATCH /api/classes/[id] is class 'remove', which always asks a
     // person; an item can be made active again, so DELETE /api/items/[id] is a 'change', which
     // "Full, with asks" makes itself. The approved run answers the same request id. An item's
     // version is its edited_at; a class has none to send.

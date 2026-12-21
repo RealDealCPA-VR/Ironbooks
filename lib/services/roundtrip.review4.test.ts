@@ -77,7 +77,7 @@ import { reclassifyLines } from './accountant/reclassify';
 import { voidPayment } from './payments';
 import { exportJournalIif, exportListsIif } from './iifExport';
 import { importAccountsCSV, importCustomersCSV, importIIF, importItemsCSV, importVendorsCSV } from './qbImport';
-import { exportListCsv } from './listExport';
+import { exportList } from './listExport';
 import { commitUndo, performUndo, prepareUndo } from './undo';
 import { updateInvoice } from './invoices';
 import { updatePayment } from './payments';
@@ -964,7 +964,7 @@ describe('review4: round-trip fidelity of every way data leaves and re-enters a 
 
   it('9. list export (CSV) → list import into a fresh company', async () => {
     process.env.BKA_DATA_DIR = SRC;
-    const csv = async (list: string) => (await exportListCsv(src.ctx, list)).csv;
+    const csv = async (list: string) => String((await exportList(src.ctx, list, 'csv')).body);
     const accountsCsv = await csv('accounts');
     const customersCsv = await csv('customers');
     const vendorsCsv = await csv('vendors');

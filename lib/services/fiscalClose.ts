@@ -15,7 +15,7 @@
  *     totalDebits(revenue zeroing) = totalCredits(expense zeroing) + 3900 credit  [profit]
  *     totalDebits(revenue zeroing) + 3900 debit = totalCredits(expense zeroing)  [loss]
  */
-import { and, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, eq, gte, like, lt, sql } from 'drizzle-orm';
 import { pickRetainedEarnings } from './retainedEarnings';
 import { accounts, companies, journalEntries, journalEntryLines } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
@@ -23,6 +23,7 @@ import { type ServiceContext, ServiceError, inTransaction } from './_base';
 import { ensurePreOpBackup } from './backup';
 import { protectionForDir } from './fileProtection';
 import { type PostingLine, postJournalEntry } from './posting';
+import { companyToday } from './salesDates';
 
 export interface YearEndCloseInput {
   /**
@@ -105,6 +106,110 @@ export interface YearEndCloseResult {
 }
 
 /**
+ * Refuse to close a fiscal year that has not ended yet. Closing it early zeroed only the months so
+ * far: everything entered after that for the rest of the year was left open, outside the close.
+ * The year has ended once the company's today (its time zone, companyToday) is past its last day.
+ */
+async function assertFiscalYearEnded(ctx: ServiceContext, fiscalYear: number): Promise<void> {
+  const [companyRow] = await ctx.db
+    .select({ settings: companies.settings })
+    .from(companies)
+    .where(eq(companies.id, ctx.companyId))
+    .limit(1);
+  const { yearEnd, closingDate } = fiscalYearWindow(fiscalYear, companyRow?.settings?.fiscalYearEnd);
+  const today = await companyToday(ctx);
+  if (today.getTime() < yearEnd.getTime()) {
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    throw new ServiceError(
+      'VALIDATION',
+      `Fiscal year ${fiscalYear} ends on ${day(closingDate)} and has not ended yet. Close it on or after ${day(yearEnd)}, once all of the year's transactions are entered.`,
+    );
+  }
+}
+
+/** A posted year-end closing entry (sourceRef 'fiscal-close:<year>'), as the Year-End Close screen lists it. */
+export interface ClosedFiscalYear {
+  fiscalYear: number;
+  entryId: string;
+  entryNumber: number;
+  /** The closing entry's date, YYYY-MM-DD (the fiscal year's last day). */
+  date: string;
+  reference: string | null;
+}
+
+export interface YearEndCloseStatus {
+  /** The company's today (its time zone), YYYY-MM-DD. */
+  today: string;
+  /** The company's fiscal year end as stored ('MM-DD'), '12-31' when unset. */
+  fiscalYearEnd: string;
+  /** The most recent fiscal year whose last day has passed: the newest year a close accepts. */
+  lastEndedFiscalYear: number;
+  /** The fiscal year still running today: refused by the close until closableFrom. */
+  runningFiscalYear: { fiscalYear: number; endsOn: string; closableFrom: string };
+  /** Every posted closing entry, newest fiscal year first (a year closed again after late entries has two). */
+  closedYears: ClosedFiscalYear[];
+}
+
+/**
+ * What the Year-End Close screen needs before a close: the years already closed, and which fiscal
+ * year has most recently ended (the same rule assertFiscalYearEnded applies), so the screen can
+ * start on that year and say so before a running year is sent and refused.
+ */
+export async function yearEndCloseStatus(ctx: ServiceContext): Promise<YearEndCloseStatus> {
+  const [companyRow] = await ctx.db
+    .select({ settings: companies.settings })
+    .from(companies)
+    .where(eq(companies.id, ctx.companyId))
+    .limit(1);
+  const fiscalYearEnd = companyRow?.settings?.fiscalYearEnd ?? null;
+  const today = await companyToday(ctx);
+  const day = (d: Date) => new Date(d).toISOString().slice(0, 10);
+
+  // The fiscal year that ends in today's calendar year has ended once today reaches the day after
+  // its last day; until then the newest ended year is the one before it.
+  const thisYear = today.getUTCFullYear();
+  const lastEndedFiscalYear =
+    today.getTime() >= fiscalYearWindow(thisYear, fiscalYearEnd).yearEnd.getTime() ? thisYear : thisYear - 1;
+  const running = fiscalYearWindow(lastEndedFiscalYear + 1, fiscalYearEnd);
+
+  const rows = await ctx.db
+    .select({
+      id: journalEntries.id,
+      entryNumber: journalEntries.entryNumber,
+      date: journalEntries.date,
+      reference: journalEntries.reference,
+      sourceRef: journalEntries.sourceRef,
+    })
+    .from(journalEntries)
+    .where(
+      and(
+        eq(journalEntries.companyId, ctx.companyId),
+        eq(journalEntries.status, 'posted'),
+        like(journalEntries.sourceRef, 'fiscal-close:%'),
+      ),
+    );
+  const closedYears: ClosedFiscalYear[] = [];
+  for (const r of rows) {
+    const fy = Number(/^fiscal-close:(\d{4})$/.exec(r.sourceRef ?? '')?.[1]);
+    if (!Number.isInteger(fy)) continue;
+    closedYears.push({ fiscalYear: fy, entryId: r.id, entryNumber: r.entryNumber, date: day(r.date), reference: r.reference ?? null });
+  }
+  closedYears.sort((a, b) => b.fiscalYear - a.fiscalYear || a.entryNumber - b.entryNumber);
+
+  return {
+    today: day(today),
+    fiscalYearEnd: fiscalYearEnd ?? '12-31',
+    lastEndedFiscalYear,
+    runningFiscalYear: {
+      fiscalYear: lastEndedFiscalYear + 1,
+      endsOn: day(running.closingDate),
+      closableFrom: day(running.yearEnd),
+    },
+    closedYears,
+  };
+}
+
+/**
  * Run the year-end closing process for the given fiscal year.
  *
  * Steps:
@@ -122,6 +227,9 @@ export async function yearEndClose(
   input: YearEndCloseInput,
 ): Promise<YearEndCloseResult> {
   const { fiscalYear } = input;
+
+  // A year still running is refused before anything is written (the safety copy included).
+  await assertFiscalYearEnded(ctx, fiscalYear);
 
   // Backup-before-destructive: snapshot the data dir as a rotating pre-op .bka so a
   // bad close is recoverable. Best-effort — a backup failure must never block closing
@@ -148,6 +256,35 @@ async function yearEndCloseInTx(ctx: ServiceContext, fiscalYear: number): Promis
     .limit(1);
   const fiscalYearEnd = companyRow?.settings?.fiscalYearEnd;
   const { yearStart, yearEnd, closingDate } = fiscalYearWindow(fiscalYear, fiscalYearEnd);
+
+  // A closing entry made under ANOTHER fiscal year end (the setting was changed after a year was
+  // closed) zeroes twelve months that only partly overlap this year. Closing this year on top of
+  // it would count the overlap twice or not at all: the entry inside this year takes months out
+  // of it that are not this year's, and one dated within the following year has already closed
+  // some of this year's months. A closing entry belongs here only on this year's last day (or on
+  // the next year's, a year closed out of order). Anything else is for a person to sort out.
+  const dayOf = (d: Date) => new Date(d).toISOString().slice(0, 10);
+  const nextClosingDay = dayOf(fiscalYearWindow(fiscalYear + 1, fiscalYearEnd).closingDate);
+  const horizon = fiscalYearWindow(fiscalYear + 1, fiscalYearEnd).yearEnd;
+  const closesNearby = await ctx.db
+    .select({ date: journalEntries.date, reference: journalEntries.reference })
+    .from(journalEntries)
+    .where(
+      and(
+        eq(journalEntries.companyId, ctx.companyId),
+        eq(journalEntries.status, 'posted'),
+        sql`COALESCE(${journalEntries.sourceRef}, '') LIKE 'fiscal-close:%'`,
+        gte(journalEntries.date, yearStart),
+        lt(journalEntries.date, horizon),
+      ),
+    );
+  const stray = closesNearby.find((e) => dayOf(e.date) !== dayOf(closingDate) && dayOf(e.date) !== nextClosingDay);
+  if (stray) {
+    throw new ServiceError(
+      'CONFLICT',
+      `Fiscal year ${fiscalYear} runs ${dayOf(yearStart)} to ${dayOf(closingDate)}, but a year-end closing entry${stray.reference ? ` (${stray.reference})` : ''} is dated ${dayOf(stray.date)}: it was made when the fiscal year ended on a different day, and it already closed part of these months. Set the fiscal year end back to what it was (Company Settings), or void that closing entry, then close the year again.`,
+    );
+  }
 
   // 1. Aggregate posted P&L activity for the year, per account.
   const plRows = await ctx.db

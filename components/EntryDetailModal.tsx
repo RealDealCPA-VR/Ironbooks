@@ -19,11 +19,17 @@
  *
  * components/KeyboardCommands.tsx also opens it for the selected register / journal / report
  * row: QB Ctrl+Y (Transaction Journal) and Ctrl+H (Transaction History, focus="history").
+ *
+ * Applied to (gap audit F28-07): for a posted entry with customer or vendor lines, what those A/R
+ * and A/P lines were applied to or paid by (GET /api/payments/journal-items and
+ * /api/bill-payments/journal-items ?journalEntryId=). One that no payment holds (Pay Bills that
+ * applied credits only, an agent) has an Unapply button: nothing else can take it off, and the entry
+ * cannot be voided or edited while it is applied. One saved with a payment is changed in that payment.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { CornerDownRight, ExternalLink, History } from 'lucide-react';
-import { Badge, Button, Modal, Table, Th, Td, Tr } from '@/components/ui';
+import { Badge, Button, Modal, Table, Th, Td, Tr, toast, toastError } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
@@ -79,6 +85,8 @@ interface EntryLine {
   memo: string | null;
   classId: string | null;
   className: string | null;
+  /** QB "Name" column: customer / vendor / employee / other (null when blank). */
+  entityType?: string | null;
 }
 
 interface EntryDetail {
@@ -104,6 +112,20 @@ interface LinkedTransaction {
   route: string;
   children?: LinkedTransaction[];
 }
+
+/** Mirrors lib/services/journalApplications.ts EntryApplicationRow, with the side it was read from. */
+interface EntryApplication {
+  id: string;
+  kind: string;
+  amount: string;
+  date: string;
+  label: string;
+  withPayment: boolean;
+  side: 'ar' | 'ap';
+}
+
+/** A/R applications are read and removed on the customers' route, A/P ones on the vendors'. */
+const APPLICATION_ROUTES = { ar: '/api/payments/journal-items', ap: '/api/bill-payments/journal-items' } as const;
 
 // ---------------------------------------------------------------------------
 // Component
@@ -163,6 +185,53 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal' }
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const historyRef = useRef<HTMLDivElement>(null);
+  const [applications, setApplications] = useState<EntryApplication[]>([]);
+  const [unapplying, setUnapplying] = useState<string | null>(null);
+
+  /** What a posted entry's customer (A/R) and vendor (A/P) lines were applied to or paid by. */
+  const loadApplications = useCallback(async (e: EntryDetail): Promise<EntryApplication[]> => {
+    const sides: Array<'ar' | 'ap'> = [];
+    if (e.status === 'posted') {
+      if (e.lines.some((l) => l.entityType === 'customer')) sides.push('ar');
+      if (e.lines.some((l) => l.entityType === 'vendor')) sides.push('ap');
+    }
+    const lists = await Promise.all(
+      sides.map((side) =>
+        api
+          .get<{ applications: Omit<EntryApplication, 'side'>[] }>(`${APPLICATION_ROUTES[side]}?journalEntryId=${e.id}`)
+          .then((d) => (d.applications ?? []).map((a) => ({ ...a, side })))
+          // Without the right to view customers (vendors) there is nothing here to show or unapply.
+          .catch(() => [] as EntryApplication[]),
+      ),
+    );
+    return lists.flat();
+  }, []);
+
+  useEffect(() => {
+    setApplications([]);
+    if (!entry) return;
+    let cancelled = false;
+    void loadApplications(entry).then((list) => {
+      if (!cancelled) setApplications(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [entry, loadApplications]);
+
+  async function unapply(a: EntryApplication) {
+    if (!entry) return;
+    setUnapplying(a.id);
+    try {
+      await api.post(APPLICATION_ROUTES[a.side], { action: 'unapply', applicationId: a.id });
+      toast(`${formatCurrency(a.amount)} unapplied from ${a.label}.`, 'success');
+      setApplications(await loadApplications(entry));
+    } catch (err) {
+      toastError(err, 'Could not unapply it.');
+    } finally {
+      setUnapplying(null);
+    }
+  }
 
   useEffect(() => {
     if (!entryId) {
@@ -330,6 +399,47 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal' }
               </tr>
             </tfoot>
           </Table>
+
+          {/* Payments and credits applied to the entry's customer / vendor lines (F28-07) */}
+          {applications.length > 0 && (
+            <div className="mt-6" data-entry-applications="">
+              <div className="mb-2 text-xs font-semibold text-navy/50 uppercase tracking-wide">
+                Payments and credits applied
+              </div>
+              <div className="rounded-lg border border-navy/10 px-3 py-1">
+                {applications.map((a) => (
+                  <div
+                    key={a.id}
+                    data-application={a.id}
+                    className="flex items-center gap-3 py-1.5 border-b border-navy/5 last:border-b-0 text-sm"
+                  >
+                    <span className="text-navy truncate">{a.label}</span>
+                    <span className="text-xs text-navy/40 whitespace-nowrap">{formatDate(a.date)}</span>
+                    {a.withPayment && a.kind !== 'payment' && a.kind !== 'bill_payment' && (
+                      <span className="text-xs text-navy/40 whitespace-nowrap">(with a payment)</span>
+                    )}
+                    <span className="ml-auto tabular-nums text-navy/70">{formatCurrency(a.amount)}</span>
+                    {!a.withPayment && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        loading={unapplying === a.id}
+                        disabled={unapplying !== null}
+                        onClick={() => void unapply(a)}
+                      >
+                        Unapply
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {applications.some((a) => a.withPayment) && (
+                <p className="mt-1 text-xs text-navy/50">
+                  An amount saved with a payment is changed by editing that payment in Receive Payments or Pay Bills.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* History — QB linked-transactions tree */}
           <div ref={historyRef} className="mt-6">

@@ -79,6 +79,7 @@ const m = vi.hoisted(() => ({
   uploadChunk: vi.fn(),
   readStagedFile: vi.fn(),
   stagedFileInfo: vi.fn(),
+  removeStagedFile: vi.fn(),
   allowedFolder: vi.fn(),
   runShellOperation: vi.fn(),
   defaultAgentFolders: vi.fn(),
@@ -112,6 +113,7 @@ vi.mock('@/lib/agent/files', async (orig) => ({
   // The save's own reader (lib/agent/shell.ts saveStagedFile) reads the same stand-in.
   readStagedFileForSave: (...a: unknown[]) => m.readStagedFile(...a),
   stagedFileInfo: m.stagedFileInfo,
+  removeStagedFile: m.removeStagedFile,
   allowedFolder: m.allowedFolder,
   stageFile: vi.fn(),
   clearStagedFiles: vi.fn(),
@@ -193,6 +195,7 @@ import type { BridgeActor, BridgeMode, BridgeResult, OperationInput, OperationPr
 import {
   AGENT_CALLS_PER_MINUTE,
   AGENT_RUNS_AT_ONCE,
+  CHANGED_SINCE_APPROVED,
   CHANGED_SINCE_TRIED,
   AgentRateLimited,
   NO_REASON_NOTE,
@@ -619,6 +622,27 @@ describe('operate', () => {
     // The role's rights stay; the View flags and the closed-period right are off.
     expect(call.actor.access.permissions.customers).toEqual(CEILING.permissions.customers);
     expect(call.actor.access.flags).toEqual({ sensitivePayroll: false, fullAccountNumbers: false, closedPeriod: false });
+    expect(m.runOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads at once what its own input makes a read, though the operation is not one (bank feed suggestions without ai=1)', async () => {
+    const realRegistry = await vi.importActual<typeof import('./operations/registry')>('./operations/registry');
+    const realFacts = await vi.importActual<typeof import('./facts')>('./facts');
+    const sugg = realRegistry.operationById('bank-transactions.suggestions')!;
+    expect(sugg.class).toBe('outside');
+    m.ops.set(sugg.id, sugg);
+    m.factsOf.mockImplementation(realFacts.factsOf);
+    usePolicy('ask_every_change');
+    bridgeAnswers({ read: () => ({ result: { suggestions: [], highConfidence: 90 } }) });
+    const bankAccountId = randomUUID();
+    const local = await operate(agentCtx, { operation: sugg.id, query: { bankAccountId } });
+    expect(local).toEqual({ operation: sugg.id, outcome: 'read', result: { suggestions: [], highConfidence: 90 } });
+    expect(callsOf('read').map((c) => c.input)).toEqual([{ query: { bankAccountId } }]);
+    expect(m.createAgentRequest).not.toHaveBeenCalled();
+    // Asking the AI model sends lines off this computer: that asks a person, and nothing runs.
+    const ai = await operate(agentCtx, { operation: sugg.id, query: { bankAccountId, ai: '1' }, requestId: rid(), reason: 'Unsure lines of the feed' });
+    expect(ai).toMatchObject({ outcome: 'asked', status: 'pending' });
+    expect(m.createAgentRequest).toHaveBeenCalledTimes(1);
     expect(m.runOperation).toHaveBeenCalledTimes(1);
   });
 
@@ -1444,6 +1468,44 @@ describe('runApproved', () => {
     expect(callsOf('commit')).toHaveLength(0);
   });
 
+  it('an approved run is judged again on what its commit really did, inside its transaction: more than the try it was approved on keeps nothing', async () => {
+    const checks: Array<string | null> = [];
+    let atCommitFacts: Partial<RequestFacts> = {};
+    m.runOperation.mockImplementation(
+      async (_b: unknown, operation: Operation, input: OperationInput, mode: BridgeMode, _a: unknown, opts?: { commitCheck?: (r: BridgeResult) => string | null }) => {
+        const atCommit = mode === 'commit';
+        const f = { ...bodyFacts(operation, input, { closingDate: null }), amount: '10.00', ...(atCommit ? atCommitFacts : {}) };
+        const r = bridged(mode, { facts: f, stalenessKey: 'k1', preview: preview(1) });
+        if (!atCommit) return r;
+        // The bridge calls the check before its transaction ends, and rolls back on a message.
+        const stale = opts?.commitCheck ? opts.commitCheck(r) : 'no check';
+        checks.push(stale);
+        return stale ? bridged(mode, { outcome: 'error', httpStatus: 201, result: null, preview: null, facts: f, error: { message: stale, code: 'CONFLICT', details: null } }) : r;
+      },
+    );
+    const approved = async () => {
+      const id = await storedRequest('k1');
+      return runApproved(approver, { id, agentId, operation: 'invoices.create', input: { body: { total: '10.00' } } }, {}, { atHost: true });
+    };
+
+    // Nothing changed between the try and the run: kept.
+    expect(await approved()).toMatchObject({ mode: 'commit', outcome: 'ok' });
+    // Less than was approved is still what was approved.
+    atCommitFacts = { amount: '4.00' };
+    expect(await approved()).toMatchObject({ mode: 'commit', outcome: 'ok' });
+    expect(checks).toEqual([null, null]);
+
+    // A teammate's save landed between the two: the commit would post more than the person saw,
+    // an amount that can no longer be read, or a date that is now closed. Nothing is kept.
+    for (const changed of [{ amount: '5000.00' }, { amount: null }, { closedPeriod: true }] as Array<Partial<RequestFacts>>) {
+      atCommitFacts = changed;
+      const r = await approved();
+      expect(r, JSON.stringify(changed)).toMatchObject({ mode: 'commit', outcome: 'error', error: { message: CHANGED_SINCE_APPROVED, code: 'CONFLICT' } });
+    }
+    expect(checks.slice(2)).toEqual([CHANGED_SINCE_APPROVED, CHANGED_SINCE_APPROVED, CHANGED_SINCE_APPROVED]);
+    expect(CHANGED_SINCE_APPROVED).toMatch(/Nothing was done/);
+  });
+
   it('asked without a preview: tried with the approver\'s rights first, and shown to the person again when it would do more than they saw', async () => {
     const more: Array<[string, Partial<RequestFacts>, Partial<RequestFacts>]> = [
       ['invoices.create', { amount: '10' }, { amount: '5000.00' }],
@@ -2229,6 +2291,26 @@ describe('handleVerb', () => {
     await expectError(handleVerb(agentCtx, 'get_file', { fileId }), 'NOT_FOUND', /24 hours/);
   });
 
+  it('remove_file frees one of this agent\'s own staged files or uploads, and nothing else', async () => {
+    const fileId = 'c'.repeat(32);
+    m.removeStagedFile.mockResolvedValueOnce(true);
+    expect(await handleVerb(agentCtx, 'remove_file', { fileId })).toEqual({ fileId, removed: true });
+    // Only ever in this agent's own folder of this company.
+    expect(m.removeStagedFile).toHaveBeenCalledWith({ companyId, agentId }, fileId);
+    // Nothing of this agent's with that id (gone already, another agent's, cleared): said so, nothing removed.
+    m.removeStagedFile.mockResolvedValueOnce(false);
+    const gone = await expectError(handleVerb(agentCtx, 'remove_file', { fileId }), 'NOT_FOUND', /holds no file or unfinished upload with that id/);
+    expect(gone.message).toMatch(/Nothing was removed\./);
+    // Its arguments are checked like every verb's: no other agent's id, no paths, nothing extra.
+    await expectError(handleVerb(agentCtx, 'remove_file', {}), 'VALIDATION');
+    await expectError(handleVerb(agentCtx, 'remove_file', { fileId, agentId: randomUUID() }), 'VALIDATION');
+    await expectError(handleVerb(agentCtx, 'remove_file', { fileId: 'x'.repeat(65) }), 'VALIDATION');
+    expect(m.removeStagedFile).toHaveBeenCalledTimes(2);
+    // Nothing of the books is read or asked for.
+    expect(m.runOperation).not.toHaveBeenCalled();
+    expect(m.createAgentRequest).not.toHaveBeenCalled();
+  });
+
   it("a staged file of an approved reveal whose time is up is neither fetched nor saved again, whether or not it was removed yet", async () => {
     const file = (fileId: string) => ({ fileId, name: 'w9.pdf', type: 'application/pdf', size: 3 });
     const revealRow = async (result: Record<string, unknown>, status = 'executed', agent = agentId) => {
@@ -2623,6 +2705,7 @@ describe('a stopped agent is refused every verb, checked once per call', () => {
     ['upload_file', { name: 'x.txt', type: 'text/plain', chunkBase64: 'eA==', last: true }],
     ['get_file', { fileId: 'a'.repeat(32) }],
     ['save_file', { fileId: 'a'.repeat(32), folder: SAVE_DIR, requestId: 'save-key-1', reason: 'x' }],
+    ['remove_file', { fileId: 'a'.repeat(32) }],
   ];
 
   async function expectStopped(message: string | RegExp) {
@@ -2641,7 +2724,7 @@ describe('a stopped agent is refused every verb, checked once per call', () => {
       else expect(o.why).toMatch(message);
     }
     // Nothing was read of the policy, the books or the agent's files, and nothing was done.
-    for (const fn of [m.loadAgentPolicy, m.runOperation, m.createAgentRequest, m.listRequestsForAgent, m.cancelAgentRequest, m.uploadChunk, m.stagedFileInfo, m.readStagedFile]) {
+    for (const fn of [m.loadAgentPolicy, m.runOperation, m.createAgentRequest, m.listRequestsForAgent, m.cancelAgentRequest, m.uploadChunk, m.stagedFileInfo, m.readStagedFile, m.removeStagedFile]) {
       expect(fn).not.toHaveBeenCalled();
     }
   }
@@ -2987,6 +3070,26 @@ describe("describe_operation's notes match how the door treats it", () => {
       expect(notes, id).not.toMatch(/dry_run: true first/);
       expect(notes, id).not.toMatch(/Before it runs or asks, it is tried/);
     }
+  });
+
+  it('a request judged by its input names the values that make it lesser work, and only those the policy lowers', async () => {
+    const realRegistry = await vi.importActual<typeof import('./operations/registry')>('./operations/registry');
+    const recon = realRegistry.operationById('reconciliations.update')!;
+    m.ops.set(recon.id, recon);
+    const notes = ((await handleVerb(agentCtx, 'describe_operation', { operation: recon.id })) as Out).notes.join(' ');
+    expect(notes).toMatch(
+      /Its class depends on the request's body field "action": the policy judges "setClearedMany", "toggleCleared" and "updateStatement" as prepare, and anything else as change\. A request put to a person is approved as change\./,
+    );
+    // Local suggestions are a read: the lesser class is the table's "anything else".
+    const sugg = realRegistry.operationById('bank-transactions.suggestions')!;
+    m.ops.set(sugg.id, sugg);
+    const said = ((await handleVerb(agentCtx, 'describe_operation', { operation: sugg.id })) as Out).notes.join(' ');
+    expect(said).toMatch(
+      /Its class depends on the request's query parameter "ai": the policy judges "1" as outside, and anything else as read\. A request put to a person is approved as outside\./,
+    );
+    // Nor for an operation without a table.
+    const invoice = ((await handleVerb(agentCtx, 'describe_operation', { operation: 'invoices.create' })) as Out).notes.join(' ');
+    expect(invoice).not.toMatch(/Its class depends on/);
   });
 });
 

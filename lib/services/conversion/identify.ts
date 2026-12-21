@@ -9,8 +9,8 @@
  */
 import { ServiceError } from '../_base';
 import { isGlHeaderCells, loadGrid, type GridRow, type GridSheet } from '../qbGlFiles';
-import { parsePeriodLabel, parseReferenceSheets } from '../qbGlParse';
-import { namedReportSide, parseOpenItemsGrid } from '../openItemsImport';
+import { parsePeriodLabel, parseReferenceIif, parseReferenceSheets, type RefAccount } from '../qbGlParse';
+import { isOpenItemsHeaderCells, namedReportSide, parseOpenItemsGrid } from '../openItemsImport';
 
 export type ConversionFileKind =
   | 'iif-lists'
@@ -35,6 +35,12 @@ export interface IdentifiedFile {
   count: number;
   /** Problems that stop this file being used, each with the fix. */
   problems: string[];
+  /**
+   * Worth knowing about this file, and does not stop the conversion: a Trial Balance that looks
+   * exported with its sub-accounts collapsed (collapsedTrialBalanceNote). Set by identifyFiles,
+   * which sees every file.
+   */
+  notes?: string[];
   /** Set by the conversion plan: a file the conversion does not use (it says why in its notes). */
   notUsed?: boolean;
   /**
@@ -282,6 +288,19 @@ function identifyGrid(name: string, sheets: GridSheet[]): IdentifiedFile {
   };
 }
 
+/**
+ * How the steps' own readers find the column header of a PDF (openItemsImport.ts loadOpenItems,
+ * trialBalanceOpening.ts readTrialBalance, qbGlImport.ts references), tried in this order after
+ * the General Ledger's.
+ */
+const PDF_HEADERS: Array<(cells: string[]) => boolean> = [
+  isOpenItemsHeaderCells,
+  (cells) => {
+    const s = new Set(cells.map((c) => c.trim().toLowerCase()));
+    return (s.has('account') && s.has('type')) || (s.has('debit') && s.has('credit'));
+  },
+];
+
 /** Say what one dropped file is. Never throws for a bad file: the reason goes in `problems`. */
 export async function identifyFile(file: { name: string; bytes: Uint8Array }): Promise<IdentifiedFile> {
   const { name, bytes } = file;
@@ -305,10 +324,108 @@ export async function identifyFile(file: { name: string; bytes: Uint8Array }): P
   try {
     const grid = await loadGrid(bytes, name);
     if (grid.kind === 'iif') return identifyIif(name, grid.text ?? '');
-    return identifyGrid(name, grid.sheets);
+    const first = identifyGrid(name, grid.sheets);
+    if (grid.kind !== 'pdf' || first.kind !== 'unknown') return first;
+    // A PDF has no columns of its own: they are laid out from the row taken for the column
+    // header, and the General Ledger's header was the only one looked for. So a Trial Balance or
+    // an Open Invoices report printed to PDF, which the steps themselves read, was called "not one
+    // of the QuickBooks reports". Lay the page out the way each step's reader does and ask again.
+    for (const isHeader of PDF_HEADERS) {
+      try {
+        const again = identifyGrid(name, (await loadGrid(bytes, name, isHeader)).sheets);
+        if (again.kind !== 'unknown') return again;
+      } catch (err) {
+        if (!(err instanceof ServiceError)) throw err;
+      }
+    }
+    return first;
   } catch (err) {
     if (err instanceof ServiceError) return unknown(err.message, true);
     throw err;
+  }
+}
+
+/** An account's own name in lower case ("Utilities:Electric" → "electric"). */
+const leafOf = (a: RefAccount) => (a.segments[a.segments.length - 1]?.name ?? '').trim().toLowerCase();
+
+/**
+ * The top-level accounts of the chart whose sub-accounts a Trial Balance leaves out, when it
+ * shows no sub-account at all: the mark of a report exported with its rows collapsed (gap audit
+ * F03-04). Collapsed, QuickBooks prints each parent with its sub-accounts' balances in its own
+ * line, so the conversion would post them all to the parent, and the report card would still
+ * match (it compares with that same file). A sub-account found by its own name counts as shown
+ * (a report laid out with indents prints "Electric", not "Utilities:Electric"). Names as the chart
+ * has them; empty when nothing looks collapsed.
+ */
+export function collapsedTrialBalanceParents(tb: readonly RefAccount[], chart: readonly RefAccount[]): string[] {
+  const subs = chart.filter((a) => a.segments.length > 1);
+  if (!subs.length) return [];
+  const topNames = new Set(chart.filter((a) => a.segments.length === 1).map(leafOf));
+  const subNames = new Set(subs.map(leafOf));
+  // Any sub-account on the report, by its full name or its own: the rows were not collapsed.
+  if (tb.some((a) => a.segments.length > 1 || (subNames.has(leafOf(a)) && !topNames.has(leafOf(a))))) return [];
+  const onReport = new Set(tb.map(leafOf));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const s of subs) {
+    const top = s.segments[0].name.trim();
+    const key = top.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (onReport.has(key)) out.push(top);
+  }
+  return out;
+}
+
+/** The note for a Trial Balance that looks collapsed, naming up to three of its parents. */
+export function collapsedTrialBalanceNote(parents: readonly string[]): string | null {
+  if (!parents.length) return null;
+  const named = parents.slice(0, 3).map((p) => `"${p}"`).join(', ');
+  const more = parents.length > 3 ? ` and ${parents.length - 3} more` : '';
+  return (
+    `Your chart of accounts has sub-accounts under ${named}${more}, but this Trial Balance shows none of them. ` +
+    `If the report was collapsed in QuickBooks, each parent's line holds its sub-accounts' balances, and they would all go to the parent. ` +
+    `Expand the report in QuickBooks so every sub-account shows, then export it again: ${QB_EXPORT_PATHS['trial-balance']}. ` +
+    'If those sub-accounts really are all zero on that day, there is nothing to do.'
+  );
+}
+
+/** The Trial Balance's accounts, read the way identifyFile read it (a PDF laid out by its Debit/Credit header). */
+async function trialBalanceAccounts(file: { name: string; bytes: Uint8Array }): Promise<RefAccount[] | null> {
+  const tries: Array<((cells: string[]) => boolean) | undefined> = [undefined, PDF_HEADERS[1]];
+  for (const header of tries) {
+    try {
+      const grid = await loadGrid(file.bytes, file.name, header);
+      const ref = parseReferenceSheets(grid.sheets);
+      if (ref.kind === 'trial-balance') return ref.accounts;
+    } catch {
+      // try the next layout
+    }
+    if (!/\.pdf$/i.test(file.name)) break;
+  }
+  return null;
+}
+
+/**
+ * With a Trial Balance and a lists IIF that brings the chart of accounts, say when the Trial
+ * Balance looks exported with its sub-accounts collapsed (a note on the Trial Balance: it does not
+ * stop the conversion, since sub-accounts that are all zero on the day look the same).
+ */
+async function noteCollapsedTrialBalance(files: Array<{ name: string; bytes: Uint8Array }>, found: IdentifiedFile[]): Promise<void> {
+  const iifAt = found.findIndex((f) => f.kind === 'iif-lists' && f.iifSections?.includes('ACCNT'));
+  if (iifAt < 0) return;
+  let chart: RefAccount[];
+  try {
+    const grid = await loadGrid(files[iifAt].bytes, files[iifAt].name);
+    chart = parseReferenceIif(grid.text ?? '').accounts;
+  } catch {
+    return;
+  }
+  for (let i = 0; i < found.length; i++) {
+    if (found[i].kind !== 'trial-balance') continue;
+    const tb = await trialBalanceAccounts(files[i]);
+    const note = tb ? collapsedTrialBalanceNote(collapsedTrialBalanceParents(tb, chart)) : null;
+    if (note) found[i].notes = [...(found[i].notes ?? []), note];
   }
 }
 
@@ -316,5 +433,6 @@ export async function identifyFile(file: { name: string; bytes: Uint8Array }): P
 export async function identifyFiles(files: Array<{ name: string; bytes: Uint8Array }>): Promise<IdentifiedFile[]> {
   const out: IdentifiedFile[] = [];
   for (const f of files) out.push(await identifyFile(f));
+  await noteCollapsedTrialBalance(files, out);
   return out;
 }

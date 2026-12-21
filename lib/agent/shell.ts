@@ -34,19 +34,17 @@
  * agents may use, made new on the disk (an exclusive create: never over a file that is there, even
  * one that arrives a moment before), and a disk failure answers in plain words without any path.
  *
- * Printing an operation's PDF (plan §5.4, D10): installShellPrinting() registers the effects
- * outbox's print handler (lib/effects.ts setPrintHandler), which sends the job to the shell the
- * same way, as the operation "shell.print.file".
+ * Printing (plan D10) is the operation "shell.print.file": the agent asks for it with a PDF it
+ * staged, a person approves it, and it goes to the shell like any other flow. Nothing prints
+ * through the effects outbox (gap audit F54-09: the outbox print handler had no caller and was
+ * taken out).
  */
-import { randomUUID } from 'node:crypto';
 import fs, { promises as fsp } from 'node:fs';
 import net from 'node:net';
 import { homeDir } from './homeDir';
 import path from 'node:path';
 import type { ServiceContext } from '@/lib/services/_base';
 import { loadAgentPolicy } from '@/lib/services/agentPolicies';
-import { setPrintHandler, type PrintHandler } from '@/lib/effects';
-import { currentServiceScope } from '@/lib/serviceScope';
 import type { ShellOperationDef } from './contract';
 import { allowedFolder, holdsAppDataBesideTheBooks, isThisComputerShare, overlapsAppData, PERSON_ONLY_FILE_MESSAGE, readStagedFile, readStagedFileForSave } from './files';
 import { runnableNameProblem } from './guards';
@@ -631,55 +629,3 @@ export async function runShellOperation(
     return scrub(fail(err instanceof Error && err.message ? err.message : 'Ironbooks could not carry out the request.'), cleaned);
   }
 }
-
-// ---------------------------------------------------------------------------
-// Printing through the shell (the effects outbox's print handler)
-// ---------------------------------------------------------------------------
-
-const PRINT_DEF = SHELL_OPERATIONS.find((d) => d.id === 'shell.print.file') as ShellOperationDef;
-
-/**
- * Print a staged PDF through the shell. Whose file it is, and who approved, come from the open
- * service scope (the agent's run in the bridge): a print effect is always an agent's work, and
- * print is never Allow, so it carries a person's approval or a short standing permission.
- */
-export const printThroughShell: PrintHandler = async (job) => {
-  let ctx: ServiceContext | undefined;
-  try {
-    ctx = currentServiceScope()?.ctx;
-  } catch {
-    ctx = undefined;
-  }
-  if (!ctx || !ctx.agent) throw new Error('Ironbooks could not tell whose file this is, so it was not printed.');
-  const approval = ctx.approval ?? { approvedBy: null, requestId: null, grantId: null };
-  const approverId = approval.approvedBy ?? (approval.grantId ? `grant:${approval.grantId}` : null);
-  if (!approverId) throw new Error("Printing for an agent needs a person's approval.");
-  const file = await stagedPdf(ctx.companyId, ctx.agent.id, job.fileId);
-  if (typeof file === 'string') throw new Error(file);
-  const input: Record<string, unknown> = { fileId: job.fileId };
-  if (job.printer) input.printer = job.printer;
-  if (job.copies && job.copies !== 1) input.copies = job.copies;
-  const r = await sendToShell(PRINT_DEF, {
-    // One ticket per job: the shell runs each request id once, and one run may print several files.
-    requestId: `print:${approval.requestId ?? 'grant'}:${randomUUID()}`,
-    approverId,
-    input,
-    answers: {},
-    secrets: {},
-    folders: [],
-    file,
-  });
-  if (!r.ok) throw new Error(r.error ?? 'The job could not be sent to the printer.');
-};
-
-/**
- * Let the effects outbox print through the desktop shell, when there is one (idempotent). Runs
- * when this module loads; the server's start-up or the bridge may call it again.
- */
-export function installShellPrinting(): boolean {
-  if (!shellAvailable()) return false;
-  setPrintHandler(printThroughShell);
-  return true;
-}
-
-installShellPrinting();

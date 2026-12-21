@@ -53,6 +53,8 @@ interface AccrualBucket {
   rate: string | null;
   starting: string;
   accrued: string;
+  /** Hours taken on Sick Pay / Vacation Pay lines. */
+  used: string;
   balance: string;
 }
 
@@ -124,10 +126,12 @@ export default function PayStubsPage() {
     if (!pc) return;
     setVoidingId(pc.id);
     try {
-      await api.del(`/api/payroll/${pc.id}`);
+      const voided = await api.del<{ liabilityNotice?: string } | null>(`/api/payroll/${pc.id}`);
       toast('Paycheck voided', 'success');
       setPendingVoid(null);
       await fetchData();
+      // Its taxes may already have been paid: said in a box, a toast is gone in four seconds.
+      if (voided?.liabilityNotice) window.alert(voided.liabilityNotice);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Failed to void paycheck', 'danger');
     } finally {
@@ -252,8 +256,10 @@ export default function PayStubsPage() {
                 <Th>Employee</Th>
                 <Th>Pay Type</Th>
                 <Th numeric>Sick Accrued</Th>
+                <Th numeric>Sick Taken</Th>
                 <Th numeric>Sick Balance</Th>
                 <Th numeric>Vacation Accrued</Th>
+                <Th numeric>Vacation Taken</Th>
                 <Th numeric>Vacation Balance</Th>
                 <Th>As Of</Th>
               </tr>
@@ -271,10 +277,12 @@ export default function PayStubsPage() {
                     </Td>
                     <Td className="text-navy/60 capitalize">{a.payType}</Td>
                     <Td numeric className="text-navy/70">{a.sick.accrued}</Td>
+                    <Td numeric className="text-navy/70">{a.sick.used}</Td>
                     <Td numeric className="font-semibold text-navy">
                       {a.sick.balance}
                     </Td>
                     <Td numeric className="text-navy/70">{a.vacation.accrued}</Td>
+                    <Td numeric className="text-navy/70">{a.vacation.used}</Td>
                     <Td numeric className="font-semibold text-navy">
                       {a.vacation.balance}
                     </Td>

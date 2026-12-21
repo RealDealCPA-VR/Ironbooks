@@ -10,9 +10,9 @@
  * that cannot be expressed that way is refused with the nearest exact values, so inventory
  * valuation and the general ledger can never drift apart.
  *
- * Costing (`openingCosting`): an item is FIFO-tracked exactly when it has inventoryLayers rows,
- * and the average-cost operations (Build Assemblies, physical count, value adjustment) refuse
- * FIFO-tracked items. So by default ('average') NO layer is opened: the item stays average-cost,
+ * Costing (`openingCosting`): an item is FIFO-tracked exactly when it has inventoryLayers rows
+ * (Build Assemblies, physical counts and value adjustments then go through its layers). So by
+ * default ('average') NO layer is opened: the item stays average-cost,
  * exactly like the same stock received on a bill. 'fifo' opens a FIFO cost layer dated as-of,
  * making the item FIFO-tracked from the start.
  *
@@ -151,8 +151,7 @@ export async function createItemWithOpeningStock(
       // and closed periods (with a password override recorded), like stock that has a value.
       await zeroValueAdjustment(tx, plan.asOf, item.id, `Opening quantity on hand — ${item.name}`);
     }
-    // Average cost (default): no layer — a layer would make the item FIFO-tracked, and Build
-    // Assemblies / physical count / value adjustment would then refuse it.
+    // Average cost (default): no layer — a layer would make the item FIFO-tracked.
     const [layer] = fifo
       ? await tx.db
           .insert(inventoryLayers)

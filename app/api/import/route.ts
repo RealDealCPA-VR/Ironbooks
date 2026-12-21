@@ -30,6 +30,8 @@ import { importTransactions, parseRows, type ImportRowInput } from '@/lib/servic
 import { tieOut } from '@/lib/statements/parse';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
+import { bodyValidationError } from '@/lib/validation/helpers';
+import { importBankFileSchema } from '@/lib/validation/bankImport';
 
 function errorResponse(err: unknown) {
   if (err instanceof ServiceError) {
@@ -58,6 +60,10 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    // The body as agents read it described (lib/validation/bankImport.ts). The checks above answer
+    // first; every other field is checked below or by the service, so this refuses nothing.
+    const checked = importBankFileSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
     // Reviewed statement rows: the statement must tie out (opening + rows = closing), or the
     // person must have said "import anyway" — checked here, not just on the review screen.
     if (body.fileType === 'rows') {

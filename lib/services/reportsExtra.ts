@@ -55,6 +55,7 @@ import { vendorCreditHomeByBill, vendorCreditRefundsAfter } from './vendorCredit
 import { foreignInvoiceHomeOpen } from './fxSubledger';
 import { foreignCode, homeCode } from './fxLines';
 import { GL_LIMITS, inIds } from './reportEngine';
+import { classWithSubclasses } from './classTree';
 import { bankAccounts, bankTransactions } from '@/lib/db/schema';
 
 /**
@@ -2766,7 +2767,8 @@ export async function transactionDetail(
   // Whole "to" day (the P&L / balance sheet bound), so a QuickZoom adds up to the report line.
   if (filters.to) conds.push(onOrBeforeDay(filters.to));
   if (filters.accountId) conds.push(eq(journalEntryLines.accountId, filters.accountId));
-  if (filters.classId) conds.push(eq(journalEntryLines.classId, filters.classId));
+  // A class takes in its subclasses (QB), as the report screens do.
+  if (filters.classId) conds.push(inArray(journalEntryLines.classId, await classWithSubclasses(ctx, filters.classId)));
   // A caller who sees protected numbers in memos masked (journal.ts lineMemoFor) is matched against
   // the memo as shown: a line whose memo may hold one is read whatever its text and matched below.
   const like = filters.search ? `%${filters.search}%` : null;

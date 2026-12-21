@@ -18,7 +18,8 @@ import { requireActivity } from './access';
 import { assertAccountantMayConvert, assertDividingDateOpen } from './accountantCopy/guard';
 import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { Money, toAmountString } from '@/lib/money';
-import { estimates, estimateLines, customers, taxRates, classes, items, invoiceLines, invoices } from '@/lib/db/schema';
+import { estimates, estimateLines, customers, taxRates, classes, items, invoiceLines, invoices, salesReps } from '@/lib/db/schema';
+import { assertDocumentJob } from './jobCustomers';
 import {
   assertMayVoidOrDelete,
   auditSnapshot,
@@ -98,6 +99,29 @@ export interface CreateEstimateInput {
   toBeEmailed?: boolean;
   /** salesar (B8): Customer Message list entry printed at the foot of the estimate. Edit: omitted = kept. */
   customerMessageId?: string | null;
+  /**
+   * The sales rep (the template's Rep field) and the customer's job (Project), 0104. Both are
+   * copied to the invoice made from the estimate. Edit: omitted = kept.
+   */
+  salesRepId?: string | null;
+  jobId?: string | null;
+}
+
+/** The rep must be on this company's list and the job one of the estimate customer's jobs. */
+async function assertRepAndJob(
+  ctx: ServiceContext,
+  customerId: string,
+  salesRepId: string | null | undefined,
+  jobId: string | null | undefined,
+): Promise<void> {
+  if (salesRepId) {
+    const [rep] = await ctx.db
+      .select({ id: salesReps.id })
+      .from(salesReps)
+      .where(and(eq(salesReps.companyId, ctx.companyId), eq(salesReps.id, salesRepId)));
+    if (!rep) throw notFound('Sales rep');
+  }
+  await assertDocumentJob(ctx, customerId, jobId);
 }
 
 export type EstimateStatus = 'draft' | 'accepted' | 'rejected' | 'closed' | 'void';
@@ -279,6 +303,7 @@ export async function createEstimate(ctx: ServiceContext, input: CreateEstimateI
   await assertSalesTaxAllowed(ctx, input);
   input = await applyCustomerTaxDefaults(ctx, input, { defaultRate: true });
   input = await applyCustomerShipToDefault(ctx, input);
+  await assertRepAndJob(ctx, input.customerId, input.salesRepId, input.jobId);
   const { computedLines, subtotal, taxAmount, total } = await prepareEstimate(ctx, input);
 
   return inTransaction(ctx, async (tx) => {
@@ -305,6 +330,8 @@ export async function createEstimate(ctx: ServiceContext, input: CreateEstimateI
         toBePrinted: input.toBePrinted ?? false,
         toBeEmailed: input.toBeEmailed ?? false,
         customerMessageId: await resolveCustomerMessage(tx, input.customerMessageId),
+        salesRepId: input.salesRepId ?? null,
+        jobId: input.jobId ?? null,
       })
       .returning();
 
@@ -703,6 +730,9 @@ export async function convertToInvoice(
       taxRateId: estimate.taxRateId ?? null,
       // The estimate's ship-to carries over (none → the customer's default ship-to).
       shipTo: estimate.shipTo ?? undefined,
+      // Its rep and job too (0104): the rep is credited with the sale, the job gets the income.
+      salesRepId: estimate.salesRepId ?? null,
+      jobId: estimate.jobId ?? null,
       overrideCreditLimit: opts?.overrideCreditLimit,
     });
 
@@ -937,6 +967,8 @@ export async function createProgressInvoice(
       taxRateId: estimate.taxRateId ?? null,
       customerMessageId: estimate.customerMessageId ?? null,
       shipTo: estimate.shipTo ?? undefined,
+      salesRepId: estimate.salesRepId ?? null,
+      jobId: estimate.jobId ?? null,
       overrideCreditLimit: input.overrideCreditLimit,
       // Over-billing was checked (and, if asked, allowed) just above against the same figures.
       allowOverBilling: true,
@@ -1007,6 +1039,10 @@ export async function updateEstimate(ctx: ServiceContext, id: string, input: Cre
     );
   }
   await assertSalesTaxAllowed(ctx, input, [existing.taxRateId]);
+  // Rep and job: a field left out keeps the saved one (as the customer message does).
+  const salesRepId = input.salesRepId !== undefined ? input.salesRepId : existing.salesRepId;
+  const jobId = input.jobId !== undefined ? input.jobId : existing.jobId;
+  await assertRepAndJob(ctx, input.customerId, salesRepId, jobId);
   const { computedLines, subtotal, taxAmount, total } = await prepareEstimate(ctx, input);
 
   return inTransaction(ctx, async (tx) => {
@@ -1079,6 +1115,8 @@ export async function updateEstimate(ctx: ServiceContext, id: string, input: Cre
         toBePrinted: input.toBePrinted ?? current.toBePrinted,
         toBeEmailed: input.toBeEmailed ?? current.toBeEmailed,
         customerMessageId: await resolveCustomerMessage(tx, input.customerMessageId, current.customerMessageId),
+        salesRepId: salesRepId ?? null,
+        jobId: jobId ?? null,
         updatedAt: new Date(),
       })
       .where(eq(estimates.id, id))

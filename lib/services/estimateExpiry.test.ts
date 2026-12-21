@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { getDb, closeDb, type DB } from '@/lib/db';
 import { users, companies, customers, estimates, estimateLines } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
-import { expireOverdueEstimates, listExpiringEstimates } from './estimateExpiry';
+import { expireOverdueEstimates } from './estimateExpiry';
 
 const TEST_DIR = path.resolve(
   process.cwd(),
@@ -209,64 +209,7 @@ describe('estimateExpiry service', () => {
     expect(count).toBe(0);
   });
 
-  it('listExpiringEstimates returns estimates expiring within the window', async () => {
-    const { eq } = await import('drizzle-orm');
-
-    // Create a fresh isolated company for this test.
-    const [user3] = await db
-      .insert(users)
-      .values({ email: 'expiry-owner3@test.local', name: 'Soon Expiry', passwordHash: 'x' })
-      .returning();
-    const [co3] = await db
-      .insert(companies)
-      .values({ name: 'Soon Expiry Co', ownerId: user3.id })
-      .returning();
-    const ctx3: ServiceContext = { db, companyId: co3.id, userId: user3.id };
-
-    const [cust3] = await db
-      .insert(customers)
-      .values({
-        companyId: co3.id,
-        displayName: 'Soon Customer',
-        email: 'soon@test.local',
-      })
-      .returning();
-
-    // Expiring in 3 days — within a 7-day window
-    const soonDate = new Date();
-    soonDate.setDate(soonDate.getDate() + 3);
-
-    // Expiring in 30 days — outside a 7-day window
-    const laterDate = new Date();
-    laterDate.setDate(laterDate.getDate() + 30);
-
-    await db.insert(estimates).values({
-      companyId: co3.id,
-      customerId: cust3.id,
-      estimateNumber: 1,
-      date: new Date(),
-      expirationDate: soonDate,
-      status: 'open',
-      subtotal: '200.00',
-      taxAmount: '0.00',
-      total: '200.00',
-    });
-
-    await db.insert(estimates).values({
-      companyId: co3.id,
-      customerId: cust3.id,
-      estimateNumber: 2,
-      date: new Date(),
-      expirationDate: laterDate,
-      status: 'open',
-      subtotal: '300.00',
-      taxAmount: '0.00',
-      total: '300.00',
-    });
-
-    const expiring = await listExpiringEstimates(ctx3, 7);
-    expect(expiring).toHaveLength(1);
-    expect(expiring[0].estimateNumber).toBe(1);
-    expect(expiring[0].customerName).toBe('Soon Customer');
-  });
+  // listExpiringEstimates (and its test) were removed in the gap audit F36-08: nothing but the
+  // tests called it. The Estimates Follow-up screen test (test/dom/estimatesFollowup.dom.tsx)
+  // checks which estimates the screen lists.
 });

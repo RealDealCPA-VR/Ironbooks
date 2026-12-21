@@ -18,12 +18,12 @@ import {
   exitSingleUserMode,
   getSingleUserMode,
   listActiveSessions,
-  listSessionsForAdmin,
   MAX_CONCURRENT_USERS,
   signOutOtherSessions,
   signOutSession,
   startSession,
   touchSession,
+  whoIsLoggedIn,
 } from './sessions';
 import { getNetworkPolicy, setNetworkPolicy } from './networkPolicy';
 
@@ -67,7 +67,7 @@ describe('multi-user sessions + single-user mode', () => {
     expect(await touchSession(db, s.id, clerkId)).toBe(false);
   });
 
-  it('"Who is logged in" lists recent sessions only, and only for admins', async () => {
+  it('"Who is logged in" lists recent sessions only, and other people\'s only for admins', async () => {
     const a = await startSession(db, { userId: adminId, companyId });
     const c = await startSession(db, { userId: clerkId, companyId, remoteAddr: '100.70.1.3', viaHost: true });
     const idle = await startSession(db, { userId: clerkId, companyId });
@@ -76,7 +76,10 @@ describe('multi-user sessions + single-user mode', () => {
       .set({ lastSeenAt: new Date(Date.now() - ACTIVE_WINDOW_MS - 60_000) })
       .where(eq(userSessions.id, idle.id));
 
-    const list = await listSessionsForAdmin(ctxFor(adminId, a.id, 'owner'));
+    const admin = await whoIsLoggedIn(ctxFor(adminId, a.id, 'owner'));
+    expect(admin.isAdmin).toBe(true);
+    expect(admin.connectedCount).toBe(admin.sessions.length);
+    const list = admin.sessions;
     const ids = list.map((s) => s.id);
     expect(ids).toContain(a.id);
     expect(ids).toContain(c.id);
@@ -84,7 +87,12 @@ describe('multi-user sessions + single-user mode', () => {
     expect(list.find((s) => s.id === a.id)?.isCurrent).toBe(true);
     expect(list.find((s) => s.id === c.id)).toMatchObject({ userName: 'Carl Clerk', viaHost: true, remoteAddr: '100.70.1.3' });
 
-    await expect(listSessionsForAdmin(ctxFor(clerkId, c.id, 'accountant'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Anyone else sees only their own session, and how many are connected.
+    const clerk = await whoIsLoggedIn(ctxFor(clerkId, c.id, 'accountant'));
+    expect(clerk.isAdmin).toBe(false);
+    expect(clerk.sessions.map((s) => s.id)).toEqual([c.id]);
+    expect(clerk.connectedCount).toBe(admin.connectedCount);
+    expect(clerk.connectedCount).toBeGreaterThanOrEqual(2);
 
     // Tidy up for the next test.
     await endSession(db, a.id);

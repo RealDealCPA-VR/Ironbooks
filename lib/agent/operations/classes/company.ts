@@ -451,6 +451,11 @@ export const COMPANY_CLASSES: ClassificationMap = {
     why: 'Reopens a closed period so entries dated in it can post again.',
     body: 'none',
   },
+  'DELETE /api/fiscal-periods/[id]': {
+    class: 'period',
+    describe: 'Remove reopened fiscal period {id} from the list of periods',
+    why: 'Takes an open (reopened) period off the list. A closed period is refused: it must be reopened first. No entry on the books changes.',
+  },
 
   // month-end-close: the guided month-end checklist and close
   'GET /api/month-end-close': {
@@ -490,8 +495,16 @@ export const COMPANY_CLASSES: ClassificationMap = {
   },
 
   // year-end-close: the closing entry that moves the year's profit or loss into retained earnings
+  'GET /api/year-end-close': {
+    class: 'read',
+    // The rule would give this GET the POST's old id; that one stays the close's (ids are stable).
+    id: 'year-end-close.status',
+    describe: 'List the fiscal years already closed and the most recent fiscal year that has ended',
+  },
   'POST /api/year-end-close': {
     class: 'period',
+    // Kept from before the GET existed (the rule now gives "year-end-close.post").
+    id: 'year-end-close',
     describe: 'Run the year-end close (fiscal year {fiscalYear})',
     why:
       "Posts the closing entry that zeros the year's income and expense accounts into retained earnings, dated " +

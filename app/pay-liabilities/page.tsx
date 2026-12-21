@@ -18,6 +18,7 @@ import { Landmark, ListChecks } from 'lucide-react';
 import {
   Button,
   Card,
+  AmountInput,
   Input,
   Select,
   Label,
@@ -34,7 +35,7 @@ import {
 import { api, ApiError } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
 import { emptyPayForm, type PayForm } from './payForm';
-import { saveWithDuplicateCheck } from '@/lib/purchasesClient';
+import { saveWithDuplicateCheck, saveWithOverpaymentCheck } from '@/lib/purchasesClient';
 import { Money, formatCurrency } from '@/lib/money';
 import { isBankAccount } from '@/lib/accountTypes';
 import { formatDate } from '@/lib/utils';
@@ -179,7 +180,8 @@ function PayModal({
   }
 
   async function handleSubmit() {
-    if (!form.amount || Number(form.amount) <= 0) {
+    // The field takes QuickMath and text, so anything that is not a number is refused here too.
+    if (!(Number(form.amount) > 0)) {
       toast('Amount must be greater than zero.', 'danger');
       return;
     }
@@ -194,7 +196,7 @@ function PayModal({
 
     setSaving(true);
     try {
-      const saved = await saveWithDuplicateCheck((allowDuplicateNumber) =>
+      const saved = await saveWithOverpaymentCheck((allowOverpayment) => saveWithDuplicateCheck((allowDuplicateNumber) =>
         api.post('/api/pay-liabilities', {
           type,
           amount: Money.toString(form.amount),
@@ -205,8 +207,9 @@ function PayModal({
           checkNumber: form.toPrint ? undefined : form.checkNumber.trim() || undefined,
           toPrint: form.toPrint,
           allowDuplicateNumber,
+          allowOverpayment,
         }),
-      );
+      ));
       if (saved === null) return;
       toast(form.toPrint ? 'Liability check saved — print it from Print Checks.' : 'Payroll liability payment recorded.', 'success');
       onSuccess();
@@ -239,13 +242,19 @@ function PayModal({
       }
     >
       <div className="flex flex-col gap-4">
+        {/* The payment's liability line carries no item, so Form 941 / 940 line 13 cannot
+            count it (payrollReports.payrollTaxPayments); say so before it is recorded. */}
+        {!agency && (
+          <p className="text-xs text-navy/60">
+            A lump-sum payment does not say which tax it pays, so Form 941 and Form 940 do not count
+            it as a deposit on line 13. To pay a tax deposit, use Pay Payroll Liabilities by Item
+            instead.
+          </p>
+        )}
         <div>
           <Label htmlFor="amount">Amount to Pay</Label>
-          <Input
+          <AmountInput
             id="amount"
-            type="number"
-            min="0.01"
-            step="0.01"
             placeholder="0.00"
             autoFocus
             value={form.amount}
@@ -315,7 +324,7 @@ function PayModal({
           <Label htmlFor="memo">Memo (optional)</Label>
           <Input
             id="memo"
-            placeholder="e.g. 941 deposit — March"
+            placeholder="e.g. March payroll liabilities"
             value={form.memo}
             onChange={(e) => update('memo', e.target.value)}
           />
@@ -368,7 +377,14 @@ function PayrollByItemCard({
 
   const keyOf = (i: LiabilityItem) => `${i.kind}|${i.name}`;
   const selected = items.filter((i) => checked[keyOf(i)]);
-  const selectedTotal = Money.add(...selected.map((i) => amounts[keyOf(i)] || 0));
+  // An amount being typed can be QuickMath not yet worked out ("100+"): it counts as nothing here
+  // (Money.add would throw while rendering); paying checks every amount first.
+  const selectedTotal = Money.add(
+    ...selected.map((i) => {
+      const v = amounts[keyOf(i)];
+      return v && Number.isFinite(Number(v)) ? v : 0;
+    }),
+  );
 
   async function handlePaySelected() {
     if (selected.length === 0) {
@@ -387,7 +403,7 @@ function PayrollByItemCard({
 
     setSaving(true);
     try {
-      const saved = await saveWithDuplicateCheck((allowDuplicateNumber) =>
+      const saved = await saveWithOverpaymentCheck((allowOverpayment) => saveWithDuplicateCheck((allowDuplicateNumber) =>
         api.post('/api/pay-liabilities/by-item', {
           date: `${date}T12:00:00.000Z`,
           paymentAccountId,
@@ -395,13 +411,14 @@ function PayrollByItemCard({
           payeeName: payeeName.trim() || undefined,
           toPrint,
           allowDuplicateNumber,
+          allowOverpayment,
           items: selected.map((i) => ({
             name: i.name,
             kind: i.kind,
             amount: Money.toString(amounts[keyOf(i)]),
           })),
         }),
-      );
+      ));
       if (saved === null) return;
       toast(toPrint ? 'Liability check saved — print it from Print Checks.' : 'Payroll liability payment recorded.', 'success');
       setMemo('');
@@ -483,10 +500,8 @@ function PayrollByItemCard({
                       {formatCurrency(item.balance)}
                     </Td>
                     <Td numeric>
-                      <Input
-                        type="number"
-                        min="0.01"
-                        step="0.01"
+                      <AmountInput
+                        aria-label={`Amount to pay for ${item.name} (${KIND_LABELS[item.kind]})`}
                         className="w-28 text-right ml-auto"
                         value={amounts[k] ?? ''}
                         onChange={(e) =>

@@ -197,7 +197,7 @@ export function fxEnding(fx: GlFixture): Map<string, Decimal> {
 }
 
 /** Accounts in QB report order (type order, then number; children right after parents). */
-function orderedTree(fx: GlFixture): Array<{ acct: FxAccount; depth: number }> {
+export function orderedTree(fx: GlFixture): Array<{ acct: FxAccount; depth: number }> {
   const kids = (parent?: string) =>
     fx.accounts
       .filter((a) => a.parent === parent)

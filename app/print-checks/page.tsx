@@ -5,7 +5,8 @@
  *
  * Sections:
  *  1. Checks to Print — ONE queue for every source: checks written with "Print later", bill
- *     payments marked "To be printed" and paychecks added to the queue. Printing a check renders
+ *     payments marked "To be printed", paychecks run with "Print later" (Pay Runs, Run Payroll)
+ *     and paychecks added to the queue. Printing a check renders
  *     its PDF (in the company's check style) AND stamps the check number on the recorded
  *     transaction and its journal entry. A number already used on the account asks first.
  *  2. Add paychecks — paychecks that were never printed can be added to the queue.
@@ -629,7 +630,8 @@ export default function PrintChecksPage() {
               <h2 className="text-lg font-bold text-navy">Checks to Print</h2>
               <p className="text-sm text-navy/50">
                 Checks written with &quot;Print later&quot;, bill payments marked &quot;To be printed&quot;, sales tax,
-                liability and refund checks, and paychecks you added below. Tick several checks and use &quot;Print
+                liability and refund checks, paychecks run with &quot;Print later&quot;, and paychecks you added below.
+                Tick several checks and use &quot;Print
                 selected&quot; to get them all in one PDF. After printing you are asked whether the checks printed
                 correctly: only then are the check numbers recorded, and any check that printed wrong stays here to
                 be reprinted.
@@ -701,7 +703,7 @@ export default function PrintChecksPage() {
             <EmptyState
               icon={Printer}
               title="No checks waiting to print"
-              message='Write a check with "Print later", pay bills with "To be printed", or add paychecks below.'
+              message='Write a check with "Print later", pay bills with "To be printed", run payroll with "Print later", or add paychecks below.'
             />
           ) : (
             <Table>

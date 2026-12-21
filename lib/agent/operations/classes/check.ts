@@ -32,6 +32,14 @@ export function bucketProblems(bucket: ClassBucket, map: ClassificationMap): str
     if (method === 'GET' && c.class !== 'read' && !c.why) problems.push(`a GET that is not class "read" needs a "why": ${key}`);
     if (method !== 'GET' && c.class === 'read' && !c.why) problems.push(`a ${method} classed "read" needs a "why": ${key}`);
     if (c.class === 'read' && c.dryRun && c.dryRun !== 'none') problems.push(`a read has no dry run: ${key}`);
+    // A dry-run kind per input value (types.ts ClassByInput.dryRuns): the registry drops one that
+    // cannot stand, so the request would quietly go by the operation's own; say so here instead.
+    for (const [value, kind] of Object.entries(c.classByInput?.dryRuns ?? {})) {
+      const cls = c.classByInput!.classes[value];
+      if (!Object.prototype.hasOwnProperty.call(c.classByInput!.classes, value)) problems.push(`dryRuns names "${value}", a value classByInput does not class: ${key}`);
+      else if (cls === 'read' || cls === 'read_sensitive') problems.push(`dryRuns gives "${value}", a read, a dry run: ${key}`);
+      if (kind !== 'transaction' && kind !== 'preview' && kind !== 'none') problems.push(`dryRuns gives "${value}" an unknown kind "${String(kind)}": ${key}`);
+    }
     if (c.producesSecret?.length && c.class !== 'secret') problems.push(`produces a secret but is not class "secret": ${key}`);
     if (c.alwaysAsk && (NEVER_ALLOW_CLASSES as readonly string[]).includes(c.class)) {
       problems.push(`alwaysAsk is redundant (class ${c.class} can never be Allow): ${key}`);

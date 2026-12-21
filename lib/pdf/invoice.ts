@@ -34,6 +34,10 @@ export interface InvoicePdfData {
     shipVia?: string | null;
     fob?: string | null;
     memo?: string | null;
+    /** The invoice's sales rep (the template's Rep field). */
+    rep?: string | null;
+    /** The invoice's job (the template's Project field). */
+    project?: string | null;
   };
   /** Extra address lines under the customer name. */
   billToLines?: string[];
@@ -100,6 +104,8 @@ export async function renderInvoicePdf(data: InvoicePdfData, template?: PdfTempl
         shipDate: ship?.shipDate || null,
         shipVia: ship?.shipVia || inv.shipVia,
         fob: ship?.fob || inv.fob,
+        rep: inv.rep ?? null,
+        project: inv.project ?? null,
       },
       parties: {
         billTo: [data.customerName, ...(data.billToLines ?? [])],

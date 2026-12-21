@@ -13,16 +13,18 @@
  * books are decrypted into the private working copy, then the session starts). When the file also
  * has a company-file password it is asked here, once the file is open. After the sign-in: an
  * Admin of an unprotected single company file is offered to protect it (/security?protect=1),
- * and an "unsaved changes" copy kept at open time is reported.
+ * someone whose challenge answer can't open a protected file yet is asked to set it again
+ * (/security?challenge=slot), and an "unsaved changes" copy kept at open time is reported.
  */
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { Button, Card, Input, Label, toast } from '@/components/ui';
 import { AccessKeyText } from '@/components/AccessKey';
+import PrivacyNote from '@/components/PrivacyNote';
 import { ApiError, api } from '@/lib/client';
 import { safeNext } from '@/lib/safeNext';
-import { afterFailedSignIn } from '@/lib/loginForm';
+import { afterFailedSignIn, securityPromptsAfterSignIn } from '@/lib/loginForm';
 import { clearStartedFlags } from '@/lib/startPage';
 
 interface FileInfo {
@@ -132,6 +134,7 @@ export default function LoginPage() {
         mustChangePassword?: boolean;
         passwordChangeReason?: string;
         challengeMissing?: boolean;
+        challengeSlotMissing?: boolean;
         offerProtection?: boolean;
         conflictCopy?: string;
         recovery?: { id: string; message: string };
@@ -176,32 +179,22 @@ export default function LoginPage() {
           '/security?recovered=' + encodeURIComponent(String(res.recoveryCodesLeft ?? 0)) + '&next=' + encodeURIComponent(next);
         return;
       }
-      // No challenge question yet: offer to set one (once per computer and file), then continue.
-      if (res?.challengeMissing && info?.fileId) {
-        let asked = false;
-        try {
-          asked = localStorage.getItem(`ib:challenge-asked:${info.fileId}:${login}`) === '1';
-          localStorage.setItem(`ib:challenge-asked:${info.fileId}:${login}`, '1');
-        } catch {
-          asked = true;
-        }
-        if (!asked) {
-          window.location.href = '/security?challenge=1&next=' + encodeURIComponent(next);
-          return;
-        }
-      }
-      // filecrypto: an Admin of a single company file without passwords is offered protection.
-      if (res?.offerProtection && info?.fileId) {
-        let asked = false;
-        try {
-          asked = localStorage.getItem(`ib:protect-asked:${info.fileId}:${login}`) === '1';
-          localStorage.setItem(`ib:protect-asked:${info.fileId}:${login}`, '1');
-        } catch {
-          asked = true;
-        }
-        if (!asked) {
-          window.location.href = '/security?protect=1&next=' + encodeURIComponent(next);
-          return;
+      // Security prompts, each offered once per computer, file and user, then continue: no challenge
+      // question yet, a challenge answer that can't open this protected file yet, and (filecrypto)
+      // protection for an Admin of a single company file without passwords (lib/loginForm.ts).
+      if (res && info?.fileId) {
+        for (const prompt of securityPromptsAfterSignIn(res, info.fileId, login, next)) {
+          let asked = false;
+          try {
+            asked = localStorage.getItem(prompt.askedKey) === '1';
+            localStorage.setItem(prompt.askedKey, '1');
+          } catch {
+            asked = true;
+          }
+          if (!asked) {
+            window.location.href = prompt.url;
+            return;
+          }
         }
       }
       if (res?.recovery && !seenRecovery(res.recovery.id)) {
@@ -400,9 +393,17 @@ export default function LoginPage() {
           </div>
         </form>
         <p className="mt-5 text-center text-sm">
-          <Link href="/reset-password" className="text-navy/50 hover:text-electric hover:underline">
-            I forgot my password
-          </Link>
+          {info?.remote ? (
+            // A teammate over the network: "I forgot my password" works only on the computer that has
+            // the company file open (the server never hands a reset to anyone else), so say who can.
+            <span className="text-navy/50" data-forgot-password="ask-admin">
+              Forgot your password? Ask an Admin of this company file to reset it in Company &gt; Users and Roles.
+            </span>
+          ) : (
+            <Link href="/reset-password" className="text-navy/50 hover:text-electric hover:underline">
+              I forgot my password
+            </Link>
+          )}
           {info?.protected && !info.remote && (
             <>
               <span className="text-navy/30"> · </span>
@@ -412,6 +413,10 @@ export default function LoginPage() {
             </>
           )}
         </p>
+        {/* Where the books and the AI run, before anyone is signed in. Only on the computer that
+            has the file: a teammate over the network is not on "this computer", so the line would
+            not be true for them as written. */}
+        {info && !info.remote && <PrivacyNote className="mt-5 border-t border-navy/10 pt-4" />}
       </Card>
     </main>
   );

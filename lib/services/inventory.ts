@@ -104,22 +104,59 @@ export function inventoryDate(value: unknown, label = 'date'): Date {
   throw bad();
 }
 
+/** True when the item is costed FIFO: it has (or ever had) a cost layer. */
+export async function isFifoTracked(ctx: ServiceContext, itemId: string): Promise<boolean> {
+  const [row] = await ctx.db
+    .select({ id: inventoryLayers.id })
+    .from(inventoryLayers)
+    .where(and(eq(inventoryLayers.companyId, ctx.companyId), eq(inventoryLayers.itemId, itemId)))
+    .limit(1);
+  return Boolean(row);
+}
+
 /**
  * Guard against costing-method mixing. The average-cost paths in this module (adjustInventory,
  * recordCOGS) must never operate on an item that is tracked under FIFO (fifo.ts is the only code
  * that maintains inventoryLayers). Doing so silently diverges quantityOnHand/GL from the FIFO
  * layer valuation and values COGS at a null/zero averageCost. Route FIFO items through fifo.ts.
+ * The message reaches people (Batch Delete/Void of an adjustment, for one), so it names the item
+ * and the screens that do handle FIFO stock.
  */
 export async function assertNotFifoTracked(ctx: ServiceContext, itemId: string): Promise<void> {
-  const [row] = await ctx.db
-    .select({ cnt: sql<number>`count(*)` })
+  if (!(await isFifoTracked(ctx, itemId))) return;
+  const [item] = await ctx.db
+    .select({ name: items.name })
+    .from(items)
+    .where(and(eq(items.companyId, ctx.companyId), eq(items.id, itemId)));
+  throw validation(
+    `"${item?.name ?? 'This item'}" is costed first in, first out (FIFO), and this change only works for items costed at average cost. Change its stock in Adjust inventory or FIFO Inventory instead.`,
+  );
+}
+
+/**
+ * What one unit of a FIFO item costs now: the value of its remaining layers over their quantity;
+ * with every layer used up, the cost of the latest layer. Null when that is $0 or the item has no
+ * layer. The rule credit-memo restocks (creditMemos.ts restockUnitCost) and the as-of valuation
+ * (currentUnitCosts) use; physical counts value units found on a count at it, as average-cost
+ * counts use the average cost.
+ */
+export async function fifoUnitCost(ctx: ServiceContext, itemId: string): Promise<Decimal | null> {
+  const layers = await ctx.db
+    .select({ qty: inventoryLayers.quantityRemaining, unitCost: inventoryLayers.unitCost })
     .from(inventoryLayers)
-    .where(and(eq(inventoryLayers.companyId, ctx.companyId), eq(inventoryLayers.itemId, itemId)));
-  if (Number(row?.cnt ?? 0) > 0) {
-    throw validation(
-      'This item is FIFO-tracked; use the FIFO receive/consume endpoints rather than average-cost adjustments.',
-    );
+    .where(and(eq(inventoryLayers.companyId, ctx.companyId), eq(inventoryLayers.itemId, itemId)))
+    .orderBy(asc(inventoryLayers.date), asc(inventoryLayers.createdAt), asc(inventoryLayers.id));
+  if (layers.length === 0) return null;
+  let qty = Money.zero();
+  let value = Money.zero();
+  for (const l of layers) {
+    const q = Money.of(l.qty);
+    if (!q.greaterThan(0)) continue;
+    qty = qty.plus(q);
+    value = value.plus(fifoLayerValue(q, l.unitCost));
   }
+  const cost = qty.greaterThan(0) ? value.dividedBy(qty) : Money.of(layers[layers.length - 1].unitCost);
+  return cost.greaterThan(0) ? cost : null;
 }
 import { assertNotControlLineAccount, postJournalEntry } from './posting';
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
@@ -266,10 +303,10 @@ async function loadItem(ctx: ServiceContext, itemId: string) {
 }
 
 /**
- * Precondition guard for physical inventory counts: the item must be a stock-
- * tracked ('inventory') item and must NOT be FIFO-tracked (physical counts are
- * an average-cost operation — they value the delta at averageCost and do not
- * touch inventoryLayers). Throws VALIDATION otherwise.
+ * Precondition guard for physical inventory counts: the item must be a stock-tracked
+ * ('inventory') item. Throws VALIDATION otherwise. FIFO items are counted too: the count takes a
+ * shortfall out of their oldest layers and adds what was found as a new layer
+ * (inventoryOps.physicalCount).
  */
 export async function assertPhysicalCountable(ctx: ServiceContext, itemId: string): Promise<void> {
   const item = await loadItem(ctx, itemId);
@@ -278,7 +315,6 @@ export async function assertPhysicalCountable(ctx: ServiceContext, itemId: strin
       `Physical counts can only be recorded for inventory-type items; "${item.name}" is type "${item.type}".`,
     );
   }
-  await assertNotFifoTracked(ctx, itemId);
 }
 
 // ---------------------------------------------------------------------------
@@ -944,34 +980,15 @@ export async function lowStock(ctx: ServiceContext) {
 // Sales-order stock commitment + stock status by item
 // ---------------------------------------------------------------------------
 
-/**
- * Quantity committed to open sales orders for one item:
- *   SUM(max(quantity - quantityInvoiced, 0)) over SO lines whose order is
- *   'open' or 'partial'. Closed/void orders no longer commit stock.
- */
-export async function committedQuantity(ctx: ServiceContext, itemId: string): Promise<string> {
-  const [row] = await ctx.db
-    .select({
-      committed: sql<string>`COALESCE(SUM(GREATEST(${salesOrderLines.quantity} - ${salesOrderLines.quantityInvoiced}, 0)), 0)`,
-    })
-    .from(salesOrderLines)
-    .innerJoin(salesOrders, eq(salesOrderLines.salesOrderId, salesOrders.id))
-    .where(
-      and(
-        eq(salesOrders.companyId, ctx.companyId),
-        eq(salesOrderLines.itemId, itemId),
-        inArray(salesOrders.status, ['open', 'partial']),
-      ),
-    );
-  return Money.of(row?.committed ?? '0').toFixed(4);
-}
-
 export interface StockStatusRow {
   id: string;
   name: string;
   sku: string | null;
   quantityOnHand: string;
-  /** Open SO line quantity not yet invoiced. */
+  /**
+   * Committed to open sales orders: SUM(max(quantity - quantityInvoiced, 0)) over the lines of
+   * orders that are 'open' or 'partial'. Closed and void orders no longer commit stock.
+   */
   committed: string;
   /** onHand - committed. */
   available: string;

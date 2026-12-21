@@ -22,6 +22,18 @@ export const memorizeSuggestionSchema = z.object({
     .describe('True enters it on its own when due; leave out (or false) to only remind a person.'),
 });
 
+/** At most this many lines named in one auto-apply request (as Bank Review's bulk accept). */
+export const AUTO_APPLY_MAX_LINES = 1000;
+
+const autoApplyLineIds = z
+  .array(z.string().uuid())
+  .min(1)
+  .max(AUTO_APPLY_MAX_LINES)
+  .optional()
+  .describe(
+    `Only these waiting lines (ids from the bank feed, at most ${AUTO_APPLY_MAX_LINES}); each still has to clear the threshold. Leave out for every waiting line. Naming them makes the number of entries known before it runs, so the agent's records limit holds.`,
+  );
+
 /** POST /api/ai/bank-suggestions — the learned categorizer's actions on bank feed lines. */
 export const bankSuggestionActionSchema = z.discriminatedUnion('action', [
   z.object({
@@ -29,6 +41,14 @@ export const bankSuggestionActionSchema = z.discriminatedUnion('action', [
       .literal('auto-apply')
       .describe("auto-apply: add every waiting line whose suggestion is at least as sure as the company's auto-apply threshold."),
     bankAccountId: z.string().uuid().describe('Id of the bank or card account (bank account list) whose waiting lines are added.'),
+    bankTransactionIds: autoApplyLineIds,
+  }),
+  z.object({
+    action: z
+      .literal('auto-apply-preview')
+      .describe('auto-apply-preview: list the lines auto-apply would add now and to which account, posting nothing (each is tried and rolled back).'),
+    bankAccountId: z.string().uuid().describe('Id of the bank or card account (bank account list) whose waiting lines are looked at.'),
+    bankTransactionIds: autoApplyLineIds,
   }),
   z.object({
     action: z.literal('llm').describe("llm: ask the company's AI for a second opinion on one line; nothing is posted."),
@@ -100,4 +120,27 @@ export const applyCorrectionSchema = z.object({
     })
     .nullish()
     .describe("The correcting entry as you reviewed it, posted instead of the AI's suggested one; leave out to use the suggestion."),
+});
+
+/**
+ * POST /api/errors/:id/reject — reject one suggestion for a possible error (the :id is the error;
+ * lib/services/llmCorrector.ts rejectCorrection). The error stays open.
+ */
+export const rejectCorrectionSchema = z.object({
+  correctionId: z
+    .string()
+    .min(1)
+    .describe("Id of the suggestion to reject: one of the error's suggestions (POST /api/errors/:id/analyze makes one and answers it). It can no longer be applied."),
+});
+
+/**
+ * POST /api/errors/:id/dismiss — dismiss a possible error as not a problem (the :id is the error;
+ * lib/services/llmCorrector.ts dismissDetection). Nothing is posted.
+ */
+export const dismissDetectionSchema = z.object({
+  reason: z
+    .string()
+    .max(500)
+    .nullish()
+    .describe('Why it is not a problem, such as "two separate rent payments"; kept with the dismissal and in the audit trail.'),
 });

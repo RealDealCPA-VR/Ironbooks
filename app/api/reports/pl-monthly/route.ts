@@ -5,6 +5,11 @@
  *
  * Query params:
  *   year  — 4-digit calendar year (required, e.g. 2025)
+ *
+ * No screen calls this route (gap audit F19-12): P&L by Month on screen runs the standard report
+ * profit-loss-by-month (StdReportView). It stays for agents (agent operation reports.pl-monthly),
+ * always on accrual basis; legacyReportRoutes.gf-B072.test.ts keeps its numbers equal to that
+ * report's.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

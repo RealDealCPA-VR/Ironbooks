@@ -2,7 +2,9 @@
  * Built-in demo bank feed. Lets the banking/reconciliation workflow be exercised end-to-end with
  * no external provider (real bank data comes in from imported statement files).
  * Inserts a set of realistic sample transactions into the bank_transactions staging table,
- * deduped by a stable fitId so repeated loads don't duplicate.
+ * deduped by a stable fitId so repeated loads don't duplicate. People load it with "Load sample
+ * transactions" on Review bank transactions, which shows only in a practice copy (sandbox or
+ * training file, components/SampleBankLines.tsx).
  *
  * Every line it adds gets an audit row, in the same transaction as the insert: the audit trail
  * shows what came in, and an agent's preview of the load (lib/agent/bridge.ts reads a dry run's
@@ -64,6 +66,8 @@ export async function loadDemoFeed(
           date,
           description: s.desc,
           payee: s.payee,
+          // As an imported line: the bank's own payee is kept beside payee (lib/services/import.ts).
+          bankPayee: s.payee,
           amount: s.amount,
           matched: false,
           suggestedAccountId: suggested ?? null,

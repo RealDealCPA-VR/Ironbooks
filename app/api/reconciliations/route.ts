@@ -12,6 +12,8 @@ import { getServerContext } from '@/lib/context';
 import { ServiceError } from '@/lib/services/_base';
 import { startReconciliation, listReconciliations } from '@/lib/services/reconcile';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
+import { bodyValidationError } from '@/lib/validation/helpers';
+import { startReconciliationSchema } from '@/lib/validation/reconciliations';
 
 /** Map ServiceErrorCode to HTTP status. */
 function errResponse(err: ServiceError): NextResponse {
@@ -49,6 +51,11 @@ export async function POST(req: NextRequest) {
     if (statementBalance == null) {
       return NextResponse.json({ error: 'statementBalance is required.' }, { status: 400 });
     }
+    // The body as agents read it described (lib/validation/reconciliations.ts). The checks above
+    // answer first, so this refuses only a value the service refuses too (an id or a date that is
+    // not text, a balance that is not a number).
+    const checked = startReconciliationSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
 
     const recon = await startReconciliation(ctx, {
       bankAccountId,

@@ -1,7 +1,7 @@
 > **⚠️ HISTORICAL DOCUMENT — December 2025 planning, NOT the current state of the project.**
 > This summary describes early scaffolding deliverables for a cloud/Python architecture that was never built.
 > The app shipped instead as an offline **Electron + PGlite** desktop application.
-> See [README.md](README.md) for the current architecture, [INSTALL.md](INSTALL.md) for setup, and [TODO.md](TODO.md) for the roadmap.
+> See [README.md](README.md) for the current architecture, [INSTALL.md](INSTALL.md) for setup, and [PARITY.md](PARITY.md) for open work.
 
 # Ironbooks - Project Summary
 

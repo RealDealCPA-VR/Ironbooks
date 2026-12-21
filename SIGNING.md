@@ -3,7 +3,9 @@
 An unsigned installer makes Windows SmartScreen say "Windows protected your PC" (unknown
 publisher) when people download it. Signing removes that. The release workflow
 (`.github/workflows/release.yml`) signs automatically as soon as ONE of these is set up in the
-GitHub repository; with none, releases are built unsigned exactly as before.
+GitHub repository. With none set up the release stops before it builds anything, so a deleted
+or renamed secret cannot quietly give an unsigned release; to publish unsigned on purpose, set
+the repository variable `ALLOW_UNSIGNED_RELEASE` to `true`.
 
 ## Turn on signing for releases (GitHub)
 

@@ -693,6 +693,19 @@ export async function updateExpense(ctx: ServiceContext, id: string, input: Crea
     .where(and(eq(expenses.id, id), eq(expenses.companyId, ctx.companyId)));
   if (!existing) throw notFound('Expense');
   if (existing.voidedAt) throw new ServiceError('CONFLICT', 'This transaction is void and cannot be edited.');
+  // A foreign check edited without a rate keeps the rate it was booked at, as a bill does
+  // (updateBill). It used to be converted again at today's list rate, which moved its home
+  // amount. Same account and vendor = same currency; a rate sent with the edit still wins.
+  if (
+    existing.currency &&
+    existing.exchangeRate != null &&
+    existing.paymentAccountId === input.paymentAccountId &&
+    (existing.vendorId ?? null) === (input.vendorId ?? null) &&
+    (input.currency == null || input.currency.trim().toUpperCase() === existing.currency) &&
+    (input.exchangeRate == null || String(input.exchangeRate).trim() === '')
+  ) {
+    input = { ...input, exchangeRate: existing.exchangeRate };
+  }
 
   // An inactive Other Names payee already on this check may stay on it, and so may a line account
   // the subledger rule (prepareExpense) refuses on a new check.

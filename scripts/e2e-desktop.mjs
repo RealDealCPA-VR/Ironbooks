@@ -18,7 +18,9 @@
  *     reopened by a FRESH install (a brand-new IRONBOOKS_USER_DATA and LOCALAPPDATA): the sign-in
  *     screen shows, a wrong password is refused, the right one opens the file with ONE sign-in
  *     and the invoice is there.
- * Screenshots go to E2E_SHOTS (default: a folder in the temp directory).
+ * Screenshots go to E2E_SHOTS (default: a folder in the temp directory). Keys are pressed through
+ * DevTools input, never Windows' keyboard, unless E2E_REAL_KEYS=1 (step 2b). The asking
+ * workstation's side of a hand-over (it opens the file by itself) is in e2e-multiuser.mjs.
  */
 import { spawn, execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -256,7 +258,12 @@ async function main() {
 
   // 2b. confirm() / alert() go through the main process's message box (preload `dialogs`): after
   //     Chromium's own dialog the window on Windows took no clicks or keys (a register "froze"
-  //     after a save-time date warning). Answer one, then type into the page with REAL keystrokes.
+  //     after a save-time date warning). Answer one, then type into the page: key presses through
+  //     DevTools input by default (never Windows' keyboard, which reaches whatever window is in
+  //     front, so the test is safe to run while someone uses the computer). E2E_REAL_KEYS=1 types
+  //     with the real Windows keyboard instead, the check closest to a person's own typing; it
+  //     sends the keys only once Windows says this test's window is in front, and is meant for a
+  //     run nobody else is using the computer during (RELEASING.md).
   const bridged = await page.eval(
     `typeof window.bookkeeper?.dialogs?.confirm === 'function' && !String(window.confirm).includes('[native code]')`,
   );
@@ -269,13 +276,31 @@ async function main() {
   const answered = await until(() => page.eval('window.__ibConfirm === true'), 15_000);
   assert(answered, 'the page gets OK back');
   await page.eval(`(() => { const i = document.querySelector('input[type=search]'); if (!i) return false; i.value = ''; i.focus(); return document.activeElement === i; })()`);
-  await powershell(`
+  const realKeys = process.env.E2E_REAL_KEYS === '1';
+  if (realKeys) {
+    const sent = await powershell(`
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -Namespace IbNs2 -Name IbWin -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);'
+Add-Type -Namespace IbNs2 -Name IbWin -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);'
+$pids = @(${ownProcs(EXE)} | ForEach-Object { $_.Id })
 $p = ${ownProcs(EXE)} | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if ($p) { [IbNs2.IbWin]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep -Milliseconds 400; [System.Windows.Forms.SendKeys]::SendWait('pay bills') }`);
+if (-not $p) { 'nowindow'; exit 0 }
+[IbNs2.IbWin]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+Start-Sleep -Milliseconds 400
+$fgPid = [uint32]0
+[IbNs2.IbWin]::GetWindowThreadProcessId([IbNs2.IbWin]::GetForegroundWindow(), [ref]$fgPid) | Out-Null
+# Another program is in front (Windows refused to bring this window forward): send nothing.
+if ($pids -notcontains [int]$fgPid) { 'notinfront'; exit 0 }
+[System.Windows.Forms.SendKeys]::SendWait('pay bills'); 'sent'`);
+    assert(/sent/.test(sent.out), `E2E_REAL_KEYS: the app's window is in front and the keys were sent (${sent.out || 'no answer'})`);
+  } else {
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+    for (const ch of 'pay bills') {
+      await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch, unmodifiedText: ch });
+      await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+    }
+  }
   const typed = await until(() => page.eval(`document.querySelector('input[type=search]')?.value === 'pay bills'`), 10_000);
-  assert(typed, 'after the message box the window still takes typing');
+  assert(typed, `after the message box the window still takes typing (${realKeys ? 'the Windows keyboard' : 'DevTools key presses'})`);
   await page.eval(`(() => { const i = document.querySelector('input[type=search]'); if (i) { i.value = ''; i.blur(); } return true; })()`);
 
   // 3. Another workstation asks; Not Now.
@@ -300,7 +325,8 @@ if ($p) { [IbNs2.IbWin]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; St
   const clickedHand = await clickNativeButton('Hand It Over');
   assert(clickedHand, 'Hand It Over can be chosen');
   // The answer, or the lock already gone (the answer leaves with it once the file is saved and
-  // released) — the requesting workstation treats both as "open it now" (askForAccessFlow).
+  // released) — the requesting workstation treats both as "open it now" (askForAccessFlow; a real
+  // asking app doing so is step 6 of e2e-multiuser.mjs).
   const a2 = await until(() => companyLock.readResponse(companyFile, r2) || (companyLock.readHolder(companyFile) === null && { decision: 'released' }), 15_000);
   assert(a2?.decision === 'handoff' || a2?.decision === 'released', `the other workstation is told the file is being handed over (${a2?.decision})`);
   page.close();

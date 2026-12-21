@@ -7,7 +7,6 @@
  * is valid draft 2020-12 and small enough for a model to read, and every example validates.
  */
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -28,17 +27,8 @@ import {
   shellBodySchema,
 } from './schemas';
 import type { Operation } from './types';
-
-/** ajv's draft 2020-12 validator when it can be found (it is not a dependency of the app); null skips its test. */
-function loadAjv(): (new (opts: Record<string, unknown>) => { compile: (s: unknown) => unknown; validateSchema: (s: unknown) => boolean; errors?: unknown }) | null {
-  try {
-    const mod = createRequire(import.meta.url)('ajv/dist/2020') as { default?: unknown };
-    return (mod.default ?? mod) as never;
-  } catch {
-    return null;
-  }
-}
-const Ajv2020 = loadAjv();
+// ajv's draft 2020-12 validator: the test that uses it fails, saying why, when it is not installed.
+import { ajv2020 } from '@/test/helpers/ajv';
 
 /** A shell operation for these tests, added next to the real ones (still none while phase 6 is open). */
 const TEST_SHELL: ShellOperationDef = vi.hoisted(() => ({
@@ -586,11 +576,12 @@ describe('operation schemas: valid draft 2020-12, and small enough to read', () 
     expect(problems).toEqual([]);
   }, 120_000);
 
-  it.skipIf(!Ajv2020)('every described body and query compiles in ajv (draft 2020-12, strict) and meets its meta-schema', async () => {
+  it('every described body and query compiles in ajv (draft 2020-12, strict) and meets its meta-schema', async () => {
+    const Ajv2020 = ajv2020();
     // strictTypes and strictTuples only log; with logger off they say nothing. Unknown formats are
     // named here, since ajv-formats is not installed (strict mode refuses a format it does not know).
     const formats = { uuid: true, date: true, 'date-time': true, email: true, uri: true, ipv4: true, ipv6: true, int64: true };
-    const ajv = new Ajv2020!({ strict: true, formats, allowUnionTypes: true, logger: false });
+    const ajv = new Ajv2020({ strict: true, formats, allowUnionTypes: true, logger: false });
     const problems: string[] = [];
     for (const { at, schema } of await everyDescribed()) {
       if (!ajv.validateSchema(schema)) problems.push(`${at}: ${JSON.stringify(ajv.errors).slice(0, 300)}`);

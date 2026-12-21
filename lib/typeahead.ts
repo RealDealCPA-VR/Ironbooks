@@ -118,8 +118,9 @@ export function labelForId(choices: TypeaheadChoice[], id: string): string {
 }
 
 /**
- * The id a picker's typed text stands for when the form is SAVED while the cursor is still in it
- * (Enter in a register's entry row saves without leaving the field):
+ * The id a picker's typed text stands for: when the user leaves a <TypeaheadSelect>, and when the
+ * form is SAVED while the cursor is still in the field (Enter in a register's entry row saves
+ * without leaving it):
  *   blank text              -> '' (nothing chosen)
  *   still the chosen label  -> the chosen id
  *   one exact match         -> that entry
@@ -136,7 +137,9 @@ export function choiceForTypedText(choices: TypeaheadChoice[], text: string, cur
 }
 
 /**
- * The id a <TypeaheadSelect> keeps when the user leaves the field with typed text:
+ * The lenient rule, for a field with nothing chosen yet (a register row's Account on leaving it):
+ * unknown text changes nothing. A field that HAS a choice uses choiceForTypedText above, so the
+ * old choice never stays behind text typed over it.
  *   blank text            -> '' (cleared)
  *   still the current label -> the current id (also when two entries share that label)
  *   one exact match       -> that entry (typing "6300" or a full name and tabbing away)

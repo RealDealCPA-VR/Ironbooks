@@ -34,14 +34,6 @@ export function currentTheme(): ThemeChoice {
   return parseTheme(`${d.getAttribute('data-theme')}.${d.getAttribute('data-accent')}`);
 }
 
-function systemDark(): boolean {
-  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-}
-
-export function isDark(t: ThemeChoice): boolean {
-  return t.mode === 'dark' || (t.mode === 'system' && systemDark());
-}
-
 /**
  * Tell the desktop app the choice: it sets the window's light/dark mode (which "Auto" resolves
  * against), paints the title bar and background to match, and remembers it for the next launch.

@@ -118,6 +118,8 @@ export async function POST(req: NextRequest) {
       checkNumber: str(body.checkNumber),
       toPrint: body.toPrint === true,
       allowDuplicateNumber: body.allowDuplicateNumber === true,
+      // Always a boolean from here, so the service checks unless the person confirmed.
+      allowOverpayment: body.allowOverpayment === true,
     });
 
     return NextResponse.json({ entry }, { status: 201 });

@@ -48,6 +48,8 @@ import { nextJournalNumber } from '@/lib/prefBehaviors';
 import { isJournalScreenEntry, isSalesTaxAgencyEntry } from '@/lib/journalScreen';
 import { assertClosedPeriodEdit, lineKey, sameLedgerLines } from './postedEdit';
 import { carryReconciledLines, prepareReconciledRepost } from './reconciledEdits';
+import { foreignCode, homeCode } from './fxLines';
+import { parseRate } from './exchangeRates';
 import {
   type JournalEntityType,
   type PostingLine,
@@ -91,6 +93,14 @@ export interface JournalEntryLine {
   entityId: string | null;
   /** Display name of the customer / vendor / employee (null when blank or not found). */
   entityName: string | null;
+  /**
+   * p1 fx: a line on a bank / card account kept in a foreign currency also holds the amount in
+   * that currency and its rate (null on home-currency lines). An edit, Undo and the journal
+   * window read them so a saved foreign amount is not converted again at today's rate.
+   */
+  currency?: string | null;
+  foreignAmount?: string | null;
+  exchangeRate?: string | null;
 }
 
 export interface JournalEntryDetail {
@@ -228,14 +238,67 @@ async function createManualEntryInner(
     throw validation('A valid date is required.');
   }
   await assertJournalNames(ctx, input.lines);
+  const fx = await journalFx(ctx, input);
   // The automatic Entry No. is taken inside the posting transaction under a per-company lock
   // (as document numbers are, docNumbers.ts): two entries saved at once got the same number.
   return inTransaction(ctx, async (tx) => {
     if (!input.reference?.trim()) {
       await tx.db.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`jenum:${tx.companyId}`}))`);
     }
-    return postJournalEntryNumbered(tx, input);
+    return postJournalEntryNumbered(tx, { ...input, currency: fx.currency ?? null, exchangeRate: fx.exchangeRate ?? null });
   });
+}
+
+const typedText = (v: unknown) => v != null && String(v).trim() !== '';
+
+/**
+ * Multi-currency on a General Journal entry. A line on a bank or credit card account kept in a
+ * foreign currency may carry the amount in that currency (`foreignAmount`), and the entry may
+ * carry the rate for that currency (`exchangeRate`, home units per 1 unit); anything left out is
+ * converted at the currency list's rate (fxLines.foreignLineColumns). A foreign amount on any other
+ * line, or a rate the entry has no account for, is refused: it would be stored as a foreign
+ * balance on an account that is not kept in that currency. Returns the currency and rate to post
+ * with ({} = none typed).
+ */
+async function journalFx(
+  ctx: ServiceContext,
+  input: { lines: ReadonlyArray<PostingLine>; currency?: string | null; exchangeRate?: string | number | null },
+): Promise<{ currency?: string; exchangeRate?: string }> {
+  const lines = input.lines ?? [];
+  const typedRate = typedText(input.exchangeRate);
+  if (!typedRate && !typedText(input.currency) && !lines.some((l) => typedText(l?.foreignAmount))) return {};
+  const home = await homeCode(ctx);
+  const ids = [...new Set(lines.map((l) => l?.accountId).filter((id): id is string => typeof id === 'string' && UUID_RE.test(id)))];
+  const rows = ids.length
+    ? await ctx.db
+        .select({ id: accounts.id, currency: accounts.currency })
+        .from(accounts)
+        .where(and(eq(accounts.companyId, ctx.companyId), inArray(accounts.id, ids)))
+    : [];
+  const currencyOf = new Map(rows.map((r) => [r.id, foreignCode(r.currency, home)]));
+  lines.forEach((l, i) => {
+    if (typedText(l?.foreignAmount) && !currencyOf.get(l.accountId)) {
+      throw validation(
+        `Line ${i + 1}: an amount in a foreign currency can only be given on a bank or credit card account kept in that currency.`,
+      );
+    }
+  });
+  const used = [...new Set(lines.map((l) => currencyOf.get(l?.accountId)).filter((c): c is string => !!c))];
+  const named = foreignCode(input.currency ?? null, home);
+  if (named && !used.includes(named)) {
+    throw validation(`No line of this entry is on an account kept in ${named}, so there is nothing to convert at a ${named} rate.`);
+  }
+  if (!typedRate) return {};
+  const rate = parseRate(input.exchangeRate)!;
+  const currency = named ?? (used.length === 1 ? used[0] : null);
+  if (!currency) {
+    throw validation(
+      used.length === 0
+        ? 'An exchange rate is only used for lines on a bank or credit card account kept in a foreign currency, and this entry has none.'
+        : `This entry has accounts in ${used.join(' and ')}: say which currency the exchange rate is for, or type each line's foreign amount instead.`,
+    );
+  }
+  return { currency, exchangeRate: rate.toFixed(8) };
 }
 
 async function postJournalEntryNumbered(ctx: ServiceContext, input: ManualEntryInput) {
@@ -794,6 +857,11 @@ export async function getEntry(ctx: ServiceContext, id: string): Promise<Journal
       entityType: (l.entityType as JournalEntityType | null) ?? null,
       entityId: l.entityId ?? null,
       entityName: l.entityType && l.entityId ? (entityNames.get(`${l.entityType}:${l.entityId}`) ?? null) : null,
+      // The columns were read but not returned, so keepForeignAmounts / bookedRate on an edit
+      // (and Undo) never saw them and re-converted every foreign line at the list rate.
+      currency: l.currency ?? null,
+      foreignAmount: l.foreignAmount ?? null,
+      exchangeRate: l.exchangeRate ?? null,
     })),
   };
 }
@@ -831,6 +899,41 @@ export function bookedRate(old: ReadonlyArray<FxLine>): { currency?: string; exc
   return curs.size === 1 ? { currency: fx[0].currency!, exchangeRate: fx[0].exchangeRate! } : {};
 }
 
+/** A typed rate (journalFx) other than the one the entry was saved at. */
+export function journalRateChanged(old: ReadonlyArray<FxLine>, fx: { currency?: string; exchangeRate?: string }): boolean {
+  if (!fx.exchangeRate) return false;
+  const booked = bookedRate(old);
+  return !(booked.currency === fx.currency && booked.exchangeRate && Money.of(booked.exchangeRate).equals(Money.of(fx.exchangeRate)));
+}
+
+/**
+ * A typed foreign amount that no stored line of the same account and amount carries. Such an edit
+ * changes the foreign register, so it is re-posted (keeping the entry would drop the change).
+ */
+export function journalForeignAmountsChanged(old: ReadonlyArray<FxLine>, lines: ReadonlyArray<PostingLine>): boolean {
+  const pool = new Map<string, FxLine[]>();
+  for (const l of old) {
+    if (!l.currency || l.foreignAmount == null) continue;
+    const k = amountKey(l.accountId, l.debit, l.credit);
+    pool.set(k, [...(pool.get(k) ?? []), l]);
+  }
+  return lines.some((l) => {
+    if (!typedText(l.foreignAmount)) return false;
+    let typed: ReturnType<typeof Money.round2>;
+    let candidates: FxLine[];
+    try {
+      candidates = pool.get(amountKey(l.accountId, l.debit, l.credit)) ?? [];
+      typed = Money.round2(l.foreignAmount as string);
+    } catch {
+      return true; // not a number: the re-post refuses it with a plain message (foreignLineColumns)
+    }
+    const i = candidates.findIndex((o) => Money.of(o.foreignAmount!).equals(typed));
+    if (i < 0) return true;
+    candidates.splice(i, 1);
+    return false;
+  });
+}
+
 export interface UpdateEntryInput {
   date: Date;
   description: string;
@@ -838,6 +941,12 @@ export interface UpdateEntryInput {
   lines: PostingLine[];
   /** Omitted = keep the original entry's flag. */
   isAdjusting?: boolean;
+  /**
+   * Multi-currency (journalFx): the rate for the entry's foreign bank / card lines. Omitted = the
+   * rate the entry was saved at; unchanged lines keep their saved foreign amounts.
+   */
+  currency?: string | null;
+  exchangeRate?: string | number | null;
   /**
    * The user confirmed QB's "this transaction has been reconciled" warning: an entry with a line
    * cleared in a completed reconciliation is re-posted and stays reconciled (reconciledEdits.ts).
@@ -937,12 +1046,18 @@ async function updateEntryInner(ctx: ServiceContext, id: string, input: UpdateEn
   }
   // Well-formed, balanced lines first (the "did anything change?" comparison reads their amounts).
   assertBalanced(input.lines);
+  // A typed foreign amount or rate (multi-currency) is checked first, and a change to either is a
+  // change to the ledger of the foreign bank / card account.
+  const fx = await journalFx(ctx, input);
+  const rateChanged = journalRateChanged(before.lines, fx);
   // QB keeps the SAME entry when the date and the lines (accounts, amounts, classes, names) did
   // not change — a memo, description, Entry No. or adjusting-flag edit, or an unchanged re-save.
   // Voiding and re-posting it gave the entry a new number every time, lost a reconciled line's
   // cleared mark (or was refused outright for a reconciled entry) and was refused for an entry
   // with payments or credits applied, although none of that is touched by such an edit.
   const unchanged =
+    !rateChanged &&
+    !journalForeignAmountsChanged(before.lines, input.lines) &&
     before.date.toISOString().slice(0, 10) === input.date.toISOString().slice(0, 10) &&
     sameLedgerLines(
       before.lines.map((l) => ({ accountId: l.accountId, debit: l.debit, credit: l.credit, classId: l.classId, entityType: l.entityType, entityId: l.entityId })),
@@ -1043,14 +1158,16 @@ async function updateEntryInner(ctx: ServiceContext, id: string, input: UpdateEn
     // 2. Re-post the edited version as a fresh manual entry — at the entry's OWN booked rate, with
     //    each unchanged foreign-currency line keeping its foreign amount (as reverseEntry does). A
     //    re-post used to convert every foreign bank / card line again at today's list rate, so a
-    //    class-only edit moved the foreign register and its reconciliation.
+    //    class-only edit moved the foreign register and its reconciliation. A NEW typed rate
+    //    converts every line in ITS currency without a typed foreign amount at that rate instead;
+    //    an unchanged line in another foreign currency still keeps its saved amount.
     const replacement = await postJournalEntry(tx, {
       date: input.date,
       description: input.description.trim(),
       reference: input.reference === undefined ? before.reference : input.reference,
       status: 'posted',
-      lines: keepForeignAmounts(before.lines, lines),
-      ...bookedRate(before.lines),
+      lines: keepForeignAmounts(rateChanged ? before.lines.filter((l) => l.currency !== fx.currency) : before.lines, lines),
+      ...(rateChanged ? fx : bookedRate(before.lines)),
       sourceRef: 'manual',
       isAdjusting,
     });
@@ -1689,6 +1806,10 @@ export interface AdjustingEntriesReport {
 /**
  * Every journal entry flagged "Adjusting Entry" in the date range, with its lines (account,
  * name, memo, class). Totals are over the included entries; debits always equal credits.
+ * No screen calls it: the Adjusting Journal Entries report on screen comes from the report engine
+ * (reportsStandard.ts journalReport, adjustingOnly). It stays as GET
+ * /api/journal-entries/adjusting, which agent access reads, and must list the same entries as that
+ * report (legacyReports.gf-B040.test.ts).
  */
 export async function getAdjustingEntries(
   ctx: ServiceContext,

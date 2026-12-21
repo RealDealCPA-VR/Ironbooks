@@ -315,7 +315,9 @@ export const PAYROLL_CLASSES: ClassificationMap = {
     class: 'enter',
     id: 'pay-liabilities.pay',
     describe: 'Pay {amount} of payroll liabilities from account {paymentAccountId}',
-    confirmFlags: ['allowDuplicateNumber'],
+    // allowOverpayment: the route refuses a payment larger than the liability account shows owed
+    // (409, details.overpayment) unless it is sent, as the screen does after asking.
+    confirmFlags: ['allowDuplicateNumber', 'allowOverpayment'],
     amountField: 'amount',
   },
   'GET /api/pay-liabilities/by-item': {
@@ -327,7 +329,7 @@ export const PAYROLL_CLASSES: ClassificationMap = {
     id: 'pay-liabilities.by-item.pay',
     describe: 'Pay payroll liabilities by item from account {paymentAccountId} dated {date}',
     why: 'Pays out of a bank account. The total is the sum of items[].amount (the route ignores a body "amount", so a typed one could be made up), and items.*.amount adds them up. The answer is the one journal entry (credit the bank for the total), so after the dry run its ledger entry gives the same figure.',
-    confirmFlags: ['allowDuplicateNumber'],
+    confirmFlags: ['allowDuplicateNumber', 'allowOverpayment'],
     amountField: 'items.*.amount',
   },
   // A liability check's memo can hold an account number someone typed; every check answer masks it

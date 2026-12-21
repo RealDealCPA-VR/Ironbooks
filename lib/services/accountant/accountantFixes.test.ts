@@ -21,7 +21,7 @@ import { createSalesReceipt } from '../salesReceipts';
 import { postJournalEntry } from '../posting';
 import { trialBalance } from '../reports';
 import { createTaxAgency, createTaxRate } from '../salesTax';
-import { paySalesTax } from '../liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { emptyPermissionSet, type EffectiveAccess, type Area } from '@/lib/permissions/model';
 import { salesTaxLiabilityReport } from './salesTaxLedger';
 import { findMisrecordedSalesTax, reclassifySalesTaxPayment, undoOrphanedSalesTaxFix } from './salesTaxTools';
@@ -154,7 +154,7 @@ describe('wave2 accountant — fix round 1', () => {
 
   it('I6: voiding a Pay Sales Tax entry also needs Sales Tax rights', async () => {
     await createInvoice(ctx, { customerId, date: d('2025-03-02'), taxRateId: rate, lines: [{ description: 'x', quantity: 1, rate: '100' }] });
-    const pay = await paySalesTax(ctx, { agencyId: agency, amount: '5.00', paymentAccountId: acct['1000'], date: d('2025-03-20') });
+    const pay = await paySalesTaxForAgency(ctx, { agencyId: agency, amount: '5.00', paymentAccountId: acct['1000'], date: d('2025-03-20') });
     const entryId = pay.id;
     const res = await batchVoidTransactions({ ...ctx, access: only({ accounting: ['view', 'delete'] }) }, [`journal:${entryId}`]);
     expect(res.succeeded).toBe(0);
@@ -247,7 +247,7 @@ describe('wave2 accountant — fix round 1', () => {
     const own = await createAccount(ctx, { code: '2210', name: 'County Tax Payable', type: 'liability' as never, subtype: 'long_term_liability' });
     await db.update(taxAgencies).set({ liabilityAccountId: own.id }).where(eq(taxAgencies.id, agency));
     await createInvoice(ctx, { customerId, date: d('2025-06-02'), taxRateId: rate, lines: [{ description: 'y', quantity: 1, rate: '100' }] });
-    await paySalesTax(ctx, { agencyId: agency, amount: '5.00', paymentAccountId: acct['1000'], date: d('2025-06-20') });
+    await paySalesTaxForAgency(ctx, { agencyId: agency, amount: '5.00', paymentAccountId: acct['1000'], date: d('2025-06-20') });
     // Agency now moves to a different account (simulates a later edit).
     const next = await createAccount(ctx, { code: '2220', name: 'County Tax Payable (new)', type: 'liability' as never, subtype: 'long_term_liability' });
     await db.update(taxAgencies).set({ liabilityAccountId: next.id }).where(and(eq(taxAgencies.id, agency)));

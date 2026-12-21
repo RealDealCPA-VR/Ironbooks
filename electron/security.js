@@ -103,14 +103,37 @@ function navigationAllowed(url, appOrigin) {
   return Boolean(u && INTERNAL_PROTOCOLS.has(u.protocol));
 }
 
+/** Longest email link handed to the email program (a reminder's whole text travels in it). */
+const MAIL_LINK_MAX = 8000;
+/** The parts of an email link a draft may be filled from. Never "attach" (a file off the disk). */
+const MAIL_LINK_FIELDS = new Set(['subject', 'body', 'cc', 'bcc']);
+
+/**
+ * An email link ("mailto:") the person's email program may be opened with, as text, or null.
+ * It only starts a draft there: nothing is sent until the person sends it. Refused: anything
+ * that is not mailto, a link too long to be a draft, and any field other than subject, body, cc
+ * and bcc (some email programs attach a file named in "attach").
+ */
+function mailLinkOf(url) {
+  if (typeof url !== 'string' || url.length > MAIL_LINK_MAX) return null;
+  const u = parse(url);
+  if (!u || u.protocol !== 'mailto:') return null;
+  for (const key of u.searchParams.keys()) {
+    if (!MAIL_LINK_FIELDS.has(key.toLowerCase())) return null;
+  }
+  return u.toString();
+}
+
 /**
  * A new window (target="_blank", window.open): 'allow' for the app's own pop-ups (PDF preview,
- * printable forms), 'external' for a plain https link (the person's own browser), else 'deny'.
+ * printable forms), 'external' for a plain https link (the person's own browser), 'mail' for an
+ * email link (their email program), else 'deny'.
  */
 function windowOpenAction(url, appOrigin) {
   if (isAppUrlFor(url, appOrigin)) return 'allow';
   const u = parse(url);
-  return u && u.protocol === 'https:' ? 'external' : 'deny';
+  if (u && u.protocol === 'https:') return 'external';
+  return mailLinkOf(url) ? 'mail' : 'deny';
 }
 
 /**
@@ -139,6 +162,16 @@ function install(opts) {
     if (u && u.protocol === 'https:') shell.openExternal(u.toString()).catch(() => {});
   }
 
+  // At most one draft a second: a page cannot fill the screen with email windows.
+  let lastMailAt = 0;
+  function openMailProgram(url) {
+    const link = mailLinkOf(url);
+    const now = Date.now();
+    if (!link || now - lastMailAt < 1000) return;
+    lastMailAt = now;
+    shell.openExternal(link).catch(() => {});
+  }
+
   app.on('web-contents-created', (_event, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
       const action = windowOpenAction(url, appOrigin());
@@ -154,6 +187,8 @@ function install(opts) {
       }
       // A link the person opened in a new window: their own browser (https only).
       if (action === 'external') openExternally(url);
+      // An email link opened in a new window (lib/mailLink.ts): a draft in their email program.
+      if (action === 'mail') openMailProgram(url);
       return { action: 'deny' };
     });
 
@@ -258,4 +293,5 @@ module.exports = {
   sessionRequestAllowed,
   navigationAllowed,
   windowOpenAction,
+  mailLinkOf,
 };

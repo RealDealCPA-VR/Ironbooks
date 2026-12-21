@@ -2,7 +2,8 @@
 
 /**
  * Global receipt drop zone (receipt capture). Drag a photo or PDF of a receipt anywhere in the
- * app and drop it: it goes into the Doc Center inbox as a receipt and is read on this computer.
+ * app and drop it: it goes into the Doc Center inbox as a receipt and is read on this computer
+ * (an Apple HEIC photo is kept but not read: its details are typed in).
  *
  * Plays nicely with screens that have their own drop targets (attachment panels, imports): if
  * the element under the pointer already handled the drag (preventDefault), this stays out of the
@@ -37,7 +38,7 @@ export async function uploadReceiptFiles(
   const failed: { name: string; error: string }[] = [];
   for (const file of files) {
     if (!looksLikeReceiptFile(file)) {
-      failed.push({ name: file.name, error: 'Only photos (JPG, PNG, HEIC) and PDF files can be added as receipts.' });
+      failed.push({ name: file.name, error: 'Only photos (JPG, PNG, WebP, HEIC) and PDF files can be added as receipts.' });
       continue;
     }
     if (file.size > RECEIPT_MAX_BYTES) {
@@ -148,7 +149,11 @@ export default function ReceiptDropZone({ enabled }: { enabled: boolean }) {
           <div className="rounded-2xl border-4 border-dashed border-white/80 bg-white/95 px-10 py-8 text-center shadow-2xl">
             <Receipt className="mx-auto mb-3 h-10 w-10 text-electric" />
             <p className="text-lg font-bold text-navy">Drop to add a receipt</p>
-            <p className="mt-1 text-sm text-navy/60">Photos (JPG, PNG, HEIC) or PDF. It is read on this computer.</p>
+            {/* HEIC photos are kept but not read (lib/services/receipts.ts HEIC_MESSAGE), so the
+                hint does not promise reading them (gap audit F44-09). */}
+            <p className="mt-1 text-sm text-navy/60" data-drop-hint>
+              Photos (JPG, PNG, WebP) and PDFs are read on this computer. HEIC photos are kept, and you type in their details.
+            </p>
           </div>
         </div>
       )}

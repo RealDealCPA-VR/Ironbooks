@@ -11,7 +11,7 @@
  *    an id of the wrong shape never reaches the disk.
  *  - One agent keeps at most 500 MB or 1000 files at once (the exported constants), refused with
  *    words that say how much room is left when only the new file does not fit, and to remove files
- *    (remove_file, once the door has that verb), to wait and how long, or to ask a person; other
+ *    (remove_file, named only while the door has that verb), to wait and how long, or to ask a person; other
  *    agents are not affected; removing a file, or expiry as a read judges it, frees the room at
  *    once; only what a read would return holds room; and what expired, was left half written or
  *    can never be read is removed when the agent next adds a file.
@@ -188,15 +188,18 @@ function shareCases(): ShareCase[] {
   return out;
 }
 
-/** Run `fn` as if remove_file were one of the door's verbs (contract AGENT_VERBS), then put the list back. */
-async function withRemoveVerb(fn: () => Promise<void>): Promise<void> {
+/**
+ * Run `fn` as if remove_file were not one of the door's verbs (contract AGENT_VERBS), then put the
+ * list back: the refusals must never name a verb the agent cannot use.
+ */
+async function withoutRemoveVerb(fn: () => Promise<void>): Promise<void> {
   const verbs = AGENT_VERBS as unknown as string[];
-  const had = verbs.includes(REMOVE_FILE_VERB);
-  if (!had) verbs.push(REMOVE_FILE_VERB);
+  const at = verbs.indexOf(REMOVE_FILE_VERB);
+  if (at >= 0) verbs.splice(at, 1);
   try {
     await fn();
   } finally {
-    if (!had) verbs.splice(verbs.indexOf(REMOVE_FILE_VERB), 1);
+    if (at >= 0) verbs.splice(at, 0, REMOVE_FILE_VERB);
   }
 }
 
@@ -751,10 +754,11 @@ describe('limits per agent', () => {
     process.env[AGENT_FILES_DIR_ENV] = limitsRoot;
   });
 
-  it('the limits are the constants: 500 MB and 1000 files per agent; room is made with remove_file', () => {
+  it('the limits are the constants: 500 MB and 1000 files per agent; room is made with remove_file, one of the door\'s verbs', () => {
     expect(AGENT_MAX_BYTES).toBe(MAX_BYTES);
     expect(AGENT_MAX_FILES).toBe(MAX_FILES);
     expect(REMOVE_FILE_VERB).toBe('remove_file');
+    expect(AGENT_VERBS).toContain(REMOVE_FILE_VERB);
   });
 
   it('one agent keeps at most 500 MB at once, uploads included; other agents are not affected; expired files stop counting', async () => {
@@ -773,12 +777,17 @@ describe('limits per agent', () => {
       // Not full yet: it says how much room is left, and how much this needs.
       expect(err.message).toMatch(/There is not room for this here\. This agent keeps 499 MB of the 500 MB one agent may keep at once, which leaves room for 5 bytes, and this needs 6 bytes\./);
       expect(err.message).not.toMatch(/already keeps/);
-      // Plain words that say what to do next: wait (and how long), or ask a person. Never a verb
-      // the door does not have (remove_file, until it is one of AGENT_VERBS).
-      expect(err.message).toMatch(/To make room, wait for older ones to be cleared/);
+      // Plain words that say what to do next: remove what it no longer needs (remove_file), wait
+      // (and how long), or ask a person.
+      expect(err.message).toMatch(/To make room, remove the files it no longer needs \(remove_file with their file id\), or wait for older ones to be cleared/);
       expect(err.message).toMatch(/the oldest in about 24 hours/);
       expect(err.message).toMatch(/ask a person/);
-      expect(err.message).not.toMatch(/remove_file/);
+      // Never a verb the door does not have.
+      await withoutRemoveVerb(async () => {
+        const said = (await refusal(uploadChunk(owner, { uploadId: up.uploadId, name: 'u.bin', type: 'application/octet-stream', chunkBase64: b64('123456'), last: false }))).message;
+        expect(said).toMatch(/To make room, wait for older ones to be cleared/);
+        expect(said).not.toMatch(/remove_file/);
+      });
       // The upload is not stopped by that: a smaller part still fits.
       expect(fs.existsSync(path.join(dir, `${up.uploadId}.part`))).toBe(true);
       const done = await uploadChunk(owner, { uploadId: up.uploadId, name: 'u.bin', type: 'application/octet-stream', chunkBase64: b64('12345'), last: true });
@@ -855,10 +864,12 @@ describe('limits per agent', () => {
     const err = await refusal(stageFile(owner, { name: 'one-more.txt', type: 'text/plain', bytes: Buffer.from('x') }));
     expect(err.message).toMatch(/1000 files/);
     expect(err.message).toMatch(/If it cannot wait, ask a person for help\./);
-    // Once the door has the verb to remove files, the refusal says to use it.
-    await withRemoveVerb(async () => {
+    // The door has the verb to remove files, so the refusal says to use it; without it, it would not.
+    expect(err.message).toMatch(/To make room, remove the files it no longer needs \(remove_file with their file id\), or wait for older ones to be cleared/);
+    await withoutRemoveVerb(async () => {
       const said = (await refusal(stageFile(owner, { name: 'one-more.txt', type: 'text/plain', bytes: Buffer.from('x') }))).message;
-      expect(said).toMatch(/To make room, remove the files it no longer needs \(remove_file with their file id\), or wait for older ones to be cleared/);
+      expect(said).toMatch(/To make room, wait for older ones to be cleared/);
+      expect(said).not.toMatch(/remove_file/);
     });
     await refusal(uploadChunk(owner, { name: 'x', type: 'text/plain', chunkBase64: b64('x'), last: true }));
     age(path.join(dir, `${first.fileId}.bin`), STAGED_FILE_HOURS + 1);
@@ -900,12 +911,12 @@ describe('limits per agent', () => {
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) ids.push((await uploadChunk(owner, { name: `p${i}`, type: 'text/plain', chunkBase64: b64(`part ${i}`), last: false })).uploadId);
     const err = await refusal(uploadChunk(owner, { name: 'p6', type: 'text/plain', chunkBase64: b64('six'), last: false }));
-    expect(err.message).toMatch(/Finish one of them \(send its last part\), then start again\./);
+    expect(err.message).toMatch(/Finish one of them \(send its last part\), or stop one it no longer needs \(remove_file with its upload id\), then start again\./);
     expect(err.message).toMatch(/24 hours after its last part/);
-    expect(err.message).not.toMatch(/remove_file/);
-    await withRemoveVerb(async () => {
+    await withoutRemoveVerb(async () => {
       const said = (await refusal(uploadChunk(owner, { name: 'p6', type: 'text/plain', chunkBase64: b64('six'), last: false }))).message;
-      expect(said).toMatch(/Finish one of them \(send its last part\), or stop one it no longer needs \(remove_file with its upload id\), then start again\./);
+      expect(said).toMatch(/Finish one of them \(send its last part\), then start again\./);
+      expect(said).not.toMatch(/remove_file/);
     });
     expect(await removeStagedFile(owner, ids[2])).toBe(true);
     expect((await uploadChunk(owner, { name: 'p6', type: 'text/plain', chunkBase64: b64('six'), last: false })).file).toBeNull();

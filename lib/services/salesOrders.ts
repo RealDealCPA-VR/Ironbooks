@@ -1051,8 +1051,11 @@ export interface BackorderReportRow {
 
 /**
  * Backorder report: every open / partially invoiced sales-order line with
- * remaining (uninvoiced) quantity, with customer and item context. This is the
- * QB "Open Sales Orders by Item / Customer" data source.
+ * remaining (uninvoiced) quantity, with customer and item context.
+ * No screen calls it: the screens show Open Sales Orders by Item / Customer from the report
+ * engine (reportsLists.ts openSalesOrders). It stays as GET /api/sales-orders/backorders, which
+ * agent access reads, and must list the same lines as that report
+ * (legacyReports.gf-B040.test.ts).
  */
 export async function backorderReport(ctx: ServiceContext): Promise<BackorderReportRow[]> {
   const rows = await ctx.db
@@ -1080,6 +1083,9 @@ export async function backorderReport(ctx: ServiceContext): Promise<BackorderRep
         eq(salesOrders.companyId, ctx.companyId),
         inArray(salesOrders.status, ['open', 'partial']),
         sql`${salesOrderLines.quantityInvoiced} < ${salesOrderLines.quantity}`,
+        // Subtotal, payment and sales tax lines are not ordered goods: one left on a partly
+        // invoiced order showed as backordered for good (the report engine leaves them out too).
+        sql`COALESCE(${items.type}::text, '') NOT IN ('subtotal', 'payment', 'sales_tax')`,
       ),
     )
     .orderBy(asc(salesOrders.orderNumber), asc(salesOrderLines.lineOrder));

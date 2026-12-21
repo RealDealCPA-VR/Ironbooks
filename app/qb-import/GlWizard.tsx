@@ -10,7 +10,7 @@
  * this computer. Every step re-sends the files plus the user's choices, so the server stays
  * stateless and the dry run checks exactly what the import will do.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -25,6 +25,7 @@ import {
 import { Badge, Button, Card, Input, Label, Select, Table, Td, Th, Tr, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
+import { formatDate } from '@/lib/utils';
 import type { GlImportResult, GlPreview, GlPreviewAccount, GlProof } from '@/lib/services/qbGlImport';
 import type { GlReviewItem } from '@/lib/services/qbGlParse';
 
@@ -242,6 +243,8 @@ export function GlWizard() {
           busy={!!busy}
         />
       )}
+      {/* Read again each time the wizard is back at the start, so an import just made is listed. */}
+      {step === 'upload' && <PastImports />}
 
       {step === 'preview' && preview && (
         <PreviewStep
@@ -856,6 +859,110 @@ function Counts({ result }: { result: GlImportResult }) {
           {c.payeePatterns} payee pattern{c.payeePatterns === 1 ? '' : 's'} learned — review suggested rules →
         </a>
       )}
+    </div>
+  );
+}
+
+/** A General Ledger import in the books, as GET /api/qb-import/gl lists it (qb_gl_imports). */
+interface StoredGlImport {
+  id: string;
+  fileName: string;
+  periodStart: string | null;
+  periodEnd: string | null;
+  entriesPosted: number;
+  entriesSkipped: number;
+  accountsCreated: number;
+  varianceAmount: string | null;
+  /** What the import saved: { proof, counts, review } (runGlImport). */
+  proof: { proof?: GlProof } | null;
+  createdAt: string;
+}
+
+const dayOf = (iso: string | null) => (iso ? formatDate(iso.slice(0, 10), 'MMM d, yyyy') : '');
+
+/**
+ * The General Ledger imports already in the books, each with the account-by-account proof saved
+ * when it ran, so the proof can be opened again after leaving the wizard (as the Conversion
+ * Report Card can under Reports).
+ */
+function PastImports() {
+  const [imports, setImports] = useState<StoredGlImport[] | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api
+      .get<{ imports: StoredGlImport[] }>('/api/qb-import/gl')
+      .then((r) => {
+        if (live) setImports(Array.isArray(r.imports) ? r.imports : []);
+      })
+      // A list that cannot be read shows nothing: the wizard itself still works.
+      .catch(() => {
+        if (live) setImports([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!imports?.length) return null;
+  return (
+    <div data-testid="gl-past-imports">
+      <Card className="p-6 space-y-3">
+        <div>
+          <h3 className="font-bold text-navy">General Ledger imports already in your books</h3>
+          <p className="text-sm text-navy/60">Each one was proven account by account when it ran. Open its proof to see it again.</p>
+        </div>
+        <Table>
+          <thead>
+            <tr>
+              <Th>Report</Th>
+              <Th>Period</Th>
+              <Th numeric>Entries posted</Th>
+              <Th numeric>Accounts added</Th>
+              <Th>Imported</Th>
+              <Th className="text-right">Proof</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {imports.map((g) => {
+              const open = openId === g.id;
+              return (
+                <Tr key={g.id}>
+                  <Td>
+                    <div className="font-medium">{g.fileName}</div>
+                    {!isZero(g.varianceAmount) && (
+                      <div className="text-xs text-yellow-800">{drCr(g.varianceAmount!)} posted to QB Import Suspense</div>
+                    )}
+                  </Td>
+                  <Td>{g.periodStart ? `${dayOf(g.periodStart)} to ${dayOf(g.periodEnd)}` : `To ${dayOf(g.periodEnd)}`}</Td>
+                  <Td numeric>{g.entriesPosted}</Td>
+                  <Td numeric>{g.accountsCreated}</Td>
+                  <Td>{formatDate(g.createdAt, 'MMM d, yyyy')}</Td>
+                  <Td className="text-right">
+                    <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpenId(open ? null : g.id)}>
+                      {open ? 'Hide proof' : 'Show proof'}
+                    </Button>
+                  </Td>
+                </Tr>
+              );
+            })}
+          </tbody>
+        </Table>
+        {(() => {
+          const g = imports.find((i) => i.id === openId);
+          if (!g) return null;
+          const proof = g.proof?.proof;
+          return (
+            <div className="space-y-2" data-testid="gl-past-proof">
+              <h4 className="text-sm font-bold text-navy">Proof of {g.fileName}</h4>
+              {proof && Array.isArray(proof.rows) ? (
+                <ProofView proof={proof} />
+              ) : (
+                <p className="text-sm text-navy/60">The proof of this import was not saved with it.</p>
+              )}
+            </div>
+          );
+        })()}
+      </Card>
     </div>
   );
 }

@@ -15,7 +15,7 @@ import { toAmountString } from '@/lib/money';
 export type WorkflowIcon =
   | 'purchase-order' | 'receive-inventory' | 'enter-bills' | 'pay-bills'
   | 'estimates' | 'sales-orders' | 'invoices' | 'receive-payments' | 'deposits'
-  | 'sales-receipts' | 'statements' | 'refunds'
+  | 'sales-receipts' | 'statement-charges' | 'statements' | 'refunds'
   | 'time' | 'pay-employees' | 'pay-liabilities' | 'payroll-forms'
   | 'chart-of-accounts' | 'items' | 'reminders'
   | 'write-checks' | 'check-register' | 'reconcile' | 'bank-feeds' | 'transfers'
@@ -72,6 +72,9 @@ export const HOME_WORKFLOW: WorkflowSection[] = [
     ],
     extras: [
       { label: 'Sales Receipts', href: '/sales-receipts?new=1', icon: 'sales-receipts', hint: 'A sale paid on the spot.' },
+      // QB's Home page pairs Statement Charges with Statements (Preferences > Desktop View shows or
+      // hides the two together: lib/preferences.ts homeIconHiddenHrefs).
+      { label: 'Statement Charges', href: '/invoices/statement-charges', icon: 'statement-charges', hint: "Add a charge to a customer's next statement." },
       { label: 'Statements', href: '/reports/statements', icon: 'statements', hint: 'Send customers a summary of what they owe.' },
       { label: 'Refunds & Credits', href: '/credit-memos?new=1', icon: 'refunds', hint: 'Give a customer a credit or refund.' },
     ],

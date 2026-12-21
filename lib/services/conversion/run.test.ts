@@ -15,7 +15,10 @@ import { ServiceError, type ServiceContext } from '../_base';
 import { createCompany } from '../company';
 import { SAMPLE_GL, glCsv } from '@/test/fixtures/qbGlFixtures';
 import { SAMPLE_ENDING, SAMPLE_OPEN_INVOICES, conversionSampleFiles, sampleListsIif } from '@/test/fixtures/conversionSample';
-import { conversionQuestions, planConversion, runConversion, type ConversionFile } from './run';
+import { planConversion, runConversion, type ConversionFile, type ConversionQuestions } from './run';
+
+/** The questions a stopped conversion carries in its error's details (as the screen reads them). */
+const conversionQuestions = (details: unknown) => (details as { questions?: ConversionQuestions } | null | undefined)?.questions ?? null;
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-conversion-run');
 const enc = (s: string) => new TextEncoder().encode(s);

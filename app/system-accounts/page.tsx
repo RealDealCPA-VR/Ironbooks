@@ -1,7 +1,7 @@
 'use client';
 /**
- * Company > System Accounts: the accounts Ironbooks posts to on its own — Accounts Payable,
- * Inventory Asset, Cost of Goods Sold, Sales Tax Payable and Payroll Liabilities — and why each
+ * Company > System Accounts: the accounts Ironbooks posts to on its own — Accounts Receivable,
+ * Accounts Payable, Inventory Asset, Cost of Goods Sold, Sales Tax Payable and Payroll Liabilities — and why each
  * one was picked. A chart converted from QuickBooks numbers its accounts its own way; here the
  * bookkeeper sees which account each role uses and chooses another (lib/services/accountRoles.ts).
  * Keyboard: every row's account picker is a native select (Tab / arrows), Save with Enter.
@@ -79,7 +79,7 @@ export default function SystemAccountsPage() {
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <PageHeader title="System Accounts" icon={KeySquare} />
       <p className="mb-4 max-w-3xl text-sm text-navy/60">
-        Ironbooks posts some amounts on its own: what you owe vendors, the value of inventory, the cost of what you sell,
+        Ironbooks posts some amounts on its own: what customers owe you, what you owe vendors, the value of inventory, the cost of what you sell,
         sales tax you collect and payroll withholdings. Each goes to the account shown here. A company converted from
         QuickBooks may number these accounts differently — check each one and choose the right account if needed.
       </p>

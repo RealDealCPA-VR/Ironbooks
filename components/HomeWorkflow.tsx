@@ -15,7 +15,7 @@ import type { ComponentType } from 'react';
 import {
   BookOpen, Boxes, Briefcase, Building2, CalendarClock, ClipboardList, Clock, CreditCard,
   FileCheck, FileSpreadsheet, FileText, HandCoins, Landmark, ListChecks, NotebookPen, Package,
-  PackageCheck, PenLine, PiggyBank, Receipt, RotateCcw, Rss, Scale, ShoppingCart, Truck, Users,
+  PackageCheck, PenLine, PiggyBank, Receipt, RotateCcw, Rss, Scale, ScrollText, ShoppingCart, Truck, Users,
   UserSquare, ArrowLeftRight, Wallet,
 } from 'lucide-react';
 import {
@@ -40,6 +40,7 @@ const ICONS: Record<WorkflowIcon, ComponentType<{ className?: string }>> = {
   'receive-payments': Wallet,
   deposits: PiggyBank,
   'sales-receipts': Receipt,
+  'statement-charges': ScrollText, // the Statement Charges page's own icon
   statements: FileSpreadsheet,
   refunds: RotateCcw,
   time: Clock,

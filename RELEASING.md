@@ -22,13 +22,19 @@ Releases are built and published only by GitHub Actions. Pushing a tag `v<versio
 [`.github/workflows/release.yml`](./.github/workflows/release.yml), which runs on a Windows
 runner and:
 
-1. installs the dependencies (`npm ci`);
-2. creates a **draft** GitHub Release for the tag, which installed copies cannot see yet;
-3. builds the app and uploads into that draft the NSIS installer
+1. stops at once if no code signing is set up for the run (no Azure Trusted Signing, certificate
+   or SignPath secret, `SIGNING.md`): nothing is built and no draft is made. Releases are
+   signed, and installed copies accept only updates signed by the same publisher (see "Signing
+   caveats"). To publish an unsigned release on purpose, set the repository variable
+   `ALLOW_UNSIGNED_RELEASE` to `true` (Settings → Secrets and variables → Actions → Variables)
+   before the run;
+2. installs the dependencies (`npm ci`);
+3. creates a **draft** GitHub Release for the tag, which installed copies cannot see yet;
+4. builds the app and uploads into that draft the NSIS installer
    (`Ironbooks-Setup-<version>.exe`), its `.blockmap` (for smaller, delta downloads), the
-   portable `Ironbooks-<version>.exe` and the `latest.yml` update feed. When signing is set up
-   (`SIGNING.md`) the files are signed first;
-4. checks that all four files are on the release, then publishes it and marks it **Latest**.
+   portable `Ironbooks-<version>.exe` and the `latest.yml` update feed, the programs signed
+   (`SIGNING.md`) unless an unsigned release was allowed in step 1;
+5. checks that all four files are on the release, then publishes it and marks it **Latest**.
    Installed copies pick it up from that moment.
 
 The workflow uploads with the token GitHub Actions gives each run (`GITHUB_TOKEN`, which can
@@ -42,7 +48,19 @@ a token.
 ## Before tagging
 
 - **CI on `main` must be green for the exact commit you are tagging** (Actions → CI). The release
-  workflow builds the installers but does not run the tests.
+  workflow builds the installers but does not run the tests. CI runs the unit tests, the type
+  check, the production build, the built-server smoke (`npm run test:e2e`), the crawl of every
+  page and API route of the built server (`npm run test:crawl`) and one company file opened on two
+  workstations (`npm run test:e2e:file`).
+- **Run the packaged-app end-to-end scripts on that commit by hand**; CI does not run them. After
+  `npm run build` and `npx electron-builder --dir`, on Windows, with the packaged app in
+  `release\win-unpacked`: `npm run test:e2e:window`, `npm run test:e2e:multiuser`, `npm run test:e2e:agent`,
+  `npm run test:e2e:conversion`, `npm run test:e2e:keyboard` and `npm run test:e2e:desktop`
+  (set `E2E_REAL_KEYS=1` for it when nobody is using the computer: it then also types into the
+  app's own window with the real Windows keyboard). The packaged-app scripts open the app's
+  windows and answer its message boxes on screen, so leave the computer alone while they run. Each
+  one ends with an error code when something failed; note each one's last line (PASSED or FAILED)
+  with the version you tag.
 - `package.json` `"version"` (and `package-lock.json`) must already hold the new version, and the
   tag must be that version with a `v` in front. The files are named after `package.json`'s
   version (and electron-builder uploads to the release of that name), so with a mismatch the
@@ -53,8 +71,10 @@ a token.
 ## Cut a release
 
 ```powershell
-# 1. Bump the version in package.json and package-lock.json (patch / minor / major as fits),
-#    commit it and push it to main.
+# 1. Bump the version in package.json and package-lock.json (patch / minor / major as fits).
+#    Write the same version by hand in INSTALL.md (the two download file names) and
+#    FIELD-TEST.md (the version it tests, Help > About, the installer's name):
+#    test/releaseDocs.gf-B066.test.ts fails until all four agree. Commit and push to main.
 npm version patch --no-git-tag-version
 git commit -am "Version 1.2.3"
 git push origin main
@@ -72,6 +92,12 @@ never see. If the failure was temporary (a network error, for example), re-run t
 the Actions page; it reuses the same draft. If the code needs a fix, delete the draft release and
 release the fix under the next version number.
 
+If the run stops at its first step, "Refuse to publish an unsigned release", no code signing was
+set up for it: nothing was built and no draft exists, and the tag is untouched. Restore the
+signing secret (`SIGNING.md`; Actions → Signing check tests it) and re-run the job. Set
+`ALLOW_UNSIGNED_RELEASE` only when an unsigned release is really meant: installed copies from
+1.7.19 on refuse an update that is not signed by RealDealCPA.Ai LLC.
+
 **A published release is final.** This repository's releases are immutable: once one is
 published, its files cannot be added or changed and its tag is locked, and the tag name cannot be
 used again even after the release is deleted. So a version that was published wrong is replaced
@@ -83,6 +109,11 @@ build did not see the draft, made a release of its own and published it with no 
 workflow now waits until the list shows the draft before it builds anything, and a release the
 build makes on its own is a draft. If a run stops at "Wait until GitHub lists the draft release",
 nothing was built: run it again later.
+
+**winget.** Ironbooks is not listed in winget yet (`packaging/winget/README.md` says where that
+stands and holds a manifest ready to submit). Once a listing is merged, each release also needs
+its own manifest folder there, submitted to microsoft/winget-pkgs after the release is published
+(`packaging/winget/README.md`, "A new release").
 
 ## What happens on the user's machine
 

@@ -22,6 +22,7 @@ import {
 import { api, ApiError } from '@/lib/client';
 import { formatDate } from '@/lib/utils';
 import { localDayEndIso, localDayStartIso } from '@/lib/dates';
+import { AUDIT_ENTITY_TYPE_OPTIONS, auditEntityLabel } from '@/lib/auditEntityTypes';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -76,17 +77,9 @@ const ACTION_OPTIONS = [
   { value: 'llm_correction', label: 'AI Correction' },
 ];
 
-const ENTITY_TYPE_OPTIONS = [
-  { value: '', label: 'All entities' },
-  { value: 'account', label: 'Account' },
-  { value: 'journal_entry', label: 'Journal Entry' },
-  { value: 'invoice', label: 'Invoice' },
-  { value: 'customer', label: 'Customer' },
-  { value: 'vendor', label: 'Vendor' },
-  { value: 'bill', label: 'Bill' },
-  { value: 'payment', label: 'Payment' },
-  { value: 'employee', label: 'Employee' },
-];
+// The kinds the services write (lib/auditEntityTypes.ts): a received payment is 'payment_received'
+// and a bill payment 'bill_payment' (the old 'payment' choice matched nothing).
+const ENTITY_TYPE_OPTIONS = [{ value: '', label: 'All entities' }, ...AUDIT_ENTITY_TYPE_OPTIONS];
 
 const ACTION_TONES: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'neutral'> = {
   create: 'success',
@@ -147,10 +140,21 @@ const LABEL_SOURCES: Record<
     rows: (d) => ((d as { entries?: AnyRow[] })?.entries ?? []),
     label: (r) => `JE #${str(r.entryNumber)}`,
   },
-  payment: {
-    url: '/api/payments',
+  // Keyed by the kinds the services write. A payment has no number of its own: it is named by its
+  // customer and its check / reference number, as the Receive Payments list shows it.
+  payment_received: {
+    url: '/api/payments?limit=500',
     rows: (d) => ((d as { payments?: AnyRow[] })?.payments ?? []),
-    label: (r) => (r.paymentNumber ? `Payment #${str(r.paymentNumber)}` : 'Payment'),
+    label: (r) =>
+      [r.customerName ? `Payment from ${str(r.customerName)}` : 'Payment', r.reference ? `#${str(r.reference)}` : '']
+        .filter(Boolean)
+        .join(' '),
+    href: (id) => `/payments?focus=${id}`,
+  },
+  bill_payment: {
+    url: '/api/bill-payments?limit=500',
+    rows: (d) => ((d as { payments?: AnyRow[] })?.payments ?? []),
+    label: (r) => (r.reference ? `Bill Payment #${str(r.reference)}` : 'Bill Payment'),
   },
 };
 
@@ -279,7 +283,7 @@ function AuditRow({
         </Td>
         <Td>
           <span className="text-sm font-medium text-navy">
-            {ENTITY_TYPE_OPTIONS.find((o) => o.value === row.entityType)?.label ?? row.entityType}
+            {auditEntityLabel(row.entityType)}
           </span>
         </Td>
         <Td>

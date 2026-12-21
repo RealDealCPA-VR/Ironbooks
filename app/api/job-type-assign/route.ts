@@ -1,5 +1,9 @@
 /**
  * POST /api/job-type-assign — set (or clear) a job's Job Type. Body: { jobId, jobTypeId | null }
+ *
+ * No screen calls this route (gap audit F36-10): the Jobs screen sets the Job Type with
+ * PATCH /api/jobs/:id { jobTypeId }. It stays for agents (agent operation job-type-assign) and
+ * API callers, as the one-field way to set it.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

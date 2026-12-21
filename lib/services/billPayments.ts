@@ -30,7 +30,7 @@ import { assertAccountantDatesOpen } from './accountantCopy/guard';
 import { overAppliedFixes } from '@/lib/errorFixes';
 import { isBankAccount, isCreditCardAccount, isPaymentSourceAccount } from '@/lib/accountTypes';
 import { renameLineMemos } from './entryLineMemos';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import type Decimal from 'decimal.js';
 import { Money, toAmountString } from '@/lib/money';
 import {
@@ -813,6 +813,31 @@ export async function updateBillPayment(ctx: ServiceContext, id: string, input: 
       .from(billPaymentApplications)
       .where(eq(billPaymentApplications.billPaymentId, id));
     const oldJournal = await listJournalApplications(tx, { billPaymentId: id });
+    // A saved application holds the bill's full settlement (cash + discount); the discount itself
+    // is only on the journal entry. A caller that reads the payment and sends its applications
+    // back as they are (no discountTaken anywhere) would have the whole settlement paid in cash:
+    // the discount gone and that much more out of the bank. Refuse; never guess the split. (The
+    // Pay Bills screen opens such a payment read-only for the same reason.) Amounts that differ
+    // from the stored ones are a real change of what is paid, and go through as before.
+    const storedSettlement = new Map(oldApps.map((a) => [a.billId, Money.of(a.amountApplied)]));
+    const sentBackAsStored =
+      input.applications.length === oldApps.length &&
+      input.applications.every((a) => storedSettlement.get(a.billId)?.equals(Money.of(a.amountApplied)) === true);
+    if (cur.postedEntryId && sentBackAsStored && !input.applications.some((a) => a.discountTaken != null)) {
+      const entryLines = await tx.db
+        .select({ credit: journalEntryLines.credit, accountId: journalEntryLines.accountId, memo: journalEntryLines.memo })
+        .from(journalEntryLines)
+        .where(eq(journalEntryLines.journalEntryId, cur.postedEntryId));
+      const oldDiscount = entryLines
+        .filter((l) => l.accountId !== cur.paymentAccountId && (l.memo ?? '').startsWith('Early-payment discounts'))
+        .reduce((sum, l) => sum.plus(Money.of(l.credit ?? 0)), Money.zero());
+      if (oldDiscount.greaterThan(0)) {
+        throw new ServiceError(
+          'CONFLICT',
+          `This payment took an early-payment discount of ${toAmountString(oldDiscount)}, and the amounts sent are each bill's full settlement (cash plus discount), not the cash paid. Send each bill's amountApplied as the cash paid, with its discountTaken and the discountAccountId (discountTaken 0 to pay the whole amount in cash), or void the payment and enter it again.`,
+        );
+      }
+    }
     // P1: an edit that does not mention General Journal credit -> amount-owed applications keeps them.
     if (input.journalOffsets === undefined) {
       input = { ...input, journalOffsets: await journalOffsetsOf(tx, { billPaymentId: id }) };
@@ -1090,16 +1115,6 @@ export async function getBillPayment(ctx: ServiceContext, id: string) {
   const journalOffsets = await journalOffsetsOf(ctx, { billPaymentId: id });
 
   return { ...payment, applications, journalApplications, journalOffsets, discountTotal, discountAccountId };
-}
-
-/** Bills (ids) for a set of payments — used by the edit form to show the paid bills. */
-export async function billIdsForPayments(ctx: ServiceContext, paymentIds: string[]) {
-  if (paymentIds.length === 0) return [];
-  return ctx.db
-    .select({ billPaymentId: billPaymentApplications.billPaymentId, billId: billPaymentApplications.billId })
-    .from(billPaymentApplications)
-    .innerJoin(billPayments, eq(billPaymentApplications.billPaymentId, billPayments.id))
-    .where(and(eq(billPayments.companyId, ctx.companyId), inArray(billPaymentApplications.billPaymentId, paymentIds)));
 }
 
 // ---------------------------------------------------------------------------

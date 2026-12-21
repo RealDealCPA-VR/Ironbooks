@@ -28,7 +28,7 @@ import { postJournalEntry } from '../posting';
 import { balanceSheet, trialBalance } from '../reports';
 import { yearEndClose } from '../fiscalClose';
 import { createTaxAgency, createTaxRate } from '../salesTax';
-import { paySalesTax } from '../liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { emptyPermissionSet, type Area, type EffectiveAccess } from '@/lib/permissions/model';
 import { salesTaxLiabilityAccounts, salesTaxLiabilityReport } from './salesTaxLedger';
 import {
@@ -232,10 +232,10 @@ describe('wave2 accountant — re-test of fix round 1', () => {
     });
 
     it('the historic liability-account scope never pulls in the bank a tax payment was drawn on', async () => {
-      await paySalesTax(ctx, { agencyId: agency, amount: '2.50', paymentAccountId: acct['1000'], date: d('2026-10-05') });
+      await paySalesTaxForAgency(ctx, { agencyId: agency, amount: '2.50', paymentAccountId: acct['1000'], date: d('2026-10-05') });
       // p1: Pay Sales Tax writes a check, so it is drawn on a bank account (savings here); a credit
       // card pay-from is refused (see p1Purchases.salesTax.test.ts).
-      await paySalesTax(ctx, { agencyId: agency, amount: '1.00', paymentAccountId: acct['1010'], date: d('2026-10-06') });
+      await paySalesTaxForAgency(ctx, { agencyId: agency, amount: '1.00', paymentAccountId: acct['1010'], date: d('2026-10-06') });
       const scope = (await salesTaxLiabilityAccounts(ctx)).map((a) => a.id);
       expect(scope).not.toContain(acct['1000']);
       expect(scope).not.toContain(acct['1010']);
@@ -438,7 +438,7 @@ describe('wave2 accountant — re-test of fix round 1', () => {
           { accountId: acct['1000'], credit: '9.99' },
         ],
       });
-      const pay = await paySalesTax(ctx, { agencyId: agency, amount: '5.00', paymentAccountId: acct['1000'], date: d('2026-03-20') });
+      const pay = await paySalesTaxForAgency(ctx, { agencyId: agency, amount: '5.00', paymentAccountId: acct['1000'], date: d('2026-03-20') });
       const acctOnly = { ...ctx, access: only({ accounting: ['view', 'delete'] }) };
       const res = await batchVoidTransactions(acctOnly, [`invoice:${inv.id}`, `journal:${manual.id}`, `journal:${pay.id}`]);
       expect(res.succeeded).toBe(1);

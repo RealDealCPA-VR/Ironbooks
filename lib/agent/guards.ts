@@ -163,6 +163,7 @@ const CONFIRM_FLAG_NAMES: ReadonlySet<string> = new Set([
   'allowReconciledEdit',
   'overrideCreditLimit',
   'allowOverBilling',
+  'allowOverpayment',
   'allowUnnamedControl',
   'allowDuplicate',
   'allowLedgerRewrite',

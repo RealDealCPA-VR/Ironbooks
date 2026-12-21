@@ -8,6 +8,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { ServiceError } from '@/lib/services/_base';
+import { requirePermission } from '@/lib/services/access';
 import { form940Data } from '@/lib/services/payrollReports';
 import { render940Pdf } from '@/lib/pdf/payrollForms';
 import { serviceErrorStatus } from '@/lib/routeErrors';
@@ -25,6 +26,9 @@ export async function GET(req: NextRequest) {
   try {
     const ctx = await getServerContext();
     const { searchParams } = req.nextUrl;
+    // The form as a PDF is a print of Payroll Tax Forms; its figures as JSON need View, which the
+    // route map checks (gap audit F31-04).
+    if (searchParams.get('format') !== 'json') requirePermission(ctx, 'reports_payroll.tax_forms', 'print');
 
     const yearStr = searchParams.get('year');
     if (!yearStr || isNaN(Number(yearStr))) {

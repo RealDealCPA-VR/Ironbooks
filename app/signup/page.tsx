@@ -22,6 +22,7 @@ import { MIN_PASSWORD_LENGTH } from '@/lib/passwordPolicy';
 import { CHALLENGE_QUESTIONS, CHALLENGE_SLOT_RULE_TEXT, challengeAnswerOpensFile } from '@/lib/challengeQuestions';
 import { PasswordRulesHint, usePasswordPolicy } from '@/components/PasswordRules';
 import { RecoveryKeyPanel } from '@/components/FileProtection';
+import PrivacyNote from '@/components/PrivacyNote';
 
 interface FileInfo {
   companyName: string | null;
@@ -255,6 +256,7 @@ export default function SignupPage() {
             Sign in
           </Link>
         </p>
+        <PrivacyNote className="mt-5 border-t border-navy/10 pt-4" />
       </Card>
     </main>
   );

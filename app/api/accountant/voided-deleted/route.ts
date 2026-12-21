@@ -1,5 +1,10 @@
 /** GET /api/accountant/voided-deleted?from=&to=&detail=1 — Voided/Deleted Transactions
- * Summary (or Detail with the original values). Dates filter WHEN the void/delete happened. */
+ * Summary (or Detail with the original values). Dates filter WHEN the void/delete happened.
+ *
+ * Agent-only: no screen calls this route. The screens show the standard reports
+ * voided-deleted-summary / voided-deleted-detail (/reports/std/..., app/reports/voided-deleted
+ * redirects there), which read the same voidedDeletedTransactions. It stays as the agent read
+ * accountant.voided-deleted (gap audit F28-09; agentOnlyReportRoutes.gf-B049.test.ts). */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { routeError } from '@/lib/routeErrors';

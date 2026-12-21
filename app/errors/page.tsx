@@ -11,11 +11,15 @@ import {
   ScanSearch,
   Zap,
   CircleDot,
+  XCircle,
+  Ban,
 } from 'lucide-react';
 import {
   Button,
   Card,
   Badge,
+  Input,
+  Label,
   Table,
   Th,
   Td,
@@ -118,13 +122,23 @@ function parseSuggestion(correction: Correction): Suggestion | null {
 
 interface InsightPanelProps {
   detectionId: string;
+  /**
+   * Whether the finding can be dismissed as not a problem. An unbalanced entry cannot: the books
+   * are out of balance until it is corrected (the server refuses it too).
+   */
+  canDismiss: boolean;
+  /** Called once the finding is resolved (a fix applied, or dismissed): the list reloads. */
   onApplied: () => void;
 }
 
-function InsightPanel({ detectionId, onApplied }: InsightPanelProps) {
+function InsightPanel({ detectionId, canDismiss, onApplied }: InsightPanelProps) {
   const [correction, setCorrection] = useState<Correction | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [dismissOpen, setDismissOpen] = useState(false);
+  const [dismissReason, setDismissReason] = useState('');
+  const [dismissing, setDismissing] = useState(false);
 
   const handleAnalyze = useCallback(async () => {
     setAnalyzing(true);
@@ -160,8 +174,51 @@ function InsightPanel({ detectionId, onApplied }: InsightPanelProps) {
     }
   }, [correction, detectionId, onApplied]);
 
+  // The suggestion is wrong (or the problem will be fixed another way): it can no longer be
+  // applied, and the finding stays open for a new suggestion.
+  const handleReject = useCallback(async () => {
+    if (!correction) return;
+    setRejecting(true);
+    try {
+      const res = await api.post<{ correction: Correction }>(`/api/errors/${detectionId}/reject`, {
+        correctionId: correction.id,
+      });
+      setCorrection(res.correction);
+      toast('Suggestion rejected. The issue stays open: Re-analyze for a new one.', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Reject failed', 'danger');
+    } finally {
+      setRejecting(false);
+    }
+  }, [correction, detectionId]);
+
+  // A false finding: nothing is posted, the finding is resolved, and Run Checks does not raise it
+  // again.
+  const handleDismiss = useCallback(async () => {
+    setDismissing(true);
+    try {
+      const reason = dismissReason.trim();
+      await api.post(`/api/errors/${detectionId}/dismiss`, reason ? { reason } : {});
+      toast('Marked as not a problem. Run Checks will not raise it again.', 'success');
+      onApplied();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Dismiss failed', 'danger');
+    } finally {
+      setDismissing(false);
+    }
+  }, [dismissReason, detectionId, onApplied]);
+
   const suggestion = correction ? parseSuggestion(correction) : null;
   const isApplied = correction?.status === 'applied';
+  const isRejected = correction?.status === 'rejected';
+
+  const notAProblemButton =
+    canDismiss && !isApplied && !dismissOpen ? (
+      <Button variant="ghost" size="sm" onClick={() => setDismissOpen(true)} className="text-navy/70">
+        <Ban className="h-3.5 w-3.5" />
+        Not a problem
+      </Button>
+    ) : null;
 
   return (
     <div className="bg-electric/5 border border-electric/20 rounded-xl p-5 mt-2 space-y-4">
@@ -176,10 +233,13 @@ function InsightPanel({ detectionId, onApplied }: InsightPanelProps) {
             className={`ml-auto text-xs font-semibold px-2.5 py-0.5 rounded-full ${
               isApplied
                 ? 'bg-emerald/15 text-emerald'
+                : isRejected
+                ? 'bg-slate-200 text-navy/60'
                 : 'bg-electric/10 text-electric'
             }`}
+            data-suggestion-status={correction.status}
           >
-            {isApplied ? 'Applied' : 'Pending'}
+            {isApplied ? 'Applied' : isRejected ? 'Rejected' : 'Pending'}
           </span>
         )}
       </div>
@@ -190,10 +250,13 @@ function InsightPanel({ detectionId, onApplied }: InsightPanelProps) {
             Ask your AI for a structured correction suggestion with step-by-step guidance (with no AI
             connected, you get the rules-based suggestion only).
           </p>
-          <Button onClick={handleAnalyze} loading={analyzing} size="sm">
-            {!analyzing && <Sparkles className="h-3.5 w-3.5" />}
-            Analyze with AI
-          </Button>
+          <div className="flex items-center gap-3">
+            <Button onClick={handleAnalyze} loading={analyzing} size="sm">
+              {!analyzing && <Sparkles className="h-3.5 w-3.5" />}
+              Analyze with AI
+            </Button>
+            {notAProblemButton}
+          </div>
         </div>
       )}
 
@@ -251,7 +314,8 @@ function InsightPanel({ detectionId, onApplied }: InsightPanelProps) {
           {correction.correctionData?.entry && (
             <div>
               <p className="text-xs font-semibold text-navy/50 uppercase tracking-wider mb-1">
-                Correcting journal entry {isApplied ? '(posted)' : '(will be posted when you approve)'}
+                Correcting journal entry{' '}
+                {isApplied ? '(posted)' : isRejected ? '(rejected, not posted)' : '(will be posted when you approve)'}
               </p>
               <p className="text-sm text-navy mb-2">
                 {correction.correctionData.entry.date} — {correction.correctionData.entry.description}
@@ -278,16 +342,27 @@ function InsightPanel({ detectionId, onApplied }: InsightPanelProps) {
           )}
 
           {/* Actions row */}
-          <div className="flex items-center gap-3 pt-1">
-            {!isApplied && (
-              <Button onClick={handleApply} loading={applying} size="sm">
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            {!isApplied && !isRejected && (
+              <Button onClick={handleApply} loading={applying} disabled={rejecting} size="sm">
                 {!applying && <CheckCircle2 className="h-3.5 w-3.5" />}
                 {correction.correctionData?.entry ? 'Approve and post entry' : 'Mark as fixed'}
+              </Button>
+            )}
+            {!isApplied && !isRejected && (
+              <Button variant="secondary" size="sm" onClick={handleReject} loading={rejecting} disabled={applying}>
+                {!rejecting && <XCircle className="h-3.5 w-3.5" />}
+                Reject suggestion
               </Button>
             )}
             {isApplied && (
               <span className="flex items-center gap-1.5 text-sm text-emerald font-semibold">
                 <CheckCircle2 className="h-4 w-4" /> Correction applied
+              </span>
+            )}
+            {isRejected && (
+              <span className="text-sm text-navy/60">
+                Suggestion rejected. The issue stays open: Re-analyze for a new suggestion.
               </span>
             )}
             {/* Re-analyze */}
@@ -301,6 +376,40 @@ function InsightPanel({ detectionId, onApplied }: InsightPanelProps) {
             >
               {!analyzing && <Sparkles className="h-3.5 w-3.5" />}
               Re-analyze
+            </Button>
+            {notAProblemButton}
+          </div>
+        </div>
+      )}
+
+      {/* Not a problem: dismiss the finding, with an optional reason kept in the audit trail. */}
+      {canDismiss && dismissOpen && !isApplied && (
+        <div className="border-t border-electric/20 pt-4 space-y-2" data-dismiss-form>
+          <Label htmlFor={`dismiss-reason-${detectionId}`}>Why is this not a problem? (optional)</Label>
+          <Input
+            id={`dismiss-reason-${detectionId}`}
+            value={dismissReason}
+            maxLength={500}
+            placeholder="For example: two separate orders on the same day"
+            onChange={(e) => setDismissReason(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleDismiss();
+              }
+            }}
+            autoFocus
+          />
+          <p className="text-xs text-navy/50">
+            Nothing is posted. The issue is marked resolved and Run Checks will not raise it again for this entry.
+          </p>
+          <div className="flex items-center gap-3">
+            <Button size="sm" onClick={handleDismiss} loading={dismissing}>
+              {!dismissing && <Ban className="h-3.5 w-3.5" />}
+              Dismiss as not a problem
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setDismissOpen(false)} disabled={dismissing}>
+              Cancel
             </Button>
           </div>
         </div>
@@ -575,6 +684,7 @@ export default function ErrorsPage() {
                         <td colSpan={6} className="px-4 pb-4 pt-0">
                           <InsightPanel
                             detectionId={det.id}
+                            canDismiss={det.errorType !== 'unbalanced'}
                             onApplied={() => {
                               setExpandedId(null);
                               fetchDetections();

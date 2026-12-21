@@ -15,7 +15,8 @@
  *    readWithVision). Uploading a receipt starts that reading in the background by itself.
  *
  * Where one route does two things of different risk (an action field, an opt-in flag), the entry
- * takes the stricter class until the bridge can split it per request; the "why" says so.
+ * takes the stricter class; the "why" says so. Where one body field names the work, classByInput
+ * judges each request by it (AI_BANK_SUGGESTIONS_BY_ACTION below).
  *
  * The cross-bucket rule for lookups (the same in company.ts for GET /api/network-policy): a GET that
  * can look up a *.ts.net address in DNS or refresh the tailnet trust is 'outside', not 'read', even
@@ -37,7 +38,29 @@
  * ".post" or a word that misleads, with a short verb: POST /api/errors scans (errors.scan), it does
  * not create an error; a door whose body names the action runs it (ai.bank-suggestions.run).
  */
-import type { ClassificationMap } from '../types';
+import type { ClassByInput, ClassificationMap } from '../types';
+
+/**
+ * POST /api/ai/bank-suggestions does three kinds of work by body.action (types.ts ClassByInput; the
+ * policy reads it, lib/agent/policy.ts requestBaseClass). Asking the AI about one line sends it off
+ * this computer (outside). Auto-apply posts one entry per sure line and sends nothing (bulk).
+ * Its preview posts nothing and only refreshes the learned model (prepare). Any other action is
+ * refused by the route; it is judged as the strictest. aiAutoApply.byAction.gf-B225.test.ts holds
+ * that the table names every action the route's schema takes.
+ *
+ * dryRuns: auto-apply and its preview work only on this company file, through ctx.db (each line in
+ * a nested transaction of its own, lib/services/aiCategorizer.ts), so the door tries them in a
+ * transaction it rolls back and commits them in one, and the policy decides again on the entries
+ * the try posted (their total and how many lines). "llm" is left to the operation's own 'none': a
+ * try of it would already send the line to the AI.
+ */
+export const AI_BANK_SUGGESTIONS_BY_ACTION: ClassByInput = {
+  from: 'body',
+  field: 'action',
+  classes: { llm: 'outside', 'auto-apply': 'bulk', 'auto-apply-preview': 'prepare' },
+  otherwise: 'outside',
+  dryRuns: { 'auto-apply': 'transaction', 'auto-apply-preview': 'transaction' },
+};
 
 /**
  * Said by every receipt answer that carries the receipt (`{ receipt }`) besides receipts.get, which
@@ -288,12 +311,19 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
   },
   'POST /api/ai/bank-suggestions': {
     class: 'outside',
+    classByInput: AI_BANK_SUGGESTIONS_BY_ACTION,
     id: 'ai.bank-suggestions.run',
     describe:
-      'Run bank feed AI action {action} (account: {bankAccountId}) (feed line: {bankTransactionId}); auto-apply posts every line the learned model is sure of, llm sends one line to the AI',
+      'Run bank feed AI action {action} (account: {bankAccountId}) (feed line: {bankTransactionId}); auto-apply posts every line the learned model is sure of (only the listed bankTransactionIds when given), auto-apply-preview lists them and posts nothing, llm sends one line to the AI',
     effects: ['network'],
     dryRun: 'none',
-    why: 'One route, two actions. Action "llm" sends one bank line to the company\'s AI (a cloud AI when allowed) and posts nothing. Action "auto-apply" sends nothing out but posts a journal entry for every feed line at or above the company threshold (lib/services/aiCategorizer.ts autoApplyBankSuggestions): really bulk, dry run "transaction", count = lines posted. Classed "outside" (never Allow, at most a short grant) until the bridge splits it by action; no preview, because a preview of "llm" would already send.',
+    countField: 'bankTransactionIds',
+    // Auto-apply posts entries of an amount nothing in the request tells (only its try does): with
+    // a two-person amount set, one whose amount is unknown needs two people, as a book-writing
+    // request of unknown amount does (D8). Judged as bulk it would anyway; the mark keeps "llm"
+    // held to the same, as before the split.
+    mayPost: true,
+    why: 'One route, three actions, judged by body.action (AI_BANK_SUGGESTIONS_BY_ACTION). Action "llm" sends one bank line to the company\'s AI (a cloud AI when allowed) and posts nothing: outside. Action "auto-apply" sends nothing out (it reads only the auto-apply switch and threshold, lib/services/aiSettings.ts loadAutoApplySettings, so no AI server address is looked up) and posts a journal entry for every waiting line at or above the company threshold (lib/services/aiCategorizer.ts autoApplyBankSuggestions): Change many at once (bulk). With bankTransactionIds it posts only those lines, so the count is known before it runs and the agent\'s records limit holds; without them the count is the number of lines its rolled-back try posted (its answer lists them in bankTransactionIds), and the real run is held to the same limit. Action "auto-apply-preview" tries the same lines and rolls them back, posting nothing (it only brings the learned model up to date, derived data, as ai.categorizer.retrain): prepare work, the preview to ask for before auto-apply. The operation itself has no dry run, because a rolled-back try of "llm" would already send; but "auto-apply" and "auto-apply-preview" are tried ahead in a transaction that is rolled back (AI_BANK_SUGGESTIONS_BY_ACTION.dryRuns), so before an auto-apply runs or asks, the policy decides again on the entries the try posted: their total against the two-person amount and the number of lines against the records limit, and the approval card shows them. A request put to a person, and standing permission, stay at "outside". "llm" cannot be tried, so it needs two people whenever the agent has a two-person amount (the mayPost mark), as does an auto-apply whose try could not show its entries.',
   },
   'GET /api/ai/categorizer': { class: 'read', describe: 'Show the learned categorizer status' },
   'POST /api/ai/categorizer': {
@@ -420,6 +450,16 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
     describe: 'Post the correcting entry for possible error {id} (correction {correctionId})',
     why: 'Posts the correcting journal entry and marks the error fixed: a correction of entries already in the books. With approved: true, a body "entry" replaces the AI\'s suggested entry, so what posts can be an entry the caller wrote; the ledger preview shows the real one.',
   },
+  'POST /api/errors/[id]/reject': {
+    class: 'prepare',
+    describe: 'Reject the AI suggestion for possible error {id} (suggestion {correctionId})',
+    why: 'Marks one suggestion rejected so it can no longer be applied (lib/services/llmCorrector.ts rejectCorrection). The possible error stays open and nothing in the books changes.',
+  },
+  'POST /api/errors/[id]/dismiss': {
+    class: 'change',
+    describe: 'Dismiss possible error {id} as not a problem',
+    why: 'Marks the possible error resolved without fixing anything and rejects its pending suggestions (lib/services/llmCorrector.ts dismissDetection). Nothing in the books changes, but the finding leaves the open list, so it is a change a person should see rather than preparation.',
+  },
 
   // command-bar: the Ctrl+K plain-English command bar
   'POST /api/command-bar': {
@@ -442,6 +482,11 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
     class: 'read',
     describe: 'Preview a CSV column mapping',
     why: 'Reads the CSV text it is sent with the mapping and returns the first rows; nothing is saved.',
+  },
+  'GET /api/import/history': {
+    class: 'read',
+    describe: 'List the bank files imported',
+    why: 'Reads the import history (file name, counts, the lines left out and why, the bank account); nothing is saved.',
   },
   'POST /api/import/extract': {
     class: 'outside',
@@ -479,7 +524,9 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
   'POST /api/qb-import': {
     class: 'file',
     describe: 'Import QuickBooks {format} lists',
-    why: 'QuickBooks import into the books (IIF or customer and vendor CSV), many records at once. Owner or Admin only, with nobody else working in the company.',
+    // Gap audit F43-09: this older address runs the POST /api/import/qb handler, so the registry
+    // finds no body of its own here; the why names that body instead.
+    why: "QuickBooks import into the books, many records at once: the older address of POST /api/import/qb (operation import.qb), running the same handler with the same body and answer (format 'iif', 'csv' or 'xlsx'; kind 'customers', 'vendors', 'items' or 'accounts' with a mapping for csv and xlsx; content, or data as base64 for xlsx; preview, openItems, postOpeningBalances, openingBalanceDate, replaceStarterChart). Owner or Admin only, with nobody else working in the company.",
   },
   'GET /api/qb-import/gl': {
     class: 'file',

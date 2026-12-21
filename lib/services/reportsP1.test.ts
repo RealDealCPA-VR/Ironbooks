@@ -238,6 +238,32 @@ describe('A/R and A/P aging on the standard engine', () => {
   it('rejects too many aging columns in plain language', async () => {
     await expect(run('ar-aging-summary', { interval: '1', through: '90' })).rejects.toMatchObject({ code: 'VALIDATION' });
   });
+
+  // Last in this group: it adds a credit memo, which would move the totals checked above.
+  it('a Class filter keeps the credit memos of that class (they used to drop out)', async () => {
+    const { ctx, code } = co;
+    const line = (amount: string) => ({ accountId: code['4000'], quantity: 1, rate: amount, taxable: false });
+    await createCreditMemo(ctx, { customerId: ids.acme, date: d('2026-06-10'), classId: ids.east, lines: [line('15.00')] });
+    const c = await run('ar-aging-detail', { classId: ids.east });
+    // The 100.00 invoice of the class less its 15.00 credit; the other class-less credit stays out.
+    expect(c.rows.filter((x) => x.kind === 'data')).toHaveLength(2);
+    expect(grand(c).cells.open).toBe('85.00');
+  });
+
+  // Gap audit G1: the sales reports left every credit memo out once a Class was chosen, so the
+  // class's sales were overstated. Runs after the test above, which adds the East credit memo.
+  it('Sales by Customer / Item under a Class filter count that class’s credit memos', async () => {
+    const R = { from: '2026-05-01', to: '2026-06-30', classId: ids.east };
+    for (const key of ['sales-by-customer-summary', 'sales-by-customer-detail', 'sales-by-item-summary', 'sales-by-item-detail']) {
+      const r = await runStandardReport(co.ctx, key, R);
+      expect.soft(grand(r).cells.amount, key).toBe('85.00');
+    }
+    const det = await runStandardReport(co.ctx, 'sales-by-customer-detail', R);
+    expect(det.rows.filter((x) => x.kind === 'data').map((x) => x.cells.type)).toEqual(['Invoice', 'Credit Memo']);
+    // The memo with no class (Beta's 10.00) stays out of the class's figures.
+    const all = await runStandardReport(co.ctx, 'sales-by-customer-summary', { from: R.from, to: R.to });
+    expect(row(all, 'Beta')!.cells.amount).toBe('40.00');
+  });
 });
 
 // ---------------------------------------------------------------------------

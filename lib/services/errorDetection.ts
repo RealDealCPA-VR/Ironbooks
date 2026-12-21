@@ -36,7 +36,8 @@ export type DetectionRow = typeof errorDetections.$inferSelect;
 
 /**
  * Run all rule checks for the company and persist any NEW detections (skips
- * entries that already have an unresolved detection of the same type).
+ * entries that already have an unresolved detection of the same type, or one of the same type
+ * that was dismissed as not a problem).
  * Returns the full list of detections just inserted during this run.
  */
 export async function detectErrors(ctx: ServiceContext): Promise<DetectionRow[]> {
@@ -53,16 +54,33 @@ export async function detectErrors(ctx: ServiceContext): Promise<DetectionRow[]>
 type NewDetection = typeof errorDetections.$inferInsert;
 const detectionKey = (entryId: string | null | undefined, errorType: string) => `${errorType}:${entryId ?? ''}`;
 
-/** "type:entryId" of every unresolved finding of the company. */
+/**
+ * "type:entryId" of every unresolved finding of the company, and of every finding someone
+ * dismissed as not a problem (llmCorrector.ts dismissDetection keeps the dismissal as a 'dismiss'
+ * row in error_corrections): without the second, the next Run Checks would raise the same false
+ * finding again as a new one. Only the person's own row counts: a model may name its suggested
+ * action 'dismiss' too, and applying that suggestion is a fix, found again if the problem stays.
+ */
 async function openDetectionKeys(ctx: ServiceContext): Promise<Set<string>> {
-  const rows = await ctx.db
+  const open = await ctx.db
     .select({ entryId: errorDetections.journalEntryId, errorType: errorDetections.errorType })
     .from(errorDetections)
     .where(and(eq(errorDetections.companyId, ctx.companyId), isNull(errorDetections.resolvedAt)));
-  return new Set(rows.map((r) => detectionKey(r.entryId, r.errorType)));
+  const dismissed = await ctx.db
+    .select({ entryId: errorDetections.journalEntryId, errorType: errorDetections.errorType })
+    .from(errorCorrections)
+    .innerJoin(errorDetections, eq(errorCorrections.errorDetectionId, errorDetections.id))
+    .where(
+      and(
+        eq(errorDetections.companyId, ctx.companyId),
+        eq(errorCorrections.correctionType, 'dismiss'),
+        eq(errorCorrections.suggestedBy, 'user'),
+      ),
+    );
+  return new Set([...open, ...dismissed].map((r) => detectionKey(r.entryId, r.errorType)));
 }
 
-/** The findings of one scan: an entry with an unresolved finding of the same type is skipped. */
+/** The findings of one scan: an entry with an unresolved or dismissed finding of the same type is skipped. */
 class ScanRun {
   private readonly pending: NewDetection[] = [];
   constructor(private readonly open: Set<string>) {}

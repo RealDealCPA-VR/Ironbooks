@@ -41,23 +41,35 @@ export const LISTS_CLASSES: ClassificationMap = {
   // Classes and locations. The PATCH is not an edit: it only makes the entry inactive and reads no
   // body (the handler ignores its request and calls deactivateClass / deactivateLocation with the
   // id alone, checked and audited as a delete), so body 'none' is right; classes/lists.test.ts
-  // reads the handlers to hold that. Nothing in the app
-  // makes a class or location active again (no route, and Undo does not cover them), so it is
-  // treated like a delete, the same rule as customers and vendors.
+  // reads the handlers to hold that. The PUT is the edit (rename, move a class, make it active
+  // again); it refuses isActive false, so it cannot make an entry inactive past the PATCH's class.
+  // Making one inactive stays treated like a delete, the same rule as customers and vendors:
+  // the entry drops off every form and pick-list at once.
   'GET /api/classes': { class: 'read', describe: 'List classes' },
   'POST /api/classes': { class: 'enter', describe: 'Add class {name}' },
+  // id: the rule would say "replace" (a PUT beside a PATCH), but it changes only the fields sent.
+  'PUT /api/classes/[id]': {
+    class: 'change',
+    id: 'classes.edit',
+    describe: 'Rename class {id}, move it under another class or make it active again',
+  },
   'PATCH /api/classes/[id]': {
     class: 'remove',
     describe: 'Make class {id} inactive',
-    why: 'Only makes the class inactive (its history stays), but nothing in the app makes a class active again, so it is treated like a delete. The route reads no body.',
+    why: 'Only makes the class inactive (its history stays, and PUT makes it active again), but it drops off every form at once, so it is treated like a delete, as for customers and vendors. The route reads no body.',
     body: 'none',
   },
   'GET /api/locations': { class: 'read', describe: 'List locations' },
   'POST /api/locations': { class: 'enter', describe: 'Add location {name}' },
+  'PUT /api/locations/[id]': {
+    class: 'change',
+    id: 'locations.edit',
+    describe: 'Rename location {id} or make it active again',
+  },
   'PATCH /api/locations/[id]': {
     class: 'remove',
     describe: 'Make location {id} inactive',
-    why: 'Only makes the location inactive (its history stays), but nothing in the app makes a location active again, so it is treated like a delete. The route reads no body.',
+    why: 'Only makes the location inactive (its history stays, and PUT makes it active again), but it drops off every form at once, so it is treated like a delete, as for customers and vendors. The route reads no body.',
     body: 'none',
   },
 
@@ -164,20 +176,22 @@ export const LISTS_CLASSES: ClassificationMap = {
   },
   'DELETE /api/notes/[id]': { class: 'remove', describe: 'Delete note {id}' },
 
-  // The To Do list. /api/calendar/todos is the same store under an older path. No bodySchema:
-  // the handlers parse with parseTodoBody (lib/services/todos.ts), which takes more than the old
-  // todoSchema (due time, reminder, done, a link to a lead).
+  // The To Do list. /api/calendar/todos is the same store under an older path. The handlers read
+  // the body with parseTodoBody (lib/services/todos.ts); the schemas named here describe that body
+  // for agents and are held to it (lib/services/todos.bodySchema.gf-B081.test.ts).
   'GET /api/todos': { class: 'read', describe: 'List to-dos' },
   'POST /api/todos': {
     class: 'prepare',
     describe: 'Add to-do {title}',
     why: 'A to-do never reaches the books, and a person can delete it.',
+    bodySchema: '@/lib/validation/prefs#createTodoSchema',
   },
   'GET /api/todos/[id]': { class: 'read', describe: 'Show to-do {id}' },
   'PATCH /api/todos/[id]': {
     class: 'prepare',
     describe: 'Change to-do {id}',
     why: 'Editing a to-do or marking it done never reaches the books.',
+    bodySchema: '@/lib/validation/prefs#updateTodoSchema',
   },
   'DELETE /api/todos/[id]': { class: 'remove', describe: 'Delete to-do {id}' },
 
@@ -188,11 +202,13 @@ export const LISTS_CLASSES: ClassificationMap = {
     class: 'prepare',
     describe: 'Add to-do {title}',
     why: 'A to-do never reaches the books, and a person can delete it.',
+    bodySchema: '@/lib/validation/prefs#createTodoSchema',
   },
   'PATCH /api/calendar/todos/[id]': {
     class: 'prepare',
     describe: 'Change to-do {id}',
     why: 'Editing a to-do or marking it done never reaches the books.',
+    bodySchema: '@/lib/validation/prefs#updateTodoSchema',
   },
   'DELETE /api/calendar/todos/[id]': { class: 'remove', describe: 'Delete to-do {id}' },
 

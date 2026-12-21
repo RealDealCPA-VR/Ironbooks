@@ -1,6 +1,6 @@
 /**
  * GET   /api/jobs/[id]  — fetch a single job, optionally with profitability.
- * PATCH /api/jobs/[id]  — update mutable fields.
+ * PATCH /api/jobs/[id]  — update mutable fields; { isActive: true } makes an inactive job active.
  * DELETE /api/jobs/[id] — soft-deactivate (isActive = false).
  *
  * Query params for GET:
@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { balancesForContext } from '@/lib/services/access';
 import { getJob, updateJob, deactivateJob, jobProfitability } from '@/lib/services/jobs';
+import { reactivateJob } from '@/lib/services/jobActivation';
 import { ServiceError } from '@/lib/services/_base';
 import { zodErrorBody } from '@/lib/validation/helpers';
 import { updateJobSchema } from '@/lib/validation/jobs';
@@ -58,7 +59,13 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
     }
 
-    const job = await updateJob(ctx, id, parsed.data);
+    const { isActive, ...fields } = parsed.data;
+    // Make Active (the Jobs list's "Show inactive" view): the only way back for a job made inactive.
+    if (isActive === true) {
+      const row = await reactivateJob(ctx, id);
+      if (Object.keys(fields).length === 0) return NextResponse.json(row);
+    }
+    const job = await updateJob(ctx, id, fields);
     return NextResponse.json(job);
   } catch (err) {
     return errorResponse(err);

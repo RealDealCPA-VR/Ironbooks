@@ -80,13 +80,13 @@ export default function QbImportPage() {
         <Card className="p-6 space-y-4">
           <div>
             <h2 className="text-lg font-bold text-navy">
-              Start fresh from QuickBooks
+              Convert from QuickBooks
             </h2>
             <p className="text-sm text-navy/70">
-              Bring your lists, your balances on the day before you start, and
-              every open invoice and unpaid bill, in one go. Your old
-              transactions stay in QuickBooks for reference. Your files never
-              leave this computer.
+              Bring your lists, every open invoice and unpaid bill, and either
+              your balances on the day before you start (start fresh) or every
+              transaction from the General Ledger (full history), in one go.
+              Your files never leave this computer.
             </p>
           </div>
           <ConversionAssistant />

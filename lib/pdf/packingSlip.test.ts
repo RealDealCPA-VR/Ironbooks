@@ -47,4 +47,23 @@ describe('renderPackingSlipPdf', () => {
     });
     expect(String.fromCharCode(...bytes.slice(0, 5))).toBe('%PDF-');
   });
+
+  it('a long slip runs onto more pages (the lines past page 1 used to be dropped)', async () => {
+    const { PDFDocument } = await import('pdf-lib');
+    const many = (n: number) =>
+      renderPackingSlipPdf({ ...BASE, lines: Array.from({ length: n }, (_, i) => ({ itemName: `Item ${i}`, description: `Line ${i}`, quantity: 1 })) });
+    expect((await PDFDocument.load(await many(5))).getPageCount()).toBe(1);
+    expect((await PDFDocument.load(await many(60))).getPageCount()).toBe(3);
+    expect((await PDFDocument.load(await many(150))).getPageCount()).toBeGreaterThan(3);
+  });
+
+  it('text the standard fonts cannot draw does not stop the slip from printing', async () => {
+    const bytes = await renderPackingSlipPdf({
+      ...BASE,
+      customerName: '北京 Trading 🚚',
+      lines: [{ itemName: 'Виджет', description: 'Widget — 小部件 \u{1F600}', quantity: 2 }],
+    });
+    expect(Buffer.from(bytes).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  });
 });
+

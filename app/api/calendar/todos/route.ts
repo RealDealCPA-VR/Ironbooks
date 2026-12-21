@@ -1,6 +1,9 @@
 /**
  * Alias of /api/todos kept for older callers (Calendar / Lead Center before the To Do lists were
  * merged). Same store, same rules; GET returns a bare array and defaults to open to-dos.
+ * The app's own screens all call /api/todos now; the alias remains reachable by agents under the
+ * operation ids calendar.todos.* (lib/agent/operations/operation-ids.txt), which stored
+ * permissions and MCP clients may name, so removing it waits for the owner's decision.
  * GET  /api/calendar/todos[?includeDone=1&entityType=&entityId=&status=]
  * POST /api/calendar/todos — create (same body as POST /api/todos)
  */

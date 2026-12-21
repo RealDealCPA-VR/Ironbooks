@@ -5,6 +5,7 @@ import { Suspense, useEffect, useState, useCallback } from 'react';
 import { useFocusParam, useNewParam } from '@/lib/useFocusParam';
 import { RotateCcw, Plus, Trash2, PlusCircle, MinusCircle, CheckCircle, Banknote, Pencil, Printer } from 'lucide-react';
 import {
+  AmountInput,
   Button,
   Card,
   ConfirmDialog,
@@ -27,6 +28,7 @@ import {
 import { api } from '@/lib/client';
 import { saveWithReconciledCheck } from '@/lib/purchasesClient';
 import { usePreferences } from '@/lib/usePreferences';
+import { confirmClassAssigned } from '@/lib/formPrefs';
 import { todayISO } from '@/lib/dates';
 import { Money, formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/utils';
@@ -41,6 +43,7 @@ import {
 } from '@/components/inventory/AdvancedInventory';
 import { creditItems, rowsOf } from './lists';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
 
 // ---------------------------------------------------------------------------
 // Types
@@ -81,6 +84,9 @@ interface VendorCredit {
   refundedAmount: string;
   memo: string | null;
   refNumber?: string | null;
+  /** p1 fx: a foreign vendor's credit is in its currency at its own rate (null = home). */
+  currency?: string | null;
+  exchangeRate?: string | null;
 }
 
 /** A bill this credit is applied to, with the amount applied (GET /api/vendor-credits/:id). */
@@ -210,7 +216,8 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
   const [classList, setClassList] = useState<Named[]>([]);
   // A1: Preferences > Accounting "Use class tracking" off hides the Class column (a class already
   // on a line still shows, so editing an old credit never drops it).
-  const classOn = usePreferences().company.classTrackingEnabled;
+  const prefs = usePreferences();
+  const classOn = prefs.company.classTrackingEnabled;
   const [customerList, setCustomerList] = useState<Named[]>([]);
   const [jobList, setJobList] = useState<Named[]>([]);
   // Advanced Inventory: sites / bins for the Items tab (serial / lot / site of returned units).
@@ -345,9 +352,13 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
 
   const expenseLinesFilled = lines.filter((l) => l.accountId && l.amount);
   const itemLinesFilled = itemLines.filter((l) => l.itemId && l.quantity);
+  // The amount fields take QuickMath: "100+" is on the screen between key presses. It counts as
+  // nothing in the live totals until it is worked out (Money.add would throw while rendering and
+  // the form would go away); Save checks every amount first.
+  const shownAmount = (v: string) => (v && Number.isFinite(Number(v)) ? v : 0);
   const liveTotal = Money.add(
-    ...expenseLinesFilled.map((l) => l.amount || 0),
-    ...itemLinesFilled.map((l) => l.amount || 0),
+    ...expenseLinesFilled.map((l) => shownAmount(l.amount)),
+    ...itemLinesFilled.map((l) => shownAmount(l.amount)),
   );
 
   /** Take the credit off one bill (the bill's balance comes back; the credit is unapplied again). */
@@ -403,13 +414,18 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
       toast('Add at least one expense line (account and amount) or item line (item and quantity).', 'danger');
       return;
     }
+    // The amount and cost fields take QuickMath and text: Number, not parseFloat, so "12,50" is
+    // refused here rather than read as 12.
     for (const [i, l] of expenseLinesFilled.entries()) {
-      if (!(parseFloat(l.amount) > 0)) { toast(`Expenses line ${i + 1}: amount must be greater than zero.`, 'danger'); return; }
+      if (!(Number(l.amount) > 0)) { toast(`Expenses line ${i + 1}: amount must be greater than zero.`, 'danger'); return; }
     }
     for (const [i, l] of itemLinesFilled.entries()) {
       if (!(parseFloat(l.quantity) > 0)) { toast(`Items line ${i + 1}: enter the quantity returned.`, 'danger'); return; }
-      if (!(parseFloat(l.amount) > 0)) { toast(`Items line ${i + 1}: enter the cost or amount.`, 'danger'); return; }
+      if (l.unitCost.trim() && !Number.isFinite(Number(l.unitCost))) { toast(`Items line ${i + 1}: the cost is not a number.`, 'danger'); return; }
+      if (!(Number(l.amount) > 0)) { toast(`Items line ${i + 1}: enter the cost or amount.`, 'danger'); return; }
     }
+    // Class tracking "Warn me when a transaction has no class": a credit's classes are on its lines.
+    if (!confirmClassAssigned(null, prefs, [...expenseLinesFilled, ...itemLinesFilled])) return;
     const dims = (l: { classId: string; customerId: string; jobId: string }) => ({
       classId: l.classId || null,
       customerId: l.customerId || null,
@@ -604,8 +620,8 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
                   className={`rounded-md px-3 py-1 text-sm font-semibold ${tab === t ? 'bg-electric text-white' : 'text-navy/60 hover:bg-navy/5'}`}
                 >
                   {t === 'expenses'
-                    ? `Expenses ${formatCurrency(Money.add(...expenseLinesFilled.map((l) => l.amount || 0)))}`
-                    : `Items ${formatCurrency(Money.add(...itemLinesFilled.map((l) => l.amount || 0)))}`}
+                    ? `Expenses ${formatCurrency(Money.add(...expenseLinesFilled.map((l) => shownAmount(l.amount))))}`
+                    : `Items ${formatCurrency(Money.add(...itemLinesFilled.map((l) => shownAmount(l.amount))))}`}
                 </button>
               ))}
             </div>
@@ -648,7 +664,7 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
                     ))}
                   </Select>
                   <Input placeholder="Description" value={line.description} onChange={(e) => updateLine(idx, 'description', e.target.value)} />
-                  <Input placeholder="0.00" type="number" min="0.01" step="0.01" value={line.amount} onChange={(e) => updateLine(idx, 'amount', e.target.value)} />
+                  <AmountInput placeholder="0.00" aria-label={`Expense line ${idx + 1} amount`} value={line.amount} onChange={(e) => updateLine(idx, 'amount', e.target.value)} />
                   {dimCells(line, (f, v) => updateLine(idx, f, v))}
                   <button
                     type="button"
@@ -687,8 +703,8 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
                   </Select>
                   <Input placeholder="Description" value={line.description} onChange={(e) => updateItemLine(idx, 'description', e.target.value)} />
                   <Input aria-label="Quantity" type="number" min="0" step="any" value={line.quantity} onChange={(e) => updateItemLine(idx, 'quantity', e.target.value)} />
-                  <Input aria-label="Cost" type="number" min="0" step="any" value={line.unitCost} onChange={(e) => updateItemLine(idx, 'unitCost', e.target.value)} />
-                  <Input aria-label="Amount" type="number" min="0.01" step="0.01" value={line.amount} onChange={(e) => updateItemLine(idx, 'amount', e.target.value)} />
+                  <AmountInput aria-label="Cost" value={line.unitCost} onChange={(e) => updateItemLine(idx, 'unitCost', e.target.value)} />
+                  <AmountInput aria-label="Amount" value={line.amount} onChange={(e) => updateItemLine(idx, 'amount', e.target.value)} />
                   {dimCells(line, (f, v) => updateItemLine(idx, f, v))}
                   <button
                     type="button"
@@ -742,6 +758,8 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
           </div>
         )}
       </div>
+      {/* J9 Doc Center (gap audit F14-03): the vendor's credit note and other files, like a bill's. */}
+      <AttachmentPanel className="mt-4" entityType="vendor_credit" entityId={editId} />
     </Modal>
   );
 }
@@ -787,7 +805,8 @@ function ApplyModal({ open, credit, bills, onClose, onApplied }: ApplyModalProps
   async function handleApply() {
     if (!credit) return;
     if (!billId) { toast('Please select a bill.', 'danger'); return; }
-    if (!amount || parseFloat(amount) <= 0) { toast('Amount must be greater than zero.', 'danger'); return; }
+    // The field takes QuickMath and text, so anything that is not a number is refused here too.
+    if (!(Number(amount) > 0)) { toast('Amount must be greater than zero.', 'danger'); return; }
 
     setApplying(true);
     try {
@@ -856,12 +875,8 @@ function ApplyModal({ open, credit, bills, onClose, onApplied }: ApplyModalProps
 
         <div>
           <Label htmlFor="apply-amount">Amount to Apply *</Label>
-          <Input
+          <AmountInput
             id="apply-amount"
-            type="number"
-            min="0.01"
-            step="0.01"
-            max={maxAmount > 0 ? maxAmount : undefined}
             placeholder="0.00"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
@@ -895,13 +910,19 @@ function RefundModal({ open, credit, accounts, onClose, onRefunded }: RefundModa
   // The deposit's date (today in YOUR calendar by default; the server's "now" is a UTC instant,
   // which in the evening in the Americas is already tomorrow).
   const [refundDate, setRefundDate] = useState(() => todayISO());
+  // A foreign credit's refund is banked at the rate of ITS day (the difference from the credit's own
+  // rate is an exchange gain or loss, vendorCreditsFx.refundForeignVendorCredit). Blank = the
+  // Currencies list rate, which is today's: a back-dated refund needs the rate typed here.
+  const [rate, setRate] = useState('');
   const [saving, setSaving] = useState(false);
+  const foreignCur = credit?.currency ? credit.currency.toUpperCase() : null;
 
   useEffect(() => {
     if (open && credit) {
       setBankAccountId('');
       setAmount(Number(credit.unapplied).toFixed(2));
       setRefundDate(todayISO());
+      setRate('');
     }
   }, [open, credit]);
 
@@ -912,7 +933,9 @@ function RefundModal({ open, credit, accounts, onClose, onRefunded }: RefundModa
   async function handleRefund() {
     if (!credit) return;
     if (!bankAccountId) { toast('Select a bank account.', 'danger'); return; }
-    if (!amount || parseFloat(amount) <= 0) { toast('Enter a valid refund amount.', 'danger'); return; }
+    if (!(Number(amount) > 0)) { toast('Enter a valid refund amount.', 'danger'); return; }
+    const typedRate = foreignCur ? rate.trim() : '';
+    if (typedRate && !(Number(typedRate) > 0)) { toast('Enter an exchange rate greater than zero, or leave it blank.', 'danger'); return; }
 
     setSaving(true);
     try {
@@ -921,6 +944,7 @@ function RefundModal({ open, credit, accounts, onClose, onRefunded }: RefundModa
         bankAccountId,
         amount,
         date: refundDate || undefined,
+        ...(typedRate ? { exchangeRate: typedRate } : {}),
       });
       toast('Vendor refund recorded.', 'success');
       onRefunded();
@@ -952,7 +976,7 @@ function RefundModal({ open, credit, accounts, onClose, onRefunded }: RefundModa
           <div className="rounded-lg bg-navy/5 px-4 py-3 text-sm">
             <span className="text-navy/60">Unapplied credit available to refund: </span>
             <span className="font-bold text-navy tabular-nums">
-              {formatCurrency(credit.unapplied)}
+              {formatCurrency(credit.unapplied, foreignCur ?? undefined)}
             </span>
           </div>
         )}
@@ -981,16 +1005,30 @@ function RefundModal({ open, credit, accounts, onClose, onRefunded }: RefundModa
 
         <div>
           <Label htmlFor="vc-refund-amt">Refund Amount *</Label>
-          <Input
+          <AmountInput
             id="vc-refund-amt"
-            type="number"
-            min="0.01"
-            step="0.01"
-            max={credit?.unapplied}
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
           />
         </div>
+
+        {foreignCur && (
+          <div>
+            <Label htmlFor="vc-refund-rate">Exchange rate on the deposit date (1 {foreignCur} = ? home)</Label>
+            <Input
+              id="vc-refund-rate"
+              inputMode="decimal"
+              placeholder="Blank = Currencies list rate"
+              value={rate}
+              onChange={(e) => setRate(e.target.value)}
+            />
+            <p className="text-xs text-navy/40 mt-1">
+              This credit is in {foreignCur}
+              {credit?.exchangeRate ? ` at ${Number(credit.exchangeRate)}` : ''}. Enter the rate the bank used for the
+              refund: any difference from the credit&apos;s rate is recorded as an exchange gain or loss.
+            </p>
+          </div>
+        )}
       </div>
     </Modal>
   );

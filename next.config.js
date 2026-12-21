@@ -62,6 +62,14 @@ const nextConfig = {
     serverActions: {
       bodySizeLimit: '10mb',
     },
+    // The middleware runs on every /api route, and Next gives the route only this much of a
+    // request body (10 MB when not set): a larger backup being restored, QuickBooks file or
+    // attachment arrived cut off and read as damaged. Keep equal to MAX_REQUEST_BODY_MB in
+    // lib/net/requestBody.ts (lib/net/requestBody.test.ts checks it). Next copies a body this large
+    // into memory before middleware or a route checks who sent it, so the multi-user proxy
+    // (electron/hosting.js BODY_LIMITS) forwards a body over 1 MB from another computer only once
+    // that computer has signed in.
+    middlewareClientMaxBodySize: '256mb',
   },
   // PGlite ships a wasm/native asset; keep it external so Next traces it for standalone.
   // pdfjs-dist (QuickBooks PDF report import) loads its worker module at runtime; bundling it

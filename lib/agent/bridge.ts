@@ -8,12 +8,14 @@
  *    GET that would save something on the way (a default list on first use) is refused by the
  *    database instead of writing. Effects are captured, never sent. An operation of class read or
  *    read_sensitive always runs this way, whatever mode it was asked in: an approved reveal is a
- *    read too, and must never save anything under the agent's name.
+ *    read too, and must never save anything under the agent's name. So does a request whose own
+ *    input makes it a read, by the class the policy judges it under (policy.ts requestBaseClass:
+ *    bank feed suggestions without ai=1 make them on this computer).
  *  - 'dry_run': the handler really runs inside a database transaction that is then rolled back.
  *    The checks the database only makes at COMMIT are made first (SET CONSTRAINTS ALL IMMEDIATE),
  *    so a dry run fails wherever the real run would. What it did is read back before the rollback:
  *    the ledger entries and touched records (changesInTransaction), field changes from the audit
- *    rows, and the emails, files and print jobs it asked for (lib/effects.ts, captured). An
+ *    rows, and the emails and files it asked for (lib/effects.ts, captured). An
  *    operation whose classification says it cannot be rolled back ('preview' or 'none') is not run
  *    at all: the answer says so and lists what it may do.
  *  - 'commit': the same, kept. Effects are queued while the transaction runs and released only
@@ -63,8 +65,8 @@
  *
  * The staleness key (plan §7.4) covers the records the run reads and changes that existed before
  * it: the versions of the records the input names (read in the same transaction, before the handler
- * runs), the ledger lines it posts, the field values of every record it writes, and the emails,
- * files and print jobs it asks for. What the run assigns to itself is left out, and only that: the
+ * runs), the ledger lines it posts, the field values of every record it writes, and the emails
+ * and files it asks for. What the run assigns to itself is left out, and only that: the
  * next free document, check or entry number it takes, or the next position (a new bank rule's
  * priority, a new account's number), from the columns where the services take it (TAKEN_COLUMNS),
  * on what it makes and on a record that was there before with no number (a check marked printed),
@@ -157,6 +159,7 @@ import {
   deposits,
   employees,
   estimates,
+  expenseReports,
   expenses,
   invoices,
   itemReceipts,
@@ -220,17 +223,31 @@ import {
   type StagedFile,
 } from './contract';
 import { personSignedIn } from './endpointFile';
-import { factsOf, withLedgerAccounts } from './facts';
+import { classForInput, dryRunForInput, factsOf, withLedgerAccounts } from './facts';
 import { allowedFolder, overlapsAppData, readStagedFile, stageAnswerFile } from './files';
 import { applySecrets, guardInput, maskAccountsInText, plainIsoTime, redactAnswer } from './guards';
 import { loadRouteHandler, operationById, operationForPath, type RouteHandler, type RouteParams } from './operations/registry';
 import type { EffectKind, EffectPreview, Operation, RecordDiff, RequestFacts, RiskClass, SecretKind, WarningPreview } from './operations/types';
+import { requestBaseClass } from './policy';
+import { markRecipientsNotOnFile } from './recipientsOnFile';
 
 // ---------------------------------------------------------------------------
 // Words
 // ---------------------------------------------------------------------------
 
 const READ_CLASSES: readonly RiskClass[] = ['read', 'read_sensitive'];
+
+/**
+ * Whether this request only reads, and so runs on the read-only path: its operation is a read, or
+ * its own input makes it one, by the very class the policy judges it under (policy.ts
+ * requestBaseClass of facts.ts classForInput), so a request the policy let run as a read can only
+ * read, and one it judged as more is never cut short to a read.
+ */
+function readsOnly(operation: Operation, input: OperationInput): boolean {
+  if (READ_CLASSES.includes(operation.class)) return true;
+  if (!operation.classByInput) return false;
+  return READ_CLASSES.includes(requestBaseClass(operation, classForInput(operation, input)));
+}
 
 /** Where a staged-file problem or a refusal points the agent. */
 const AGENTS_TAB = 'Users & Roles > Agents';
@@ -2034,6 +2051,7 @@ const VERSIONED_TABLES: Record<VersionedEntity, PgTable> = {
   paycheck: paychecks,
   employee: employees,
   account: accounts,
+  expense_report: expenseReports,
 };
 
 /** Every record id the input names (params, query, body, at any depth), lower case and sorted. */
@@ -3216,7 +3234,9 @@ async function collect(
     preview: {
       ledger: { entries: [...madeShown, ...touchedShown], changes: ledger.changes.slice(0, PREVIEW_ROW_LIMIT) } satisfies ChangePreview,
       records: records.slice(0, PREVIEW_ROW_LIMIT),
-      effects: shown.list,
+      // Plan 11.2: each email names the recipients that are not an address on file, for the card.
+      // Only the preview is marked; the staleness key above reads the effects as the run made them.
+      effects: await markRecipientsNotOnFile(ctx, shown.list),
       warnings: [...warnings],
       loss: lossOf(rows),
       routePreview: null,
@@ -3226,8 +3246,8 @@ async function collect(
 }
 
 /**
- * After an agent's run committed and what it queued was released: one audit row for each email,
- * file or print job that FAILED, so a record that says an email went out ("emailed", written in the
+ * After an agent's run committed and what it queued was released: one audit row for each email or
+ * file that FAILED, so a record that says an email went out ("emailed", written in the
  * run's transaction) is followed by one that says it did not (lib/effects.ts header). The row is on
  * the record the service named (EffectAbout; else on the agent), with the run's agent, approval,
  * request and grant, and says what it was, to whom and why it failed. A sales form's email also
@@ -3258,7 +3278,7 @@ async function recordFailedEffects(db: DB, parts: RunContextParts, reports: read
           });
         });
       } catch (err) {
-        console.error('[agent bridge] a failed email, file or print job could not be recorded', err);
+        console.error('[agent bridge] a failed email or file could not be recorded', err);
       }
     }
   }
@@ -3371,6 +3391,8 @@ const DETAIL_FLAGS: Record<string, string> = {
   duplicateDocNumber: 'allowDuplicateNumber',
   duplicateNumber: 'allowDuplicateNumber',
   reconciledEdit: 'allowReconciledEdit',
+  // A payroll liability payment larger than its account shows owed (liabilityPayments.ts assertNotOverpaying).
+  overpayment: 'allowOverpayment',
 };
 
 /**
@@ -3551,10 +3573,8 @@ export const runOperation = (async (
       { availability: operation.availability },
     );
   }
-  const isRead = READ_CLASSES.includes(operation.class);
-  if (mode === 'read' && !isRead) {
-    return refuse('This operation changes the books, so it cannot run as a read. Try it out (dry run) or ask to run it.', 'NOT_A_READ');
-  }
+  const NOT_A_READ = 'This operation changes the books, so it cannot run as a read. Try it out (dry run) or ask to run it.';
+  if (mode === 'read' && !readsOnly(operation, given)) return refuse(NOT_A_READ, 'NOT_A_READ');
   if (mode === 'commit' && operation.hostOnly && !actor.atHost) {
     return refuse('This can only be approved at the computer that holds the company file, in its own Ironbooks window.', 'HOST_ONLY');
   }
@@ -3599,6 +3619,13 @@ export const runOperation = (async (
     runInput = applied.input;
     secretHeaders = applied.headers;
   }
+  // Judged again on the input the route is really sent (the guards may have taken part of it out).
+  const isRead = readsOnly(operation, runInput);
+  if (mode === 'read' && !isRead) return refuse(NOT_A_READ, 'NOT_A_READ');
+  // How this request is tried and committed: by its own input where that names a kind of its own
+  // (the bank feed's AI auto-apply is rolled back where asking the AI is not), else the operation's.
+  // lib/agent/operate.ts decides by the same function whether it sees the real figures ahead.
+  const dryRun = dryRunForInput(operation, runInput);
 
   // The concrete path, and the registry agreeing that it is this very operation (a param value
   // such as "expire" could otherwise reach the route /api/estimates/expire under another name).
@@ -3655,9 +3682,9 @@ export const runOperation = (async (
   // A dry run of what cannot be rolled back is described, not run. (A read is simply read.) So is a
   // read the agent may see only once approved, whatever its dryRun says: its answer is the point.
   const answerFirst = !isRead && readsByMethod(operation);
-  if (!isRead && mode === 'dry_run' && (operation.dryRun !== 'transaction' || answerFirst)) {
+  if (!isRead && mode === 'dry_run' && (dryRun !== 'transaction' || answerFirst)) {
     const effects: EffectPreview[] = operation.effects.map((kind) => ({ kind, summary: EFFECT_WORDS[kind], detail: { declared: true } }));
-    const note = answerFirst ? NOT_TRIED.answer : operation.dryRun === 'preview' ? NOT_TRIED.preview : NOT_TRIED.none;
+    const note = answerFirst ? NOT_TRIED.answer : dryRun === 'preview' ? NOT_TRIED.preview : NOT_TRIED.none;
     return {
       ...blank(mode, factsOf(operation, asked, { closingDate: gates.closingDate })),
       preview: {
@@ -3732,7 +3759,7 @@ export const runOperation = (async (
       if (refusal) {
         throw new BridgeRefusal(
           kept
-            ? `${refusal.message} The rest of the work was done and kept, but none of the emails, files or print jobs it asked for were sent.`
+            ? `${refusal.message} The rest of the work was done and kept, but none of the emails it asked for were sent and none of the files were saved.`
             : refusal.message,
           refusal.code,
           refusal.details,
@@ -3854,16 +3881,17 @@ export const runOperation = (async (
   // Commit of an operation whose service opens its own database handle: no wrapping transaction
   // (it could not be rolled back anyway), still inside the scope and the outbox, with a time limit
   // of its own (IRREVERSIBLE_COMMIT_TIME_LIMIT_MS). Work past it cannot be stopped or undone, so the
-  // answer says it may still finish; whatever it queued (emails, files, print jobs) is then never
+  // answer says it may still finish; whatever it queued (emails, files) is then never
   // sent, since nobody is left to report how they went. Work that has not started when the limit
-  // passes (still waiting to count the grant, on a PGlite lock say) never starts.
-  if (operation.dryRun === 'none') {
+  // passes (still waiting to count the grant, on a PGlite lock say) never starts. By the request's
+  // own kind: an auto-apply of the bank feed is committed in one transaction, asking the AI is not.
+  if (dryRun === 'none') {
     const seconds = Math.round(IRREVERSIBLE_COMMIT_TIME_LIMIT_MS / 1000);
     const stillRunning = () =>
       errorResult(mode, startFacts, {
         message:
           `This has taken longer than ${Math.round(seconds / 60)} minutes. It works outside the books, so Ironbooks cannot stop or undo it ` +
-          'part way: it may still finish. Check whether it was done before asking again. Emails, files and print jobs it asked for will not be sent.',
+          'part way: it may still finish. Check whether it was done before asking again. Emails it asked for will not be sent, and files it asked for will not be saved.',
         code: 'TIMEOUT',
         details: { seconds, mayStillFinish: true },
       });

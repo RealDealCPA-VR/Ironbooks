@@ -38,6 +38,7 @@ import AttentionInbox from '@/components/AttentionInbox';
 import { getAttention } from '@/lib/services/attention';
 import { homeTabFor } from '@/lib/homeTabs';
 import { aiActivity } from '@/lib/services/aiActivity';
+import { getRequestOrigin } from '@/lib/net/requestInfo';
 import AiActivityCard from '@/components/AiActivityCard';
 
 export const dynamic = 'force-dynamic';
@@ -88,6 +89,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     const myPrefs = await getMyPreferences(ctx);
     return <LimitedHome allowedHrefs={myPrefs.showHomeWorkflow ? allowedHrefs : null} />;
   }
+  // Whether this is the Ironbooks window on the computer that holds the company file, by the test
+  // the title bar badge is answered with (app/api/agent-requests/_guards.ts atHostWindow): in a
+  // teammate's window the AI card then leaves out host-only agent requests, as the badge does.
+  const { remote } = await getRequestOrigin();
   // Single aggregated read model (also served as GET /api/dashboard). KPI cards keep
   // the fiscal-YTD scoping from lib/ytd.ts (settings.fiscalYearEnd; defaults Jan 1).
   const [d, accountRows, tb, myPrefs, ai] = await Promise.all([
@@ -96,7 +101,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     trialBalance(ctx),
     getMyPreferences(ctx),
     // The AI card never blocks Home: a failure just leaves it out.
-    aiActivity(ctx).catch(() => null),
+    aiActivity(ctx, new Date(), { atHost: !remote }).catch(() => null),
   ]);
   // prefsperms: QB "View Balance" on Bank Accounts decides whether the balances show.
   const showBalances = !ctx.access || canActivity(ctx.access, 'banking.bank_accounts', 'view_balance');

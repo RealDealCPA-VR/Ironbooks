@@ -13,7 +13,8 @@ const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-prefsperm
 process.env.BKA_DATA_DIR = TEST_DIR;
 
 import { closeDb, getDb, type DB } from '@/lib/db';
-import { customers, jobs, users, vendors } from '@/lib/db/schema';
+import { eq } from 'drizzle-orm';
+import { companies, customers, jobs, users, vendors } from '@/lib/db/schema';
 import { fullAccess } from '@/lib/permissions/model';
 import { createCompany } from './company';
 import { buildCompanyRedactor } from './aiSettings';
@@ -52,6 +53,36 @@ describe('the AI redactor knows print-on-check names, resale numbers and job nam
       expect(out, secret).not.toContain(secret);
     }
     expect(out).toContain('450.00');
+    expect(red.restore(out)).toBe(text);
+  });
+});
+
+describe("the AI redactor knows the company's own details", () => {
+  it('its name, legal name, EIN, phone, e-mail and street address never leave, and come back restored', async () => {
+    await db
+      .update(companies)
+      .set({
+        settings: {
+          legalName: 'Redact Two Holdings LLC',
+          ein: '12-3456789',
+          phone: '407-555-0188',
+          email: 'books@redacttwo.example',
+          addressLine1: '4410 Orange Blossom Trail',
+          city: 'Orlando',
+        } as never,
+      })
+      .where(eq(companies.id, companyId));
+    const red = await buildCompanyRedactor({ db, companyId, userId, access: fullAccess(), role: 'owner' });
+    const text = [
+      'Draft a collection letter from Redact Two Co (Redact Two Holdings LLC, EIN 12-3456789).',
+      'Reply to books@redacttwo.example or call 407-555-0188.',
+      'Our office: 4410 Orange Blossom Trail, Orlando.',
+    ].join('\n');
+    const out = red.redact(text);
+    for (const secret of ['Redact Two Co', 'Redact Two Holdings', '12-3456789', 'books@redacttwo.example', '407-555-0188', '4410 Orange Blossom Trail']) {
+      expect(out, secret).not.toContain(secret);
+    }
+    expect(out).toContain('collection letter');
     expect(red.restore(out)).toBe(text);
   });
 });

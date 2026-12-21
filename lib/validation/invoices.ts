@@ -29,6 +29,10 @@ export const invoiceLineSchema = z.object({
     .describe('Id of a sales tax item (sales tax list) that taxes this line instead of the invoice-level one.'),
   classId: zUuid.nullish().describe("Id of a class (class list) for the line; leave out to use the invoice's class."),
   jobId: zUuid.nullish().describe("Id of a Customer:Job (job list) for the line; leave out to use the invoice's job."),
+  /** The line's service date (template "Serviced" column; 0107). */
+  serviceDate: zDate
+    .nullish()
+    .describe('Day the work or delivery on this line was done, YYYY-MM-DD; on an edit, send it again to keep it.'),
   /** Progress invoicing: the estimate line this line bills (round-tripped by the edit form).
    *  The service checks it belongs to an estimate for the same customer and item. */
   estimateLineId: zUuid
@@ -39,9 +43,9 @@ export const invoiceLineSchema = z.object({
   billableSource: z
     .object({
       kind: z
-        .enum(['bill_line', 'expense_line', 'time_entry'])
-        .describe('What the line bills: a bill line, a check or expense line, or a time entry.'),
-      id: zUuid.describe('Id of that bill line, check or expense line, or time entry.'),
+        .enum(['bill_line', 'expense_line', 'time_entry', 'mileage_log'])
+        .describe('What the line bills: a bill line, a check or expense line, a time entry, or a mileage trip.'),
+      id: zUuid.describe('Id of that bill line, check or expense line, time entry, or mileage trip.'),
     })
     .nullish()
     .describe('On an edit, the billable cost or time this line already bills; send it back unchanged to keep the link.'),
@@ -57,6 +61,10 @@ export const billableSelectionSchema = z.object({
     .optional()
     .describe('Ids of unbilled check or expense lines charged to this customer to add to the invoice.'),
   timeEntryIds: z.array(zUuid).optional().describe('Ids of unbilled time entries for this customer to add to the invoice.'),
+  mileageLogIds: z
+    .array(zUuid)
+    .optional()
+    .describe("Ids of unbilled billable mileage trips for this customer to add to the invoice (each is billed as its item: miles times the item's price)."),
   markupPercent: zDecimal
     .nullish()
     .describe('Markup added to the cost lines as a percentage in decimal text, such as "10" for 10%.'),
@@ -67,7 +75,10 @@ export type BillableSelectionBody = z.infer<typeof billableSelectionSchema>;
 export function hasBillableSelection(b: BillableSelectionBody | null | undefined): boolean {
   if (!b) return false;
   return (
-    (b.billLineIds?.length ?? 0) + (b.expenseLineIds?.length ?? 0) + (b.timeEntryIds?.length ?? 0) >
+    (b.billLineIds?.length ?? 0) +
+      (b.expenseLineIds?.length ?? 0) +
+      (b.timeEntryIds?.length ?? 0) +
+      (b.mileageLogIds?.length ?? 0) >
     0
   );
 }

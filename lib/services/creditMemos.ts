@@ -155,6 +155,15 @@ export interface CreateCreditMemoInput {
   jobId?: string | null;
   /** salesar (B8): Customer Message list entry printed at the foot of the memo. Edit: omitted = kept. */
   customerMessageId?: string | null;
+  /** The customer's P.O. number (the template's P.O. Number field; 0105). Edit: omitted = kept. */
+  poNumber?: string | null;
+}
+
+/** A P.O. number as stored: trimmed, blank = none, at most the column's 100 characters. */
+function poNumberOf(raw: string | null | undefined): string | null {
+  const v = raw?.trim() ?? '';
+  if (v.length > 100) throw validation('The P.O. number can be at most 100 characters.');
+  return v || null;
 }
 
 export interface ApplyToInvoiceInput {
@@ -762,6 +771,7 @@ export async function createCreditMemo(ctx: ServiceContext, input: CreateCreditM
         classId: input.classId ?? null,
         jobId: input.jobId ?? null,
         customerMessageId: await resolveCustomerMessage(tx, input.customerMessageId),
+        poNumber: poNumberOf(input.poNumber),
       })
       .returning();
 
@@ -1155,7 +1165,12 @@ async function refundCreditMemoInTx(ctx: ServiceContext, input: RefundCreditMemo
     throw validation('Refunds must be paid from a bank/cash account.');
   }
   // review5 fx: credit memos are in home currency; refund them from a home-currency account.
-  await assertHomeCurrencyAccounts(ctx, [bankAcct.id], 'Credit memo refunds');
+  await assertHomeCurrencyAccounts(
+    ctx,
+    [bankAcct.id],
+    'Credit memo refunds',
+    'Pay this refund from a home-currency bank account. Transfer Funds, where you enter the exchange rate, moves money between this account and a home-currency one.',
+  );
 
   const arAccountId = await accountIdByCode(ctx, '1200');
   const refundDate = input.date ?? (await companyToday(ctx));
@@ -1305,10 +1320,37 @@ async function reverseCreditMemoPostings(
       ),
     );
 
+  // A restocked inventory line whose item had no cost posted no entry (a $0 entry cannot be
+  // posted), so nothing above finds it. Its units went on hand all the same; they used to stay
+  // there after a void, and every edit of the memo added them again. Such a line is one marked
+  // restock, on an inventory item, that no restock entry (posted or void) names.
+  const linesWithEntry = new Set(restockJEs.map((je) => je.reference));
+  const maybeNoCost = lines.filter((l) => l.itemId && l.restock && Money.of(l.quantity).greaterThan(0) && !linesWithEntry.has(l.id));
+  const inventoryIds = maybeNoCost.length
+    ? new Set(
+        (
+          await tx.db
+            .select({ id: items.id })
+            .from(items)
+            .where(
+              and(
+                eq(items.companyId, tx.companyId),
+                eq(items.type, 'inventory'),
+                inArray(items.id, [...new Set(maybeNoCost.map((l) => l.itemId!))]),
+              ),
+            )
+        ).map((r) => r.id),
+      )
+    : new Set<string>();
+  const restocks: Array<{ id: string | null; reference: string | null; status: string }> = [
+    ...restockJEs,
+    ...maybeNoCost.filter((l) => inventoryIds.has(l.itemId!)).map((l) => ({ id: null, reference: l.id, status: 'posted' })),
+  ];
+
   // Pre-check stock: every restocked quantity must still be on hand, or the
   // void would drive quantityOnHand negative.
   const removeQtyByItem = new Map<string, ReturnType<typeof Money.zero>>();
-  for (const je of restockJEs) {
+  for (const je of restocks) {
     if (je.status !== 'posted') continue;
     const line = je.reference ? lineById.get(je.reference) : undefined;
     if (!line?.itemId) continue;
@@ -1332,13 +1374,14 @@ async function reverseCreditMemoPostings(
 
   // Reverse each restock entry and pull the stock back out.
   const reversedLineOrders: number[] = [];
-  for (const je of restockJEs) {
+  for (const je of restocks) {
     if (je.status !== 'posted') continue;
     const line = je.reference ? lineById.get(je.reference) : undefined;
     if (line) reversedLineOrders.push(line.lineOrder);
 
-    // Reverse the GL first (Cr Inventory / Dr COGS via balance-delta reversal).
-    await voidJournalEntry(tx, je.id);
+    // Reverse the GL first (Cr Inventory / Dr COGS via balance-delta reversal). A no-cost
+    // restock posted nothing: only its units come back out, worth nothing.
+    if (je.id) await voidJournalEntry(tx, je.id);
 
     if (!line?.itemId) continue; // defensive: entry not tied to an inventory line
 
@@ -1346,10 +1389,12 @@ async function reverseCreditMemoPostings(
 
     // Restock cost = the entry's total debits (the inventory side); its
     // unit cost identifies the layer the restock created.
-    const entryLines = await tx.db
-      .select({ debit: journalEntryLines.debit })
-      .from(journalEntryLines)
-      .where(eq(journalEntryLines.journalEntryId, je.id));
+    const entryLines = je.id
+      ? await tx.db
+          .select({ debit: journalEntryLines.debit })
+          .from(journalEntryLines)
+          .where(eq(journalEntryLines.journalEntryId, je.id))
+      : [];
     const cost = entryLines.reduce((s, l) => s.plus(Money.of(l.debit)), Money.zero());
     const unitCost = qty.isZero() ? Money.zero() : cost.dividedBy(qty);
 
@@ -1682,6 +1727,7 @@ export async function updateCreditMemo(
         classId: input.classId ?? null,
         jobId: input.jobId ?? null,
         customerMessageId: await resolveCustomerMessage(tx, input.customerMessageId, memo.customerMessageId),
+        poNumber: input.poNumber !== undefined ? poNumberOf(input.poNumber) : memo.poNumber,
         postedEntryId: entry.id,
       })
       .where(eq(creditMemos.id, id))

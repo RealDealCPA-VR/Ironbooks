@@ -15,7 +15,7 @@
  *     wages instead of annualizing the current period.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import path from 'node:path';
 import fs from 'node:fs';
 import { getDb, closeDb, type DB } from '@/lib/db';
@@ -255,6 +255,35 @@ describe('payroll audit fixes', () => {
 
       const stubs = await listPaychecks(ctx, { employeeId: emp.id });
       expect(stubs.find((p) => p.id === check.id)).toBeUndefined();
+    });
+  });
+
+  describe('Form 941 line 7 is for fractions of cents', () => {
+    it('a Social Security amount typed over on a paycheck is flagged, not filed as rounding', async () => {
+      const emp = await createEmployee(ctx, {
+        firstName: 'Line', lastName: 'Seven', payType: 'salary', payRate: '52000.00',
+      });
+      const check = await runPaycheck(ctx, {
+        employeeId: emp.id,
+        payDate: new Date('2021-02-12'), // the only paycheck of Q1 2021
+        grossPay: '3000.00',
+      });
+      const flagged = (f: { notes: string[] }) => f.notes.filter((n) => n.startsWith('CHECK BEFORE FILING: line 7'));
+
+      // As calculated: line 7 is rounding at most, nothing is flagged.
+      let f = await form941Data(ctx, { quarter: 1, year: 2021 });
+      expect(Math.abs(Number(f.lines.line7))).toBeLessThanOrEqual(0.05);
+      expect(flagged(f)).toEqual([]);
+
+      // The employee's Social Security is typed over: 100.00 instead of 186.00.
+      await ctx.db
+        .update(paycheckLines)
+        .set({ amount: '100.00' })
+        .where(and(eq(paycheckLines.paycheckId, check.id), eq(paycheckLines.kind, 'tax'), eq(paycheckLines.taxTracking, 'social_security')));
+      f = await form941Data(ctx, { quarter: 1, year: 2021 });
+      expect(f.lines.line7).toBe('-86.00');
+      expect(flagged(f)).toHaveLength(1);
+      expect(flagged(f)[0]).toContain('line 7 is -86.00');
     });
   });
 

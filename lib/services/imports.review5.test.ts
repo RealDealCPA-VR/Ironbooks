@@ -23,7 +23,7 @@ import { mergeAccounts, mergeVendors } from './merge';
 import { createCustomer } from './customers';
 import { createInvoice } from './invoices';
 import { createBill } from './bills';
-import { exportListCsv } from './listExport';
+import { exportList } from './listExport';
 
 let routeCtx: ServiceContext;
 vi.mock('@/lib/context', () => ({ getServerContext: vi.fn(async () => routeCtx) }));
@@ -545,11 +545,11 @@ describe('G. customer / vendor list export balances', () => {
       lines: [{ accountId: await code('6000'), description: 'Ads', amount: '40.25' }],
     } as never);
     const rowsOf = (csv: string) => csv.replace(/^\uFEFF/, '').trim().split(/\r\n/).map((l) => l.split(','));
-    const c = rowsOf((await exportListCsv(ctx, 'customers')).csv);
+    const c = rowsOf(String((await exportList(ctx, 'customers', 'csv')).body));
     const cBal = c[0].indexOf('Balance');
     expect(c.find((r) => r[0] === 'Balance Customer')![cBal]).toBe('1250.50');
     expect(c.find((r) => r[0] === 'Paid Up Customer')![cBal]).toBe('0.00');
-    const v = rowsOf((await exportListCsv(ctx, 'vendors')).csv);
+    const v = rowsOf(String((await exportList(ctx, 'vendors', 'csv')).body));
     expect(v.find((r) => r[0] === 'Balance Vendor')![v[0].indexOf('Balance')]).toBe('40.25');
   });
 });

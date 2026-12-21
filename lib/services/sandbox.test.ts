@@ -2,7 +2,8 @@
  * Sandbox mode ("Try it on a copy", lib/services/sandbox.ts):
  *  - the copy is an independent database (writes in the sandbox never reach the real file);
  *  - the banner flag is exposed by GET /api/sandbox/status;
- *  - emails, bank-feed sync, scheduled reports and auto-backups are blocked in the sandbox;
+ *  - emails, update checks, scheduled reports and auto-backups are blocked in the sandbox (there
+ *    is no bank feed to block: Ironbooks never connects to a bank);
  *  - PDFs printed from the sandbox (checks, invoices) are stamped SANDBOX;
  *  - discard deletes the copy and returns to the real file; keep moves it to a training file;
  *  - copies left over after a restart can be resumed or deleted;
@@ -42,7 +43,8 @@ import {
   SANDBOX_MARKER,
 } from './sandbox';
 import { isSandboxActive } from './sandboxState';
-import { sendMail, emailInvoice } from './email';
+import { sendMail } from './email';
+import { emailSalesForm } from './salesForms';
 import { runDueSchedules } from './memorizedReports';
 import { createBackup } from './backup';
 import { checkOutbound } from '@/lib/net/guard';
@@ -157,7 +159,7 @@ describe('sandbox mode', () => {
     expect(getSandboxStatus()).toMatchObject({ active: true, kind: 'sandbox', sourceName: 'Real Co', realFileFound: true });
   });
 
-  it('blocks emails, bank feeds, scheduled reports and the auto-backup', async () => {
+  it('blocks emails, update checks and scheduled reports', async () => {
     const ctx = await activeCtx();
     // Even with SMTP fully configured, nothing is sent.
     process.env.SMTP_HOST = '127.0.0.1';
@@ -169,7 +171,8 @@ describe('sandbox mode', () => {
       code: 'FORBIDDEN',
       message: expect.stringMatching(/Email is turned off in the sandbox/),
     });
-    await expect(emailInvoice(ctx, '00000000-0000-0000-0000-000000000000', 'a@b.test')).rejects.toThrow(/turned off in the sandbox/);
+    // The path the invoice Email button and the Send Forms queue use (POST /api/invoices/[id]/email).
+    await expect(emailSalesForm(ctx, 'invoice', '00000000-0000-0000-0000-000000000000', 'a@b.test')).rejects.toThrow(/turned off in the sandbox/);
     // The network guard refuses email / updates (AI help still follows the policy).
     expect((await checkOutbound('smtp://127.0.0.1:2525', 'email', ctx)).allowed).toBe(false);
     expect((await checkOutbound('http://127.0.0.1:9/', 'updates', ctx)).allowed).toBe(false);

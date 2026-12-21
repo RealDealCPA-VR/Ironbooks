@@ -36,7 +36,14 @@ connection it makes goes through one network policy (Offline, local network and 
 cloud services you switch on one at a time), and the desktop window loads only the app itself,
 with Chromium's sandbox and a strict Content-Security-Policy. [`PRIVACY.md`](./PRIVACY.md) lists
 everything that can leave the computer and the switch for each. Saved keys for outside services
-(AI providers, the mail server password) are kept for the Windows account that entered them.
+(AI providers, the ChatGPT sign-in, the mail server password) are kept for the Windows account
+that entered them when the company file has no passwords; a copy of such a file carries nothing
+that opens them. In a file protected with passwords (the default for new files) a key saved while
+it is protected is kept inside the encrypted file instead, so it travels with it and works on
+every computer that opens it (one saved before the passwords were added stays with its
+computer). Where the operating system cannot protect a key of its own (Linux without a keyring),
+they are kept inside the company file too, and a copy of a file without passwords then carries
+them.
 
 A company file can be protected with a password. The file is then encrypted with a random key
 that only its users' passwords, challenge answers or its recovery key can unlock, and its

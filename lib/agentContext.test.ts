@@ -90,7 +90,7 @@ delete process.env.PORT;
 
 import { getDb, closeDb, type DB } from '@/lib/db';
 import { isReadOnlyDb } from '@/lib/db/readOnly';
-import { agents, companies, users } from '@/lib/db/schema';
+import { agentPolicies, agents, companies, users } from '@/lib/db/schema';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import { COMPANY_COOKIE, getServerContext, getSessionGate } from '@/lib/context';
 import {
@@ -99,6 +99,7 @@ import {
   AGENT_NOT_AVAILABLE_MESSAGE,
   AGENT_NOT_READY_MESSAGE,
   AGENT_PAUSED_MESSAGE,
+  AGENT_READ_NEVER_MESSAGE,
   AGENT_SANDBOX_MESSAGE,
   agentRequestAllowed,
   agentUseDoorMessage,
@@ -525,6 +526,57 @@ describe('after a person signed in', () => {
       expect((await getServerContext()).agent?.name).toBe('Paused');
     } finally {
       await revokeAgent(admin, paused.agent.id);
+    }
+  });
+
+  it('an agent set to Never (or Ask) for reading does not read directly either', async () => {
+    const quiet = await createAgent(admin, { name: 'Quiet', roleKeys: ['bookkeeper'], mode: 'post' });
+    const set = async (rows: Array<{ area: string | null; setting: string }>) => {
+      await db.delete(agentPolicies).where(eq(agentPolicies.agentId, quiet.agent.id));
+      if (rows.length) await db.insert(agentPolicies).values(rows.map((r) => ({ companyId, agentId: quiet.agent.id, class: 'read', ...r })));
+    };
+    const read = (routePath: string) => {
+      request('GET', routePath, { token: quiet.token });
+      return getServerContext();
+    };
+    try {
+      // No override: every preset allows reading.
+      expect((await read('/api/accounts')).agent?.name).toBe('Quiet');
+
+      // Never, everywhere: no direct read of the books; its own reads and the door still answer.
+      await set([{ area: null, setting: 'never' }]);
+      for (const routePath of ['/api/accounts', '/api/company', '/api/audit-trail']) {
+        const err = await refusedWith(read(routePath), AGENT_READ_NEVER_MESSAGE);
+        expect(err.details).toMatchObject({ agent: true });
+      }
+      expect((await read('/api/agent/whoami')).agent?.name).toBe('Quiet');
+      request('POST', AGENT_ACTION_ROUTE, { token: quiet.token });
+      expect((await getServerContext()).agent?.name).toBe('Quiet');
+      expect(AGENT_READ_NEVER_MESSAGE).toMatch(/Users & Roles > Agents/);
+
+      // Never for one area only: that area is closed, the others read on.
+      const area = operationForPath('GET', '/api/accounts')!.operation.area!;
+      const elsewhere = ['/api/company', '/api/audit-trail', '/api/vendors', '/api/customers'].find(
+        (r) => (operationForPath('GET', r)?.operation.area ?? null) !== area,
+      )!;
+      await set([{ area, setting: 'never' }]);
+      await refusedWith(read('/api/accounts'), AGENT_READ_NEVER_MESSAGE);
+      expect((await read(elsewhere)).agent?.name).toBe('Quiet');
+
+      // Ask: the read goes through the door, where a person is asked.
+      await set([{ area: null, setting: 'ask' }]);
+      await refusedWith(read('/api/accounts'), agentUseDoorMessage(operationForPath('GET', '/api/accounts')!.operation.id));
+
+      // Another agent's settings are its own.
+      request('GET', '/api/accounts', { token });
+      expect((await getServerContext()).agent?.id).toBe(agentId);
+
+      // Back to Allow: reading again.
+      await set([{ area: null, setting: 'allow' }]);
+      expect((await read('/api/accounts')).agent?.name).toBe('Quiet');
+    } finally {
+      await db.delete(agentPolicies).where(eq(agentPolicies.agentId, quiet.agent.id));
+      await revokeAgent(admin, quiet.agent.id);
     }
   });
 

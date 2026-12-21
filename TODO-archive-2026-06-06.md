@@ -1,3 +1,14 @@
+> **⚠️ HISTORICAL DOCUMENT — the master plan as it stood on 2026-06-06, NOT the current plan.**
+> It was the single source of truth until then. It was replaced by [TODO.md](TODO.md), itself now
+> an archived record, and open work is tracked in [PARITY.md](PARITY.md). Its boxes were not
+> updated afterwards: much of the unticked work was built later, so a `[ ]` here does not mean it
+> is still to do. The Plaid bank feeds it calls code complete were removed on 2026-10-17.
+> Never built and not carried into PARITY.md, each waiting on a decision (build it and add it to
+> PARITY.md, or drop it): QBXML import (10.1), export in QBO format (10.2; IIF and CSV export are
+> built), a system tray icon and a recent-files jump list (11.3), translations (i18n, 11.5) and
+> virtualized tables for very large lists (11.7). Crash reporting and telemetry (11.6) are dropped:
+> Ironbooks sends neither ([PRIVACY.md](PRIVACY.md)).
+
 # BookKeeper AI — Master Build Plan (Road to a True QuickBooks Competitor)
 
 > Goal: Ship a **desktop accounting application** that is a credible competitor to QuickBooks
@@ -240,7 +251,7 @@ These are the two highest-stakes forks. Defaults chosen to maximize reuse of exi
 - [ ] 11.3 Native: file associations (.bka), system tray, recent-files jumplist, OS notifications, deep print integration, "Save as PDF".
 - [ ] 11.4 First-run onboarding wizard (create company, choose COA template, set fiscal year, import existing data).
 - [ ] 11.5 In-app help, keyboard shortcuts, accessibility pass, dark mode, i18n scaffolding.
-- [ ] 11.6 Crash reporting + opt-in telemetry (local-first, privacy-respecting).
+- [ ] ~~11.6 Crash reporting + opt-in telemetry (local-first, privacy-respecting).~~ **Dropped** (note added 2026-12-20): Ironbooks sends no telemetry and no crash reports ([PRIVACY.md](PRIVACY.md)).
 - [ ] 11.7 Performance: handle 100k+ transactions (indexing, pagination, virtualized tables).
 - [ ] 11.8 Code signing + license/EULA + open-source license decision.
 

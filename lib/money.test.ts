@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { Money, allocate, toAmountString, formatCurrency, formatAccounting } from './money';
+import * as moneyModule from './money';
+import { Money, allocate, toAmountString, formatCurrency } from './money';
 
 describe('Money', () => {
   it('adds without float drift', () => {
@@ -49,8 +50,10 @@ describe('formatting', () => {
   it('formats currency', () => {
     expect(formatCurrency('1234.5')).toBe('$1,234.50');
   });
-  it('formats accounting negatives in parentheses', () => {
-    expect(formatAccounting('-1234.56')).toBe('($1,234.56)');
-    expect(formatAccounting('1234.56')).toBe('$1,234.56');
+  it('has no unused second formatter', () => {
+    // Gap audit F35-08: formatAccounting (negatives in parentheses) was called by nothing. Reports
+    // that show negatives in parentheses do it through the report number format
+    // (lib/reports/format.ts formatAmount, negative: 'parens').
+    expect('formatAccounting' in moneyModule).toBe(false);
   });
 });

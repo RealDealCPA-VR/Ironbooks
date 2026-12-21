@@ -13,7 +13,8 @@ Ironbooks you can also press **Ctrl+K** and type what you want to do.
 3. If Windows says "Windows protected your PC", check that the publisher reads
    **RealDealCPA.Ai LLC**, then choose **More info** and **Run anyway**.
 
-macOS and Linux: build from source for now. See [INSTALL.md](../INSTALL.md).
+macOS and Linux: build from source for now. See
+[INSTALL.md, macOS and Linux](../INSTALL.md#macos-and-linux-build-it-yourself).
 
 ## 2. Make or open your company
 

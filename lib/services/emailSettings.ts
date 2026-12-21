@@ -272,7 +272,7 @@ export async function resolveMailConfig(ctx: ServiceContext): Promise<MailConfig
   if (rowComplete(row)) {
     const password = await openPassword(ctx, row);
     if (row.passwordEnc && password === null) {
-      throw new ServiceError('VALIDATION', PASSWORD_NOT_HERE_MESSAGE);
+      throw passwordNotHereError();
     }
     return {
       host: row.host,
@@ -292,11 +292,33 @@ export async function resolveMailConfig(ctx: ServiceContext): Promise<MailConfig
   return envConfig();
 }
 
+/**
+ * The "type the password once here" error, with a fix that opens Preferences > Send Forms (where
+ * the set-up shows the password to retype).
+ */
+export function passwordNotHereError(): ServiceError {
+  return new ServiceError('VALIDATION', PASSWORD_NOT_HERE_MESSAGE, undefined, [
+    { id: 'email.setup', label: 'Type the mail password', kind: 'navigate', href: '/settings?tab=sendForms' },
+  ]);
+}
+
+/**
+ * Can this computer send for this company? 'password_not_here' when the file has a mail server
+ * whose saved password this computer cannot open (typed on another computer, or a restored copy):
+ * it is set up, and only the password must be typed once here.
+ */
+export async function emailSetupState(ctx: ServiceContext): Promise<'ready' | 'not_set_up' | 'password_not_here'> {
+  const row = await storedRow(ctx);
+  if (rowComplete(row)) {
+    if (!row.passwordEnc || (await openPassword(ctx, row)) !== null) return 'ready';
+    return 'password_not_here';
+  }
+  return envConfig() !== null ? 'ready' : 'not_set_up';
+}
+
 /** Is any mail server available for this company (file settings or environment)? */
 export async function isEmailConfigured(ctx: ServiceContext): Promise<boolean> {
-  const row = await storedRow(ctx);
-  if (rowComplete(row)) return !row.passwordEnc || (await openPassword(ctx, row)) !== null;
-  return envConfig() !== null;
+  return (await emailSetupState(ctx)) === 'ready';
 }
 
 function view(row: StoredRow | null, passwordReadable: boolean, insecureConnection = false): EmailSetupView {
@@ -333,16 +355,26 @@ export interface EmailStatus {
   fromEmail: string;
   /** Members may send from their own address (My Preferences > Send Forms). */
   useSenderAddress: boolean;
+  /**
+   * The file has a mail server, but its password was typed on another computer: not configured
+   * here until someone types it once (`message` says so). Screens say this, not "not set up".
+   */
+  passwordNotHere: boolean;
+  /** Why email cannot be sent from here ('' when it can): what the email actions would say. */
+  message: string;
 }
 
 export async function getEmailStatus(ctx: ServiceContext): Promise<EmailStatus> {
   const row = await storedRow(ctx);
   const v = view(row, (await openPassword(ctx, row)) !== null);
+  const passwordNotHere = v.source === 'file' && v.hasPassword && !v.passwordReadable;
   return {
     configured: v.configured,
     source: v.source,
     fromEmail: v.source === 'file' ? v.fromEmail : v.environment?.from ?? '',
     useSenderAddress: v.source === 'file' ? v.useSenderAddress : false,
+    passwordNotHere,
+    message: v.configured ? '' : passwordNotHere ? PASSWORD_NOT_HERE_MESSAGE : EMAIL_NOT_SET_UP_MESSAGE,
   };
 }
 

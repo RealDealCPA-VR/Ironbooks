@@ -50,6 +50,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, shell, session, 
 // (The shell's own calls use Node's fetch, which this does not affect: see shellFetch.)
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP localhost 127.0.0.1');
 const { buildSectionMenus, buildUtilitiesMenu } = require('./menuRoutes');
+const osFiles = require('./osFiles');
 const spelling = require('./spelling');
 const windowTheme = require('./windowTheme');
 const startScreen = require('./startScreen');
@@ -62,6 +63,8 @@ const companyFile = require('./companyFile');
 const { classifyCompanyFileLocation } = require('./fileLocation');
 const companyFileFormat = require('./companyFileFormat');
 const companyLock = require('./companyLock');
+const sessionEnd = require('./sessionEnd');
+const { showPageDialog, replyWhenDone } = require('./pageDialog');
 const companySession = require('./companySession');
 const selfSignedCert = require('./selfSignedCert');
 const hostingCore = require('./hostingCore');
@@ -79,6 +82,10 @@ const localServer = require('./localServer');
 const saveTypes = require('./saveTypes');
 const deviceVault = require('./deviceVault');
 const agentService = require('./agentService');
+const updateChecks = require('./updateChecks');
+// A backup, portable file or Accountant's Copy is named to the app server by a signed ticket, not
+// sent: a request body is cut off at MAX_REQUEST_BODY_MB (lib/net/requestBody.ts).
+const localFileTicket = require('./localFileTicket');
 
 const isDev = !app.isPackaged;
 // Window / taskbar icon. The packaged Windows .exe already embeds build/icon.ico, but dev runs
@@ -99,6 +106,11 @@ let relaunchAfterQuit = false;
  * second pass, which kills the server mid-save and leaves the company file locked.
  */
 let closingInProgress = false;
+/**
+ * Windows is signing out, restarting or shutting down (electron/sessionEnd.js): the quit saves the
+ * company file first and asks nobody anything (beginSessionEndQuit).
+ */
+let sessionEnding = false;
 /** "Restart & install now": install the downloaded update once the company file is saved. */
 let installAfterClose = false;
 /** Restore / Accountant's Copy scratch servers still running (stopped at quit). */
@@ -218,6 +230,22 @@ async function closeThenOpenInWindow(nextConfig) {
     endOpening();
     return;
   }
+  // Windows began signing out, restarting or shutting down meanwhile (beginSessionEndQuit, or its
+  // 'session-end'): the file is saved and released, so the app quits now instead of first opening
+  // the next one, which Windows would have to wait for and which would then have to be saved and
+  // released again. What was asked for opens at the next start, as after a restart (restartApp).
+  if (sessionEnding) {
+    // Set before anything can call app.quit(): before-quit must not try to save this file again.
+    quittingAfterBackup = true;
+    clearStagedAgentFiles();
+    if (nextConfig) saveConfig(nextConfig);
+    // A downloaded update installs at a later quit (Windows would stop the installer halfway).
+    if (autoUpdater) autoUpdater.autoInstallOnAppQuit = false;
+    closeAfterOpening = false;
+    endOpening();
+    app.quit();
+    return;
+  }
   try {
     await showBusyScreen(closing ? `Closing ${closing}…` : 'Closing the company file…');
     await releaseClosedCompany();
@@ -268,6 +296,7 @@ async function releaseClosedCompany() {
   pendingAccessRequest = null;
   answeredRequests.clear();
   favoriteItems = [];
+  menuHiddenPaths = []; // the next company's page reports its own
   backupToRestore = null;
   changesToImport = null;
   closeAnswered = false;
@@ -424,6 +453,17 @@ let internalToken = crypto.randomBytes(32).toString('hex');
 // after another was closed in the same window (renewLaunchSecrets, then setLaunchPassCookie).
 let launchPass = crypto.randomBytes(32).toString('hex');
 
+// Per-launch key that signs the tickets naming a file on this computer to the server (a backup,
+// portable file or Accountant's Copy too large to send in a request; electron/localFileTicket.js,
+// lib/net/localFile.ts). The server learns it from its environment, like the pass above; the
+// ticket carries only a signature made with it.
+let fileTicketSecret = crypto.randomBytes(32).toString('hex');
+
+/** A ticket naming `filePath` (as it is now) to this launch's servers. Throws when it is not there. */
+function fileTicket(filePath) {
+  return localFileTicket.makeTicket(fileTicketSecret, filePath);
+}
+
 /**
  * A company was closed without the app restarting (closeThenOpenInWindow): from here on it is a
  * new launch as far as secrets go. Nothing that was told the old ones is running any more (the
@@ -433,6 +473,7 @@ let launchPass = crypto.randomBytes(32).toString('hex');
 function renewLaunchSecrets() {
   internalToken = crypto.randomBytes(32).toString('hex');
   launchPass = crypto.randomBytes(32).toString('hex');
+  fileTicketSecret = crypto.randomBytes(32).toString('hex');
 }
 /**
  * The pass cookie is on the window's session, so the company server may insist on the pass. If
@@ -634,13 +675,9 @@ if (!gotSingleInstanceLock) {
 // by it (backup:takePending), then shows the backup's preview and the usual restore confirmation.
 // ---------------------------------------------------------------------------
 
+// The command line is read by electron/osFiles.js (tested there, test/osFiles.gf-B069.test.ts).
 function extractBkaPath(argv) {
-  for (const arg of argv.slice(1)) {
-    if (typeof arg === 'string' && !arg.startsWith('-') && arg.toLowerCase().endsWith('.bka')) {
-      return arg;
-    }
-  }
-  return null;
+  return osFiles.fileArgWithExt(argv, '.bka');
 }
 
 /** A backup to restore into the open company file, until the Backup page takes it (once). */
@@ -663,14 +700,20 @@ function restoreIntoOpenCompany(filePath) {
 }
 
 // The Backup page picks up the backup chosen in File > Open or Restore Company (or double-clicked):
-// { name, data } (or { name, error }) for the token deliverPendingBka gave it; null otherwise.
+// { name, ticket } (or { name, error }) for the token deliverPendingBka gave it; null otherwise.
+// The ticket names the file to this computer's server, which reads it from disk for the preview and
+// the restore: its bytes sent from the page were cut off at MAX_REQUEST_BODY_MB. `next dev` was not
+// started by this shell and cannot check a ticket: there the page gets the bytes, as before.
 ipcMain.handle('backup:takePending', (e, token) => {
   if (!fromLocalApp(e) || !backupToRestore || typeof token !== 'string' || token !== backupToRestore.token) return null;
   const filePath = backupToRestore.path;
   backupToRestore = null;
   try {
-    const buf = fs.readFileSync(filePath);
-    return { name: path.basename(filePath), data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    if (isDev) {
+      const buf = fs.readFileSync(filePath);
+      return { name: path.basename(filePath), data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    }
+    return { name: path.basename(filePath), ticket: fileTicket(filePath) };
   } catch (err) {
     return { name: path.basename(filePath), error: openErrorText(err) };
   }
@@ -681,12 +724,7 @@ pendingBkaPath = extractBkaPath(process.argv);
 // .bkp (Portable Company File) association: same OS entry points as .bka, but the file is
 // restored into a NEW company file (see openPortableFlow) instead of the backup page.
 function extractBkpPath(argv) {
-  for (const arg of argv.slice(1)) {
-    if (typeof arg === 'string' && !arg.startsWith('-') && arg.toLowerCase().endsWith('.bkp')) {
-      return arg;
-    }
-  }
-  return null;
+  return osFiles.fileArgWithExt(argv, '.bkp');
 }
 
 function deliverPendingBkp() {
@@ -712,12 +750,8 @@ pendingBkpPath = extractBkpPath(process.argv);
 // .ironbooks (single company file) association: open it as the company file, like double-clicking
 // a .QBW. A second launch (the app is running) forwards it through 'second-instance'.
 function extractCompanyPath(argv) {
-  for (const arg of argv.slice(1)) {
-    if (typeof arg === 'string' && !arg.startsWith('-') && arg.toLowerCase().endsWith('.ironbooks')) {
-      return path.resolve(arg);
-    }
-  }
-  return null;
+  const arg = osFiles.fileArgWithExt(argv, '.ironbooks');
+  return arg ? path.resolve(arg) : null;
 }
 
 pendingCompanyPath = extractCompanyPath(process.argv);
@@ -726,10 +760,7 @@ pendingCompanyPath = extractCompanyPath(process.argv);
 // (.ibac) to open it as their working copy; the client double-clicks the changes file (.ibcx) to
 // review and import it into the open company file.
 function extractPathWithExt(argv, ext) {
-  for (const arg of argv.slice(1)) {
-    if (typeof arg === 'string' && !arg.startsWith('-') && arg.toLowerCase().endsWith(ext)) return arg;
-  }
-  return null;
+  return osFiles.fileArgWithExt(argv, ext);
 }
 
 pendingIbacPath = extractPathWithExt(process.argv, '.ibac');
@@ -1893,9 +1924,10 @@ async function closeOpenCompanyFile() {
       companyLock.release(openFile.lock);
       return true;
     }
-    if (agentServiceHidden) {
-      // Nobody to ask: close anyway. The changes stay on this computer and the lock is left as
-      // "unsaved" (it goes stale), so whoever opens the file next is warned.
+    if (agentServiceHidden || sessionEnding) {
+      // Nobody to ask (running hidden for an agent, or Windows is signing out or shutting down and
+      // a question would only hold that up): close anyway. The changes stay on this computer and
+      // the lock is left as "unsaved" (it goes stale), so whoever opens the file next is warned.
       companyLock.heartbeat(openFile.lock, { unsavedSince: new Date().toISOString() });
       return true;
     }
@@ -2201,6 +2233,8 @@ async function startNextServer() {
         // The window's per-launch pass (lib/net/launchPass.ts): insisted on only once the window has
         // it as a cookie (setLaunchPassCookie), so a failure there never locks anyone out.
         BKA_LAUNCH_PASS: launchPassOnWindow ? launchPass : '',
+        // Checks the tickets naming a file on this computer (fileTicket, lib/net/localFile.ts).
+        BKA_FILE_TICKET_SECRET: fileTicketSecret,
         // The multi-user proxy's per-launch secret (electron/hosting.js): only a request stamped with
         // it counts as a teammate's, never a program on this computer that claims their address.
         BKA_PROXY_SECRET: hosting.proxySecret(),
@@ -2590,9 +2624,11 @@ async function openPortableFlow(filePath) {
     if (res.canceled || !res.filePaths[0]) return;
     filePath = res.filePaths[0];
   }
-  let bytes;
+  // Only its start is read here (is it protected with a password?): the server reads the whole file
+  // from disk, named by a ticket, so a file larger than one request may carry opens too.
+  let head;
   try {
-    bytes = fs.readFileSync(filePath);
+    head = localFileTicket.readHead(filePath);
   } catch (e) {
     dialog.showErrorBox('Could not read the portable company file', String((e && e.message) || e));
     return;
@@ -2627,12 +2663,11 @@ async function openPortableFlow(filePath) {
   // (packAs): the books of a protected file are written encrypted with the key that travelled
   // inside the password-protected portable file — this shell never has it.
   const restore = async (password) => {
-    const headers = { 'content-type': 'application/octet-stream' };
+    const headers = { [localFileTicket.LOCAL_FILE_HEADER]: fileTicket(filePath) };
     if (password) headers['x-ironbooks-password'] = Buffer.from(password, 'utf8').toString('base64url');
     const res = await shellFetch(baseUrl, `/api/portable/restore?target=${encodeURIComponent(scratch)}&packAs=${encodeURIComponent(target)}`, {
       method: 'POST',
       headers,
-      body: bytes,
       signal: AbortSignal.timeout(30 * 60 * 1000),
     });
     return { res, data: await res.json().catch(() => ({})) };
@@ -2643,7 +2678,7 @@ async function openPortableFlow(filePath) {
       baseUrl = scratchServer.url;
     }
     let data;
-    if (fileCrypto.isPasswordSealed(bytes)) {
+    if (fileCrypto.isPasswordSealed(head)) {
       // Protected with a password (filecrypto): ask for it; a wrong one asks again.
       data = await promptForFilePassword(parentWindow(), {
         title: 'Open Portable Company File',
@@ -2713,9 +2748,11 @@ async function openAccountantCopyFlow(filePath) {
     navigate('/accountant/accountants-copy');
     return;
   }
-  let bytes;
+  // Only its start is read here (is it protected with a password?): the server reads the whole file
+  // from disk, named by a ticket, so a file larger than one request may carry opens too.
+  let head;
   try {
-    bytes = fs.readFileSync(filePath);
+    head = localFileTicket.readHead(filePath);
   } catch (e) {
     dialog.showErrorBox("Could not read the Accountant's Copy", openErrorText(e));
     return;
@@ -2741,12 +2778,11 @@ async function openAccountantCopyFlow(filePath) {
   let baseUrl = serverUrl;
   let scratchServer = null;
   const open = async (password) => {
-    const headers = { 'content-type': 'application/octet-stream' };
+    const headers = { [localFileTicket.LOCAL_FILE_HEADER]: fileTicket(filePath) };
     if (password) headers['x-ironbooks-password'] = Buffer.from(password, 'utf8').toString('base64url');
     const res = await shellFetch(baseUrl, `/api/accountant-copy/open?target=${encodeURIComponent(scratch)}&packAs=${encodeURIComponent(target)}`, {
       method: 'POST',
       headers,
-      body: bytes,
       signal: AbortSignal.timeout(30 * 60 * 1000),
     });
     return { res, data: await res.json().catch(() => ({})) };
@@ -2757,7 +2793,7 @@ async function openAccountantCopyFlow(filePath) {
       baseUrl = scratchServer.url;
     }
     let data;
-    if (fileCrypto.isPasswordSealed(bytes)) {
+    if (fileCrypto.isPasswordSealed(head)) {
       data = await promptForFilePassword(parentWindow(), {
         title: "Open Accountant's Copy",
         message: `${path.basename(filePath)} is protected with a password. Enter the password your client gave you for it.`,
@@ -2840,6 +2876,8 @@ async function startScratchServer(dataDir) {
           // Only the shell talks to a scratch server (shellFetch sends the pass as a header), so it
           // always insists on this launch's pass.
           BKA_LAUNCH_PASS: launchPass,
+          // The portable file or Accountant's Copy to open is named by a ticket (fileTicket).
+          BKA_FILE_TICKET_SECRET: fileTicketSecret,
           // Never behind the multi-user proxy: a request claiming a teammate's address is a program
           // on this computer (lib/net/requestInfo.ts).
           BKA_PROXY_SECRET: hosting.proxySecret(),
@@ -3114,6 +3152,11 @@ const shownKey = (accelerator) =>
 const pageAction = (action) => () => mainWindow?.webContents.send('menu', action);
 /** The Favorites menu: the signed-in person's favorite pages (components/FavoritesMenu.tsx). */
 let favoriteItems = [];
+/**
+ * Pages of features turned off in Preferences (and the other pages the sidebar hides), as the
+ * page reports them (components/AppShell.tsx): left off the Company … Lists menus, like the sidebar.
+ */
+let menuHiddenPaths = [];
 /** One window close that already passed the unsaved-work question. */
 let closeAnswered = false;
 
@@ -3272,7 +3315,7 @@ function buildMenu() {
     { label: 'View', submenu: [{ label: 'Refresh', ...shownKey('F5'), click: pageAction('refresh') }, ...(isDev ? [{ role: 'toggleDevTools' }] : []), { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
     // QuickBooks' order: Lists, Favorites, then Company … Reports (electron/menuRoutes.js).
     ...(() => {
-      const sections = buildSectionMenus(navigate, process.platform, sendMenuAction);
+      const sections = buildSectionMenus(navigate, process.platform, sendMenuAction, menuHiddenPaths);
       const lists = sections.filter((s) => s.label === 'Lists');
       const favorites = {
         label: 'Favorites',
@@ -3428,6 +3471,31 @@ function ensureMainWindow() {
       app.quit();
     }
   });
+  // Windows signs out, restarts or shuts down (electron/sessionEnd.js). While the company file still
+  // has to be saved and released, hold that up and quit the usual way: before-quit saves the working
+  // copy into the company file and releases the lock, the app exits and Windows goes on.
+  win.on('query-session-end', (e) => {
+    const hold = sessionEnd.holdSessionEnd({
+      quitDone: quittingAfterBackup,
+      opening: openingCompany,
+      closing: closingInProgress,
+      companyFileOpen: Boolean(openFile),
+      lockLost: Boolean(openFile && openFile.lost),
+    });
+    if (!hold) return;
+    e.preventDefault();
+    beginSessionEndQuit();
+  });
+  // Windows ends the session anyway ("Shut down anyway", a forced shutdown): the save cannot finish
+  // now, so the lock is left saying that changes may still be on this computer, as Close Anyway
+  // leaves it. The working copy stays; opening the file here again saves them.
+  win.on('session-end', () => {
+    sessionEnding = true;
+    // No heartbeat may write the lock again after this (it would take the mark off).
+    stopLockMaintenance();
+    const lock = sessionEnd.leaveLockAtSessionEnd(companyLock, openFile);
+    console.warn(`[session-end] Windows is ending the session (company file lock: ${lock}).`);
+  });
   // The shell changes what the window shows (closing a company, opening another): a page never
   // holds that up. (The company's pages do not refuse in the desktop app: components/LeaveGuard.tsx.)
   win.webContents.on('will-prevent-unload', (e) => {
@@ -3565,6 +3633,10 @@ function buildStartMenu() {
     {
       label: 'Help',
       submenu: [
+        // A file refused as made by a newer version leaves the person here, and its message says
+        // "Update Ironbooks (Help > Check for Updates)": with no company open it offers the
+        // download page (checkForUpdates).
+        { label: 'Check for Updates…', click: () => { checkForUpdates({ manual: true }); } },
         { label: 'Ironbooks on the web', click: () => shell.openExternal('https://github.com/RealDealCPA-VR/Ironbooks') },
         { label: 'About', click: () => dialog.showMessageBox(mainWindow, { noLink: true, message: 'Ironbooks', detail: `Version ${app.getVersion()}\nOpen-source desktop accounting with AI error correction.` }) },
       ],
@@ -4010,21 +4082,13 @@ nativeTheme.on('updated', applyWindowTheme);
 // window.confirm / window.alert from the app's pages (preload `dialogs`): a native message box,
 // then the keyboard back to the page. Chromium's renderer dialogs left the window unusable on
 // Windows after they closed.
-function pageDialog(e, kind, raw) {
+// The box is the asynchronous kind, so the main process (the company file lock's heartbeat, the
+// multi-user proxy) keeps running while it is open; the page waits for its answer all the same
+// (electron/pageDialog.js).
+async function pageDialog(e, kind, raw) {
   const win = BrowserWindow.fromWebContents(e.sender);
-  const message = String(raw ?? '').slice(0, 4000);
-  let ok = false;
   try {
-    const response = dialog.showMessageBoxSync(win ?? undefined, {
-      type: kind === 'confirm' ? 'question' : 'info',
-      buttons: kind === 'confirm' ? ['OK', 'Cancel'] : ['OK'],
-      defaultId: 0,
-      cancelId: kind === 'confirm' ? 1 : 0,
-      noLink: true,
-      title: 'Ironbooks',
-      message,
-    });
-    ok = response === 0;
+    return await showPageDialog(dialog, win && !win.isDestroyed() ? win : null, kind, raw);
   } finally {
     setImmediate(() => {
       try {
@@ -4035,22 +4099,20 @@ function pageDialog(e, kind, raw) {
       }
     });
   }
-  return ok;
 }
 ipcMain.on('dialog:confirm-sync', (e, message) => {
   if (!fromAppOrigin(e)) {
     e.returnValue = false;
     return;
   }
-  e.returnValue = pageDialog(e, 'confirm', message);
+  void replyWhenDone(e, pageDialog(e, 'confirm', message), false);
 });
 ipcMain.on('dialog:alert-sync', (e, message) => {
   if (!fromAppOrigin(e)) {
     e.returnValue = null;
     return;
   }
-  pageDialog(e, 'alert', message);
-  e.returnValue = null;
+  void replyWhenDone(e, pageDialog(e, 'alert', message).then(() => null), null);
 });
 
 ipcMain.on('chrome:info', (e) => {
@@ -4079,6 +4141,19 @@ ipcMain.handle('chrome:setFavorites', (e, items) => {
     .filter((f) => f && typeof f.label === 'string' && typeof f.route === 'string' && /^\/[a-z0-9][a-z0-9\-/_]*$/i.test(f.route))
     .slice(0, 30)
     .map((f) => ({ label: f.label.slice(0, 80), route: f.route.slice(0, 200) }));
+  if (!startScreenMode) buildMenu();
+  return true;
+});
+// Pages the sidebar hides (features turned off in Preferences, components/AppShell.tsx): the
+// Company … Lists menus leave them off too. Only hides menu items; the pages themselves still
+// show their "turned off" message if opened another way.
+ipcMain.handle('chrome:setHiddenMenuPaths', (e, paths) => {
+  if (!fromAppOrigin(e) || !Array.isArray(paths)) return false;
+  const next = [...new Set(paths.filter((p) => typeof p === 'string' && /^\/[a-z0-9][a-z0-9\-/_]*$/i.test(p) && p.length <= 200))]
+    .slice(0, 200)
+    .sort();
+  if (next.join('|') === menuHiddenPaths.join('|')) return true;
+  menuHiddenPaths = next;
   if (!startScreenMode) buildMenu();
   return true;
 });
@@ -4282,6 +4357,12 @@ ipcMain.handle('company:signedIn', (e, name) => {
     openFile.appUser = clean;
     lockHeartbeat().catch(() => {});
   }
+  // A protected company file starts sealed, so the check at opening could not read its Privacy &
+  // Network settings: the sign-in has opened the books, check now rather than in four hours.
+  if (updateCheckAfterSignIn) {
+    updateCheckAfterSignIn = false;
+    setImmediate(() => checkForUpdates());
+  }
   return true;
 });
 ipcMain.handle('company:lastUser', (e) => {
@@ -4414,11 +4495,7 @@ app.on('second-instance', (_event, rawArgv, workingDirectory) => {
   revealAgentServiceWindow();
   // A relative file argument ("Ironbooks.exe Books.ironbooks" from a shortcut or a terminal) is
   // relative to THAT launch's folder, not this instance's.
-  const argv = (rawArgv || []).map((a) =>
-    typeof a === 'string' && workingDirectory && /\.(ironbooks|bka|bkp|ibac|ibcx)$/i.test(a) && !path.isAbsolute(a)
-      ? path.resolve(workingDirectory, a)
-      : a,
-  );
+  const argv = osFiles.resolveLaunchArgv(rawArgv, workingDirectory);
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
@@ -4459,6 +4536,12 @@ let autoUpdater = null;
 /** { state: 'idle'|'checking'|'none'|'available'|'downloading'|'ready'|'error', version?, percent?, message? } */
 let updateState = { state: 'idle' };
 const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+/**
+ * The open company file is protected with passwords and nobody had signed in when the last check
+ * ran, so its Privacy & Network settings could not be read: check again at the sign-in
+ * (company:signedIn) instead of four hours later (electron/updateChecks.js).
+ */
+let updateCheckAfterSignIn = false;
 
 function setUpdateState(next) {
   updateState = next;
@@ -4481,7 +4564,8 @@ function updateFeedUrl() {
  * Local-only: update checks contact the release feed on the internet (app version + platform
  * only), so they ask the company's Privacy & Network policy first. They are on by default and
  * blocked in offline mode or when the company turns them off. Never as a multi-user client
- * (the host computer updates itself). Resolves { allowed, reason }.
+ * (the host computer updates itself). Resolves { allowed, reason, afterSignIn } (afterSignIn: a
+ * protected file nobody has signed in to yet, see updateChecks.policyFromAnswer).
  */
 async function updatesAllowed() {
   if (remoteHostOrigin) {
@@ -4497,8 +4581,7 @@ async function updatesAllowed() {
       signal: AbortSignal.timeout(5000),
     });
     const d = res.ok ? await res.json() : null;
-    if (d && d.allowed === true) return { allowed: true, reason: '' };
-    return { allowed: false, reason: (d && d.reason) || 'Update checks are not allowed right now.' };
+    return updateChecks.policyFromAnswer(res.ok, d);
   } catch {
     return { allowed: false, reason: 'Could not read the Privacy & Network settings.' };
   }
@@ -4537,6 +4620,13 @@ function updateDialog(message, detail) {
   if (mainWindow) dialog.showMessageBox(mainWindow, { noLink: true, type: 'info', message, detail, buttons: ['OK'] });
 }
 
+/** Help > Check for Updates with no company file open: the download page, if the person wants it. */
+async function offerDownloadPage() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const { response } = await dialog.showMessageBox(mainWindow, updateChecks.noCompanyOpenDialog(app.getVersion()));
+  if (response === 0) shell.openExternal(updateChecks.downloadPageUrl(updateFeedUrl()));
+}
+
 /** Check the release feed. `manual` (Help menu) reports every outcome in a dialog. */
 async function checkForUpdates({ manual = false } = {}) {
   if (isDev) {
@@ -4551,15 +4641,25 @@ async function checkForUpdates({ manual = false } = {}) {
   // Started for an agent with no window: nothing is downloaded or installed with nobody there
   // (checked when a person opens the window).
   if (agentServiceHidden) return;
+  // No company file open: there are no Privacy & Network settings to follow, so the app does not
+  // contact the release feed itself. Help > Check for Updates offers the download page in the
+  // browser instead (electron/updateChecks.js); the timer's checks stay quiet.
+  if (startScreenMode) {
+    if (manual) offerDownloadPage();
+    else console.log('[updates] skipped: no company file is open');
+    return;
+  }
   // Already found / downloading / staged: just show the banner again.
   if (['available', 'downloading', 'ready'].includes(updateState.state)) {
     if (manual) mainWindow?.webContents.send('update', { ...updateState, reshow: true });
     return;
   }
   const policy = await updatesAllowed();
+  // A protected file nobody has signed in to yet: asked again at the sign-in (company:signedIn).
+  updateCheckAfterSignIn = !policy.allowed && policy.afterSignIn === true;
   if (!policy.allowed) {
     console.log(`[updates] skipped: ${policy.reason}`);
-    if (manual) updateDialog('Update checks are turned off.', policy.reason);
+    if (manual) updateDialog(policy.afterSignIn ? 'Sign in to check for updates.' : 'Update checks are turned off.', policy.reason);
     return;
   }
   const updater = getUpdater();
@@ -4970,6 +5070,24 @@ app.on('activate', () => {
   }
 });
 
+/**
+ * Windows is signing out, restarting or shutting down while the company file still has to be saved
+ * and released (the window's 'query-session-end', electron/sessionEnd.js): quit the usual way, with
+ * what suits a session end. The quit-time versioned backup is left for the next quit or the backup
+ * schedule, so the save into the company file starts at once: Windows shows Ironbooks as holding up
+ * the sign-out meanwhile, and the person may end it anyway. Nothing restarts and no downloaded update
+ * installs on the way out (Windows would stop the new start or the installer halfway; the update
+ * installs at a later quit). A save that fails closes anyway, as when running hidden for an agent
+ * (closeOpenCompanyFile): the changes stay on this computer and the lock says so.
+ */
+function beginSessionEndQuit() {
+  sessionEnding = true;
+  relaunchAfterQuit = false;
+  installAfterClose = false;
+  if (autoUpdater) autoUpdater.autoInstallOnAppQuit = false;
+  app.quit();
+}
+
 app.on('before-quit', (event) => {
   // First pass: hold the quit open long enough to snapshot the company file, save a single
   // company file into itself and release its lock, then re-enter quit with the flag set. Data
@@ -4989,7 +5107,8 @@ app.on('before-quit', (event) => {
     // config asked for meanwhile is applied when it does).
     if (closingInProgress) return;
     closingInProgress = true;
-    runAutoBackup()
+    // Windows is ending the session (beginSessionEndQuit): the save into the company file goes first.
+    (sessionEnding ? Promise.resolve() : runAutoBackup())
       .catch((err) => console.error('[auto-backup] skipped:', err?.message || err))
       .then(() => closeOpenCompanyFile())
       .catch((err) => {
@@ -5013,6 +5132,14 @@ app.on('before-quit', (event) => {
         if (configAfterClose) {
           saveConfig(configAfterClose);
           configAfterClose = null;
+        }
+        // Windows is ending the session: no restart and no installer, also when one was asked for
+        // while the file was being saved (a person starting Ironbooks again, Restart & install now).
+        // Windows would stop either halfway; the next start opens what was asked for.
+        if (sessionEnding) {
+          relaunchAfterQuit = false;
+          installAfterClose = false;
+          if (autoUpdater) autoUpdater.autoInstallOnAppQuit = false;
         }
         // "Restart & install now": only now, with the company file saved and released — the
         // installer force-closes the app (and its server) about a second after it starts.

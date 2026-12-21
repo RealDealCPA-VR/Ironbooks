@@ -40,6 +40,36 @@ export interface TransactionNavProps {
   loadKey: string;
 }
 
+/**
+ * The same question for a page's own controls that replace what is in the form: a list row's
+ * Edit, "Cancel edit". `askFirst(scope, fn)` runs `fn` at once when the form in `scope` is
+ * unchanged, and after "Discard changes" when it is not; render `dialog` once on the page.
+ * (The form's toolbar must be mounted: it starts the change tracking.)
+ */
+export function useDiscardGuard(): { askFirst: (scope: HTMLElement | null, fn: () => void) => void; dialog: React.ReactNode } {
+  const [pending, setPending] = React.useState<(() => void) | null>(null);
+  const askFirst = React.useCallback((scope: HTMLElement | null, fn: () => void) => {
+    if (scope && trackFormChanges(scope).changed()) setPending(() => fn);
+    else fn();
+  }, []);
+  const dialog = (
+    <ConfirmDialog
+      open={pending !== null}
+      title="Discard your changes?"
+      message="You have changed this transaction and not saved it. Leave it without saving the changes?"
+      confirmLabel="Discard changes"
+      tone="danger"
+      onConfirm={() => {
+        const fn = pending;
+        setPending(null);
+        fn?.();
+      }}
+      onClose={() => setPending(null)}
+    />
+  );
+  return { askFirst, dialog };
+}
+
 export function TransactionNav({ sourceRef, onPrevious, onNext, onRevert, loadKey }: TransactionNavProps) {
   const ref = React.useRef<HTMLDivElement>(null);
   const [pending, setPending] = React.useState<(() => void) | null>(null);

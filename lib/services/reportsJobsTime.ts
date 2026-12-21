@@ -11,7 +11,8 @@
  * Revenue comes from invoices and sales receipts (credit memos reduce it); cost from bills and
  * direct expenses (checks / card charges), less vendor credits. Void documents never count.
  */
-import { and, eq, gte, isNull, lte, ne, notInArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, lte, ne, notInArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { MILEAGE_ITEM_TYPES } from './mileage';
 import type Decimal from 'decimal.js';
 import {
   accounts,
@@ -29,12 +30,14 @@ import {
   items,
   jobs,
   mileageLogs,
+  otherNames,
   salesReceiptLines,
   salesReceipts,
   timeEntries,
   vehicles,
   vendorCreditLines,
   vendorCredits,
+  vendors,
 } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
 import type { StdColumn, StdReport, StdRow } from '@/lib/reports/types';
@@ -423,12 +426,14 @@ export async function itemEstimatesVsActuals(ctx: ServiceContext, p: ReportParam
   };
 }
 
-/** Unbilled Costs by Job — billable bill / expense lines and billable time not yet invoiced. */
+/** Unbilled Costs by Job — billable bill / expense lines, billable time and billable mileage not yet invoiced. */
 export async function unbilledCostsByJob(ctx: ServiceContext, p: ReportParams): Promise<StdReport> {
   const c = ctx.companyId;
   const to = parseDay(p.to ?? p.asOf, true);
   const { label } = await jobLabels(ctx);
-  type U = { jobKey: string; date: Date; type: string; num: string; memo: string; amount: Decimal; sourceRef?: string };
+  // href: a Time or Mileage row opens its own entry on its list page (?focus=<id>); those have no
+  // posted entry to open.
+  type U = { jobKey: string; date: Date; type: string; num: string; memo: string; amount: Decimal; sourceRef?: string; href?: string };
   const out: U[] = [];
   const toCond = (col: Parameters<typeof lte>[0]) => (to ? [lte(col, to)] : []);
   for (const r of await ctx.db
@@ -454,7 +459,18 @@ export async function unbilledCostsByJob(ctx: ServiceContext, p: ReportParams): 
     .where(and(eq(timeEntries.companyId, c), eq(timeEntries.billable, true), isNull(timeEntries.invoicedInvoiceId), ...toCond(timeEntries.date)))) {
     const k = keyOf(r.jobId, r.customerId);
     if (!k) continue;
-    out.push({ jobKey: k, date: r.date, type: 'Time', num: '', memo: `${Money.of(r.hours).toFixed(2)} h${r.memo ? ` · ${r.memo}` : ''}`, amount: Money.round2(Money.of(r.hours).times(Money.of(r.rate ?? '0'))) });
+    out.push({ jobKey: k, date: r.date, type: 'Time', num: '', memo: `${Money.of(r.hours).toFixed(2)} h${r.memo ? ` · ${r.memo}` : ''}`, amount: Money.round2(Money.of(r.hours).times(Money.of(r.rate ?? '0'))), href: `/time-tracking?focus=${r.id}` });
+  }
+  // Billable mileage (0102): trips that name the item they are billed as, at miles x its price
+  // (what the invoice's Time/Costs list bills, billables.unbilledBillables).
+  for (const r of await ctx.db
+    .select({ id: mileageLogs.id, date: mileageLogs.date, customerId: mileageLogs.customerId, jobId: mileageLogs.jobId, miles: mileageLogs.miles, memo: mileageLogs.purpose, item: items.name, price: items.salesPrice })
+    .from(mileageLogs)
+    .innerJoin(items, and(eq(items.id, mileageLogs.itemId), eq(items.companyId, c)))
+    .where(and(eq(mileageLogs.companyId, c), eq(mileageLogs.billable, true), isNull(mileageLogs.billedInvoiceId), inArray(items.type, [...MILEAGE_ITEM_TYPES]), ...toCond(mileageLogs.date)))) {
+    const k = keyOf(r.jobId, r.customerId);
+    if (!k) continue;
+    out.push({ jobKey: k, date: r.date, type: 'Mileage', num: '', memo: `${Money.of(r.miles).toFixed(2)} mi · ${r.item}${r.memo ? ` · ${r.memo}` : ''}`, amount: Money.round2(Money.of(r.miles).times(Money.of(r.price ?? '0'))), href: `/mileage?focus=${r.id}` });
   }
   const entryIds = await entryIdsForSourceRefs(ctx, out.map((u) => u.sourceRef ?? '').filter(Boolean));
   const rows: StdRow[] = [];
@@ -475,7 +491,7 @@ export async function unbilledCostsByJob(ctx: ServiceContext, p: ReportParams): 
         kind: 'data',
         cells: { label: '', type: u.type, date: dayStr(u.date), num: u.num, memo: u.memo, amount: amt(u.amount) },
         entryId: u.sourceRef ? (entryIds.get(u.sourceRef) ?? null) : null,
-        href: u.type === 'Time' ? '/time-tracking' : null,
+        href: u.href ?? null,
       });
     });
     total = total.plus(sub);
@@ -523,10 +539,15 @@ export async function timeReport(ctx: ServiceContext, p: ReportParams, by: 'job'
       employeeId: timeEntries.employeeId,
       first: employees.firstName,
       last: employees.lastName,
+      // 0109: time can be a vendor's (subcontractor) or an other name's instead of an employee's.
+      vendorName: vendors.displayName,
+      otherName: otherNames.name,
       item: items.name,
     })
     .from(timeEntries)
     .leftJoin(employees, and(eq(timeEntries.employeeId, employees.id), eq(employees.companyId, ctx.companyId)))
+    .leftJoin(vendors, and(eq(timeEntries.vendorId, vendors.id), eq(vendors.companyId, ctx.companyId)))
+    .leftJoin(otherNames, and(eq(timeEntries.otherNameId, otherNames.id), eq(otherNames.companyId, ctx.companyId)))
     .leftJoin(items, and(eq(timeEntries.serviceItemId, items.id), eq(items.companyId, ctx.companyId)))
     .where(and(...conds));
   const { label } = await jobLabels(ctx);
@@ -534,7 +555,8 @@ export async function timeReport(ctx: ServiceContext, p: ReportParams, by: 'job'
     const k = keyOf(r.jobId, r.customerId);
     return k ? label(k) : '(no customer:job)';
   };
-  const empOf = (r: (typeof rowsDb)[number]) => (r.employeeId ? `${r.first ?? ''} ${r.last ?? ''}`.trim() : '(no name)');
+  const empOf = (r: (typeof rowsDb)[number]) =>
+    r.employeeId ? `${r.first ?? ''} ${r.last ?? ''}`.trim() : (r.vendorName ?? r.otherName ?? '(no name)');
   const itemOf = (r: (typeof rowsDb)[number]) => r.item ?? '(no service item)';
   const outer = by === 'job' ? jobOf : by === 'name' ? empOf : itemOf;
   const inner = by === 'job' ? itemOf : by === 'name' ? jobOf : jobOf;
@@ -573,7 +595,8 @@ export async function timeReport(ctx: ServiceContext, p: ReportParams, by: 'job'
             billing: r.invoiced ? 'Billed' : r.billable ? 'Unbilled' : 'Not Billable',
             hours: Money.of(r.hours).toFixed(2),
           },
-          href: '/time-tracking',
+          // The entry itself on Time Tracking (QuickBooks opens the activity), not the whole list.
+          href: `/time-tracking?focus=${r.id}`,
         });
       }
       rows.push({ id: `${iid}:total`, parentId: hid, depth: 1, kind: 'subtotal', totalOf: iid, cells: { label: `Total ${ig}`, hours: h.toFixed(2) } });
@@ -663,7 +686,8 @@ export async function mileageReport(ctx: ServiceContext, p: ReportParams, by: 'j
           rate: Money.of(r.ratePerMile).toFixed(4),
           amount: amt(Money.round2(Money.of(r.miles).times(Money.of(r.ratePerMile)))),
         },
-        href: '/mileage',
+        // The trip itself on Mileage, not the whole list.
+        href: `/mileage?focus=${r.id}`,
       });
     }
     rows.push({ id: `${hid}:total`, depth: 0, kind: 'subtotal', totalOf: hid, cells: { label: `Total ${g}`, miles: miles.toFixed(2), amount: amt(amount) } });

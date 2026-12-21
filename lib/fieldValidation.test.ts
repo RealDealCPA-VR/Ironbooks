@@ -1,10 +1,10 @@
 /** Inline field validation messages (lib/fieldValidation.ts). */
 import { describe, expect, it } from 'vitest';
+import * as fieldValidationModule from './fieldValidation';
 import {
   amountMessage,
   collectErrors,
   dateMessage,
-  errorSummary,
   fieldErrorId,
   hasErrors,
   parseTypedAmount,
@@ -53,14 +53,14 @@ describe('fieldValidation', () => {
     expect(dateMessage('2026-01-05', 'Date')).toBeNull();
   });
 
-  it('collect / summary / ids', () => {
+  it('collect / ids', () => {
     const errs = collectErrors({ a: 'A is wrong.', b: null, c: undefined, d: 'D too.' });
     expect(errs).toEqual({ a: 'A is wrong.', d: 'D too.' });
     expect(hasErrors(errs)).toBe(true);
     expect(hasErrors({})).toBe(false);
-    expect(errorSummary(errs)).toBe('2 fields need fixing. First: A is wrong.');
-    expect(errorSummary({ a: 'Only.' })).toBe('Only.');
-    expect(errorSummary({})).toBeNull();
     expect(fieldErrorId('inv', 'line-2-qty')).toBe('inv-line-2-qty-error');
+    // Gap audit F35-08: errorSummary was called by no form. Each message shows under its own
+    // field and Save moves focus to the first one (components/FieldError.tsx focusFirstError).
+    expect('errorSummary' in fieldValidationModule).toBe(false);
   });
 });

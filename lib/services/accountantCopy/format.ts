@@ -135,9 +135,24 @@ export interface DepositPayload {
    * Funds) the deposit holds. Optional: older files have none, and it is left out when empty.
    */
   invoicePaymentIds?: string[];
-  extraLines: Array<{ accountId: string; amount: string; description: string | null }>;
+  extraLines: Array<{
+    accountId: string;
+    amount: string;
+    description: string | null;
+    /**
+     * QB "Received From": the name the money came from (posted as the Name of the credited line).
+     * Null when the line has none. Absent in files made before it travelled: an edit from such a
+     * file keeps the name the client's line has.
+     */
+    entityType?: DepositReceivedFrom | null;
+    entityId?: string | null;
+  }>;
   cashBack: { accountId: string; amount: string; memo: string | null } | null;
 }
+
+/** Name kinds a deposit line can be received from (deposits.ts ExtraDepositLineInput). */
+export const DEPOSIT_RECEIVED_FROM = ['customer', 'vendor', 'employee', 'other'] as const;
+export type DepositReceivedFrom = (typeof DEPOSIT_RECEIVED_FROM)[number];
 
 type TxnPayloads = { journal_entry: JournalPayload; expense: ExpensePayload; transfer: TransferPayload; deposit: DepositPayload };
 export type TxnType = keyof TxnPayloads;
@@ -463,7 +478,10 @@ function depositOk(a: unknown): boolean {
   if (!isObj(a) || !isDate(a.date) || !isId(a.depositAccountId) || !optStr(a.memo) || !optDec(a.exchangeRate) || !isDec(a.total)) return false;
   if (!idList(a.paymentIds) || !idList(a.salesReceiptIds) || !Array.isArray(a.extraLines)) return false;
   if (a.invoicePaymentIds !== undefined && !idList(a.invoicePaymentIds)) return false;
-  if (!a.extraLines.every((l) => isObj(l) && isId(l.accountId) && isDec(l.amount) && optStr(l.description))) return false;
+  const receivedFromOk = (v: unknown) => v === undefined || v === null || (DEPOSIT_RECEIVED_FROM as readonly unknown[]).includes(v);
+  if (!a.extraLines.every((l) => isObj(l) && isId(l.accountId) && isDec(l.amount) && optStr(l.description) && receivedFromOk(l.entityType) && optId(l.entityId))) {
+    return false;
+  }
   const cb = a.cashBack;
   return cb === null || cb === undefined || (isObj(cb) && isId(cb.accountId) && isDec(cb.amount) && optStr(cb.memo));
 }
@@ -602,7 +620,7 @@ export const DOC_SHAPES: Record<DocType, Shape> = {
       arr: {
         itemId: 'id?', accountId: 'id?', description: 'str?', quantity: 'dec', rate: 'dec?', taxable: 'bool?',
         salesTaxCodeId: 'id?', taxRateId: 'id?', classId: 'id?', jobId: 'id?', estimateLineId: 'id?',
-        billableSource: { obj: { kind: 'str', id: 'id' }, opt: true }, cost: 'dec?', ...INV,
+        billableSource: { obj: { kind: 'str', id: 'id' }, opt: true }, cost: 'dec?', serviceDate: 'date?', ...INV,
       },
     },
   },
@@ -620,7 +638,7 @@ export const DOC_SHAPES: Record<DocType, Shape> = {
   },
   credit_memo: {
     refNumber: 'str?', customerId: 'id', date: 'date', taxRateId: 'id?', memo: 'str?', toBePrinted: 'bool?',
-    toBeEmailed: 'bool?', classId: 'id?', jobId: 'id?', customerMessageId: 'id?', total: 'dec',
+    toBeEmailed: 'bool?', classId: 'id?', jobId: 'id?', customerMessageId: 'id?', poNumber: 'str?', total: 'dec',
     lines: {
       arr: {
         itemId: 'id?', accountId: 'id?', description: 'str?', quantity: 'dec', rate: 'dec?', taxable: 'bool?',
@@ -671,6 +689,7 @@ export const DOC_SHAPES: Record<DocType, Shape> = {
   estimate: {
     refNumber: 'str?', customerId: 'id', date: 'date', expirationDate: 'date?', taxRateId: 'id?', memo: 'str?',
     shipTo: 'strmap?', toBePrinted: 'bool?', toBeEmailed: 'bool?', customerMessageId: 'id?', status: 'str', total: 'dec',
+    salesRepId: 'id?', jobId: 'id?',
     // Line ids (the accountant file's): an invoice line made in the copy may bill an estimate line
     // made there; the import maps them to the client's new lines by position.
     lines: {
@@ -685,7 +704,15 @@ export const DOC_SHAPES: Record<DocType, Shape> = {
   },
   purchase_order: {
     refNumber: 'str?', vendorId: 'id', date: 'date', expectedDate: 'date?', memo: 'str?', status: 'str', total: 'dec',
-    lines: { arr: { id: 'id?', itemId: 'id?', accountId: 'id?', description: 'str?', quantity: 'dec', rate: 'dec' } },
+    // The Ship To and each line's Customer:Job and Class travel too: an edit replaces the order's
+    // lines, so a line sent without them came back to the client with them wiped.
+    shipTo: 'strmap?', shipToCustomerId: 'id?', shipVia: 'str?', fob: 'str?',
+    lines: {
+      arr: {
+        id: 'id?', itemId: 'id?', accountId: 'id?', description: 'str?', quantity: 'dec', rate: 'dec',
+        customerId: 'id?', jobId: 'id?', classId: 'id?',
+      },
+    },
   },
   inventory_adjustment: {
     itemId: 'id', quantityChange: 'dec', unitCost: 'dec?', date: 'date', memo: 'str?', adjustmentAccountId: 'id?',

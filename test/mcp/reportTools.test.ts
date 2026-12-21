@@ -34,14 +34,13 @@ import { DRILLDOWN_REPORTS } from '@/lib/reports/drilldown';
 import { reportToTable, type StdReport } from '@/lib/reports/types';
 import { TXN_TYPE_KEYS, parseReportParams, reportParamsSchema } from '@/lib/validation/reports';
 import { findOperations, operationById } from '@/lib/agent/operations/registry';
+// ajv's draft 2020-12 validator: the test that uses it fails, saying why, when it is not installed.
+import { ajv2020 } from '@/test/helpers/ajv';
 
 type Any = Record<string, any>;
 const ID = '11111111-2222-4333-8444-555555555555';
 const ID2 = '99999999-2222-4333-8444-555555555555';
 const FILE = 'ab'.repeat(16);
-
-/** ajv is not a dependency of its own (electron-builder brings it): skip its checks without it. */
-const Ajv2020: any = await import('ajv/dist/2020').then((m) => m.default ?? m).catch(() => null);
 
 const REPORT: StdReport = {
   key: 'profit-loss',
@@ -211,7 +210,8 @@ describe('the copy of the report catalog and the app agree', () => {
     for (const name of ['list_reports', 'run_report']) expect((REPORT_TOOLS as Any[]).find((t) => t.name === name)!.description).toMatch(/find_operations[^.]*"1099"[^.]*"audit trail"/);
   });
 
-  it.skipIf(!Ajv2020)('every schema compiles as JSON Schema 2020-12, strictly, and agrees with the tool\'s own check', () => {
+  it('every schema compiles as JSON Schema 2020-12, strictly, and agrees with the tool\'s own check', () => {
+    const Ajv2020 = ajv2020();
     const ajv = new Ajv2020({ strict: true, allErrors: true });
     ajv.addKeyword({ keyword: 'patternHint', schemaType: 'string' });
     ajv.addKeyword({ keyword: 'anyOfHint', schemaType: 'string' });

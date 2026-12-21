@@ -3,7 +3,7 @@
  * the service share these rules).
  */
 import { describe, it, expect } from 'vitest';
-import { closestLabel, compactRowErrors, closestMatcher, createBatchMatchers, editDistance, normName, messagesByRow, renumberRowMessage, resolveBatchRows, type BatchLookupLists } from './batchEnterMatch';
+import { compactRowErrors, closestMatcher, createBatchMatchers, editDistance, normName, renumberRowMessage, resolveBatchRows, type BatchLookupLists } from './batchEnterMatch';
 import { isBlankBatchRow } from './batchEnterParse';
 import type { BatchEnterRow } from './batchEnterParse';
 
@@ -54,7 +54,7 @@ describe('createBatchMatchers', () => {
     expect(M.suggest('vendor', 'Office Depo')).toBe('Office Depot');
     expect(M.suggest('vendor', 'Completely Different')).toBeNull();
     expect(editDistance('kitten', 'sitting')).toBe(3);
-    expect(closestLabel('util', ['Utilities', 'Rent'])).toBe('Utilities');
+    expect(closestMatcher(['Utilities', 'Rent'])('util')).toBe('Utilities');
   });
 
   it('knows A/R and A/P control accounts', () => {
@@ -160,10 +160,7 @@ describe('resolveBatchRows', () => {
     });
     expect(jobs[1].errors.join(' ')).toMatch(/debits \(5\.00\) and credits \(4\.00\) must be equal/);
     expect(jobs[2].errors.join(' ')).toMatch(/Accounts Receivable line needs a customer/);
-
-    const by = messagesByRow(jobs);
-    expect(by.get(3)?.errors).toBe(jobs[1].errors);
-    expect(by.get(0)?.errors).toEqual([]);
+    expect(jobs[0].errors).toEqual([]);
   });
 
   it('warns about rows dated on or before the closing date (saving then needs the password)', () => {

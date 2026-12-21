@@ -170,7 +170,11 @@ export const PAGE_FORM_KEYS: Record<string, string> = {
   '/pay-bills': 'bill_payment',
 };
 
-/** Pages whose forms set their own default date through useSmartDefaults. */
+/**
+ * Pages whose forms set their own default date through useSmartDefaults, so they stay out of
+ * PAGE_FORM_KEYS. lib/smartDefaults.pages.gf.test.ts checks both lists against the pages that
+ * call the hook.
+ */
 export const SMART_DATE_PAGES = ['/bills', '/expenses', '/invoices', '/sales-receipts', '/estimates', '/sales-orders'];
 
 /** Write Checks / Expenses saves → the form key by payment method (a CC credit is its own form). */

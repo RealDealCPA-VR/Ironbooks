@@ -29,7 +29,7 @@ Import the statement file your bank gives you: PDF, a scan or phone photo, Excel
 
 **Where:** **Banking › Bank Feeds** (`/bank-feeds`)
 
-1. Open Bank Feeds / Import and choose "Import a statement file", or drop the file onto the window. In the menu: File > Import Bank File…. → **Banking › Bank Feeds** (`/bank-feeds`)
+1. Open Bank Feeds / Import and choose "Import a statement file", then choose the file or drop it onto the Import Transactions box. In the menu: File > Import Bank File…. → **Banking › Bank Feeds** (`/bank-feeds`)
 2. Choose the bank or credit card account the statement belongs to and check the rows that were read.
 3. Import, then review each line. → **Banking › Review bank transactions** (`/bank-review`)
 
@@ -159,7 +159,7 @@ Bank accounts lists your bank and credit card accounts with their balances. Each
 **Where:** **Banking › Bank accounts** (`/banking`)
 
 1. Open Bank accounts and add a new account. → **Banking › Bank accounts** (`/banking`)
-2. Choose the right type: a checking or savings account is a Bank account, a card is a Credit Card account.
+2. Pick its account in the Chart of Accounts, shown with its type: a checking or savings account is a Bank account, a card is a Credit Card account. If it is not on the list, add it in the Chart of Accounts first. → **Accounting › Chart of Accounts** (`/accounts`)
 3. Enter its balance on your start date in the Setup Interview, or import its history. → **Setup › Setup Interview** (`/onboarding`)
 
 *In the app: Help & Glossary → "How do I add a bank or credit card account?", or ask Ask AI.*

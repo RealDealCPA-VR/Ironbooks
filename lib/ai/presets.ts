@@ -26,6 +26,8 @@ export interface AiPreset {
   /** Where to get a key (cloud) or the program (local). */
   getUrl: string | null;
   getLabel: string | null;
+  /** The small print under the card in "Add AI", when `where` alone does not say it right. */
+  note?: string;
 }
 
 export const AI_PRESETS: AiPreset[] = [
@@ -172,11 +174,22 @@ export const AI_PRESETS: AiPreset[] = [
     needsKey: false,
     getUrl: null,
     getLabel: null,
+    // The address typed decides where it runs (lib/ai/tailnet.ts classifyEndpoint): this computer
+    // or your own network stays private; an internet address is saved as a cloud AI.
+    note: 'Private when it runs on this computer or your own network · an internet address counts as cloud AI: it needs an API key, and names and numbers are hidden before sending',
   },
 ];
 
 export function presetById(id: string): AiPreset | undefined {
   return AI_PRESETS.find((p) => p.id === id);
+}
+
+/** The small print under a preset's card in "Add AI" (app/ai-settings/page.tsx). */
+export function presetNote(p: AiPreset): string {
+  if (p.note) return p.note;
+  return p.where === 'cloud'
+    ? 'Cloud · needs an API key · names and numbers are hidden before sending'
+    : 'Runs on this computer · free · nothing leaves your PC';
 }
 
 function normUrl(u: string | null | undefined): string {

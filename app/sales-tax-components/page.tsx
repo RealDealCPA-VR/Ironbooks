@@ -41,6 +41,8 @@ interface TaxRate {
 interface TaxAgency {
   id: string;
   name: string;
+  /** false = inactive: not offered for a new component (gap F13-03). */
+  isActive?: boolean;
 }
 
 interface TaxComponent {
@@ -191,11 +193,14 @@ function ComponentEditor({
                   onChange={(e) => updateRow(i, 'agencyId', e.target.value)}
                 >
                   <option value="">— None —</option>
-                  {agencies.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
+                  {/* Active agencies, plus an inactive one this component is already paid to. */}
+                  {agencies
+                    .filter((a) => a.isActive !== false || (c.id && a.id === c.agencyId))
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.isActive === false ? `${a.name} (inactive)` : a.name}
+                      </option>
+                    ))}
                 </Select>
               </Td>
               <Td>

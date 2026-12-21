@@ -71,6 +71,10 @@ export function HomeCurrencyAdjustmentModal({
   const [date, setDate] = useState(() => todayISO());
   const [rates, setRates] = useState<Record<string, string>>({});
   const [memo, setMemo] = useState('');
+  // Save the rates entered here as the currency list's rates (the server's default, as in QB).
+  // Off: the rates are used for this adjustment only (gap audit F57-10: the route and the service
+  // took this choice, but the window never sent it).
+  const [updateList, setUpdateList] = useState(true);
   const [preview, setPreview] = useState<HcaPreview | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -78,6 +82,7 @@ export function HomeCurrencyAdjustmentModal({
     if (!open) return;
     setPreview(null);
     setMemo('');
+    setUpdateList(true);
     setRates(Object.fromEntries(foreign.map((c) => [c.code, String(Number(c.rateToBase))])));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -89,7 +94,7 @@ export function HomeCurrencyAdjustmentModal({
     }
     setBusy(true);
     try {
-      const body = { date, rates, memo: memo.trim() || null, preview: !post };
+      const body = { date, rates, memo: memo.trim() || null, preview: !post, updateCurrencyList: updateList };
       if (post) {
         await api.post('/api/currencies/home-currency-adjustment', body);
         toast('Home currency adjustment posted.', 'success');
@@ -156,6 +161,20 @@ export function HomeCurrencyAdjustmentModal({
                 />
               </div>
             ))}
+          </div>
+        )}
+        {foreign.length > 0 && (
+          <div className="flex items-start gap-3">
+            <input
+              id="hca-update-list"
+              type="checkbox"
+              checked={updateList}
+              onChange={(e) => setUpdateList(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-electric"
+            />
+            <label htmlFor="hca-update-list" className="text-sm text-navy/80 cursor-pointer">
+              Save these rates to the currency list, so new transactions use them (a rate set after this date is kept)
+            </label>
           </div>
         )}
         {preview && (

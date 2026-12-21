@@ -461,8 +461,9 @@ function totalsOf(facts: JobFact[]) {
 }
 
 /**
- * Compute per-job revenue (invoices, net of their discounts), cost (bills + checks / expenses)
- * and profit for a specific job, in home currency. Returns a full line-item breakdown.
+ * Compute per-job revenue (invoices net of their discounts, sales receipt lines tagged to the job,
+ * less credit memos), cost (bills + checks / expenses) and profit for a specific job, in home
+ * currency. Returns a full line-item breakdown.
  */
 export async function jobProfitability(ctx: ServiceContext, jobId: string): Promise<JobProfitability> {
   const job = await getJob(ctx, jobId);

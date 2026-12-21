@@ -54,8 +54,10 @@ describe('state withholding engine — hand-checked figures', () => {
   });
 
   it('bracket / exemption states (2025)', () => {
-    // VA: 52,000 − 8,500 − 930 = 42,570 → 60 + 60 + 600 + 1,470.275 = 2,190.275 / 26 = 84.24
-    expect(calc('VA', '2000.00', { allowances: 1 }).amount).toBe('84.24');
+    // VA, paid before July 2, 2025: 52,000 − 8,500 − 930 = 42,570 → 60 + 60 + 600 + 1,470.275 = 2,190.275 / 26 = 84.24
+    expect(calc('VA', '2000.00', { allowances: 1 }, 2025, 26, { payDate: '2025-03-14' }).amount).toBe('84.24');
+    // VA, paid after July 1, 2025: 52,000 − 8,750 − 930 = 42,320 → 720 + 1,455.90 = 2,175.90 / 26 = 83.69
+    expect(calc('VA', '2000.00', { allowances: 1 }, 2025, 26, { payDate: '2025-08-15' }).amount).toBe('83.69');
     // MA: FICA deduction capped at $2,000: (52,000 − 4,400 − 2,000) × 5% / 26 = 87.69
     expect(calc('MA', '2000.00', { allowances: 1 }, 2025, 26, { ficaTaxPerPeriod: '153.00' }).amount).toBe('87.69');
     // NJ married with no table chosen → table B: 51,000 → 300 + 600 + 24.50 = 924.50 / 26 = 35.56

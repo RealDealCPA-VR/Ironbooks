@@ -108,3 +108,30 @@ describe('columnRef', () => {
     expect(columnRef(52)).toBe('BA');
   });
 });
+
+describe('report notes', () => {
+  it('come after the totals, past a blank row, as text', () => {
+    const zip = new AdmZip(
+      buildXlsx({
+        title: 'General Ledger',
+        columns: [{ header: 'Amount', numeric: true }],
+        rows: [['10.00']],
+        totals: [['10.00']],
+        notes: ['Only the first 50,000 lines were included.', ' ', '2026'],
+      }),
+    );
+    const sheet = readEntry(zip, 'xl/worksheets/sheet1.xml');
+    // Title 1, blank 2, header 3, row 4, total 5, blank 6, notes 7 and 8.
+    expect(sheet).toContain('<row r="7"><c r="A7" t="inlineStr"><is><t xml:space="preserve">Only the first 50,000 lines were included.</t></is></c></row>');
+    expect(sheet).toContain('<row r="8"><c r="A8" t="inlineStr"><is><t xml:space="preserve">2026</t></is></c></row>');
+    expect(sheet).not.toContain('<row r="6">');
+    expect(sheet).not.toContain('<row r="9">');
+  });
+
+  it('a sheet without notes is unchanged', () => {
+    const input = { title: 'T', columns: [{ header: 'A' }], rows: [['x']] };
+    const a = readEntry(new AdmZip(buildXlsx(input)), 'xl/worksheets/sheet1.xml');
+    const b = readEntry(new AdmZip(buildXlsx({ ...input, notes: [] })), 'xl/worksheets/sheet1.xml');
+    expect(b).toBe(a);
+  });
+});

@@ -12,7 +12,7 @@
  * forms published by the IRS at irs.gov.
  */
 
-import { PDFDocument, StandardFonts, rgb, PageSizes } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, PageSizes, type PDFFont } from 'pdf-lib';
 import type { Form941Lines } from '@/lib/services/payrollReports';
 import { stampSandbox } from './sandboxStamp';
 
@@ -48,6 +48,26 @@ export function winAnsiText(text: string | null | undefined): string {
     else out += LETTER_FALLBACK[ch] ?? '?';
   }
   return out;
+}
+
+/**
+ * Break a note into lines no wider than `maxWidth` at `size`, at spaces (a word longer than the
+ * width stays whole). The forms' notes are sentences; drawn on one line they ran off the page.
+ */
+export function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
+  const lines: string[] = [];
+  let cur = '';
+  for (const word of winAnsiText(text).split(' ').filter(Boolean)) {
+    const next = cur ? `${cur} ${word}` : word;
+    if (cur && font.widthOfTextAtSize(next, size) > maxWidth) {
+      lines.push(cur);
+      cur = word;
+    } else {
+      cur = next;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
 }
 
 /** Format a decimal string / number as USD currency. */
@@ -515,9 +535,11 @@ export async function render941Pdf(input: Form941PdfInput): Promise<Uint8Array> 
   if (input.notes?.length) {
     cursor -= 6;
     for (const n of input.notes) {
-      ensure(12);
-      txt(n, ML, cursor, { size: 7.5, color: C_GRAY });
-      cursor -= 11;
+      for (const part of wrapText(n, regular, 7.5, MR - ML)) {
+        ensure(12);
+        txt(part, ML, cursor, { size: 7.5, color: C_GRAY });
+        cursor -= 11;
+      }
     }
   }
 
@@ -593,6 +615,8 @@ export interface Form940PdfInput {
   line14?: string;
   line15?: string;
   warnings?: string[];
+  /** Standing notes (lines the app cannot fill in), printed after the warnings. */
+  notes?: string[];
 }
 
 /**
@@ -604,7 +628,8 @@ export async function render940Pdf(input: Form940PdfInput): Promise<Uint8Array> 
   const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold    = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-  const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+  // Reassigned only when the warnings and notes at the end need a second page.
+  let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
 
   function hRule(y: number, x1 = ML, x2 = MR, thickness = 0.5, color = C_LIGHT) {
     page.drawLine({ start: { x: x1, y }, end: { x: x2, y }, thickness, color });
@@ -758,16 +783,30 @@ export async function render940Pdf(input: Form940PdfInput): Promise<Uint8Array> 
   });
   cursor -= 24;
 
-  for (const w of input.warnings ?? []) {
-    txt(w.length > 150 ? `${w.slice(0, 147)}...` : w, ML, cursor, { size: 7, color: C_GRAY });
-    cursor -= 10;
+  /** A new page when `space` more points would run past the bottom margin. */
+  function ensure(space: number) {
+    if (cursor - space < 16) {
+      page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      cursor = PAGE_H - 48;
+    }
+  }
+  // Whole sentences, wrapped: cut at 150 characters a warning lost what to do about it. Each line
+  // leaves room for the footer below it, so the footer never sits alone on a page.
+  for (const w of [...(input.warnings ?? []), ...(input.notes ?? [])]) {
+    for (const part of wrapText(w, regular, 7, MR - ML)) {
+      ensure(48);
+      txt(part, ML, cursor, { size: 7, color: C_GRAY });
+      cursor -= 10;
+    }
   }
   if (input.creditReduction?.rows.length) {
+    ensure(48);
     txt(`Credit reduction rates: ${input.creditReduction.source}`.slice(0, 160), ML, cursor, { size: 6.5, color: C_GRAY });
     cursor -= 10;
   }
 
   // ----- Footer -----
+  ensure(38);
   cursor -= 24;
   hRule(cursor, ML, MR, 0.5, C_LIGHT);
   cursor -= 14;

@@ -6,7 +6,8 @@
  * We verify:
  *   1. isConfigured(ctx) is false with neither, true with the environment variables.
  *   2. sendMail() throws VALIDATION (pointing at Preferences > Send Forms) when not configured.
- *   3. emailInvoice() throws VALIDATION when not configured, before loading the invoice.
+ *   3. Emailing an invoice the way the app does (emailSalesForm, behind POST
+ *      /api/invoices/[id]/email) throws VALIDATION when not configured, before loading the invoice.
  *
  * No real mail is sent; nodemailer is never given valid credentials.
  */
@@ -93,10 +94,10 @@ describe('email service — configuration guards', () => {
     });
   });
 
-  it('emailInvoice throws VALIDATION ServiceError when not configured', async () => {
-    const { emailInvoice } = await import('./email');
+  it('emailing an invoice throws VALIDATION ServiceError when not configured', async () => {
+    const { emailSalesForm } = await import('./salesForms');
     // It short-circuits before loading the invoice (the id does not exist).
-    await expect(emailInvoice(ctx, '00000000-0000-0000-0000-000000000000')).rejects.toSatisfy((err: unknown) => {
+    await expect(emailSalesForm(ctx, 'invoice', '00000000-0000-0000-0000-000000000000')).rejects.toSatisfy((err: unknown) => {
       return err instanceof ServiceError && err.code === 'VALIDATION' && err.message.includes('Email is not set up');
     });
   });

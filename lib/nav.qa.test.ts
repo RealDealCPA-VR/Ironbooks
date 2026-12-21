@@ -155,6 +155,7 @@ describe('page search', () => {
       ['Sales Order Fulfillment Worksheet', '/so-fulfillment'],
       ['Lead Center', '/leads'],
       ['Report Center', '/reports'],
+      // The Year-End Close page shows and sets the closing date (gap audit F29-04).
       ['Set Closing Date', '/year-end'],
       ['Pay Payroll Liabilities', '/pay-liabilities'],
     ];

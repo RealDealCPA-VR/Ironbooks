@@ -224,10 +224,13 @@ export async function startChatGptSignIn(ctx: ServiceContext, deps: StartDeps = 
     await a.undoing;
   }
 
-  const { allowCloudPurpose, getNetworkPolicy, setNetworkPolicy } = await import('./networkPolicy');
+  const { allowCloudPurpose, clearSignInCloudUndo, getNetworkPolicy, markSignInCloudUndo, setNetworkPolicy } = await import('./networkPolicy');
   const policyBefore = await getNetworkPolicy(ctx);
   const allowed = await allowCloudPurpose(ctx, 'ai');
   if (allowed.notice) fail(validation(allowed.notice));
+  // What the switch was before, kept with the company: if the app quits while the browser is
+  // open, the undo below never runs, and the policy then reads as it was (networkPolicy.ts).
+  if (allowed.changed) await markSignInCloudUndo(ctx, policyBefore);
   /**
    * Give back the cloud-AI permission this attempt turned on — only that one switch (other
    * Privacy & Network changes made meanwhile are kept), and only when no ChatGPT connection now
@@ -237,12 +240,16 @@ export async function startChatGptSignIn(ctx: ServiceContext, deps: StartDeps = 
     if (!allowed.changed) return;
     if ([...attempts.values()].some((a) => a !== attempt && a.companyId === ctx.companyId && a.result.status === 'pending')) return;
     try {
-      if ((await loadSettings(ctx)).providers.some((p) => p.kind === 'chatgpt')) return;
+      if ((await loadSettings(ctx)).providers.some((p) => p.kind === 'chatgpt')) {
+        await clearSignInCloudUndo(ctx);
+        return;
+      }
       const cur = await getNetworkPolicy(ctx);
       const cloudOptIn = { ...cur.cloudOptIn, ai: policyBefore.cloudOptIn.ai };
       const otherCloud = Object.entries(cloudOptIn).some(([k, v]) => k !== 'updates' && v);
       const mode = cur.mode === 'allow-cloud' && policyBefore.mode !== 'allow-cloud' && !otherCloud ? policyBefore.mode : cur.mode;
       await setNetworkPolicy(ctx, { mode, cloudOptIn, vendorLookupUrl: cur.vendorLookupUrl });
+      await clearSignInCloudUndo(ctx);
     } catch {
       /* the company file may be closed; nothing to give back there */
     }
@@ -288,6 +295,8 @@ export async function startChatGptSignIn(ctx: ServiceContext, deps: StartDeps = 
         /* the person can pick a model on the page */
       }
       const providerId = await saveChatGptConnection(ctx, creds, model);
+      // Connected: cloud AI is now in use, so there is nothing left to give back.
+      if (allowed.changed) await clearSignInCloudUndo(ctx).catch(() => undefined);
       attempt.result = { status: 'done', providerId, account: creds.email, model };
     } catch (err) {
       // OpenAI no longer knows the saved app registration: register afresh next time.

@@ -18,8 +18,8 @@ import { BarChart2, Bookmark, ChevronsDownUp, ChevronsUpDown, Filter, MessageSqu
 import { Button, Card, Input, Label, Modal, PageHeader, Select, Spinner, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { CATALOG_BY_KEY, REPORT_ACTIONS, relatedReports } from '@/lib/reports/catalog';
-import { reportToTable, type StdReport } from '@/lib/reports/types';
-import ReportToolbar, { type ExportTable } from './ReportToolbar';
+import { collapseReportRows, formattedTableRows, reportToTable, type StdReport } from '@/lib/reports/types';
+import ReportToolbar, { type ExportTable, type ReportHeader } from './ReportToolbar';
 import StdReportTable, { useCollapse } from './StdReportTable';
 import ReportFilters, { DATE_CHOICES, hasAdvancedFilters, type Params } from './ReportFilters';
 import { memorizeDatesNote } from '@/lib/reports/dates';
@@ -36,7 +36,7 @@ interface MemorizedRow {
   name: string;
   reportType: string;
   groupId: string | null;
-  config: { params?: Params; display?: { numberFormat?: unknown; title?: string; collapsed?: boolean; hiddenColumns?: string[] } };
+  config: { params?: Params; display?: { numberFormat?: unknown; title?: string; subtitle?: string; collapsed?: boolean; hiddenColumns?: string[] } };
 }
 
 interface Group {
@@ -92,6 +92,8 @@ export default function StdReportView({
   const [error, setError] = useState<string | null>(null);
   const [panel, setPanel] = useState<'none' | 'filters' | 'format'>('none');
   const [hidden, setHidden] = useState<Set<string>>(new Set());
+  // The toolbar's custom header (Customize), kept here so Memorize saves it with the report.
+  const [header, setHeader] = useState<ReportHeader>({ title: '', subtitle: '' });
   const [memorized, setMemorized] = useState<MemorizedRow | null>(null);
   const [format, setFormat] = useNumberFormat(memorized?.config.display?.numberFormat);
   const [memoOpen, setMemoOpen] = useState(false);
@@ -102,7 +104,7 @@ export default function StdReportView({
   const commentEdit = useCommentEditing(comments, setComments);
   const marks = useMemo(() => commentMarks(comments), [comments]);
   const { collapsed, setCollapsed, toggle, collapsible, allCollapsed, collapseAll, expandAll } = useCollapse(report);
-  // A memorized report opens as it was saved: its hidden columns and collapsed rows.
+  // A memorized report opens as it was saved: its hidden columns, collapsed rows and custom header.
   const restoredFor = useRef<string | null>(null);
   useEffect(() => {
     if (!memorized || !report || restoredFor.current === memorized.id) return;
@@ -110,6 +112,7 @@ export default function StdReportView({
     const d = memorized.config.display;
     if (Array.isArray(d?.hiddenColumns)) setHidden(new Set(d.hiddenColumns.filter((x): x is string => typeof x === 'string')));
     if (d?.collapsed === true) collapseAll();
+    setHeader({ title: typeof d?.title === 'string' ? d.title : '', subtitle: typeof d?.subtitle === 'string' ? d.subtitle : '' });
   }, [memorized, report, collapseAll]);
 
   // Re-read params when the URL changes (QuickZoom Back / Forward).
@@ -210,15 +213,20 @@ export default function StdReportView({
 
   const table: ExportTable | null = useMemo(() => {
     if (!report) return null;
-    const t = reportToTable({ ...report, columns: report.columns.filter((c, i) => i === 0 || !hidden.has(c.key)) });
+    // The report as it is on screen: its hidden columns left out and its collapsed rows folded.
+    const shown = collapseReportRows({ ...report, columns: report.columns.filter((c, i) => i === 0 || !hidden.has(c.key)) }, collapsed);
+    const t = reportToTable(shown);
     return {
       filename: reportKey,
       title: memorized?.config.display?.title || memorized?.name || report.title,
       subtitle: report.subtitle,
       columns: t.columns,
       rows: t.rows,
+      // A PDF prints the amounts in the Fonts & Numbers format; CSV and Excel keep plain amounts.
+      pdfRows: formattedTableRows(shown, format),
+      notes: report.notes,
     };
-  }, [report, hidden, reportKey, memorized]);
+  }, [report, hidden, collapsed, format, reportKey, memorized]);
 
   if (!entry) {
     return (
@@ -261,6 +269,9 @@ export default function StdReportView({
       <ReportToolbar
         table={table}
         disabled={loading}
+        reportKey={reportKey}
+        header={header}
+        onHeaderChange={setHeader}
         basisNav={basisNav}
         basis={
           !basisNav && !fixedBasis && entry.basis
@@ -341,6 +352,9 @@ export default function StdReportView({
         {panel === 'format' && (
           <div className="mt-3">
             <NumberFormatPanel format={format} onChange={setFormat} />
+            <p className="mt-2 text-xs text-navy/50" data-number-format-exports>
+              The printed page and PDF files show amounts this way. CSV and Excel files keep plain amounts, so a spreadsheet can add them up.
+            </p>
           </div>
         )}
       </Card>
@@ -467,9 +481,16 @@ export default function StdReportView({
         existing={memorized}
         config={{
           // The report on screen (ranParams), not the form's unapplied edits; memorized reports keep
-          // the basis they ran on (QB saves it with the report), and the columns shown.
+          // the basis they ran on (QB saves it with the report), the columns shown and the custom
+          // header (a scheduled or batch export prints it too: memorizedReports.ts runMemorizedRow).
           params: entry.basis && !ranParams.basis && report?.basis ? { ...ranParams, basis: report.basis } : ranParams,
-          display: { numberFormat: format, collapsed: allCollapsed, ...(hidden.size ? { hiddenColumns: [...hidden] } : {}) },
+          display: {
+            numberFormat: format,
+            collapsed: allCollapsed,
+            ...(hidden.size ? { hiddenColumns: [...hidden] } : {}),
+            ...(header.title.trim() ? { title: header.title.trim().slice(0, 200) } : {}),
+            ...(header.subtitle.trim() ? { subtitle: header.subtitle.trim().slice(0, 300) } : {}),
+          },
         }}
         onSaved={(row) => {
           setMemorized(row);
@@ -557,7 +578,8 @@ function MemorizeDialog({
       }
     >
       <p className="text-sm text-navy/60 mb-3">
-        Saves this report with its dates, filters and number format so you can run it again from Memorized Reports.{' '}
+        Saves this report with its dates, filters, number format and custom header so you can run it again from Memorized Reports.
+        The CSV and Excel files a schedule or Process Multiple Reports makes keep its hidden columns and collapsed rows, with plain amounts a spreadsheet can add up.{' '}
         {memorizeDatesNote(((config as { params?: Params }).params ?? {}) as Params, DATE_CHOICES)}
       </p>
       <div className="space-y-3">

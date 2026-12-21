@@ -4,11 +4,13 @@
  *
  *   {
  *     payDate, periodStart?, periodEnd?, memo?, periodsPerYear?,
+ *     toPrint?,            // Print later: each check with net pay waits in Print Checks
  *     employees: [{
  *       employeeId,
- *       hours?,            // hourly default (80 if omitted)
+ *       hours?,            // hourly: required unless amount or timeEntryIds is given
  *       amount?,           // gross override
  *       deductions?,       // [{ kind:'deduction', name, amount, payrollItemId? }]
+ *       payrollItemId?,    // earning item: the wages post to its expense account
  *       timeEntryIds?,     // pulled time entries (hours = sum x employee rate)
  *     }]
  *   }

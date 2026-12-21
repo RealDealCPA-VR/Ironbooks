@@ -55,9 +55,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const checked = physicalCountSchema.safeParse(body);
     if (!checked.success) throw bodyValidationError(checked.error);
 
-    // physicalCount is an average-cost operation: reject non-inventory item
-    // types and FIFO-tracked items (their stock lives in inventoryLayers and
-    // must be counted through the FIFO endpoints) before posting anything.
+    // Reject non-inventory item types before posting anything. FIFO-tracked items are counted
+    // through their cost layers (physicalCount).
     await assertPhysicalCountable(ctx, itemId);
 
     const result = await physicalCount(ctx, {

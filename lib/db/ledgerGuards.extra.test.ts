@@ -70,7 +70,8 @@ describe('undeclared keys and triggers added offline', () => {
     await db.execute(sql.raw(`CREATE TRIGGER sneaky BEFORE INSERT ON journal_entry_lines FOR EACH ROW EXECUTE FUNCTION sneaky_fn()`));
     // A look-alike name that isn't one the migrations ship counts too.
     await db.execute(sql.raw(`CREATE TRIGGER bka_lookalike BEFORE UPDATE ON accounts FOR EACH ROW EXECUTE FUNCTION sneaky_fn()`));
-    // Triggers on non-ledger tables are not the ledger's business.
+    // A trigger on a non-ledger table is not a ledger trigger (Verify Data's ledger check leaves it
+    // out), but opening the file removes it too (foreignDatabaseObjects, ledgerGuards.hostile.test.ts).
     await db.execute(sql.raw(`CREATE TRIGGER other_ok BEFORE UPDATE ON customers FOR EACH ROW EXECUTE FUNCTION sneaky_fn()`));
 
     const client = openDb(dir).client;
@@ -92,7 +93,8 @@ describe('undeclared keys and triggers added offline', () => {
 
     await ensureLedgerGuards(client, MIGRATIONS_FOLDER);
     expect(await extraLedgerTriggers(q, MIGRATIONS_FOLDER)).toEqual([]);
-    expect((await q<{ tgname: string }>(`SELECT tgname FROM pg_trigger WHERE tgname = 'other_ok'`)).length).toBe(1);
+    expect((await q<{ tgname: string }>(`SELECT tgname FROM pg_trigger WHERE tgname = 'other_ok'`)).length).toBe(0);
+    expect((await q<{ proname: string }>(`SELECT proname FROM pg_proc WHERE proname = 'sneaky_fn'`)).length).toBe(0);
     expect((await checkLedgerHealth(client, MIGRATIONS_FOLDER)).problems).toEqual([]);
   });
 });

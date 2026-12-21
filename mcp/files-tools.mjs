@@ -23,6 +23,10 @@
  *    embedded resource with its bytes in base64.
  *  - save_file: writes a staged file to an allowed folder. That is the 'file' class: a person
  *    always approves it (the save_file verb asks).
+ *  - remove_file: removes one of the agent's own staged files, or stops one of its unfinished
+ *    uploads (the remove_file verb), so an agent at its limits (AGENT_MAX_MB, AGENT_MAX_FILES,
+ *    UPLOADS_AT_ONCE) makes room at once instead of waiting a day. Only the copy Ironbooks holds
+ *    for this agent goes; nothing in the books. Asks nobody.
  *
  * The folder rules here follow lib/agent/files.ts allowedFolder, which Ironbooks applies to
  * save_file and the shell's paths. This file cannot import it: the connector is plain JavaScript.
@@ -40,6 +44,13 @@ export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 export const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 /** How long Ironbooks keeps a staged file (lib/agent/contract.ts STAGED_FILE_HOURS). */
 export const STAGED_FILE_HOURS = 24;
+/**
+ * Most one agent may keep with Ironbooks at once (lib/agent/files.ts AGENT_MAX_BYTES in MB,
+ * AGENT_MAX_FILES, UPLOADS_PER_AGENT unfinished uploads): what remove_file makes room in.
+ */
+export const AGENT_MAX_MB = 500;
+export const AGENT_MAX_FILES = 1000;
+export const UPLOADS_AT_ONCE = 5;
 
 export const FILE_URI_PREFIX = 'ironbooks://files/';
 
@@ -827,6 +838,7 @@ async function fetchFile(/** @type {any} */ client, /** @type {string} */ fileId
 }
 
 const NO_FILE = `There is no file with that file_id. Files are kept for ${STAGED_FILE_HOURS} hours; run the operation that made it again, or upload it again.`;
+const NOTHING_TO_REMOVE = `You hold no file or unfinished upload with that id: it may have been removed already, or cleared after ${STAGED_FILE_HOURS} hours. Nothing was removed.`;
 
 /** The resource ironbooks://files/<id>: one staged file. Null when there is none. */
 export async function readFileResource(/** @type {string} */ uri, /** @type {any} */ client) {
@@ -925,5 +937,23 @@ export const FILE_TOOLS = [
       ['file_id', 'folder', 'request_id'],
     ),
     handler: async (a, c) => settleLong(await verb(c, 'save_file', { fileId: a.file_id, folder: a.folder, name: a.name, requestId: a.request_id, reason: a.reason })),
+  },
+  {
+    name: 'remove_file',
+    title: 'Remove a file you no longer need',
+    changes: true,
+    // Gone for good, though only the copy Ironbooks holds for you: never anything in the books.
+    destructive: true,
+    description: `Remove a file Ironbooks holds for you (by its file_id), or stop an upload you started (by its upload id), so its room is free at once instead of after ${STAGED_FILE_HOURS} hours. You may keep at most ${AGENT_MAX_MB} MB and ${AGENT_MAX_FILES} files at once, and ${UPLOADS_AT_ONCE} unfinished uploads. Only your own files can be removed; nothing in the books changes. A request still waiting for a person that uses the file can no longer run once it is gone.`,
+    inputSchema: schema({ file_id: { ...FILE_ID, description: 'The file_id from an answer or from upload_file, or the upload id of an upload you will not finish.' } }, ['file_id']),
+    handler: async (a, c) => {
+      try {
+        await verb(c, 'remove_file', { fileId: a.file_id });
+      } catch (err) {
+        if (err instanceof Error && /** @type {any} */ (err).status === 404) throw new ToolError(NOTHING_TO_REMOVE);
+        throw err;
+      }
+      return { file_id: a.file_id, removed: true, said: 'Removed. Its room is free now.' };
+    },
   },
 ];

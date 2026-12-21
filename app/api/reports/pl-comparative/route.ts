@@ -8,6 +8,11 @@
  *   to         — current period end   (inclusive)
  *   priorFrom  — prior period start   (inclusive)
  *   priorTo    — prior period end     (inclusive)
+ *
+ * No screen calls this route (gap audit F19-12): P&L Comparative on screen runs the standard
+ * report profit-loss-prev-year (StdReportView). It stays for agents (agent operation
+ * reports.pl-comparative), always on accrual basis, and with any prior period;
+ * legacyReportRoutes.gf-B072.test.ts keeps its numbers equal to that report's for the year before.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

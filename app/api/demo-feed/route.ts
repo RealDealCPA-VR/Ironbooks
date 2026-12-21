@@ -1,6 +1,8 @@
 /**
  * POST /api/demo-feed — load sample bank transactions into staging for a bank account.
- * Lets the banking workflow be exercised without any external feed provider.
+ * Lets the banking workflow be exercised without any external feed provider. The screen that
+ * calls it is "Load sample transactions" on Review bank transactions, shown only in a practice
+ * copy (components/SampleBankLines.tsx); agents reach it as the always-ask demo-feed operation.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

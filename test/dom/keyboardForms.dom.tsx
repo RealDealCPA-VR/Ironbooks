@@ -3,11 +3,13 @@
 // form numbers, Esc on a changed form asks QuickBooks' "record your changes?", Enter records,
 // Ctrl+Alt+Y / Ctrl+Alt+V copy and paste a line, and QuickBooks' Tab order on transaction forms.
 import * as React from 'react';
-import { domTest, mount, press, typeText, equal, check, until, runDomTests, $, $$, button, focusedLabel, settle } from './kit';
+import { domTest, mount, press, typeText, equal, check, until, runDomTests, $, $$, button, click, focus, focusedLabel, settle, textOf } from './kit';
 import KeyboardBase from '@/components/KeyboardBase';
-import FormShortcuts from '@/components/FormShortcuts';
+import FormShortcuts, { SaveAndNewButton } from '@/components/FormShortcuts';
 import LeaveGuard from '@/components/LeaveGuard';
-import { DateInput, DocNumberInput, Input, Modal, Button } from '@/components/ui';
+import { TransactionNav, useDiscardGuard } from '@/components/TransactionNav';
+import { DateInput, DocNumberInput, Input, Modal, Button, Toaster } from '@/components/ui';
+import { TypeaheadSelect } from '@/components/TypeaheadSelect';
 import { setDateKeyToday, useGridKeys } from '@/lib/shortcuts';
 
 const val = (label: string) => $<HTMLInputElement>(`[aria-label="${label}"]`)!.value;
@@ -593,6 +595,263 @@ domTest('a form can give its own QuickBooks header order (Write Checks: account,
     seen.push(tabLabel());
   }
   equal(seen.join(' > '), 'acct > no > date > payee > memo > Account > Save & Close', 'check order');
+});
+
+// ---------------------------------------------------------------------------
+// Save & New
+// ---------------------------------------------------------------------------
+
+/** A form with Save & New. `save` decides what a save does: 'fail', 'ok' or 'ask' (a question first). */
+function SaveNewForm({ save }: { save: 'fail' | 'ok' | 'ask' }) {
+  const [open, setOpen] = React.useState(true);
+  const [opened, setOpened] = React.useState(0);
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [asking, setAsking] = React.useState(false);
+  const finish = () => {
+    setSaving(true);
+    window.setTimeout(() => {
+      setSaving(false);
+      if (save === 'fail') setError('The date is in a closed period.');
+      else setOpen(false);
+    }, 150);
+  };
+  return (
+    <>
+      <main>
+        <button
+          type="button"
+          data-shortcut="new"
+          onClick={() => {
+            setOpened((n) => n + 1);
+            setError('');
+            setOpen(true);
+          }}
+        >
+          New Invoice
+        </button>
+        <span data-opened>{opened}</span>
+        <span data-state>{open ? 'open' : 'closed'}</span>
+      </main>
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Create Invoices"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <SaveAndNewButton />
+            <Button loading={saving} onClick={() => (save === 'ask' ? setAsking(true) : finish())}>
+              Save &amp; Close
+            </Button>
+          </>
+        }
+      >
+        <Input aria-label="Memo" defaultValue="" />
+        {error && <p role="alert">{error}</p>}
+      </Modal>
+      <Modal
+        open={asking}
+        onClose={() => setAsking(false)}
+        title="This customer is over the credit limit"
+        footer={
+          <Button
+            onClick={() => {
+              setAsking(false);
+              finish();
+            }}
+          >
+            Yes
+          </Button>
+        }
+      >
+        <p>Save anyway?</p>
+      </Modal>
+    </>
+  );
+}
+
+const openedForms = () => $('[data-opened]')?.textContent;
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+domTest('Save & New: after a save that worked, a blank form opens', async () => {
+  await mount(
+    <>
+      <KeyboardBase />
+      <FormShortcuts />
+      <SaveNewForm save="ok" />
+    </>,
+  );
+  await click(button('Save & New'));
+  await until(() => openedForms() === '1', 'a new form after the save');
+  equal(state(), 'open', 'the new form is open');
+});
+
+domTest('Save & New: a save that asks a question first still opens the blank form afterwards', async () => {
+  await mount(
+    <>
+      <KeyboardBase />
+      <FormShortcuts />
+      <SaveNewForm save="ask" />
+    </>,
+  );
+  await click(button('Save & New'));
+  await until(() => !!button('Yes'), 'the question');
+  await click(button('Yes'));
+  await until(() => openedForms() === '1', 'a new form after answering Yes');
+});
+
+domTest('Save & New: after a save that failed, closing the form does not open a blank one', async () => {
+  await mount(
+    <>
+      <KeyboardBase />
+      <FormShortcuts />
+      <SaveNewForm save="fail" />
+    </>,
+  );
+  await click(button('Save & New'));
+  await until(() => !!$('[role="alert"]'), 'the error');
+  equal(state(), 'open', 'the form stays open on the error');
+  // The user gives up on this form. Save & New was waiting, for up to 15 seconds, for it to close.
+  await click(button('Cancel'));
+  equal(state(), 'closed', 'closed by Cancel');
+  await wait(500);
+  equal(openedForms(), '0', 'no blank form');
+  equal(state(), 'closed', 'still closed');
+});
+
+domTest('Save & New: after a save that failed, Esc on the form does not open a blank one either', async () => {
+  await mount(
+    <>
+      <KeyboardBase />
+      <FormShortcuts />
+      <SaveNewForm save="fail" />
+    </>,
+  );
+  await click(button('Save & New'));
+  await until(() => !!$('[role="alert"]'), 'the error');
+  await press('Escape');
+  await until(() => state() === 'closed', 'closed by Esc');
+  await wait(500);
+  equal(openedForms(), '0', 'no blank form');
+});
+
+// ---------------------------------------------------------------------------
+// A page's own Edit / Cancel edit on a form that was changed (Write Checks)
+// ---------------------------------------------------------------------------
+
+function PageFormWithList() {
+  const [loaded, setLoaded] = React.useState('new');
+  const [payee, setPayee] = React.useState('');
+  const scope = React.useRef<HTMLDivElement>(null);
+  const discard = useDiscardGuard();
+  const load = (what: string) => {
+    setLoaded(what);
+    setPayee(what === 'new' ? '' : 'Saved payee');
+  };
+  return (
+    <main>
+      <div ref={scope} data-shortcut-scope>
+        <TransactionNav sourceRef={loaded === 'new' ? null : `expense:${loaded}`} onPrevious={null} onNext={null} onRevert={() => load(loaded)} loadKey={loaded} />
+        <Input aria-label="Payee" value={payee} onChange={(e) => setPayee(e.target.value)} />
+        <button type="button" onClick={() => discard.askFirst(scope.current, () => load('new'))}>
+          Cancel edit
+        </button>
+      </div>
+      <button type="button" onClick={() => discard.askFirst(scope.current, () => load('check-7'))}>
+        Edit check 7
+      </button>
+      <span data-loaded>{loaded}</span>
+      {discard.dialog}
+    </main>
+  );
+}
+
+const loadedNow = () => $('[data-loaded]')?.textContent;
+const discardQuestion = () => $$('[role="dialog"], [role="alertdialog"]').find((d) => /Discard your changes/.test(d.textContent ?? '')) ?? null;
+
+domTest('Edit in the list on an untouched form opens the transaction at once', async () => {
+  await mount(<PageFormWithList />);
+  await click(button('Edit check 7'));
+  equal(loadedNow(), 'check-7', 'loaded');
+  check(!discardQuestion(), 'no question on an unchanged form');
+});
+
+domTest('Edit in the list, and Cancel edit, ask before discarding a check that was typed', async () => {
+  await mount(<PageFormWithList />);
+  await focusOn('Payee');
+  await typeText('Shell');
+  await click(button('Edit check 7'));
+  check(!!discardQuestion(), 'asks first');
+  equal(loadedNow(), 'new', 'nothing loaded yet');
+  equal(val('Payee'), 'Shell', 'the typed check is still there');
+  // No: stay on the typed check.
+  await click(button('Cancel', discardQuestion()!));
+  equal(val('Payee'), 'Shell', 'kept after Cancel');
+  // Yes: discard it and open the saved one.
+  await click(button('Edit check 7'));
+  await click(button('Discard changes'));
+  equal(loadedNow(), 'check-7', 'loaded after Discard changes');
+  // The saved check, changed, then "Cancel edit".
+  await focusOn('Payee');
+  await typeText('x');
+  await click(button('Cancel edit'));
+  check(!!discardQuestion(), 'Cancel edit asks too');
+  equal(loadedNow(), 'check-7', 'still on the check');
+});
+
+// A picker with no Quick Add (Class, Customer:Job, a report filter): text that is not on its list.
+function PickerForm({ quickAdd }: { quickAdd?: boolean }) {
+  const [id, setId] = React.useState('c1');
+  const [asked, setAsked] = React.useState('');
+  return (
+    <>
+      <TypeaheadSelect
+        aria-label="Class"
+        value={id}
+        onChange={setId}
+        choices={[
+          { id: 'c1', label: 'East' },
+          { id: 'c2', label: 'West' },
+        ]}
+        onUnknown={quickAdd ? setAsked : undefined}
+      />
+      <input aria-label="Memo" />
+      <output data-chosen>{id || 'none'}</output>
+      <output data-asked>{asked}</output>
+      <Toaster />
+    </>
+  );
+}
+
+domTest('a picker without Quick Add says so when the text typed is not on its list', async () => {
+  await mount(<PickerForm />);
+  const picker = $<HTMLInputElement>('[aria-label="Class"]');
+  await focus(picker, 'the Class picker');
+  picker!.select();
+  await typeText('Nrth');
+  await press('Escape'); // closes only the list
+  await focus($('[aria-label="Memo"]'), 'the next field');
+  // The choice is cleared (never the entry that was there before), and the person is told why
+  // the field is suddenly empty. It used to clear without a word.
+  equal($('[data-chosen]')!.textContent, 'none', 'nothing is chosen');
+  equal(picker!.value, '', 'the field is empty');
+  await until(() => textOf().includes('"Nrth" is not on the list'), 'a message names the text that was not found');
+});
+
+domTest('a picker with Quick Add hands the text over instead, without that message', async () => {
+  await mount(<PickerForm quickAdd />);
+  const picker = $<HTMLInputElement>('[aria-label="Class"]');
+  await focus(picker, 'the Class picker');
+  picker!.select();
+  await typeText('Nrth');
+  await press('Escape');
+  await focus($('[aria-label="Memo"]'), 'the next field');
+  equal($('[data-asked]')!.textContent, 'Nrth', 'the form is asked about the name');
+  await settle(100);
+  check(!textOf().includes('is not on the list'), 'no message: the form offers to add it');
 });
 
 void runDomTests();

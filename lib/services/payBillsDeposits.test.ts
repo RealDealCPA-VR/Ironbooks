@@ -36,7 +36,7 @@ import type { ServiceContext } from './_base';
 import { createAccount } from './accounts';
 import { postJournalEntry } from './posting';
 import { trialBalance } from './reports';
-import { payBills, voidBillPayment } from './billPayments';
+import { payBills, updateBillPayment, voidBillPayment } from './billPayments';
 import {
   createDeposit,
   getDeposit,
@@ -490,6 +490,43 @@ describe('pay-bills-deposits package', () => {
       expect(items.map((i) => i.id)).not.toContain(srId);
       const tb = await trialBalance(ctx);
       expect(tb.balanced).toBe(true);
+    });
+  });
+
+  describe('editing a payment that took a discount', () => {
+    it('refuses a change that names no discount instead of paying the discount in cash', async () => {
+      const billId = await seedBill('300.00', 'BILL-D9');
+      const base = { vendorId, method: 'check' as const, paymentAccountId: acct['1000'] };
+      const payment = await payBills(ctx, {
+        ...base,
+        date: new Date('2025-07-10'),
+        discountAccountId: acct['4900'],
+        applications: [{ billId, amountApplied: '294.00', discountTaken: '6.00' }],
+      });
+      const bankBefore = await balance('1000');
+      const discBefore = await balance('4900');
+
+      // What a caller reads back is the bill settled for 300.00. Sent back as it is, on another
+      // day: it used to post 300.00 out of the bank and no discount.
+      await expect(
+        updateBillPayment(ctx, payment.id, { ...base, date: new Date('2025-07-12'), applications: [{ billId, amountApplied: '300.00' }] }),
+      ).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringMatching(/early-payment discount of 6\.00/) });
+      expect(await balance('1000')).toBe(bankBefore);
+      expect(await balance('4900')).toBe(discBefore);
+
+      // With the discount named, the same change saves and the cash stays 294.00.
+      const saved = await updateBillPayment(ctx, payment.id, {
+        ...base,
+        date: new Date('2025-07-12'),
+        discountAccountId: acct['4900'],
+        applications: [{ billId, amountApplied: '294.00', discountTaken: '6.00' }],
+      });
+      expect(saved.amount).toBe('294.00');
+      expect(await balance('1000')).toBe(bankBefore);
+      expect(await balance('4900')).toBe(discBefore);
+      const [bill] = await db.select().from(bills).where(eq(bills.id, billId));
+      expect(Number(bill.balanceDue)).toBeCloseTo(0, 2);
+      expect((await trialBalance(ctx)).balanced).toBe(true);
     });
   });
 });

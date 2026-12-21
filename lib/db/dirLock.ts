@@ -12,7 +12,8 @@
  * HEARTBEAT_MS, so its modification time — stamped by the file system holding the folder — stays
  * fresh. An existing lock is stale (taken over) when:
  *  - it is this process's own lock (a handle re-opened after a restore copied it back, …);
- *  - it was written on this computer by a process that no longer runs;
+ *  - it was written on this computer by a process that no longer runs (this computer: the same
+ *    name AND a network adapter in common, see sameComputer);
  *  - it has had no heartbeat for STALE_MS (a crash or power cut on another computer). The age is
  *    measured against a probe file written in the same folder, so clock differences between
  *    computers on a network share do not matter.
@@ -26,6 +27,7 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { ServiceError } from '@/lib/services/errors';
 
@@ -38,6 +40,8 @@ interface LockInfo {
   hostname: string;
   startedAt: string;
   heartbeatAt: string;
+  /** Short hashes of the holder's network adapters (sameComputer). Absent in older locks. */
+  nics?: string[];
 }
 
 interface HeldLock {
@@ -113,11 +117,48 @@ function folderNow(dir: string): number {
   }
 }
 
-const isOwn = (info: LockInfo | null) => !!info && info.pid === process.pid && info.hostname === os.hostname();
+/**
+ * This computer's network adapters, as short hashes of their hardware addresses (the addresses
+ * themselves are not written into a folder other people can read).
+ */
+function machineNics(): string[] {
+  if (dirLockTestHooks.nics) return dirLockTestHooks.nics();
+  const out = new Set<string>();
+  try {
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const n of list ?? []) {
+        if (n.internal || !n.mac || /^(00[:-]){5}00$/.test(n.mac)) continue;
+        out.add(createHash('sha256').update(n.mac.toLowerCase()).digest('hex').slice(0, 12));
+      }
+    }
+  } catch {
+    /* no adapter list: the name is all there is */
+  }
+  return [...out].sort();
+}
+
+/**
+ * Was this lock written on THIS computer? The computer name alone is not enough: two PCs set up
+ * from one image, or two laptops both called "DESKTOP", share a name. The second one then took a
+ * live lock of the first for "written here by a process that no longer runs" (that process id
+ * does not exist on it) and opened the file while it was in use. So the lock also carries its
+ * computer's network adapters, and counts as written here only when one of them is in this
+ * computer too. A lock without them (an older version, or a computer with no adapter) is judged
+ * by the name, as before.
+ */
+function sameComputer(info: LockInfo): boolean {
+  if (info.hostname !== os.hostname()) return false;
+  if (!Array.isArray(info.nics) || info.nics.length === 0) return true;
+  const mine = machineNics();
+  if (mine.length === 0) return true;
+  return info.nics.some((n) => mine.includes(n));
+}
+
+const isOwn = (info: LockInfo | null) => !!info && info.pid === process.pid && sameComputer(info);
 
 function isStale(dir: string, lock: { info: LockInfo | null; mtimeMs: number }): boolean {
   const { info } = lock;
-  if (info && info.hostname === os.hostname()) {
+  if (info && sameComputer(info)) {
     if (info.pid === process.pid || !pidAlive(info.pid)) return true;
   }
   return folderNow(dir) - lock.mtimeMs > STALE_MS;
@@ -132,7 +173,7 @@ function installExitHook() {
 }
 
 /** Tests only: runs between judging a lock stale and taking it over (another process acts now). */
-export const dirLockTestHooks: { afterStaleCheck?: () => void } = {};
+export const dirLockTestHooks: { afterStaleCheck?: () => void; /** Stands in for this computer's adapters. */ nics?: () => string[] } = {};
 
 /**
  * Remove a lock judged stale — only if it is still exactly that lock. Two processes may judge the
@@ -205,7 +246,7 @@ export function acquireDirLock(dir: string, onLost?: (host: string) => void): vo
   if (held.has(dir)) return;
   const file = path.join(dir, LOCK_FILE);
   const now = new Date().toISOString();
-  const info: LockInfo = { pid: process.pid, hostname: os.hostname(), startedAt: now, heartbeatAt: now };
+  const info: LockInfo = { pid: process.pid, hostname: os.hostname(), startedAt: now, heartbeatAt: now, nics: machineNics() };
   let holder: string | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {

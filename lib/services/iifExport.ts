@@ -30,6 +30,7 @@ import {
   priceLevels,
   salesReps,
   salesTaxCodes,
+  taxAgencies,
   taxRateComponents,
   taxRates,
   vendorTypes,
@@ -437,10 +438,21 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
     // each, qbImport importIifTaxRates); its percentage is written from that rate, which is exact,
     // not from the item's price, which holds 2 decimals (7.125% went out as 7.13%).
     const rateRows = await ctx.db
-      .select({ id: taxRates.id, name: taxRates.name, rate: taxRates.rate })
+      .select({ id: taxRates.id, name: taxRates.name, rate: taxRates.rate, agencyId: taxRates.agencyId })
       .from(taxRates)
       .where(eq(taxRates.companyId, ctx.companyId));
     const rateByName = new Map(rateRows.map((r) => [r.name.trim().toLowerCase(), r]));
+    // The agency a sales tax item is paid to goes out in TAXVEND, as QuickBooks writes it, and the
+    // agency's liability account in the item's ACCNT when the item links none (the import reads
+    // both back: qbImport importIifTaxRates).
+    const agencyById = new Map(
+      (
+        await ctx.db
+          .select({ id: taxAgencies.id, name: taxAgencies.name, liabilityAccountId: taxAgencies.liabilityAccountId })
+          .from(taxAgencies)
+          .where(eq(taxAgencies.companyId, ctx.companyId))
+      ).map((a) => [a.id, a] as const),
+    );
     const taxItemByName = new Map(rows.filter((i) => i.type === 'sales_tax').map((i) => [i.name.trim().toLowerCase(), i]));
     const components = await ctx.db
       .select({ taxRateId: taxRateComponents.taxRateId, name: taxRateComponents.name, rate: taxRateComponents.rate })
@@ -471,8 +483,16 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
       return i.salesPrice ? `${Money.of(i.salesPrice).toString()}%` : '';
     };
 
+    /** The agency of a single sales tax item's rate (a group's parts carry their members'). */
+    const agencyOf = (i: (typeof rows)[number]) => {
+      if (i.type !== 'sales_tax' || groupMembers.has(i.id)) return undefined;
+      const agencyId = rateByName.get(i.name.trim().toLowerCase())?.agencyId;
+      return agencyId ? agencyById.get(agencyId) : undefined;
+    };
+
     const itemCols = [
       'NAME', 'INVITEMTYPE', 'DESC', 'ACCNT', 'ASSETACCNT', 'COGSACCNT', 'PRICE', 'COST', 'TAXABLE', 'REORDERPOINT', 'HIDDEN', 'QNTY', 'VALUE',
+      'TAXVEND',
       ...itemLabels.map((_, n) => `CUSTFLD${n + 1}`),
     ];
     const itemRow = (i: (typeof rows)[number]) => ({
@@ -482,7 +502,7 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
       INVITEMTYPE:
         i.type === 'sales_tax' ? (groupMembers.has(i.id) ? 'STAX' : 'COMPTAX') : qbItemType(i.type, hasBom.has(i.id) && i.type === 'inventory'),
       DESC: i.description,
-      ACCNT: acctPath(i.incomeAccountId),
+      ACCNT: acctPath(i.incomeAccountId ?? agencyOf(i)?.liabilityAccountId ?? null),
       // Only inventory carries an asset account: a PART (non-inventory) row with one reads back as
       // inventory (older exports wrote inventory as PART).
       ASSETACCNT: i.type === 'inventory' ? acctPath(i.assetAccountId) : '',
@@ -497,6 +517,8 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
       TAXABLE: i.taxable ? 'Y' : 'N',
       REORDERPOINT: i.reorderPoint ?? '',
       HIDDEN: i.isActive ? 'N' : 'Y',
+      // A group's parts carry their members' agencies (its members' own rows name them).
+      TAXVEND: agencyOf(i)?.name ?? '',
     });
     w.section('INVITEM', itemCols, rows.filter((i) => !groupMembers.has(i.id)).map(itemRow));
     // Second item block, as QuickBooks' own list export writes it: each sales tax group followed by

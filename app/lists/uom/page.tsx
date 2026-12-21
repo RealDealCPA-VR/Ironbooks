@@ -144,9 +144,11 @@ export default function UomPage() {
         }
       />
       <Card className="p-6">
-        <p className="mb-4 text-sm text-navy/60">
-          Buy by the case and sell by the each: stock is always counted in the base unit, and a quantity entered in another
-          unit is converted (2 cases of 12 = 24 each).
+        {/* Sales and purchase lines carry no unit yet (no column, no conversion), so saying a quantity
+            "is converted" would lead people to type 2 for two cases and move stock by 2 each. */}
+        <p className="mb-4 text-sm text-navy/60" data-uom-note>
+          Stock is always counted in the base unit. Give an item a set on the Items page. Sales and purchase forms do not
+          take a unit yet, so enter every quantity in the base unit: 2 cases of 12 are entered as 24 each.
         </p>
         {sets.length === 0 ? (
           <EmptyState icon={Ruler} title="No unit of measure sets yet" message="Create a set such as “Count — Each, Case of 12”." />
@@ -269,6 +271,10 @@ export default function UomPage() {
               </div>
             ))}
           </div>
+          <p className="text-xs text-navy/60" data-uom-defaults-note>
+            Buy in, Sell in and Ship in are kept with the set. Forms do not use them yet: quantities are entered in the
+            base unit.
+          </p>
         </div>
       </Modal>
       <ConfirmDialog

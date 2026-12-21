@@ -245,8 +245,19 @@ function StartForm({
     setUndoing(true);
     try {
       // The reconciliation shown here: refused if another window undid or finished one since.
-      await api.post('/api/reconciliations/undo', { bankAccountId, expectStatementDate: info.lastReconciledDate });
-      toast('Last reconciliation undone.', 'success');
+      const undone = await api.post<{ adjustmentsKept?: Array<{ description: string; amount: string }> }>('/api/reconciliations/undo', {
+        bankAccountId,
+        expectStatementDate: info.lastReconciledDate,
+      });
+      const kept = undone?.adjustmentsKept ?? [];
+      toast(
+        kept.length
+          ? `Last reconciliation undone. Still in the register: ${kept
+              .map((k) => `${k.description} ${formatCurrency(k.amount)}`)
+              .join(', ')}. Tick ${kept.length === 1 ? 'it' : 'them'} when you reconcile again; do not enter ${kept.length === 1 ? 'it' : 'them'} a second time.`
+          : 'Last reconciliation undone.',
+        kept.length ? 'info' : 'success',
+      );
       // Refresh the info panel and the history list.
       const refreshed = await api.get<ReconcileInfo>(
         `/api/reconciliations/info?bankAccountId=${bankAccountId}`,
@@ -389,7 +400,7 @@ function StartForm({
       <ConfirmDialog
         open={confirmUndo}
         title="Undo last reconciliation?"
-        message={`Undo the last completed reconciliation for ${info?.bankName ?? 'this account'}? Its cleared transactions will become un-cleared and the beginning balance will roll back to the previous statement.`}
+        message={`Undo the last completed reconciliation for ${info?.bankName ?? 'this account'}? Its cleared transactions will become un-cleared and the beginning balance will roll back to the previous statement. A service charge or interest entered with it stays in the register: tick it when you reconcile again, and do not enter it a second time.`}
         confirmLabel="Undo"
         tone="danger"
         loading={undoing}
@@ -424,6 +435,8 @@ function ReconcileSession({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmAdjust, setConfirmAdjust] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
+  /** Unmark All asks first: it throws away every tick made so far in this reconciliation. */
+  const [confirmUnmarkAll, setConfirmUnmarkAll] = useState(false);
   /** Lines whose cleared mark is being saved (each stays disabled until its own answer). */
   const [toggling, setToggling] = useState<ReadonlySet<string>>(() => new Set());
   /** Toggles sent so far: only the latest answer's totals are shown (answers can cross). */
@@ -439,6 +452,9 @@ function ReconcileSession({
   const [chargeAccountId, setChargeAccountId] = useState('');
   const [interestAmount, setInterestAmount] = useState('');
   const [interestAccountId, setInterestAccountId] = useState('');
+  // A foreign-currency account: the rate for the adjustments (blank = the Currencies list's rate,
+  // which is today's, not the statement's).
+  const [adjRate, setAdjRate] = useState('');
   const [applyingAdjustments, setApplyingAdjustments] = useState(false);
 
   // Pay credit card prompt (shown after completing a CC reconciliation)
@@ -446,6 +462,8 @@ function ReconcileSession({
   const [payAccountId, setPayAccountId] = useState('');
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(() => todayISO());
+  // A foreign-currency card: the rate on the payment date (blank = the Currencies list's rate).
+  const [payRate, setPayRate] = useState('');
   const [paying, setPaying] = useState(false);
 
   // Load account info (beginning balance / CC detection) + GL accounts for the
@@ -584,6 +602,7 @@ function ReconcileSession({
       action: string;
       serviceCharge?: { amount: string; accountId: string };
       interestEarned?: { amount: string; accountId: string };
+      exchangeRate?: string;
     } = { action: 'adjustments' };
     if (chargeAmount && Number(chargeAmount) > 0) {
       if (!chargeAccountId) {
@@ -603,11 +622,15 @@ function ReconcileSession({
       toast('Enter a service charge and/or interest amount.', 'danger');
       return;
     }
+    // A foreign-currency account posts the home value at the rate typed (the service and the
+    // route accept it; blank leaves the Currencies list's rate).
+    if (info?.currency && adjRate.trim()) body.exchangeRate = adjRate.trim();
     setApplyingAdjustments(true);
     try {
       await api.patch<Progress>(`/api/reconciliations/${recon.id}`, body);
       setChargeAmount('');
       setInterestAmount('');
+      setAdjRate('');
       toast('Adjustments posted and cleared.', 'success');
       await loadLines();
     } catch (err) {
@@ -632,6 +655,8 @@ function ReconcileSession({
         paymentAccountId: payAccountId,
         amount: payAmount,
         date: payDate ? new Date(payDate).toISOString() : undefined,
+        // A foreign-currency card: the rate typed (blank = the Currencies list's rate).
+        ...(info?.currency && payRate.trim() ? { exchangeRate: payRate.trim() } : {}),
       });
       toast('Credit card payment recorded.', 'success');
       setShowPayCC(false);
@@ -863,6 +888,25 @@ function ReconcileSession({
               </Select>
             </div>
           </div>
+          {info?.currency && (
+            <div className="mt-4 max-w-xs">
+              <Label htmlFor="recon-adj-rate">
+                Exchange rate on {fmtDate(recon.statementDate)} (1 {info.currency} = ? home)
+              </Label>
+              <Input
+                id="recon-adj-rate"
+                type="number"
+                step="0.00000001"
+                min="0.00000001"
+                placeholder="Currencies list rate"
+                value={adjRate}
+                onChange={(e) => setAdjRate(e.target.value)}
+              />
+              <p className="text-xs text-navy/40 mt-1">
+                The home-currency value of these amounts. Leave blank to use today&apos;s rate from the Currencies list.
+              </p>
+            </div>
+          )}
           <div className="mt-4 flex justify-end">
             <Button
               variant="secondary"
@@ -952,6 +996,23 @@ function ReconcileSession({
               onChange={(e) => setPayDate(e.target.value)}
             />
           </div>
+          {info?.currency && (
+            <div>
+              <Label htmlFor="recon-pay-rate">Exchange rate (1 {info.currency} = ? home)</Label>
+              <Input
+                id="recon-pay-rate"
+                type="number"
+                step="0.00000001"
+                min="0.00000001"
+                placeholder="Currencies list rate"
+                value={payRate}
+                onChange={(e) => setPayRate(e.target.value)}
+              />
+              <p className="text-xs text-navy/40 mt-1">
+                The rate on the payment date. Leave blank to use today&apos;s rate from the Currencies list.
+              </p>
+            </div>
+          )}
         </div>
       </Modal>
 
@@ -971,9 +1032,28 @@ function ReconcileSession({
               <Button variant="secondary" size="sm" onClick={() => handleMarkAll(true)} loading={markingAll} disabled={markingAll || lines.every((l) => l.isCleared)}>
                 Mark All
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => handleMarkAll(false)} disabled={markingAll || !lines.some((l) => l.isCleared)}>
+              <Button
+                variant="secondary"
+                size="sm"
+                // One tick is undone as easily as it was made; more than one is asked about first.
+                onClick={() => (lines.filter((l) => l.isCleared).length > 1 ? setConfirmUnmarkAll(true) : handleMarkAll(false))}
+                disabled={markingAll || !lines.some((l) => l.isCleared)}
+              >
                 Unmark All
               </Button>
+              <ConfirmDialog
+                open={confirmUnmarkAll}
+                title="Unmark all?"
+                message={`Clear the ticks on all ${lines.filter((l) => l.isCleared).length} transactions marked so far? You would have to tick each one again from the statement.`}
+                confirmLabel="Unmark All"
+                tone="danger"
+                loading={markingAll}
+                onConfirm={async () => {
+                  await handleMarkAll(false);
+                  setConfirmUnmarkAll(false);
+                }}
+                onClose={() => setConfirmUnmarkAll(false)}
+              />
             </div>
           )}
         </div>

@@ -14,6 +14,11 @@
  *
  * Equity and net income are included unchanged (same logic as balanceSheet in reports.ts).
  * The report queries posted GL activity, not cached account balances, for accuracy.
+ *
+ * No screen calls it: the Balance Sheet screens run the standard report engine. It stays because
+ * agents read it through /api/reports/balance-sheet-classified, and must get the numbers the
+ * screens show: legacyReportRoutes.gf-B072.test.ts checks it against the Balance Sheet report
+ * (gap audit F19-12).
  */
 import { and, eq, sql } from 'drizzle-orm';
 import { accounts, journalEntries, journalEntryLines } from '@/lib/db/schema';

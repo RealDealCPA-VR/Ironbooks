@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { addCollectionNote, listCollectionNotes } from '@/lib/services/incomeTracker';
 import { routeError, requireJsonObject } from '@/lib/routeErrors';
+import { parseDateInput } from '@/lib/validation/helpers';
 
 export async function GET(req: NextRequest) {
   try {
@@ -27,8 +28,10 @@ export async function POST(req: NextRequest) {
     if (typeof b.customerId !== 'string') {
       return NextResponse.json({ error: 'customerId is required', code: 'VALIDATION' }, { status: 400 });
     }
-    const follow = typeof b.followUpDate === 'string' && b.followUpDate ? new Date(b.followUpDate) : null;
-    if (follow && Number.isNaN(follow.getTime())) {
+    // parseDateInput: a day that does not exist ("2026-02-30") is refused. A bare `new Date`
+    // rolled it over to March 2. A follow-up date that is not text is refused too, not dropped.
+    const follow = typeof b.followUpDate === 'string' && b.followUpDate ? parseDateInput(b.followUpDate) : null;
+    if (b.followUpDate != null && b.followUpDate !== '' && !follow) {
       return NextResponse.json({ error: 'followUpDate is not a valid date', code: 'VALIDATION' }, { status: 400 });
     }
     const note = await addCollectionNote(ctx, {

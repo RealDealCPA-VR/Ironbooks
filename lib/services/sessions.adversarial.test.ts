@@ -18,11 +18,11 @@ import {
   enterSingleUserMode,
   exitSingleUserMode,
   getSingleUserMode,
-  listSessionsForAdmin,
   signOutOtherSessions,
   signOutSession,
   startSession,
   touchSession,
+  whoIsLoggedIn,
 } from './sessions';
 import { getNetworkPolicy, setNetworkPolicy } from './networkPolicy';
 
@@ -80,7 +80,11 @@ describe('sessions — adversarial', () => {
     const clerk = ctx(coA, clerkA, c.id, 'accountant');
     const viewer = ctx(coA, viewerA, v.id, 'viewer');
     for (const who of [clerk, viewer]) {
-      await expect(listSessionsForAdmin(who)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      // "Who is logged in" shows them their own session only, never the admin's.
+      const seen = await whoIsLoggedIn(who);
+      expect(seen.isAdmin).toBe(false);
+      expect(seen.sessions.map((s) => s.id)).toEqual([who === clerk ? c.id : v.id]);
+      expect(seen.sessions.map((s) => s.id)).not.toContain(a.id);
       await expect(signOutOtherSessions(who)).rejects.toMatchObject({ code: 'FORBIDDEN' });
       await expect(signOutSession(who, a.id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
       await expect(enterSingleUserMode(who)).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -149,8 +153,9 @@ describe('sessions — adversarial', () => {
     await endAll();
     const a = await startSession(db, { userId: adminA, companyId: coA });
     await startSession(db, { userId: adminB, companyId: coB, remoteAddr: '100.90.1.1', viaHost: true });
-    const list = await listSessionsForAdmin(ctx(coA, adminA, a.id, 'owner'));
-    expect(list.map((s) => s.userEmail)).not.toContain('admin-b@adv.local');
+    const seen = await whoIsLoggedIn(ctx(coA, adminA, a.id, 'owner'));
+    expect(seen.sessions.map((s) => s.userEmail)).not.toContain('admin-b@adv.local');
+    expect(seen.connectedCount).toBe(1); // B's session is not counted either
   });
 
   it("Company A's admin cannot sign out Company B's sessions", async () => {

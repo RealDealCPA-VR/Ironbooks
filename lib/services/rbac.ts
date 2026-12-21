@@ -65,33 +65,7 @@ export interface CompanyMember {
   isOwner: boolean;
 }
 
-/** All members of the active company (user_companies join users). Owner always reports 'owner'. */
-export async function listMembers(ctx: ServiceContext): Promise<CompanyMember[]> {
-  const [company] = await ctx.db
-    .select({ ownerId: companies.ownerId })
-    .from(companies)
-    .where(eq(companies.id, ctx.companyId));
-  const rows = await ctx.db
-    .select({
-      userId: userCompanies.userId,
-      role: userCompanies.role,
-      email: users.email,
-      name: users.name,
-    })
-    .from(userCompanies)
-    .innerJoin(users, eq(users.id, userCompanies.userId))
-    .where(eq(userCompanies.companyId, ctx.companyId));
-  return rows.map((r) => {
-    const isOwner = r.userId === company?.ownerId;
-    return {
-      userId: r.userId,
-      email: r.email,
-      name: r.name,
-      role: (isOwner ? 'owner' : (r.role as Role)) ?? 'viewer',
-      isOwner,
-    };
-  });
-}
+// The members list is lib/services/users.ts listUsers (GET /api/users, Users & Roles).
 
 const ALL_ROLES: Role[] = ['owner', 'admin', 'accountant', 'viewer'];
 

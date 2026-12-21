@@ -7,6 +7,10 @@
  * Returns DashboardInsights (see lib/services/dashboard.ts): fiscal-YTD KPIs,
  * A/R aging totals, A/P due soon, 6-month P&L trend, overdue invoices, bills due
  * this week, low-stock count, and the latest reconciliation status.
+ *
+ * No screen calls this route (gap audit F28-10): the Home page reads the same getDashboardInsights
+ * on the server (app/dashboard/page.tsx), so the two cannot differ. It stays for agents (agent
+ * operation dashboard) and API callers.
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

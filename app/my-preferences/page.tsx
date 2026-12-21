@@ -9,17 +9,24 @@
  */
 import * as React from 'react';
 import { User } from 'lucide-react';
-import { PageHeader } from '@/components/ui';
+import { Card, PageHeader } from '@/components/ui';
+import { AppearanceControls } from '@/components/AppearancePicker';
 import { PREFERENCE_CATEGORIES } from '@/lib/preferences';
 import PreferencePane from '@/app/settings/PreferencePane';
 
-/** The QB categories that have a My Preferences side. */
-const MY_CATEGORIES = PREFERENCE_CATEGORIES.filter((c) => c.my.length > 0 || Boolean(c.notes?.my));
+/**
+ * Appearance (light / dark / auto and the accent color) first, then the QB categories that have a
+ * My Preferences side. Appearance is not a stored preference (lib/useTheme.ts keeps it on this
+ * computer), but it is the person's own choice, and the help and the Desktop View note send
+ * people here for it.
+ */
+const APPEARANCE = { id: 'appearance', label: 'Appearance' };
+const MY_CATEGORIES = [APPEARANCE, ...PREFERENCE_CATEGORIES.filter((c) => c.my.length > 0 || Boolean(c.notes?.my))];
 
 export default function MyPreferencesPage() {
   const [tab, setTab] = React.useState<string>(() => MY_CATEGORIES.find((c) => c.id === 'sendForms')?.id ?? MY_CATEGORIES[0]?.id ?? '');
 
-  // Deep links: /my-preferences?tab=sendForms.
+  // Deep links: /my-preferences?tab=sendForms, ?tab=appearance.
   React.useEffect(() => {
     const want = new URLSearchParams(window.location.search).get('tab');
     if (want && MY_CATEGORIES.some((c) => c.id === want)) setTab(want);
@@ -51,7 +58,21 @@ export default function MyPreferencesPage() {
             </button>
           ))}
         </nav>
-        <div className="min-w-0 flex-1">{tab && <PreferencePane key={tab} categoryId={tab} accounts={[]} myOnly />}</div>
+        <div className="min-w-0 flex-1">
+          {tab === APPEARANCE.id ? (
+            // The same controls as Preferences > Appearance and the top bar's appearance button.
+            <Card className="p-8">
+              <h2 className="mb-1 text-lg font-bold text-navy">Appearance</h2>
+              <p className="mb-6 text-sm text-navy/50">
+                How Ironbooks looks on this computer, the window frame included. Printed forms and reports always print on
+                white.
+              </p>
+              <AppearanceControls />
+            </Card>
+          ) : (
+            tab && <PreferencePane key={tab} categoryId={tab} accounts={[]} myOnly />
+          )}
+        </div>
       </div>
     </main>
   );

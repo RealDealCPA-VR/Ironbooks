@@ -1,6 +1,11 @@
 /**
  * GET /api/accountant/sales-tax/liability?from=YYYY-MM-DD&to=YYYY-MM-DD&basis=accrual|cash
  * Sales Tax Liability report (per agency + component), tied to the GL (accrual).
+ *
+ * Agent-only: no screen calls this route. The screens show the standard report sales-tax-liability
+ * (/reports/std/sales-tax-liability, app/reports/sales-tax redirects there), which reads the same
+ * salesTaxLiabilityReport. It stays as the agent read accountant.sales-tax.liability (gap audit
+ * F28-09; agentOnlyReportRoutes.gf-B049.test.ts).
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

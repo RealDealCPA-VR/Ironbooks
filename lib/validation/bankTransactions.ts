@@ -76,6 +76,17 @@ export const createBankAccountSchema = z.object({
   ),
 });
 
+/**
+ * PATCH /api/bank-accounts/:id — change a linked bank account's name or account number. Like the
+ * schema above it refuses nothing the service accepts; the service checks each field.
+ */
+export const updateBankAccountSchema = z.object({
+  bankName: zLenient(z.string().max(255)).describe('New name of the bank or card issuer (at most 255 characters); leave out to keep the name.'),
+  accountNumber: zLenient(z.string().max(100).nullable()).describe(
+    'New full account number at the bank (at most 100 characters); leave out to keep the number, send "" for none. A masked number such as "••••6789" cannot be saved.',
+  ),
+});
+
 /** POST /api/demo-feed — load made-up sample lines into the feed of a bank account, for trying the bank feed. */
 export const loadDemoFeedSchema = z.object({
   bankAccountId: z

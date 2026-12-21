@@ -16,7 +16,7 @@ import { users, companies, customers, items, invoices } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
 import { createAccount } from './accounts';
 import { trialBalance } from './reports';
-import { committedQuantity } from './inventory';
+import { stockStatus } from './inventory';
 import {
   createSalesOrder,
   getSalesOrder,
@@ -140,10 +140,12 @@ describe('Sales order fulfillment (QA)', () => {
     expect(boltShip).toBeLessThanOrEqual(5);
 
     // Worksheet "committed" agrees with the inventory module (Stock Status by Item).
+    const stock = await stockStatus(ctx);
     for (const id of [it_.bolt, it_.nut, it_.neg]) {
       const row = ws.items.find((i) => i.itemId === id)!;
-      expect(row.committedToOrders).toBe(await committedQuantity(ctx, id));
+      expect(row.committedToOrders).toBe(stock.rows.find((r) => r.id === id)!.committed);
     }
+    expect(stock.rows.find((r) => r.id === it_.bolt)!.committed).toBe('8.0000'); // 3 + 4 + 1, void order left out
     expect(ws.items.find((i) => i.itemId === it_.bolt)!.available).toBe('-3.0000'); // 5 - 8
     expect(ws.totals.shippableAmount).toBe(
       ws.orders.reduce((s, o) => s + Number(o.shippableAmount), 0).toFixed(2),

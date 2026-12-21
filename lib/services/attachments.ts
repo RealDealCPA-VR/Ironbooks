@@ -32,6 +32,7 @@ import {
   expenses,
   formTemplates,
   invoices,
+  itemReceipts,
   items,
   journalEntries,
   leads,
@@ -227,6 +228,8 @@ const FILING_TABLES = {
   form_template: formTemplates,
   // J9 (feature round, accountant): Make Deposits has an attachment panel too.
   deposit: deposits,
+  // Gap audit F14-03: Receive Items has one too (the packing slip that came with the goods).
+  item_receipt: itemReceipts,
 } as const;
 
 /**
@@ -254,6 +257,7 @@ const RECORD_AREAS: Record<keyof typeof FILING_TABLES, Area | null> = {
   lead: 'customers',
   form_template: null,
   deposit: 'banking',
+  item_receipt: 'inventory',
 };
 
 function isFilingType(t: string): t is keyof typeof FILING_TABLES {
@@ -266,15 +270,6 @@ function isFilingType(t: string): t is keyof typeof FILING_TABLES {
  * Preferences, like the company name and address it prints beside.
  */
 export const BRAND_LOGO_ENTITY = 'company_brand';
-
-/** The area guarding a document filed to `entityType` (unfiled / free-form: Lists). */
-export function attachmentArea(entityType: string | null | undefined, action: Action): Area | null {
-  if (entityType === BRAND_LOGO_ENTITY) return action === 'view' ? null : 'company';
-  if (!entityType || !isFilingType(entityType)) return 'lists';
-  const area = RECORD_AREAS[entityType];
-  if (area === null) return action === 'view' ? null : 'company';
-  return area;
-}
 
 /**
  * prefsperms: what a document filed to `entityType` really needs - the record's own ACTIVITY
@@ -457,10 +452,14 @@ export async function listUnfiledAttachments(ctx: ServiceContext): Promise<Attac
   return rows as AttachmentRow[];
 }
 
-/** Every document in the company file, optionally filtered by name/description text. */
+/**
+ * Every document in the company file, optionally filtered by name/description text, or to the
+ * documents filed to one record type (the Doc Center's "Other" picker lists the references that
+ * have documents filed as Other: that type has no list of its own).
+ */
 export async function searchAttachments(
   ctx: ServiceContext,
-  opts: { q?: string; limit?: number } = {},
+  opts: { q?: string; limit?: number; entityType?: string } = {},
 ): Promise<AttachmentRow[]> {
   const q = opts.q?.trim();
   const pattern = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
@@ -468,6 +467,8 @@ export async function searchAttachments(
   const visible = viewableCondition(ctx);
   const conds: SQL[] = [eq(attachments.companyId, ctx.companyId)];
   if (pattern) conds.push(or(ilike(attachments.filename, pattern), ilike(attachments.description, pattern))!);
+  const entityType = opts.entityType?.trim();
+  if (entityType) conds.push(eq(attachments.entityType, entityType));
   if (visible) conds.push(visible);
   const rows = await ctx.db
     .select()

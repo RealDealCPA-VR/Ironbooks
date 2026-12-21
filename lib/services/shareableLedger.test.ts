@@ -59,6 +59,20 @@ describe('shareable ledger', () => {
     expect(sheetXml(zip, 8)).toContain('Consulting');
   });
 
+  // Gap audit G2: the Customers and Vendors sheets read the stored balance column, which nothing
+  // maintains, so the copy handed to an accountant or lender showed 0.00 for everyone.
+  it('Customers and Vendors sheets carry the balances the ledger has', async () => {
+    const { listCustomersWithBalances } = await import('./customers');
+    const { listVendorsWithBalances } = await import('./vendors');
+    const zip = new AdmZip((await buildShareableLedgerXlsx(rich.ctx)).buffer);
+    const owing = (await listCustomersWithBalances(rich.ctx, { includeInactive: true })).filter((c) => Number(c.balance) !== 0);
+    const owed = (await listVendorsWithBalances(rich.ctx, { includeInactive: true })).filter((v) => Number(v.balance) !== 0);
+    expect(owing.length).toBeGreaterThan(0);
+    expect(owed.length).toBeGreaterThan(0);
+    for (const c of owing) expect.soft(sheetXml(zip, 6), `customer ${c.displayName}`).toContain(`<v>${Number(c.balance)}</v>`);
+    for (const v of owed) expect.soft(sheetXml(zip, 7), `vendor ${v.displayName}`).toContain(`<v>${Number(v.balance)}</v>`);
+  });
+
   it('builds a multi-page PDF summary', async () => {
     const { buffer, filename } = await buildShareableLedgerPdf(rich.ctx);
     expect(filename).toMatch(/\.pdf$/);

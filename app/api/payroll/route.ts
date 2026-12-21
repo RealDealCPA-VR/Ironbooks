@@ -7,13 +7,17 @@
  *   ?includeVoided=true     — include voided paychecks (flagged isVoid: true).
  *
  * POST body accepts EITHER a single `grossPay` amount OR itemized `earnings`:
- *   earnings: [{ kind: 'regular'|'overtime'|'bonus'|'commission', hours?, rate?, amount }]
- * Gross = sum of earning lines when provided.
+ *   earnings: [{ kind: 'regular'|'overtime'|'bonus'|'commission'|'sick'|'vacation', hours?, rate?, amount, payrollItemId? }]
+ * Gross = sum of earning lines when provided. Sick and vacation lines need their hours: they come
+ * off the employee's leave balance (lib/payrollLeave.ts).
  *
  * Taxes: leave `taxes` / `employerTaxes` out and the server calculates federal withholding,
  * Social Security and Medicare (employee + employer), FUTA, SUI/SDI and workers' comp from the
  * year's tables — the same engine as pay runs. To change a calculated tax, send
  * `taxOverrides: [{ payrollItemId, amount }]` naming a TAX payroll item (never a typed name).
+ *
+ * `toPrint: true` (Print later) puts the check in the Print Checks queue, which assigns its check
+ * number when it prints; a $0 net check is not queued.
  *
  * POST /api/payroll?preview=true — calculate the paycheck without saving or posting it.
  */

@@ -29,6 +29,19 @@ palette, the look, the voice and the prompt prefix used for every image here.
 The desktop app icon (`site/assets/icon-256.png`) stays as it is: the logo here is its flat
 counterpart for documents, the website and marketing.
 
+To make the app's own icon again from a new picture, run `scripts/icon-from-image.ps1` from the
+repository root on Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/icon-from-image.ps1 -SourceImage path\to\picture.png
+```
+
+It trims the plain background around the tile, crops it square, rounds the corners and writes
+`build/icon.png` (1024 px, the icon electron-builder packages), `build/icon.ico` (16 to 256 px,
+the Windows program and window icon) and `app/icon.png` (the favicon inside the app). Without
+`-SourceImage` it reads `build/icon-source.png`, which is not in the repository: `build/` is
+ignored apart from the two icons. Pass `-NoCrop` when the picture is already just the tile.
+
 ## The posts and ads
 
 The images have room for a headline but no words baked in, so copy can change without a new image.

@@ -8,7 +8,9 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GLOSSARY, GLOSSARY_KEYS, glossaryAnchor, lookupTerm } from './glossary';
+import * as glossaryModule from './glossary';
+import { GLOSSARY, GLOSSARY_KEYS, glossaryAnchor } from './glossary';
+import { searchTerms } from './kb';
 import { matchIntents, navIntents } from './nav-actions';
 import { computeJournalBalance, journalPayloadAmount, normalizeAmount } from './journalBalance';
 import { allWorkflowHrefs, buildAccountBalances, HOME_WORKFLOW } from './homeWorkflow';
@@ -53,14 +55,17 @@ describe('glossary', () => {
     }
   });
 
-  it('lookupTerm resolves keys, names and aliases case-insensitively', () => {
-    expect(lookupTerm('A/R')?.key).toBe('ar');
-    expect(lookupTerm('accounts payable')?.key).toBe('ap');
-    expect(lookupTerm('Undeposited Funds')?.key).toBe('undeposited-funds');
-    expect(lookupTerm('OBE')?.key).toBe('opening-balance-equity');
-    expect(lookupTerm('debit')?.key).toBe('debit-credit');
-    expect(lookupTerm('  ')).toBeNull();
-    expect(lookupTerm('flux capacitor')).toBeNull();
+  it('the search people use (lib/kb searchTerms) resolves names and aliases case-insensitively', () => {
+    // Gap audit F35-08: lib/glossary.ts had its own lookupTerm that nothing called; the Help page
+    // search and Ask AI find terms through searchTerms, so that is what is pinned here.
+    expect('lookupTerm' in glossaryModule).toBe(false);
+    expect(searchTerms('A/R')[0]?.key).toBe('ar');
+    expect(searchTerms('accounts payable')[0]?.key).toBe('ap');
+    expect(searchTerms('Undeposited Funds')[0]?.key).toBe('undeposited-funds');
+    expect(searchTerms('OBE')[0]?.key).toBe('opening-balance-equity');
+    expect(searchTerms('debit')[0]?.key).toBe('debit-credit');
+    expect(searchTerms('  ')).toEqual([]);
+    expect(searchTerms('flux capacitor')).toEqual([]);
     expect(glossaryAnchor('ar')).toBe('term-ar');
   });
 

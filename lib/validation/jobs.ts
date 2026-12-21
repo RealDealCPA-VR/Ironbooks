@@ -26,6 +26,11 @@ export const updateJobSchema = z.object({
   status: z.string().optional().describe('Job status text, such as "active" or "inactive"; leave out to keep it.'),
   /** B4: Job Type list entry (null clears it). */
   jobTypeId: zUuid.nullish().describe('Id of a Job Type list entry; leave out to keep it, or send null to clear it.'),
+  /** Only `true`: making a job inactive is the DELETE (it needs the right to delete). */
+  isActive: z
+    .literal(true)
+    .optional()
+    .describe('Send true to make an inactive job active again. To make a job inactive, use DELETE instead.'),
 });
 export type UpdateJobBody = z.infer<typeof updateJobSchema>;
 

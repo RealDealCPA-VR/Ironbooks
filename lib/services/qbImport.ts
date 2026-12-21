@@ -66,6 +66,7 @@ import {
   journalEntryLines,
   priceLevels,
   salesReps,
+  taxRateComponents,
   taxRates,
   vendors as vendorsTable,
 } from '@/lib/db/schema';
@@ -87,7 +88,7 @@ import { controlSideOfAccount, customerKey, customerKeyIndex, loadQbNameResolver
 import { assertPeriodOpen } from './fiscalPeriods';
 import { createType } from './typeLists';
 import { createSalesRep } from './salesReps';
-import { createTaxRate } from './salesTax';
+import { createTaxAgency, createTaxRate, listTaxAgencies, updateTaxAgency, updateTaxRate } from './salesTax';
 import { setComponents } from './combinedTax';
 import { createBudget, setBudgetLine, listBudgets } from './budgets';
 import { companyFiscalYearEnd, fiscalWindowFor } from './reportEngine';
@@ -2033,7 +2034,7 @@ async function importIIFRows(
   await runListRegistry(env, parsed.lists, 'early');
 
   // ---- Sales tax rates of the file's sales tax items (the customers below name them) ----
-  const taxGroups = await importIifTaxRates(ctx, counts, parsed.items, parsed.taxGroupMembers);
+  const taxGroups = await importIifTaxRates(ctx, counts, parsed.items, parsed.taxGroupMembers, lookup);
 
   // ---- Customers (parents first; "Customer:Job" → sub-customer + job) ----
   await importIifCustomers(ctx, counts, parsed.customers);
@@ -2589,16 +2590,99 @@ export function mapIifItemType(
   return 'non_inventory';
 }
 
-/** True for QB item types that carry a bill of materials. */
-export function isAssemblyType(raw: string | undefined): boolean {
-  const k = (raw ?? '').trim().toUpperCase().replace(/[\s_-]/g, '');
-  return k === 'ASSEMBLY' || k === 'INVASSY' || k === 'INVENTORYASSEMBLY' || k === 'ASSY' || k === 'INVASSEMBLY';
-}
-
 /** "8.25%" → 8.25 (percent), else null. */
 function percentOf(raw: string | undefined): string | null {
   const m = /^\s*(-?\d+(?:\.\d+)?)\s*%\s*$/.exec(raw ?? '');
   return m ? m[1] : null;
+}
+
+/**
+ * The tax agency a sales tax item's TAXVEND names: the agency of that name (case aside), else a
+ * new one. A new one gets the item's ACCNT (in QuickBooks, the liability account the item's tax
+ * goes to) as its liability account, the project owner's choice for imported agencies: nothing
+ * posts there, but the Sales Tax Liability report and Pay Sales Tax then count
+ * that account's entries too (salesTax.ts updateTaxAgency), as a converted file's tax sits in it.
+ * An agency already in the books keeps the account it has. An item's account that is not in the
+ * books is left out quietly: the item's own import already says so. An inactive agency is not
+ * given to a new assignment (salesTax.ts assertTaxAgencyActive): the rate gets none, and a note
+ * says why. Returns null when no agency is given.
+ */
+async function taxAgencyFinder(ctx: ServiceContext, counts: ImportCounts, lookup: AccountLookup) {
+  const byName = new Map((await listTaxAgencies(ctx)).map((a) => [a.name.trim().toLowerCase(), a] as const));
+  /** Agencies this import added: only those take an item's account. */
+  const added = new Set<string>();
+  // Sales Tax Payable is in the report whatever the agency names, so naming it is never left out.
+  const salesTaxPayableId = await systemAccountIdOrNull(ctx, 'sales_tax_payable');
+  /** The agency's liability account after the item's ACCNT is looked at (unchanged unless set). */
+  const giveAccount = async (
+    itemName: string,
+    agency: { id: string; name: string; liabilityAccountId: string | null },
+    accountRef: string,
+  ): Promise<string | null> => {
+    const acct = resolveAccount(lookup, accountRef);
+    if (!acct || acct.type !== 'liability' || acct.id === agency.liabilityAccountId) return agency.liabilityAccountId;
+    if (added.has(agency.id) && !agency.liabilityAccountId) {
+      try {
+        return (await updateTaxAgency(ctx, agency.id, { liabilityAccountId: acct.id })).liabilityAccountId;
+      } catch (caught) {
+        const err = importRowError(caught) ?? caught;
+        if (!(err instanceof ServiceError && err.code === 'VALIDATION')) throw err;
+        counts.issues.push({
+          entity: 'item',
+          name: itemName,
+          reason: 'note',
+          message: `Its account "${accountRef}" was not made the liability account of its tax agency "${agency.name}": ${err.message}`,
+        });
+        return agency.liabilityAccountId;
+      }
+    }
+    if (acct.id !== salesTaxPayableId) {
+      counts.issues.push({
+        entity: 'item',
+        name: itemName,
+        reason: 'note',
+        message: `Its tax agency "${agency.name}" ${added.has(agency.id) ? 'was given the account of an item above it in this file' : 'was already in the books'}, so this item's account "${accountRef}" is not the agency's liability account, and the Sales Tax Liability report does not count it. If the agency's tax is kept in that account, set it as the agency's liability account under Sales tax items.`,
+      });
+    }
+    return agency.liabilityAccountId;
+  };
+  return async (itemName: string, agencyName: string, accountRef = ''): Promise<string | null> => {
+    const key = agencyName.trim().toLowerCase();
+    let agency = byName.get(key);
+    if (!agency) {
+      try {
+        agency = await createTaxAgency(ctx, { name: agencyName.trim() });
+      } catch (caught) {
+        const err = importRowError(caught) ?? caught;
+        if (err instanceof ServiceError && err.code === 'VALIDATION') {
+          counts.issues.push({
+            entity: 'item',
+            name: itemName,
+            reason: 'note',
+            message: `Its tax agency "${agencyName}" was not added: ${err.message} Its sales tax rate has no agency; set it under Sales tax items.`,
+          });
+          return null;
+        }
+        throw err;
+      }
+      added.add(agency.id);
+      byName.set(key, agency);
+    }
+    if (!agency.isActive) {
+      counts.issues.push({
+        entity: 'item',
+        name: itemName,
+        reason: 'note',
+        message: `Its tax agency "${agency.name}" is inactive, so its sales tax rate was given no agency. Make the agency active again on the Sales tax items list, then set it on this item.`,
+      });
+      return null;
+    }
+    if (accountRef.trim()) {
+      const liabilityAccountId = await giveAccount(itemName, agency, accountRef);
+      if (liabilityAccountId !== agency.liabilityAccountId) byName.set(key, { ...agency, liabilityAccountId });
+    }
+    return agency.id;
+  };
 }
 
 /**
@@ -2620,6 +2704,13 @@ function percentOf(raw: string | undefined): string | null {
  * same file never got it). It does not wait for the item to be new either: books an earlier
  * version imported hold the item without its rate, and importing the file again adds it.
  *
+ * Each rate is paid to the tax agency its row names in TAXVEND (QuickBooks writes there the
+ * vendor the tax is paid to). Left out, every imported rate had no agency, and its tax showed
+ * under no agency on the Sales Tax Liability report and in Pay Sales Tax. A rate already in the
+ * books with no agency gets the file's the same way; one with an agency keeps it. A group's parts
+ * then carry their member's agency (below). An agency this import adds takes the item's ACCNT as
+ * its liability account (taxAgencyFinder).
+ *
  * Returns `explained`, the groups (lowercase names) it has already said got no rate, and why; and
  * `groupPercent`, the percentage of each group it made a combined rate for (lowercase name →
  * "7.75"), which the group's item is given as a single tax item is given its own (importIifItems).
@@ -2628,25 +2719,76 @@ async function importIifTaxRates(
   ctx: ServiceContext,
   counts: ImportCounts,
   rows: IIFItem[],
-  groupMembers: IIFTaxGroupMember[] = [],
+  groupMembers: IIFTaxGroupMember[],
+  lookup: AccountLookup,
 ): Promise<{ explained: Set<string>; groupPercent: Map<string, string> }> {
   const explained = new Set<string>();
   const groupPercent = new Map<string, string>();
   const done = { explained, groupPercent };
   if (!groupMembers.length && !rows.some((item) => percentOf(item.price))) return done;
   const rates = await nameMap(ctx, taxRates);
+  const agencyFor = await taxAgencyFinder(ctx, counts, lookup);
+  // Rates in the books with no agency (a combined rate is left out: its parts carry the agencies).
+  const combined = new Set(
+    (await ctx.db.selectDistinct({ id: taxRateComponents.taxRateId }).from(taxRateComponents).where(eq(taxRateComponents.companyId, ctx.companyId))).map((r) => r.id),
+  );
+  const noAgency = new Map(
+    (await ctx.db.select({ id: taxRates.id, name: taxRates.name, agencyId: taxRates.agencyId }).from(taxRates).where(eq(taxRates.companyId, ctx.companyId)))
+      .filter((r) => !r.agencyId && !combined.has(r.id))
+      .map((r) => [r.name.toLowerCase(), r.id] as const),
+  );
+  /** New rates whose row names no agency: one note lists them. */
+  const unnamed: string[] = [];
   for (const item of rows) {
     const pct = percentOf(item.price);
-    if (!pct || rates.has(item.name.toLowerCase()) || mapIifItemType(item.itemType, item) !== 'sales_tax') continue;
+    if (!pct || mapIifItemType(item.itemType, item) !== 'sales_tax') continue;
+    const agencyName = item.raw?.TAXVEND?.trim() ?? '';
+    const key = item.name.toLowerCase();
+    if (rates.has(key)) {
+      const id = noAgency.get(key);
+      if (!id || !agencyName) continue;
+      const agencyId = await agencyFor(item.name, agencyName, item.incomeAccount);
+      if (!agencyId) continue;
+      try {
+        await updateTaxRate(ctx, id, { agencyId });
+        noAgency.delete(key);
+        counts.issues.push({
+          entity: 'item',
+          name: item.name,
+          reason: 'note',
+          message: `Its sales tax rate had no tax agency: it is now paid to "${agencyName}", the agency this file names.`,
+        });
+      } catch (caught) {
+        const err = importRowError(caught) ?? caught;
+        if (err instanceof ServiceError && err.code === 'VALIDATION') {
+          counts.issues.push({ entity: 'item', name: item.name, reason: 'validation', message: `Tax agency not set: ${err.message}` });
+        } else throw err;
+      }
+      continue;
+    }
+    const agencyId = agencyName ? await agencyFor(item.name, agencyName, item.incomeAccount) : null;
     try {
-      const r = await createTaxRate(ctx, { name: item.name, rate: Money.of(pct).dividedBy(100).toFixed(6) });
-      rates.set(item.name.toLowerCase(), r.id);
+      const r = await createTaxRate(ctx, { name: item.name, rate: Money.of(pct).dividedBy(100).toFixed(6), agencyId });
+      rates.set(key, r.id);
+      if (!agencyName) unnamed.push(item.name);
     } catch (caught) {
       const err = importRowError(caught) ?? caught;
       if (err instanceof ServiceError && err.code === 'VALIDATION') {
         counts.issues.push({ entity: 'item', name: item.name, reason: 'validation', message: `Tax rate not created: ${err.message}` });
       } else throw err;
     }
+  }
+  if (unnamed.length) {
+    const names = unnamed.slice(0, 10).map((n) => `"${n}"`).join(', ') + (unnamed.length > 10 ? ` and ${unnamed.length - 10} more` : '');
+    counts.issues.push({
+      entity: 'list',
+      name: 'Sales tax agencies',
+      reason: 'note',
+      message:
+        unnamed.length === 1
+          ? `This file names no tax agency for the sales tax item ${names}, so its rate was added without one. Set the agency it is paid to under Sales tax items.`
+          : `This file names no tax agency for the sales tax items ${names}, so their rates were added without one. Set the agency each is paid to under Sales tax items.`,
+    });
   }
   if (!groupMembers.length) return done;
 

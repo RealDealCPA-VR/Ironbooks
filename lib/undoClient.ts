@@ -13,7 +13,11 @@
  */
 import type { UndoTracker, WriteInfo } from '@/lib/client';
 
-/** API resources with Undo (must match the adapters in lib/services/undo.ts). */
+/**
+ * API resources with Undo (must match the adapters in lib/services/undo.ts). Every other write
+ * (paychecks, sales orders, item receipts, inventory adjustments, time entries, ...) has none, and
+ * the README and the "fix a mistake" help name exactly these: lib/kb/undoCoverage.gf-B062.test.ts.
+ */
 export const UNDO_RESOURCES = {
   invoices: { list: false },
   bills: { list: false },
@@ -28,6 +32,9 @@ export const UNDO_RESOURCES = {
   'purchase-orders': { list: false },
   transfers: { list: false },
   'vendor-credits': { list: false },
+  // DELETE removes a report never reimbursed and voids a reimbursed one: both are a 'void' here,
+  // which the server re-enters as a new report (lib/services/undo.ts).
+  'expense-reports': { list: false },
   customers: { list: true },
   vendors: { list: true },
   items: { list: true },

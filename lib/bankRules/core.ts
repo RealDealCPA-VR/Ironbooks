@@ -98,6 +98,31 @@ export function normalizeDescription(raw: string | null | undefined): string {
   return raw.toUpperCase().replace(/[^A-Z ]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 255);
 }
 
+/**
+ * Words that say only HOW money moved, never who it went to or came from. A line made of nothing
+ * else ("CHECK 1234" -> "CHECK", "ONLINE TRANSFER", "ATM WITHDRAWAL", "DEPOSIT") names no payee.
+ */
+const MOVEMENT_WORDS = new Set([
+  'CHECK', 'CHECKS', 'CHEQUE', 'CHK', 'CK', 'DEPOSIT', 'DEPOSITS', 'DEP', 'WITHDRAWAL', 'WITHDRAW', 'WD',
+  'TRANSFER', 'TRANSFERS', 'XFER', 'TFR', 'TRF', 'ATM', 'ACH', 'EFT', 'WIRE', 'DEBIT', 'CREDIT', 'DR', 'CR',
+  'PAYMENT', 'PAYMENTS', 'PMT', 'PYMT', 'PAID', 'PURCHASE', 'POS', 'CARD', 'CASH', 'ONLINE', 'INTERNET',
+  'MOBILE', 'REMOTE', 'ELECTRONIC', 'BRANCH', 'COUNTER', 'TELLER', 'BANKING', 'BANK', 'CUSTOMER',
+  'INCOMING', 'OUTGOING', 'IN', 'OUT', 'TO', 'FROM', 'OF', 'THE', 'A', 'AN', 'BY', 'FOR', 'ITEM', 'ITEMS',
+  'TRANSACTION', 'TXN', 'TRANS', 'MISC', 'MISCELLANEOUS', 'MEMO', 'REF', 'REFERENCE', 'NUMBER', 'NO',
+  'DDA', 'SAVINGS', 'CHECKING', 'ACCOUNT', 'ACCT', 'ADJUSTMENT', 'ENTRY', 'PREAUTHORIZED', 'RECURRING',
+]);
+
+/**
+ * True when the pattern names no payee (see MOVEMENT_WORDS). A rule "contains CHECK" learned from
+ * one hand-written check would claim every check that follows, so such a line is never turned
+ * into a rule by itself; the person can still write that rule on purpose.
+ */
+export function patternNamesNoPayee(pattern: string | null | undefined): boolean {
+  const words = (pattern ?? '').toUpperCase().replace(/[^A-Z0-9&' ]+/g, ' ').split(' ').filter(Boolean);
+  if (words.length === 0) return true;
+  return words.every((w) => MOVEMENT_WORDS.has(w) || /^\d+$/.test(w));
+}
+
 /** Human-friendly form of a pattern for prompts: "SHELL OIL" stays as the bank shows it. */
 export function patternOf(txn: { description?: string | null; payee?: string | null }): string {
   return normalizeDescription(txn.description || txn.payee || '');
@@ -200,6 +225,12 @@ export interface RuleLike {
 export interface TxnLike {
   description?: string | null;
   payee?: string | null;
+  /**
+   * The payee as the bank gave it (bank_transactions.bank_payee), when a rule may since have
+   * renamed `payee`. A payee condition is checked against both, so a rule written for the bank's
+   * text still finds a renamed line, and one written for the new name finds it too.
+   */
+  bankPayee?: string | null;
   amount: string;
   bankAccountId?: string | null;
 }
@@ -234,7 +265,10 @@ function candidates(txn: TxnLike, field: RuleField): string[] {
     if (n && n !== s.toUpperCase()) out.push(n);
   };
   if (field === 'description' || field === 'any') add(txn.description);
-  if (field === 'payee' || field === 'any') add(txn.payee);
+  if (field === 'payee' || field === 'any') {
+    add(txn.payee);
+    if (txn.bankPayee && txn.bankPayee !== txn.payee) add(txn.bankPayee);
+  }
   return out;
 }
 

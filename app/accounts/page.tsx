@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 // wave2 prefs: Accounting > "Use account numbers" shows/hides the number column.
 import { usePreferences } from '@/lib/usePreferences';
+import { useFocusParam } from '@/lib/useFocusParam';
 import { BookOpen, Plus, ChevronDown, ChevronRight, CornerDownRight, Download } from 'lucide-react';
 import AccountRowActions from './_components/AccountRowActions';
 import {
@@ -450,6 +451,15 @@ function AccountGroup({ type, roots, onDeactivate, onReactivate, onEdit }: Accou
 // ---- Main Page ------------------------------------------------------------
 
 export default function AccountsPage() {
+  // useFocusParam reads the URL (useSearchParams), which needs a Suspense boundary.
+  return (
+    <Suspense fallback={null}>
+      <AccountsPageContent />
+    </Suspense>
+  );
+}
+
+function AccountsPageContent() {
   const [tree, setTree] = useState<AccountNode[]>([]);
   const [loading, setLoading] = useState(true);
   const [addOpen, setAddOpen] = useState(false);
@@ -501,6 +511,10 @@ export default function AccountsPage() {
   }
 
   const flat = flattenTree(tree);
+
+  // Search (Ctrl+K) links an account as /accounts?focus=<id>: open it in Edit Account, as the
+  // Customer, Vendor and Item lists open theirs (a sub-account is found under its parent too).
+  useFocusParam(flat, loading, (account) => setEditTarget(account));
 
   // Group root nodes by QuickBooks account type in QB order (children render under their
   // parent); empty types are hidden.

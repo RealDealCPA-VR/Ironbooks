@@ -4,8 +4,15 @@
  *
  * Source: the IRS standard mileage rate announcement for each year — 2019 58¢, 2020 57.5¢, 2021
  * 56¢, 2022 58.5¢ (Jan–Jun) and 62.5¢ (Jul–Dec, mid-year increase), 2023 65.5¢, 2024 67¢, 2025
- * 70¢, 2026 72.5¢. A trip after the last year listed uses the latest rate; add each new year when
- * the IRS announces it (usually in December).
+ * 70¢, 2026 72.5¢ (Jan–Jun) and 76¢ (Jul–Dec, mid-year increase). A trip after the last period
+ * listed uses the latest rate, and irsMileageRateInfo says so (the Mileage page tells the user);
+ * add each new year when the IRS announces it (usually in December).
+ *
+ * 2026 mid-year increase: IRS Announcement 2026-11 (Internal Revenue Bulletin 2026-29, July 13,
+ * 2026) sets the business rate at 76 cents a mile for expenses paid or incurred on or after July
+ * 1, 2026; Notice 2026-10 (72.5 cents) applies before then. Checked on 2026-12-20 at
+ * https://www.irs.gov/irb/2026-29_irb and https://www.irs.gov/tax-professionals/standard-mileage-rates
+ * (which lists no 2027 rate yet on that day).
  */
 
 interface RatePeriod {
@@ -26,22 +33,59 @@ const IRS_BUSINESS_MILEAGE_RATES: RatePeriod[] = [
   { from: '2024-01-01', rate: '0.67' },
   { from: '2025-01-01', rate: '0.70' },
   { from: '2026-01-01', rate: '0.725' },
+  { from: '2026-07-01', rate: '0.76' },
 ];
 
+/** The last calendar year the table has a rate for. */
+const LAST_YEAR = Number(IRS_BUSINESS_MILEAGE_RATES[IRS_BUSINESS_MILEAGE_RATES.length - 1].from.slice(0, 4));
+/** The first calendar year the table has a rate for. */
+const FIRST_YEAR = Number(IRS_BUSINESS_MILEAGE_RATES[0].from.slice(0, 4));
+
+export interface IrsMileageRate {
+  /** Dollars per mile, decimal string. */
+  rate: string;
+  /** First day (YYYY-MM-DD) of the rate period used. */
+  from: string;
+  /** The trip's calendar year. */
+  tripYear: number;
+  /**
+   * The table has no rate for the trip's year, so a neighbouring year's rate was used: 'after'
+   * the last year listed (the IRS has not announced it, or this version predates the
+   * announcement) or 'before' the first. Null when the rate is the trip year's own.
+   */
+  outsideTable: 'after' | 'before' | null;
+}
+
 /**
- * The IRS business mileage rate (dollars per mile, decimal string) for a trip on `date`
- * ('YYYY-MM-DD' or a Date at UTC midnight). Dates before the table use its oldest rate.
+ * The IRS business mileage rate for a trip on `date` ('YYYY-MM-DD' or a Date at UTC midnight),
+ * and whether it really is that year's rate. Dates before the table use its oldest rate, dates
+ * after it the latest; `outsideTable` says which.
  */
-export function irsMileageRateFor(date: Date | string | null | undefined): string {
+export function irsMileageRateInfo(date: Date | string | null | undefined): IrsMileageRate {
   const day =
     date instanceof Date && !Number.isNaN(date.getTime())
       ? date.toISOString().slice(0, 10)
       : typeof date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(date)
         ? date.slice(0, 10)
         : new Date().toISOString().slice(0, 10);
-  let rate = IRS_BUSINESS_MILEAGE_RATES[0].rate;
+  let period = IRS_BUSINESS_MILEAGE_RATES[0];
   for (const p of IRS_BUSINESS_MILEAGE_RATES) {
-    if (p.from <= day) rate = p.rate;
+    if (p.from <= day) period = p;
   }
-  return rate;
+  const tripYear = Number(day.slice(0, 4));
+  return {
+    rate: period.rate,
+    from: period.from,
+    tripYear,
+    outsideTable: tripYear > LAST_YEAR ? 'after' : tripYear < FIRST_YEAR ? 'before' : null,
+  };
+}
+
+/**
+ * The IRS business mileage rate (dollars per mile, decimal string) for a trip on `date`
+ * ('YYYY-MM-DD' or a Date at UTC midnight). Dates before the table use its oldest rate, dates
+ * after it the latest (irsMileageRateInfo says when that happened).
+ */
+export function irsMileageRateFor(date: Date | string | null | undefined): string {
+  return irsMileageRateInfo(date).rate;
 }

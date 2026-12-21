@@ -3,7 +3,8 @@
  *
  * Sales reps are master data (no GL impact). Commissions are a report computed
  * on demand by summing invoice totals per rep over a date range and applying
- * each rep's commissionRate.
+ * each rep's commissionRate. Only invoices carry a rep: the report also says how
+ * much was sold on sales receipts and returned on credit memos (notCounted).
  *
  * Conventions:
  *  - Every query is scoped by ctx.companyId (multi-tenant safety).
@@ -12,7 +13,7 @@
  *  - commissionRate is stored as a decimal fraction, e.g. 0.05 = 5%.
  */
 import { and, asc, eq, gte, isNotNull, lt, sql } from 'drizzle-orm';
-import { invoices, salesReps } from '@/lib/db/schema';
+import { creditMemos, invoices, salesReceipts, salesReps } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
 import { type ServiceContext, inTransaction, notFound, validation, writeAudit } from './_base';
 import { assertClosedPeriodEdit } from './postedEdit';
@@ -43,12 +44,24 @@ export interface CommissionReportRow {
   commission: string;
 }
 
+export interface SalesWithoutRep {
+  count: number;
+  /** Net sales (subtotal, before sales tax), home currency. */
+  total: string;
+}
+
 export interface CommissionReport {
   rows: CommissionReportRow[];
   totals: {
     salesTotal: string;
     commission: string;
   };
+  /**
+   * Sales receipts and credit memos in the range. Only invoices carry a sales rep, so these are in
+   * no rep's sales: a cash sale earns no commission and a return on a credit memo takes none
+   * back. The Sales Reps screen says so under the report.
+   */
+  notCounted: { salesReceipts: SalesWithoutRep; creditMemos: SalesWithoutRep };
 }
 
 export interface DateRange {
@@ -295,10 +308,15 @@ export async function commissionReport(
     .where(and(...conds))
     .groupBy(invoices.salesRepId);
 
+  const notCounted = {
+    salesReceipts: await salesWithoutRep(ctx, salesReceipts, range),
+    creditMemos: await salesWithoutRep(ctx, creditMemos, range),
+  };
+
   // Fetch all active+inactive reps that have sales in the period.
   const repIds = rows.map((r) => r.repId).filter(Boolean) as string[];
   if (repIds.length === 0) {
-    return { rows: [], totals: { salesTotal: '0.00', commission: '0.00' } };
+    return { rows: [], totals: { salesTotal: '0.00', commission: '0.00' }, notCounted };
   }
 
   // Fetch rep details for the IDs that appear in results.
@@ -339,5 +357,28 @@ export async function commissionReport(
       salesTotal: toAmountString(totalSales),
       commission: toAmountString(totalCommission),
     },
+    notCounted,
   };
+}
+
+/**
+ * Sales receipts or credit memos in the range (not void or draft): how many, and their net sales.
+ * Neither form carries a sales rep, so the commission report cannot count them.
+ */
+async function salesWithoutRep(
+  ctx: ServiceContext,
+  table: typeof salesReceipts | typeof creditMemos,
+  range?: DateRange,
+): Promise<SalesWithoutRep> {
+  const conds = [eq(table.companyId, ctx.companyId), sql`${table.status} NOT IN ('void', 'draft')`];
+  if (range?.from) conds.push(gte(table.date, range.from));
+  if (range?.to) conds.push(lt(table.date, new Date(range.to.getTime() + 86_400_000)));
+  const [row] = await ctx.db
+    .select({
+      count: sql<number>`COUNT(*)::int`,
+      total: sql<string>`COALESCE(SUM(CAST(${table.subtotal} AS NUMERIC)), 0)`,
+    })
+    .from(table)
+    .where(and(...conds));
+  return { count: Number(row?.count ?? 0), total: toAmountString(Money.of(row?.total ?? '0')) };
 }

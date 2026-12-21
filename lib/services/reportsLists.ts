@@ -14,6 +14,7 @@ import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, ne, notInArray, sql
 import type Decimal from 'decimal.js';
 import {
   accounts,
+  auditLogs,
   billLines,
   billPaymentApplications,
   billPayments,
@@ -28,6 +29,7 @@ import {
   items,
   journalEntries,
   journalEntryLines,
+  journalItemApplications,
   purchaseOrderLines,
   purchaseOrders,
   salesOrderLines,
@@ -44,6 +46,7 @@ import type { ReportParams } from '@/lib/validation/reports';
 import type { ServiceContext } from './_base';
 import { apAgingDetail } from './reportsExtra';
 import { cashBasisLedger } from './cashBasisLedger';
+import { classWithSubclasses } from './classTree';
 import type { TxnTypeKey } from '@/lib/validation/reports';
 import {
   SECTION_LABELS,
@@ -344,12 +347,16 @@ export async function billsAndAppliedPayments(ctx: ServiceContext, p: ReportPara
           method: billPayments.method,
           applied: billPaymentApplications.amountApplied,
           appliedHome: billPaymentApplications.amountHome,
+          // QuickZoom: the payment's own posted entry (its sourceRef names only the vendor).
+          entryId: journalEntries.id,
         })
         .from(billPaymentApplications)
         .innerJoin(billPayments, eq(billPaymentApplications.billPaymentId, billPayments.id))
+        .leftJoin(journalEntries, and(eq(journalEntries.id, billPayments.postedEntryId), eq(journalEntries.status, 'posted')))
         .where(and(inIds(billPaymentApplications.billId, ids), isNull(billPayments.voidedAt)))
     : [];
   const entryIds = await entryIdsForSourceRefs(ctx, ids.map((i) => `bill:${i}`));
+  const creditsByBill = await creditsAppliedToBills(ctx, ids);
   const appsByBill = new Map<string, typeof apps>();
   for (const a of apps) appsByBill.set(a.billId, [...(appsByBill.get(a.billId) ?? []), a]);
   const rows: StdRow[] = [];
@@ -381,18 +388,45 @@ export async function billsAndAppliedPayments(ctx: ServiceContext, p: ReportPara
         depth: 1,
         kind: 'data',
         cells: { label: '', type: 'Bill Pmt', date: dayStr(a.date), num: a.ref ?? '', memo: a.method, amount: amt(paid.negated()) },
+        entryId: a.entryId ?? null,
       });
     }
     if (!Money.isZero(b.credited)) {
       const credited = home(b.credited);
       tCredited = tCredited.plus(credited);
-      rows.push({
-        id: `bap:c:${b.id}`,
-        parentId: hid,
-        depth: 1,
-        kind: 'data',
-        cells: { label: '', type: 'Bill Credit', memo: 'Credits applied', amount: amt(credited.negated()) },
-      });
+      // One row per credit applied, each opening its own transaction. What the bill's credited
+      // amount holds beyond the credits found (an imported bill, say) stays one plain row; if the
+      // credits found came to more than it, the bill keeps the single row it always had.
+      const parts = creditsByBill.get(b.id) ?? [];
+      const rest = Money.of(b.credited).minus(parts.reduce((s, c) => s.plus(c.amount), Money.zero()));
+      const shown: (AppliedCredit | null)[] = rest.isNegative() ? [null] : [...parts, ...(rest.isZero() ? [] : [null])];
+      // Home amounts rounded cumulatively, so the rows add up to the bill's credited amount.
+      let cum = Money.zero();
+      let cumHome = Money.zero();
+      for (const c of shown) {
+        cum = c ? cum.plus(c.amount) : Money.of(b.credited);
+        const nextHome = homeOf(cum, b.rate);
+        const part = nextHome.minus(cumHome);
+        cumHome = nextHome;
+        rows.push(
+          c
+            ? {
+                id: `bap:c:${b.id}:${c.key}`,
+                parentId: hid,
+                depth: 1,
+                kind: 'data',
+                cells: { label: '', type: c.type, date: c.date ? dayStr(c.date) : '', num: c.num, memo: c.memo, amount: amt(part.negated()) },
+                entryId: c.entryId,
+              }
+            : {
+                id: `bap:c:${b.id}`,
+                parentId: hid,
+                depth: 1,
+                kind: 'data',
+                cells: { label: '', type: 'Bill Credit', memo: 'Credits applied', amount: amt(part.negated()) },
+              },
+        );
+      }
     }
   }
   // The TOTAL is the sum of the rows above it: bills less the payments AND credits applied.
@@ -412,6 +446,104 @@ export async function billsAndAppliedPayments(ctx: ServiceContext, p: ReportPara
     ],
     rows,
   };
+}
+
+/** One credit applied to a bill (Bills & Applied Payments), in the bill's currency. */
+interface AppliedCredit {
+  key: string;
+  type: string;
+  date: Date | null;
+  num: string;
+  memo: string;
+  amount: Decimal;
+  entryId: string | null;
+}
+
+/**
+ * The credits applied to each bill, one per credit: vendor credits (what applyToBill applied less
+ * what unapplyFromBill took back, from the audit trail they write — as listVendorCreditApplications
+ * reads it) and General Journal A/P credits applied with Pay Bills (journal_item_applications).
+ * Each carries its posted entry so the report row opens it.
+ */
+async function creditsAppliedToBills(ctx: ServiceContext, billIds: string[]): Promise<Map<string, AppliedCredit[]>> {
+  const out = new Map<string, AppliedCredit[]>();
+  if (billIds.length === 0) return out;
+  const add = (billId: string, c: AppliedCredit) => out.set(billId, [...(out.get(billId) ?? []), c]);
+
+  const net = new Map<string, { creditId: string; billId: string; amount: Decimal }>();
+  const logs = await ctx.db
+    .select({ creditId: auditLogs.entityId, newValues: auditLogs.newValues })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.companyId, ctx.companyId),
+        eq(auditLogs.entityType, 'vendor_credit'),
+        sql`${auditLogs.newValues}->>'action' IN ('applied_to_bill', 'unapplied_from_bill')`,
+        // Compared as text: one parameter however many bills, and no cast of the audit JSON.
+        sql`${auditLogs.newValues}->>'billId' = ANY(string_to_array(${billIds.join(',')}, ','))`,
+      ),
+    );
+  for (const l of logs) {
+    const nv = (l.newValues ?? {}) as { action?: string; billId?: string; amount?: string };
+    if (!nv.billId) continue;
+    let a: Decimal;
+    try {
+      a = Money.of(nv.amount ?? '0');
+    } catch {
+      continue;
+    }
+    const k = `${l.creditId}|${nv.billId}`;
+    const cur = net.get(k) ?? { creditId: l.creditId, billId: nv.billId, amount: Money.zero() };
+    cur.amount = nv.action === 'applied_to_bill' ? cur.amount.plus(a) : cur.amount.minus(a);
+    net.set(k, cur);
+  }
+  const applied = [...net.values()].filter((x) => Money.round2(x.amount).greaterThan(0));
+  if (applied.length > 0) {
+    const credits = await ctx.db
+      .select({ id: vendorCredits.id, date: vendorCredits.date, ref: vendorCredits.refNumber, memo: vendorCredits.memo, entryId: journalEntries.id })
+      .from(vendorCredits)
+      .leftJoin(journalEntries, and(eq(journalEntries.id, vendorCredits.postedEntryId), eq(journalEntries.status, 'posted')))
+      .where(and(eq(vendorCredits.companyId, ctx.companyId), inIds(vendorCredits.id, [...new Set(applied.map((x) => x.creditId))])));
+    const byId = new Map(credits.map((c) => [c.id, c]));
+    for (const x of applied) {
+      const c = byId.get(x.creditId);
+      if (!c) continue;
+      add(x.billId, { key: `v:${c.id}`, type: 'Bill Credit', date: c.date, num: c.ref ?? '', memo: c.memo ?? '', amount: Money.round2(x.amount), entryId: c.entryId ?? null });
+    }
+  }
+
+  const journal = await ctx.db
+    .select({
+      billId: journalItemApplications.billId,
+      entryId: journalEntries.id,
+      entryNumber: journalEntries.entryNumber,
+      ref: journalEntries.reference,
+      date: journalEntries.date,
+      amount: journalItemApplications.amount,
+    })
+    .from(journalItemApplications)
+    .innerJoin(journalEntries, eq(journalEntries.id, journalItemApplications.journalEntryId))
+    .where(
+      and(
+        eq(journalItemApplications.companyId, ctx.companyId),
+        eq(journalItemApplications.kind, 'bill_credit'),
+        inIds(journalItemApplications.billId, billIds),
+        eq(journalEntries.status, 'posted'),
+      ),
+    );
+  // One row per entry and bill, however many of its lines were applied.
+  const byEntry = new Map<string, AppliedCredit & { billId: string }>();
+  for (const j of journal) {
+    if (!j.billId) continue;
+    const k = `${j.billId}|${j.entryId}`;
+    const cur = byEntry.get(k) ?? { billId: j.billId, key: `j:${j.entryId}`, type: 'General Journal', date: j.date, num: j.ref || `#${j.entryNumber}`, memo: '', amount: Money.zero(), entryId: j.entryId };
+    cur.amount = cur.amount.plus(Money.of(j.amount));
+    byEntry.set(k, cur);
+  }
+  for (const { billId, ...c } of byEntry.values()) if (c.amount.greaterThan(0)) add(billId, c);
+
+  for (const list of out.values()) list.sort((a, b) => (a.date?.getTime() ?? 0) - (b.date?.getTime() ?? 0) || a.key.localeCompare(b.key));
+  return out;
 }
 
 /** Open Purchase Orders — PO lines not yet fully received/billed, by vendor. */
@@ -474,7 +606,8 @@ export async function openPurchaseOrders(ctx: ServiceContext, p: ReportParams): 
           backordered: remaining.toFixed(4),
           open: amt(open),
         },
-        href: '/purchase-orders',
+        // Opens this purchase order (the page reads ?focus), not the whole list.
+        href: `/purchase-orders?focus=${r.poId}`,
       });
     }
     total = total.plus(sub);
@@ -565,12 +698,14 @@ export async function salesLines(
   const out: SalesLine[] = [];
   const custIds = await salesCustomerIds(ctx, filter);
   if (custIds && custIds.length === 0) return out;
+  // A class filter takes in the class's subclasses (QB), as the ledger reports do.
+  const classIds = filter.classId ? await classWithSubclasses(ctx, filter.classId) : null;
   const invConds: SQL[] = [eq(invoices.companyId, c), notInArray(invoices.status, ['void', 'draft']), SALES_LINE_ONLY];
   if (scope) invConds.push(inIds(invoices.id, scope.invoiceIds));
   else invConds.push(gte(invoices.date, range.from), lte(invoices.date, range.to));
   if (custIds) invConds.push(inArray(invoices.customerId, custIds));
   if (filter.itemId) invConds.push(eq(invoiceLines.itemId, filter.itemId));
-  if (filter.classId) invConds.push(sql`COALESCE(${invoiceLines.classId}, ${invoices.classId}) = ${filter.classId}`);
+  if (classIds) invConds.push(inArray(sql`COALESCE(${invoiceLines.classId}, ${invoices.classId})`, classIds));
   for (const r of await ctx.db
     .select({
       id: invoiceLines.id,
@@ -600,7 +735,7 @@ export async function salesLines(
     if (scope) discConds.push(inIds(invoices.id, scope.invoiceIds));
     else discConds.push(gte(invoices.date, range.from), lte(invoices.date, range.to));
     if (custIds) discConds.push(inArray(invoices.customerId, custIds));
-    if (filter.classId) discConds.push(eq(invoices.classId, filter.classId));
+    if (classIds) discConds.push(inArray(invoices.classId, classIds));
     for (const r of await ctx.db
       .select({ id: invoices.id, date: invoices.date, num: invoices.invoiceNumber, ref: invoices.refNumber, customerId: invoices.customerId, discount: invoices.discount, fx: invoices.exchangeRate })
       .from(invoices)
@@ -613,7 +748,7 @@ export async function salesLines(
   if (scope) srConds.push(sql`false`);
   if (custIds) srConds.push(inArray(salesReceipts.customerId, custIds));
   if (filter.itemId) srConds.push(eq(salesReceiptLines.itemId, filter.itemId));
-  if (filter.classId) srConds.push(sql`COALESCE(${salesReceiptLines.classId}, ${salesReceipts.classId}) = ${filter.classId}`);
+  if (classIds) srConds.push(inArray(sql`COALESCE(${salesReceiptLines.classId}, ${salesReceipts.classId})`, classIds));
   for (const r of await ctx.db
     .select({
       id: salesReceiptLines.id,
@@ -634,12 +769,15 @@ export async function salesLines(
     .where(and(...srConds))) {
     out.push({ id: r.id, type: 'Sales Receipt', sourceRef: `salesreceipt:${r.docId}`, date: r.date, num: docRef(r.ref, r.num), customerId: r.customerId, itemId: r.itemId, item: r.item ?? '', memo: r.memo ?? '', qty: Money.of(r.qty), price: Money.of(r.rate), amount: Money.of(r.amount) });
   }
-  if (!filter.classId) {
+  {
     const cmConds: SQL[] = [eq(creditMemos.companyId, c), ne(creditMemos.status, 'void'), SALES_LINE_ONLY];
     if (scope) cmConds.push(inIds(creditMemos.id, scope.creditMemoIds));
     else cmConds.push(gte(creditMemos.date, range.from), lte(creditMemos.date, range.to));
     if (custIds) cmConds.push(inArray(creditMemos.customerId, custIds));
     if (filter.itemId) cmConds.push(eq(creditMemoLines.itemId, filter.itemId));
+    // A credit memo carries a class like an invoice does (the line's, else the memo's). Leaving
+    // every credit memo out under a Class filter overstated that class's sales.
+    if (classIds) cmConds.push(inArray(sql`COALESCE(${creditMemoLines.classId}, ${creditMemos.classId})`, classIds));
     for (const r of await ctx.db
       .select({
         id: creditMemoLines.id,
@@ -1126,7 +1264,8 @@ async function openSalesOrders(ctx: ServiceContext, p: ReportParams, by: 'custom
           backordered: remaining.toFixed(4),
           open: amt(open),
         },
-        href: '/sales-orders',
+        // Opens this sales order (the page reads ?focus), not the whole list.
+        href: `/sales-orders?focus=${r.soId}`,
       });
     }
     total = total.plus(sub);
@@ -1363,6 +1502,12 @@ const ITEM_TYPE_LABELS: Record<string, string> = {
   sales_tax: 'Sales Tax Item',
 };
 
+/**
+ * QuickZoom to the item itself (the Item List opens ?focus=<id> in Edit Item), not the whole list.
+ * An inactive item is on that list only with Show inactive on, so its link turns it on.
+ */
+const itemHref = (i: { id: string; isActive: boolean }) => `/items?focus=${i.id}${i.isActive ? '' : '&inactive=1'}`;
+
 export async function itemPriceList(ctx: ServiceContext): Promise<StdReport> {
   const rowsDb = await ctx.db
     .select()
@@ -1384,7 +1529,7 @@ export async function itemPriceList(ctx: ServiceContext): Promise<StdReport> {
       depth: 0,
       kind: 'data',
       cells: { label: i.name, description: i.description ?? '', type: ITEM_TYPE_LABELS[i.type] ?? i.type, price: i.salesPrice ? toAmountString(i.salesPrice) : null },
-      href: '/items',
+      href: itemHref(i),
     })),
   };
 }
@@ -1433,7 +1578,7 @@ export async function itemListing(ctx: ServiceContext): Promise<StdReport> {
         asset: acct(i.assetAccountId),
         active: i.isActive ? 'Yes' : 'No',
       },
-      href: '/items',
+      href: itemHref(i),
     })),
   };
 }
@@ -1587,7 +1732,9 @@ export async function purchaseLines(
  */
 export async function purchasesByItemDetail(ctx: ServiceContext, p: ReportParams): Promise<StdReport> {
   const { from, to } = await resolveRange(ctx, p);
-  const lines = await purchaseLines(ctx, p, from, to);
+  // Vendor Type, as the summaries apply it, so a summary row opens exactly its own lines.
+  const ofType = await nameTypeFilter(ctx, p, 'ap');
+  const lines = (await purchaseLines(ctx, p, from, to)).filter((l) => !ofType || (!!l.vendorId && ofType.has(l.vendorId)));
   const entryIds = await entryIdsForSourceRefs(ctx, lines.map((r) => r.sourceRef));
   const rows: StdRow[] = [];
   let tQty = Money.zero();
@@ -1670,7 +1817,19 @@ async function purchasesSummary(ctx: ServiceContext, p: ReportParams, by: 'item'
         pct: grandAmt.isZero() ? null : v.amount.dividedBy(grandAmt.abs()).times(100).toFixed(2),
         avgCost: v.qty.isZero() ? null : v.amount.dividedBy(v.qty).toFixed(2),
       },
-      href: id ? stdHref('purchases-by-item-detail', { [by === 'item' ? 'itemId' : 'vendorId']: id, from: dayStr(from), to: dayStr(to) }) : null,
+      // The detail behind the row: the row's item or vendor AND the summary's other filters (a
+      // vendor's row on a one-item summary opened every item bought from that vendor). A vendor
+      // row is already one vendor of the Vendor Type; an item row needs the type carried.
+      href: id
+        ? stdHref('purchases-by-item-detail', {
+            itemId: p.itemId,
+            vendorId: p.vendorId,
+            vendorTypeId: by === 'item' ? p.vendorTypeId : undefined,
+            [by === 'item' ? 'itemId' : 'vendorId']: id,
+            from: dayStr(from),
+            to: dayStr(to),
+          })
+        : null,
     }));
   rows.push({ id: `pbs:${by}:grand`, depth: 0, kind: 'grand', cells: { label: 'TOTAL', qty: grandQty.toFixed(4), amount: amt(grandAmt), pct: grandAmt.isZero() ? null : '100.00' } });
   const columns: StdColumn[] = [

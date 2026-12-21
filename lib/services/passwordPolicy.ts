@@ -6,7 +6,8 @@
  * settings.passwordPolicy. Only an Admin of every company in the file may change it
  * (requireFileAdmin), from Users & Roles.
  *
- * Enforced wherever a password is SET: sign-up, reset by email token, an Admin setting a user's
+ * Enforced wherever a password is SET: setting up the file's first Admin (sign-up), a reset of a
+ * forgotten password (after the challenge question, or with the recovery key), an Admin setting a user's
  * password (add user / reset password), and a person changing their own password. Sign-in never
  * rejects an existing password for not meeting a newer policy; when the password has expired (or
  * an Admin asked for a new one) the sign-in succeeds but the session is limited to choosing a new

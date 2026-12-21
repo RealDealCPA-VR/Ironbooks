@@ -8,7 +8,7 @@ import { eq } from 'drizzle-orm';
 import { bills, customers, vendors } from '@/lib/db/schema';
 import { makeTestCompany, type TestCompany } from './testkit.prefs';
 import { createVendor, getVendor } from './vendors';
-import { createCustomer } from './customers';
+import { createCustomer, updateCustomer } from './customers';
 import { getSmartDefaults } from './smartDefaults';
 import { createBill, getBill, listBillsToPay, updateBill } from './bills';
 import { createEntry, updateEntry } from './lists/simpleLists';
@@ -127,4 +127,21 @@ describe('D5: Terms list due dates and discounts', () => {
     const recalled = await getSmartDefaults(t.ctx, { form: 'bill', vendorId: v.id });
     expect(recalled.header.terms).toBe('Custom 45 Net');
   });
+
+  it("a customer's payment terms can be removed (both sent as null); a patch without that keeps the older text", async () => {
+    const entry = (await createEntry(t.ctx, 'terms', { name: 'Removable 20', kind: 'standard', netDays: 20 })) as { id: string };
+    const c = await createCustomer(t.ctx, { displayName: 'Terms Removed Customer', termsId: entry.id } as never);
+    const read = async () => (await t.ctx.db.select({ terms: customers.terms, termsId: customers.termsId }).from(customers).where(eq(customers.id, c.id)))[0];
+    expect((await read()).termsId).toBe(entry.id);
+
+    // Only the list entry dropped: the text is kept, as before.
+    await updateCustomer(t.ctx, c.id, { termsId: null } as never);
+    expect(await read()).toEqual({ terms: 'Removable 20', termsId: null });
+
+    // Edit Customer with "—" chosen: no terms at all.
+    await updateCustomer(t.ctx, c.id, { termsId: entry.id } as never);
+    await updateCustomer(t.ctx, c.id, { termsId: null, terms: null } as never);
+    expect(await read()).toEqual({ terms: null, termsId: null });
+  });
 });
+

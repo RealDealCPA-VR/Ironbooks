@@ -44,6 +44,7 @@ import {
 } from './payrollTaxTracking';
 import { runPaycheckSchema } from '@/lib/validation/payroll';
 import { renderW2Pdf, render941Pdf, renderW3Pdf } from '@/lib/pdf/payrollForms';
+import { drawnText, onlyText, sameRow, type DrawnText } from '@/test/helpers/pdfDrawnText';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-payroll-tax-tracking');
 
@@ -249,11 +250,21 @@ describe('payroll tax tracking — paychecks, forms and the single-paycheck path
     expect(w3.box12.find((b) => b.code === 'D')?.amount).toBe('20400.00');
     expect(w3.deferredCompensation).toBe('20400.00');
 
-    // PDFs render the new boxes without throwing.
+    // The printed forms show the builders' figures in the right boxes and lines.
     const kay = (await w2Data(ctx, { employeeId: (await db.execute(sql`select id from employees where last_name = 'Fourohone'`)).rows[0].id as string, year: 2025 }));
-    expect((await renderW2Pdf(kay)).length).toBeGreaterThan(500);
-    expect((await render941Pdf(q)).length).toBeGreaterThan(500);
-    expect((await renderW3Pdf(w3)).length).toBeGreaterThan(500);
+    const usd = (v: string) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(Number(v));
+    const rightOf = (t: DrawnText[], label: string) => sameRow(t, onlyText(t, label)).filter((i) => i.x > onlyText(t, label).x).map((i) => i.text);
+    const w2Page = await drawnText(await renderW2Pdf(kay));
+    // Box 1 (wages less the 401(k)) and Box 3 (wages, the 401(k) is not taken off) differ.
+    expect(kay.wages).not.toBe(kay.ssWages);
+    expect(rightOf(w2Page, 'Box 1 — Wages, tips, other compensation')).toEqual([usd(kay.wages)]);
+    expect(rightOf(w2Page, 'Box 3 — Social security wages')).toEqual([usd(kay.ssWages)]);
+    expect(rightOf(w2Page, 'Box 12 — Code D')).toEqual([usd(kay.box12.find((b) => b.code === 'D')!.amount)]);
+    const f941Page = await drawnText(await render941Pdf(q));
+    expect(rightOf(f941Page, 'Wages, tips, and other compensation')).toEqual([usd('3500.00')]);
+    expect(rightOf(f941Page, 'Taxable social security wages  (x 0.124)')).toEqual([usd('3900.00'), usd(q.lines.line5aTax)]);
+    const w3Page = await drawnText(await renderW3Pdf(w3));
+    expect(rightOf(w3Page, 'Deferred compensation')).toEqual([usd('20400.00')]);
   });
 
   it('state wage worksheet uses SUI wages (gross less Section 125)', async () => {

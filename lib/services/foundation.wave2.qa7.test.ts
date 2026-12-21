@@ -35,7 +35,8 @@ import { createExpense, voidExpense } from './expenses';
 import { receivePayment, refundPayment } from './payments';
 import { createInvoice } from './invoices';
 import { createItem } from './items';
-import { paySalesTax } from './liabilityPayments';
+import { createTaxAgency } from './salesTax';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { postJournalEntry } from './posting';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-wave2-foundation-qa7');
@@ -271,10 +272,11 @@ describe('QA7: postings with no source / other windows', () => {
     expect(await arGap()).toBeCloseTo(g0, 2);
   });
 
-  it('Pay Sales Tax paid "from" Accounts Receivable is refused (no agency)', async () => {
+  it('Pay Sales Tax paid "from" Accounts Receivable is refused', async () => {
+    const agencyId = (await createTaxAgency(ctx, { name: 'QA7 Agency AR' })).id;
     const g0 = await arGap();
     const ok = await attempt(() =>
-      paySalesTax(ctx, { amount: '7.00', date: DAY, paymentAccountId: code['1200'] }),
+      paySalesTaxForAgency(ctx, { agencyId, amount: '7.00', date: DAY, paymentAccountId: code['1200'] }),
     );
     expect(ok).toBe(false);
     expect(await arGap()).toBeCloseTo(g0, 2);

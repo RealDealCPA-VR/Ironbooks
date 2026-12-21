@@ -21,7 +21,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm';
 import { accounts, bankAccounts, bankTransactions } from '@/lib/db/schema';
 import { Money } from '@/lib/money';
 import { type ServiceContext, ServiceError, inTransaction, notFound, validation, writeAudit } from './_base';
-import { categorize, resyncFeedMatches } from './bankCategorize';
+import { categorize, resyncFeedMatches, suggestMatchesForAccount } from './bankCategorize';
 import {
   activeBankRules,
   learnRuleFromChoice,
@@ -171,7 +171,7 @@ export async function suggestForAccount(
     let rule: BankRule | null = null;
 
     // 1. Rules.
-    rule = pickRule(rules, { description: t.description, payee: t.payee, amount: t.amount, bankAccountId: t.bankAccountId });
+    rule = pickRule(rules, { description: t.description, payee: t.payee, bankPayee: t.bankPayee, amount: t.amount, bankAccountId: t.bankAccountId });
     const ruleAccount = rule ? rule.setAccountId ?? rule.splits?.[0]?.accountId ?? null : null;
     if (rule && ruleAccount) {
       signals.push({ source: 'rule', accountId: ruleAccount, classId: rule.setClassId, confidence: RULE_CONFIDENCE, reason: `Matched rule "${rule.name}"` });
@@ -288,7 +288,17 @@ export interface BulkItem {
   memo?: string | null;
   splits?: RuleSplit[] | null;
   exchangeRate?: string | null;
+  /**
+   * true: the person looked at the transaction already in the books that this line resembles
+   * (Bank Review's Match suggestion) and says it is a different payment. Without it such a line
+   * is refused, so a list of ticked lines can never book a payment a second time.
+   */
+  addAnyway?: boolean | null;
 }
+
+/** Why a listed line with a likely match is refused (bulkAccept, explicit items). */
+export const LIKELY_MATCH_REASON =
+  'It looks like a transaction already entered. Match it, or use Add on the line itself if it is a different payment.';
 
 export type BulkAcceptInput =
   | { bankAccountId: string; allHighConfidence: true; minConfidence?: number; exchangeRate?: string | null }
@@ -311,6 +321,10 @@ const MAX_BULK = 1000;
  * never trusted), or an explicit list (each with the user's choice, or none = take the
  * suggestion). Each line posts in its OWN transaction through categorize(); failures (closed
  * period, already added, inactive account, …) are reported and skipped.
+ *
+ * A listed line that Bank Review would offer to Match with high confidence (same amount, the
+ * same number or a date within a few days) is refused unless the item says addAnyway: ticking
+ * every line and accepting them must not book again what is already in the register.
  */
 export async function bulkAccept(
   ctx: ServiceContext,
@@ -318,7 +332,7 @@ export async function bulkAccept(
   suggestOpts: Pick<SuggestOptions, 'localModel' | 'now'> = {},
 ): Promise<BulkAcceptResult> {
   const result: BulkAcceptResult = { accepted: [], failed: [], offers: [], learnedRules: [] };
-  type Plan = { item: BulkItem; suggestion: LineSuggestion | null; known: boolean };
+  type Plan = { item: BulkItem; suggestion: LineSuggestion | null; known: boolean; likelyMatch?: boolean };
   const plans: Plan[] = [];
 
   if ('allHighConfidence' in input) {
@@ -362,18 +376,37 @@ export async function bulkAccept(
         byId.set(s.bankTransactionId, s);
       }
     }
+    // Lines that look like a transaction already in the books (unless the item says addAnyway).
+    const likely = new Set<string>();
+    const unsure = new Map<string, string[]>();
+    for (const it of input.items) {
+      const ba = accountOf.get(it.bankTransactionId);
+      if (!ba || it.addAnyway === true) continue;
+      unsure.set(ba, [...(unsure.get(ba) ?? []), it.bankTransactionId]);
+    }
+    for (const [ba, lineIds] of unsure) {
+      const candidates = await suggestMatchesForAccount(ctx, ba, { bankTransactionIds: lineIds });
+      for (const id of lineIds) {
+        // ANY candidate, as for rules that post by themselves (autoPostGuard): a check entered
+        // five days before it cleared is only a "medium" match, and adding it again is the same
+        // double entry. Only a "high" one used to stop the line.
+        if ((candidates[id] ?? []).length > 0) likely.add(id);
+      }
+    }
     for (const it of input.items) {
       plans.push({
         item: { ...it, exchangeRate: it.exchangeRate ?? input.exchangeRate ?? null },
         suggestion: byId.get(it.bankTransactionId) ?? null,
         known: accountOf.has(it.bankTransactionId),
+        likelyMatch: likely.has(it.bankTransactionId),
       });
     }
   }
 
-  for (const { item, suggestion: s, known } of plans) {
+  for (const { item, suggestion: s, known, likelyMatch } of plans) {
     try {
       if (!known) throw new ServiceError('NOT_FOUND', 'Bank transaction not found.');
+      if (likelyMatch) throw new ServiceError('CONFLICT', LIKELY_MATCH_REASON);
       const explicit = !!(item.accountId || (item.splits && item.splits.length));
       const accountId = explicit ? item.accountId ?? item.splits![0].accountId : s!.accountId;
       if (!accountId) {
@@ -463,13 +496,13 @@ export async function runAutoRules(ctx: ServiceContext, bankAccountId: string): 
     )
     .orderBy(bankTransactions.date);
   const autoLines = txns.filter((t) => {
-    const rule = pickRule(rules, { description: t.description, payee: t.payee, amount: t.amount, bankAccountId: t.bankAccountId });
+    const rule = pickRule(rules, { description: t.description, payee: t.payee, bankPayee: t.bankPayee, amount: t.amount, bankAccountId: t.bankAccountId });
     return rule?.mode === 'auto';
   });
   // Never double-book, never undo the person's Unmatch (lib/services/autoPostGuard.ts).
   const blockers = await autoPostBlockers(ctx, bankAccountId, autoLines.map((t) => t.id));
   for (const t of autoLines) {
-    const rule = pickRule(rules, { description: t.description, payee: t.payee, amount: t.amount, bankAccountId: t.bankAccountId });
+    const rule = pickRule(rules, { description: t.description, payee: t.payee, bankPayee: t.bankPayee, amount: t.amount, bankAccountId: t.bankAccountId });
     if (!rule || rule.mode !== 'auto') continue;
     const accountId = rule.setAccountId ?? rule.splits?.[0]?.accountId ?? null;
     if (!accountId) continue;

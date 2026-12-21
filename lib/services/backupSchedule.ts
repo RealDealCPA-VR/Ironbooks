@@ -163,7 +163,12 @@ async function doVersionedBackup(source: VersionedSource, opts: VersionedBackupO
   const records = readBackupHistory(dir);
   const fingerprint = currentFingerprint(dir);
 
-  if (!opts.force && source !== 'manual' && shouldSkipUnchanged(fingerprint, records)) {
+  // "Nothing changed since the last backup" counts only a backup whose file this computer still
+  // has. The history travels inside the company file, so its newest record may be a backup made
+  // on another computer, or one whose file was deleted by hand: skipping on that record left this
+  // computer with no backup of the books at all, for as long as nothing changed.
+  const here = ownBackupFileCheck(dir, 'read');
+  if (!opts.force && source !== 'manual' && shouldSkipUnchanged(fingerprint, records.filter((r) => here(r)))) {
     return { status: 'unchanged', lastBackupAt: records[0]?.at ?? null };
   }
 

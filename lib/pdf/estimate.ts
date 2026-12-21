@@ -24,6 +24,10 @@ export interface EstimatePdfData {
     taxAmount: string | number;
     total: string | number;
     memo?: string | null;
+    /** The estimate's sales rep (the template's Rep field). */
+    rep?: string | null;
+    /** The estimate's job (the template's Project field). */
+    project?: string | null;
   };
   billToLines?: string[];
   /** p1/salesforms: the estimate's ship-to address. */
@@ -42,7 +46,7 @@ export async function renderEstimatePdf(data: EstimatePdfData, template?: PdfTem
       formType: 'estimate',
       company: data.company,
       currency: data.currency,
-      fields: { number: e.number, date: e.date, expirationDate: e.expirationDate },
+      fields: { number: e.number, date: e.date, expirationDate: e.expirationDate, rep: e.rep ?? null, project: e.project ?? null },
       parties: {
         billTo: [data.customerName, ...(data.billToLines ?? [])],
         shipTo: shipToObjectLines(data.shipTo).length ? [data.customerName, ...shipToObjectLines(data.shipTo)] : null,

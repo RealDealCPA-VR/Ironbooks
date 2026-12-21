@@ -15,7 +15,7 @@
  *   Gain: Dr <asset/liability account>  /  Cr Exchange Gain/Loss
  *   Loss: Dr Exchange Gain/Loss         /  Cr <asset/liability account>
  */
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import Decimal from 'decimal.js';
 import { currencies, accounts, billLines, bills, journalEntryLines } from '@/lib/db/schema';
 import { Money, MoneyParseError, allocate, toAmountString } from '@/lib/money';
@@ -292,39 +292,9 @@ export async function upsertCurrency(
   });
 }
 
-/**
- * Convert an amount between currencies via their rateToBase values.
- *
- * @param amount    The source amount.
- * @param fromRate  rateToBase of the source currency  (1.0 if source is base).
- * @param toRate    rateToBase of the target currency  (1.0 if target is base).
- * @returns         The converted amount as a Decimal-string (toFixed(2)).
- *
- * Formula: amount * fromRate / toRate
- */
-export function convert(
-  amount: string | number,
-  fromRate: string | number,
-  toRate: string | number = '1',
-): string {
-  const result = Money.of(amount).times(Money.of(fromRate)).dividedBy(Money.of(toRate));
-  return toAmountString(result);
-}
-
-/**
- * Return the revaluation snapshot: all non-base currencies with their current rate.
- * This is the data foundation for an FX revaluation report — callers can combine it
- * with account balances to compute unrealised gains/losses.
- */
-export async function revaluation(
-  ctx: ServiceContext,
-): Promise<Array<{ id: string; code: string; name: string; rateToBase: string }>> {
-  const rows = await ctx.db
-    .select({ id: currencies.id, code: currencies.code, name: currencies.name, rateToBase: currencies.rateToBase })
-    .from(currencies)
-    .where(and(eq(currencies.companyId, ctx.companyId), ne(currencies.isBase, true)));
-  return rows;
-}
+// The unrealized gain / loss on foreign balances is worked out by the Home Currency Adjustment
+// (lib/services/homeCurrencyAdjustment.ts previewHomeCurrencyAdjustment, on the Currencies page),
+// and a document's home amount by lib/services/exchangeRates.ts toHome.
 
 /**
  * Post a balanced FX gain/loss journal entry through the posting engine.
@@ -740,14 +710,18 @@ export async function sameCurrencyAccountIds(
 }
 
 /**
- * J10: documents that are recorded in home currency only (deposits, transfers, vendor credits,
- * Loan Manager payments) refuse a foreign-currency bank / credit-card account with a plain
- * message, so the ledger never takes a transaction-currency amount as if it were home currency.
+ * J10: documents that have no currency or exchange rate of their own refuse a foreign-currency
+ * bank / credit-card account, so the ledger never takes a home amount as if it were in that
+ * account's currency. Today that is sales receipts (Deposit To) and credit memo refunds (the
+ * refund check's bank); deposits, transfers, vendor credits and loans carry a rate and take
+ * foreign accounts themselves. The message names what to do instead (`instead`), because the
+ * money can still get there: a home-currency account first, then Transfer Funds with the rate.
  */
 export async function assertHomeCurrencyAccounts(
   ctx: ServiceContext,
   accountIds: ReadonlyArray<string | null | undefined>,
   what: string,
+  instead: string,
 ): Promise<void> {
   const ids = [...new Set(accountIds.filter((x): x is string => !!x))];
   if (ids.length === 0) return;
@@ -763,7 +737,7 @@ export async function assertHomeCurrencyAccounts(
     const cur = foreignCode(a!.currency, home);
     if (!cur) continue;
     throw validation(
-      `"${a!.name}" is a ${cur} account. ${what} can only use home-currency accounts for now.`,
+      `"${a!.name}" is a ${cur} account. ${what} are recorded in your home currency${home ? ` (${home})` : ''}. ${instead}`,
     );
   }
 }

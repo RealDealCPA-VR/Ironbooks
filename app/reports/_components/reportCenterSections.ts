@@ -104,7 +104,7 @@ const RECEIVABLES_PAYABLES_REPORTS: ReportCardProps[] = [
   { href: '/reports/std/sales-tax-revenue-summary', icon: Percent, name: 'Sales Tax Revenue Summary', description: 'Taxable and non-taxable sales and the tax on them, per sales tax item.' },
   { href: '/reports/statements', icon: FileText, name: 'Customer Statements', description: 'Per-customer invoice and payment history statements.' },
   { href: '/reports/1099', icon: Receipt, name: '1099 Summary', description: 'Annual vendor payments for 1099-NEC / 1099-MISC filing.' },
-  { href: '/reports/1099-efile', icon: FileCode2, name: '1099 E-File', description: 'Generate the 1099-NEC e-file XML for IRS FIRE submission.' },
+  { href: '/reports/1099-efile', icon: FileCode2, name: '1099 Data File', description: 'Download the 1099-NEC figures as a file (XML) to check, or to give to your accountant or filing service.' },
 ];
 
 const SALES_PURCHASES_REPORTS: ReportCardProps[] = [

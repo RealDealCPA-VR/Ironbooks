@@ -5,16 +5,14 @@
  *   are still open/draft/accepted, have an expirationDate before `asOf`, and
  *   have NOT been converted to an invoice (convertedInvoiceId IS NULL).
  *
- * listExpiringEstimates — returns estimates expiring within the next
- *   `withinDays` calendar days (still in an actionable status).
+ * The Estimates Follow-up screen (app/estimates-followup/page.tsx) works out which estimates
+ * expire soon from the estimate list itself; the server-side list that nothing called was removed.
  *
- * Neither function touches the GL; estimates carry no journal impact until
- * converted to an invoice.
+ * It does not touch the GL; estimates carry no journal impact until converted to an invoice.
  */
-import { and, eq, isNull, lt, lte, gte, inArray, sql } from 'drizzle-orm';
-import { estimates, customers } from '@/lib/db/schema';
+import { and, eq, isNull, lt, inArray, sql } from 'drizzle-orm';
+import { estimates } from '@/lib/db/schema';
 import { type ServiceContext, inTransaction, writeAudit } from './_base';
-import { companyToday } from './salesDates';
 
 /** Statuses that can still expire (not already terminal). */
 // Not 'accepted': the customer said yes — expiring it rejected work under way (convert and
@@ -80,61 +78,4 @@ export async function expireOverdueEstimates(
 
   return done.size;
   });
-}
-
-export interface ExpiringEstimate {
-  id: string;
-  companyId: string;
-  customerId: string;
-  customerName: string;
-  estimateNumber: number;
-  /** The estimate number users see (typed ref number, else the integer). */
-  refNumber: string | null;
-  status: string;
-  total: string;
-  expirationDate: Date;
-}
-
-/**
- * List estimates that are still in an actionable status and will expire
- * within the next `withinDays` calendar days (inclusive of today).
- */
-export async function listExpiringEstimates(
-  ctx: ServiceContext,
-  withinDays: number,
-): Promise<ExpiringEstimate[]> {
-  // Expiration dates are calendar days (UTC midnight). Compare with today's calendar day in the
-  // company's time zone — comparing with this instant left out an estimate expiring today.
-  const today = await companyToday(ctx);
-  const cutoff = new Date(today.getTime() + Math.max(0, Math.floor(withinDays)) * 86_400_000);
-
-  const rows = await ctx.db
-    .select({
-      id: estimates.id,
-      companyId: estimates.companyId,
-      customerId: estimates.customerId,
-      customerName: customers.displayName,
-      estimateNumber: estimates.estimateNumber,
-      refNumber: estimates.refNumber,
-      status: estimates.status,
-      total: estimates.total,
-      expirationDate: estimates.expirationDate,
-    })
-    .from(estimates)
-    .innerJoin(customers, eq(estimates.customerId, customers.id))
-    .where(
-      and(
-        eq(estimates.companyId, ctx.companyId),
-        inArray(estimates.status, [...EXPIRABLE_STATUSES]),
-        isNull(estimates.convertedInvoiceId),
-        sql`${estimates.expirationDate} IS NOT NULL`,
-        gte(estimates.expirationDate, today),
-        lt(estimates.expirationDate, new Date(cutoff.getTime() + 86_400_000)),
-      ),
-    );
-
-  return rows.map((r) => ({
-    ...r,
-    expirationDate: r.expirationDate as Date,
-  }));
 }

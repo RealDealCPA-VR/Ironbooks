@@ -195,6 +195,47 @@ describe('I6 Batch Delete/Void', () => {
     expect((Number(it.quantityOnHand) * Number(it.averageCost)).toFixed(2)).toBe(gl.balance);
   });
 
+  it('voiding an inventory adjustment never drops stock value: refused when the stock left is worth less, kept on record when none is left', async () => {
+    const make = async (code: string, name: string) => {
+      const asset = (await createAccount(t.ctx, { code, name: `Stock ${name}`, type: 'asset', subtype: 'other_current_asset' } as never)).id;
+      const item = (await createItem(t.ctx, { name, type: 'inventory', salesPrice: '1.00', purchaseCost: '1.00', incomeAccountId: t.acct['4000'], assetAccountId: asset } as never)).id;
+      const read = async () => ({
+        it: (await t.db.select().from(items).where(eq(items.id, item)))[0],
+        gl: (await t.db.select().from(accounts).where(eq(accounts.id, asset)))[0].balance,
+      });
+      return { item, read };
+    };
+
+    // 2 @ 1.00 and 2 @ 5.00 (average 3.00), then 2 taken out at 3.00: 2 on hand worth 6.00.
+    const bolt = await make('1391', 'Hex Bolt');
+    await adjustInventory(t.ctx, { itemId: bolt.item, quantityChange: '2', unitCost: '1.00', date: d('2026-07-01') });
+    const dear = await adjustInventory(t.ctx, { itemId: bolt.item, quantityChange: '2', unitCost: '5.00', date: d('2026-07-02') });
+    await adjustInventory(t.ctx, { itemId: bolt.item, quantityChange: -2, date: d('2026-07-03') });
+    expect((await bolt.read()).gl).toBe('6.00');
+    // Voiding the 10.00 adjustment would leave nothing on hand and the account at -4.00.
+    const refused = await batchVoidTransactions(t.ctx, [`inventory_adjustment:${dear.entry!.id}`]);
+    expect(refused.results[0].ok).toBe(false);
+    expect(refused.results[0].error).toMatch(/valued at 6\.00, less than the 10\.00/);
+    const kept = await bolt.read();
+    expect(Number(kept.it.quantityOnHand)).toBe(2);
+    expect(kept.gl).toBe('6.00');
+
+    // The same stock, voiding the 2.00 adjustment: nothing on hand, 4.00 still on the account.
+    const washer = await make('1392', 'Lock Washer');
+    const cheap = await adjustInventory(t.ctx, { itemId: washer.item, quantityChange: '2', unitCost: '1.00', date: d('2026-07-01') });
+    await adjustInventory(t.ctx, { itemId: washer.item, quantityChange: '2', unitCost: '5.00', date: d('2026-07-02') });
+    await adjustInventory(t.ctx, { itemId: washer.item, quantityChange: -2, date: d('2026-07-03') });
+    const done = await batchVoidTransactions(t.ctx, [`inventory_adjustment:${cheap.entry!.id}`]);
+    expect(done.results[0].ok, done.results[0].error).toBe(true);
+    const after = await washer.read();
+    expect(Number(after.it.quantityOnHand)).toBe(0);
+    expect(after.gl).toBe('4.00');
+    // The amount is on record for the item (it was dropped: average 0, no remainder).
+    expect(after.it.valueRemainder).toBe('4.00');
+    expect(after.it.valueRemainderAvg).toBe(after.it.averageCost);
+    expect((await trialBalance(t.ctx)).balanced).toBe(true);
+  });
+
   it('restore keeps a foreign-currency journal entry and an estimate status (round 2)', async () => {
     await updateCompany(t.ctx, { settings: { multiCurrencyEnabled: true } });
     await upsertCurrency(t.ctx, { code: 'EUR', name: 'Euro', rateToBase: '1.20' });

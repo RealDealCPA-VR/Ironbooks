@@ -90,7 +90,7 @@ export async function setComponents(
       .filter((id): id is string => id !== null && id !== undefined);
     if (agencyIds.length > 0) {
       const existing = await tx.db
-        .select({ id: taxAgencies.id })
+        .select({ id: taxAgencies.id, name: taxAgencies.name, isActive: taxAgencies.isActive })
         .from(taxAgencies)
         .where(
           and(
@@ -104,6 +104,23 @@ export async function setComponents(
       const foundIds = new Set(existing.map((r) => r.id));
       for (const id of agencyIds) {
         if (!foundIds.has(id)) throw notFound(`Tax agency ${id}`);
+      }
+      // An inactive agency is not offered for new components (gap F13-03). One a component of this
+      // rate already names may stay, so the rest of the rate can still be edited.
+      const inactive = existing.filter((a) => !a.isActive);
+      if (inactive.length) {
+        const kept = new Set(
+          (
+            await tx.db
+              .select({ agencyId: taxRateComponents.agencyId })
+              .from(taxRateComponents)
+              .where(and(eq(taxRateComponents.taxRateId, taxRateId), eq(taxRateComponents.companyId, tx.companyId)))
+          ).map((r) => r.agencyId),
+        );
+        const added = inactive.find((a) => !kept.has(a.id));
+        if (added) {
+          throw validation(`The tax agency "${added.name}" is inactive. Make it active again on the Sales Tax Items list first.`);
+        }
       }
     }
 

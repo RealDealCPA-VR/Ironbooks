@@ -126,7 +126,7 @@ export function isDesktopApp(): boolean {
 /** Help under the "Keep as a training file" name field: how the kept file is opened later. */
 export function keepTrainingHelp(isDesktop: boolean): string {
   const where = 'It is saved next to your real company file (as "<name>.ironbooks").';
-  const practice = 'It stays a practice copy: emails and bank feeds stay off there too.';
+  const practice = 'It stays a practice copy: emails stay off there too.';
   return isDesktop
     ? `${where} It opens like any other company file (File > Open Company or Recent Companies). ${practice}`
     : `${where} In the browser version the Ironbooks server has one company file open at a time and cannot switch to another one from here: to open the training file, restart the server with BKA_DATA_DIR set to that folder. ${practice}`;

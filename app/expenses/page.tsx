@@ -51,6 +51,7 @@ import { api } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
 import { fetchVendorPrefill, PREFILL_SOURCE_LABEL } from '@/lib/aiClient';
 import { Money, formatCurrency } from '@/lib/money';
+import { useBilledLinesWarning } from '@/lib/billedLines';
 import { formatDate } from '@/lib/utils';
 import { useFocusParam, useNewParam } from '@/lib/useFocusParam';
 import { type PurchaseVendor, vendorPrefillAccountIds } from '@/lib/purchasesClient';
@@ -62,7 +63,8 @@ import { amountMessage, collectErrors, dateMessage, requiredMessage, type FieldE
 import { usePreferences } from '@/lib/usePreferences';
 import { classWarningApplies, confirmTransactionDate } from '@/lib/formPrefs';
 import MemorizeButton from '@/components/MemorizeButton';
-import { TransactionNav, compareDocNumbers } from '@/components/TransactionNav';
+import { memorizedExpenseTemplate } from '@/lib/purchaseMemorize';
+import { TransactionNav, compareDocNumbers, useDiscardGuard } from '@/components/TransactionNav';
 import AttachmentPanel from '@/components/AttachmentPanel';
 import { visibleOtherNames, type OtherNameEntry } from '@/lib/lists/otherNameOptions';
 import { recallNote, useSmartDefaults } from '@/lib/useSmartDefaults';
@@ -295,9 +297,15 @@ function ExpensesPageContent() {
   const [submitting, setSubmitting] = useState(false);
   // Fix errors where they happen: server fix suggestions + inline field messages.
   const fixer = useErrorFixes<ExpenseBody>();
+  // Edit in the list and "Cancel edit" replace what is in the form: with a check typed and not
+  // saved they ask first, as Previous / Next do. They used to discard it without a word.
+  const discard = useDiscardGuard();
+  const formScope = () => document.querySelector<HTMLElement>('main [data-shortcut-scope]');
   const [showErrors, setShowErrors] = useState(false);
   const [pendingVoid, setPendingVoid] = useState<Expense | null>(null);
   const [voidingId, setVoidingId] = useState<string | null>(null);
+  // A line already billed to a customer: the Void question says the invoice stays as it is.
+  const billedWarning = useBilledLinesWarning('transaction', pendingVoid ? `/api/expenses/${pendingVoid.id}` : null);
 
   // Form state
   const [entryType, setEntryType] = useState<EntryType>('check');
@@ -371,7 +379,10 @@ function ExpensesPageContent() {
       try {
         const [expData, vendorData, accountData, classData, customerData] = await Promise.all([
           api.get<{ expenses: Expense[] }>('/api/expenses?includeVoided=true'),
-          api.get<Vendor[]>('/api/vendors'),
+          // Optional: a role that writes checks without the vendor list (the built-in A/R Clerk
+          // and Payroll Processor) pays Other Names or a one-time payee. It used to fail the
+          // whole screen ("Failed to load data").
+          api.get<Vendor[]>('/api/vendors').catch(() => [] as Vendor[]),
           api.get<Account[]>('/api/accounts'),
           api.get<ClassRow[]>('/api/classes').catch(() => [] as ClassRow[]),
           api.get<Customer[]>('/api/customers').catch(() => [] as Customer[]),
@@ -734,6 +745,10 @@ function ExpensesPageContent() {
         'success',
       );
       resetForm();
+      // The form re-renders empty, and the field the cursor was in (a line that is gone now) with
+      // it: after a keyboard save the cursor was nowhere, and the next check could not be started
+      // without the mouse. Put it where a new check starts (My Preferences > Checking).
+      setTimeout(() => document.getElementById(prefs.my.startWithPayee ? 'exp-payee' : 'exp-account')?.focus(), 50);
       await fetchExpenses();
     } finally {
       setSubmitting(false);
@@ -742,9 +757,62 @@ function ExpensesPageContent() {
 
   // ── submit ────────────────────────────────────────────────────────────────
 
-  async function handleSubmit() {
+  /** The body Save sends (blank lines left out), and for each line sent its row on the form. */
+  function expenseBody(): { body: ExpenseBody; bodyLines: Array<Record<string, unknown>>; lineIdx: number[] } {
     // gapsa Other Names: vendor, Other Name or a typed one-off payee.
     const payee = payeeFields(payeeSel, payeeName);
+    // Blank lines are not sent; lineIdx maps each sent line back to its form line.
+    const kept = lines.map((l, i) => ({ l, i })).filter(({ l }) => !isBlankLine(l));
+    const lineIdx = kept.map(({ i }) => i);
+    const bodyLines = kept.map(({ l }) =>
+      l.mode === 'item'
+        ? {
+            itemId: l.itemId,
+            quantity: l.quantity,
+            // An untouched loaded line re-sends its stored amount (the server derives the cost).
+            ...(loadedItemAmount(l) != null
+              ? { amount: loadedItemAmount(l)! }
+              : { unitCost: l.unitCost || undefined, amount: l.unitCost ? undefined : l.amount || undefined }),
+            description: l.description.trim() || undefined,
+            classId: l.classId || undefined,
+            customerId: l.customerId || undefined,
+            // The line's job survives an edit (left out, a memo fix took it off job costing).
+            ...(l.jobId ? { jobId: l.jobId } : {}),
+          }
+        : {
+            accountId: l.accountId,
+            description: l.description.trim() || undefined,
+            amount: l.amount,
+            classId: l.classId || undefined,
+            customerId: l.customerId || undefined,
+            ...(l.jobId ? { jobId: l.jobId } : {}),
+          },
+    );
+    const body: ExpenseBody = {
+      ...payee,
+      date,
+      method: entryType === 'cash' ? 'cash' : isCC ? 'credit_card' : 'check',
+      isRefund: entryType === 'cc_credit',
+      // Send the typed reference for every entry type except print-later checks
+      // (those get their number assigned when printed).
+      reference:
+        entryType === 'check' && toPrint
+          ? undefined
+          : // An untouched suggested check number: the server numbers the check as it saves, so
+            // two people writing checks from one account at once never both get "1005".
+            entryType === 'check' && !editingId && reference.trim() === suggestedCheckNo
+            ? undefined
+            : reference.trim() || undefined,
+      toPrint: entryType === 'check' ? toPrint : false,
+      paymentAccountId,
+      memo: memo.trim() || undefined,
+      exchangeRate: docCurrency && exchangeRate.trim() ? exchangeRate.trim() : undefined,
+      lines: bodyLines,
+    };
+    return { body, bodyLines, lineIdx };
+  }
+
+  async function handleSubmit() {
     setShowErrors(true);
     const check = validateForm();
     if (check.blocking) {
@@ -757,54 +825,7 @@ function ExpensesPageContent() {
     // "Use the next free check number" / "Keep it anyway" fixes.
 
     {
-      // Blank lines are not sent; lineIdx maps each sent line back to its form line.
-      const kept = lines.map((l, i) => ({ l, i })).filter(({ l }) => !isBlankLine(l));
-      const lineIdx = kept.map(({ i }) => i);
-      const bodyLines = kept.map(({ l }) =>
-        l.mode === 'item'
-          ? {
-              itemId: l.itemId,
-              quantity: l.quantity,
-              // An untouched loaded line re-sends its stored amount (the server derives the cost).
-              ...(loadedItemAmount(l) != null
-                ? { amount: loadedItemAmount(l)! }
-                : { unitCost: l.unitCost || undefined, amount: l.unitCost ? undefined : l.amount || undefined }),
-              description: l.description.trim() || undefined,
-              classId: l.classId || undefined,
-              customerId: l.customerId || undefined,
-              // The line's job survives an edit (left out, a memo fix took it off job costing).
-              ...(l.jobId ? { jobId: l.jobId } : {}),
-            }
-          : {
-              accountId: l.accountId,
-              description: l.description.trim() || undefined,
-              amount: l.amount,
-              classId: l.classId || undefined,
-              customerId: l.customerId || undefined,
-              ...(l.jobId ? { jobId: l.jobId } : {}),
-            },
-      );
-      const body: ExpenseBody = {
-        ...payee,
-        date,
-        method: entryType === 'cash' ? 'cash' : isCC ? 'credit_card' : 'check',
-        isRefund: entryType === 'cc_credit',
-        // Send the typed reference for every entry type except print-later checks
-        // (those get their number assigned when printed).
-        reference:
-          entryType === 'check' && toPrint
-            ? undefined
-            : // An untouched suggested check number: the server numbers the check as it saves, so
-              // two people writing checks from one account at once never both get "1005".
-              entryType === 'check' && !editingId && reference.trim() === suggestedCheckNo
-              ? undefined
-              : reference.trim() || undefined,
-        toPrint: entryType === 'check' ? toPrint : false,
-        paymentAccountId,
-        memo: memo.trim() || undefined,
-        exchangeRate: docCurrency && exchangeRate.trim() ? exchangeRate.trim() : undefined,
-        lines: bodyLines,
-      };
+      const { body, bodyLines, lineIdx } = expenseBody();
       const ctx = {
         payload: body,
         resubmit: send,
@@ -879,7 +900,7 @@ function ExpensesPageContent() {
           <h2 className="text-lg font-bold text-navy">
             {editingId ? 'Edit Transaction' : 'New Transaction'}
             {editingId && (
-              <button type="button" onClick={resetForm} className="ml-3 text-xs font-semibold text-electric hover:underline">
+              <button type="button" onClick={() => discard.askFirst(formScope(), resetForm)} className="ml-3 text-xs font-semibold text-electric hover:underline">
                 Cancel edit
               </button>
             )}
@@ -1220,24 +1241,11 @@ function ExpensesPageContent() {
               const payee = payeeFields(payeeSel, payeeName);
               if (!payee.vendorId && !payee.otherNameId && !payee.payeeName) return 'Pick a payee before memorizing.';
               if (!paymentAccountId) return 'Pick the account you pay from before memorizing.';
-              const rows = lines.filter((l) => l.accountId && Number(l.amount) > 0);
-              if (rows.length === 0) return 'Add at least one line before memorizing.';
-              return {
-                ...payee,
-                date,
-                method: entryType === 'cash' ? 'cash' : isCC ? 'credit_card' : 'check',
-                isRefund: entryType === 'cc_credit',
-                toPrint: entryType === 'check' ? toPrint : false,
-                paymentAccountId,
-                memo: memo.trim() || undefined,
-                lines: rows.map((l) => ({
-                  accountId: l.accountId,
-                  description: l.description.trim() || undefined,
-                  amount: l.amount,
-                  classId: l.classId || undefined,
-                  customerId: l.customerId || undefined,
-                })),
-              };
+              // The check as Save would send it (item lines and each line's job included), less
+              // what belongs to this one check: lib/purchaseMemorize.ts.
+              const template = memorizedExpenseTemplate(expenseBody().body);
+              if ((template.lines as unknown[]).length === 0) return 'Add at least one line before memorizing.';
+              return template;
             }}
           />
           <Button onClick={handleSubmit} loading={submitting}>
@@ -1304,7 +1312,7 @@ function ExpensesPageContent() {
                       <Paperclip className="h-4 w-4" />
                     </Button>
                     {!e.voidedAt && (
-                      <Button variant="ghost" size="sm" onClick={() => startEdit(e)} title="Edit this transaction">
+                      <Button variant="ghost" size="sm" onClick={() => discard.askFirst(formScope(), () => void startEdit(e))} title="Edit this transaction">
                         <Pencil className="h-4 w-4" />
                         Edit
                       </Button>
@@ -1333,11 +1341,18 @@ function ExpensesPageContent() {
         <AttachmentPanel entityType="expense" entityId={attachFor} />
       </Modal>
 
+      {discard.dialog}
+
       {/* Void confirm */}
       <ConfirmDialog
         open={!!pendingVoid}
         title="Void transaction?"
-        message={`Void this transaction for ${formatCurrency(pendingVoid?.total ?? '0')} to ${pendingVoid?.vendorName ?? pendingVoid?.otherName ?? pendingVoid?.payeeName ?? 'the payee'}? This reverses the posted entry and cannot be undone.`}
+        message={
+          <>
+            {`Void this transaction for ${formatCurrency(pendingVoid?.total ?? '0')} to ${pendingVoid?.vendorName ?? pendingVoid?.otherName ?? pendingVoid?.payeeName ?? 'the payee'}? This reverses the posted entry and cannot be undone.`}
+            {billedWarning && <span className="block mt-3 font-medium text-red-700">{billedWarning}</span>}
+          </>
+        }
         confirmLabel="Void"
         tone="danger"
         loading={!!pendingVoid && voidingId === pendingVoid.id}

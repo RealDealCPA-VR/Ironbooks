@@ -9,7 +9,8 @@
  * Run under a US zone (and a positive-offset zone for the timestamp cases).
  */
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
-import { formatDate, formatShortDate, formatDateWith, isCalendarDay, toDisplayDate } from './format';
+import * as formatModule from './format';
+import { formatDate, formatShortDate, isCalendarDay, toDisplayDate } from './format';
 import {
   firstOfNextMonthISO,
   formatDate as datesFormatDate,
@@ -38,12 +39,14 @@ for (const tz of ['America/New_York', 'America/Los_Angeles', 'Asia/Tokyo']) {
       process.env.TZ = tz;
     });
 
-    it('lib/format formatDate / formatShortDate / formatDateWith show the named day', () => {
+    it('lib/format formatDate / formatShortDate show the named day', () => {
       expect(formatDate(SERVER_DAY)).toBe('Jun 9, 2026');
       expect(formatDate('2026-06-09')).toBe('Jun 9, 2026');
       expect(formatShortDate(SERVER_DAY)).toBe('6/9/2026');
       expect(formatShortDate('2026-06-09')).toBe('6/9/2026');
-      expect(formatDateWith(SERVER_DAY, { month: 'short', day: 'numeric', year: 'numeric' })).toBe('Jun 9, 2026');
+      // Gap audit F35-08: formatDateWith (custom Intl options) was called by nothing and is gone;
+      // a screen that needs another style formats toDisplayDate(value) itself.
+      expect('formatDateWith' in formatModule).toBe(false);
     });
 
     it('lib/dates formatDate shows the named day (was Jun 8 west of UTC)', () => {

@@ -22,9 +22,14 @@
  * policy, decided in Ironbooks: the answer says "done" or "posted", or "asked" with a request_id
  * for wait_for_decision (write-tools.mjs shapeAnswer words every answer). Each step takes the
  * agent's reason, which a person who must approve it reads on the approval card.
+ *
+ * The steps that change one bank feed line or one reconciliation also take the version the agent
+ * last read (expected_updated_at: the updated_at get_bank_feed, get_reconciliation or
+ * reconcile_status gave). Ironbooks then refuses the step with a 409, changing nothing, when
+ * someone changed that line or reconciliation since, instead of working on top of their change.
  */
 import { ToolError } from './protocol.mjs';
-import { REASON, camelize, requestParts, settle, shapeRecord } from './write-tools.mjs';
+import { REASON, camelize, requestParts, sentence, settle, shapeRecord } from './write-tools.mjs';
 
 const DATE = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', patternHint: 'must be a date as YYYY-MM-DD' };
 const ID = { type: 'string', pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$', patternHint: 'must be an id returned by another tool' };
@@ -38,6 +43,20 @@ const REQUEST_ID = {
   description: 'Your own name for this one change. Required unless dry_run is true. The same request_id asked again returns the first answer and never does it twice.',
 };
 
+/** The version of the line or reconciliation as last read (lib/agent/banking.ts expectedUpdatedAt). */
+const EXPECTED = {
+  type: 'string',
+  maxLength: 40,
+  pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}',
+  patternHint: 'must be the updated_at exactly as it was given, for example 2026-03-08T14:05:09.123Z',
+  description:
+    'The version you last read: the updated_at that get_bank_feed (for a line) or get_reconciliation / reconcile_status (for a reconciliation) gave, exactly as given. Send it. If someone changed it since, Ironbooks answers 409 and changes nothing: read it again and decide on what it says now. Without it, a change made since can be worked over.',
+};
+
+/** What to do after a 409 on a step that named the version it read. */
+const CHANGED_SINCE =
+  'If it says the record was changed since you read it, nothing was changed: read it again (get_bank_feed for a line, get_reconciliation for a reconciliation), decide on what it says now, and send its new updated_at as expected_updated_at with a NEW request_id.';
+
 function schema(properties, required = []) {
   return { type: 'object', properties: { ...properties, dry_run: DRY_RUN, request_id: REQUEST_ID, reason: REASON }, required, additionalProperties: false };
 }
@@ -48,8 +67,14 @@ async function send(client, action, input, args, fields) {
   if (args.dry_run !== true && !args.request_id) {
     throw new ToolError('Give a request_id (your own name for this one change), or set dry_run to true to only check it.');
   }
-  // A step that only prepares work posts nothing: its answer ('done') says so in its own words.
-  return settle(await client.act({ action, input, ...requestParts(args) }), { fields });
+  try {
+    // A step that only prepares work posts nothing: its answer ('done') says so in its own words.
+    return settle(await client.act({ action, input, ...requestParts(args) }), { fields });
+  } catch (err) {
+    const e = /** @type {any} */ (err);
+    if (input?.expectedUpdatedAt && e?.isIronbooksError === true && e.status === 409) throw new ToolError(`${sentence(e.message)} ${CHANGED_SINCE}`);
+    throw err;
+  }
 }
 
 function tool({ name, title, description, action, properties, required, destructive = false }) {
@@ -149,6 +174,7 @@ const READS = [
         return {
           bank_transaction_id: l.id, date: day(l.date), description: l.description, payee: l.payee ?? null, amount: l.amount,
           status: l.excluded ? 'excluded' : l.matched ? 'matched' : 'to_review',
+          ...(l.updatedAt ? { updated_at: l.updatedAt } : {}),
           ...(l.matchedEntryId ? { journal_entry_id: l.matchedEntryId } : {}),
           ...(s?.account_id ? { suggested_account_id: s.account_id, suggested_account: s.account, why: s.reason, confidence: s.confidence } : {}),
           ...(m.length ? { possible_matches: m.map((x) => ({ journal_entry_id: x.entryId, date: day(x.date), description: x.description, number: x.reference ?? null, amount: x.amount, confidence: x.confidence })) } : {}),
@@ -182,7 +208,7 @@ const READS = [
         last_reconciled_date: day(info.lastReconciledDate),
         beginning_balance: info.beginningBalance ?? null,
         ...(info.discrepancy && Number(info.discrepancy) !== 0 ? { discrepancy: info.discrepancy, note: 'A reconciled transaction was changed since the last reconciliation. Look into it before reconciling the next statement.' } : {}),
-        in_progress: open ? { reconciliation_id: open.id, statement_date: day(open.statementDate), statement_balance: open.statementBalance } : null,
+        in_progress: open ? { reconciliation_id: open.id, statement_date: day(open.statementDate), statement_balance: open.statementBalance, ...(open.updatedAt ? { updated_at: open.updatedAt } : {}) } : null,
         last_finished: last ? { reconciliation_id: last.id, statement_date: day(last.statementDate), statement_balance: last.statementBalance } : null,
       };
     },
@@ -203,6 +229,7 @@ const READS = [
       const limit = a.max_rows ?? 1000;
       return {
         reconciliation_id: a.reconciliation_id, statement_balance: p.statementBalance, cleared_balance: p.clearedBalance, difference: p.difference,
+        ...(p.updatedAt ? { updated_at: p.updatedAt } : {}),
         can_finish: Number(p.difference) === 0,
         line_count: lines.length,
         lines: lines.slice(0, limit).map((l) => ({ line_id: l.journalEntryLineId, journal_entry_id: l.journalEntryId, date: day(l.date), number: l.reference ?? null, description: l.description, debit: l.debit ?? null, credit: l.credit ?? null, cleared: l.isCleared === true })),
@@ -273,6 +300,7 @@ const WRITES = [
       payee: { type: 'string', maxLength: 255, description: 'Payee.' },
       memo: { type: 'string', maxLength: 500, description: 'Memo.' },
       class_id: { ...ID, description: 'Class, if used.' },
+      expected_updated_at: EXPECTED,
     },
   }),
   tool({
@@ -281,7 +309,7 @@ const WRITES = [
     action: 'match_bank_line',
     description: 'Link a bank feed line to the entry already in the books for it (get_bank_feed lists possible_matches). Nothing new is posted. The entry must be for the same amount on that bank account.',
     required: ['bank_transaction_id', 'journal_entry_id'],
-    properties: { bank_transaction_id: { ...ID, description: 'The line.' }, journal_entry_id: { ...ID, description: 'The entry it belongs to.' } },
+    properties: { bank_transaction_id: { ...ID, description: 'The line.' }, journal_entry_id: { ...ID, description: 'The entry it belongs to.' }, expected_updated_at: EXPECTED },
   }),
   tool({
     name: 'unmatch_bank_line',
@@ -290,7 +318,7 @@ const WRITES = [
     destructive: true,
     description: 'Put a matched or entered bank feed line back to review. If the line was entered from the feed (categorize_bank_line), its entry is voided; if it was matched to an existing entry, only the link is removed.',
     required: ['bank_transaction_id'],
-    properties: { bank_transaction_id: { ...ID, description: 'The line.' } },
+    properties: { bank_transaction_id: { ...ID, description: 'The line.' }, expected_updated_at: EXPECTED },
   }),
   tool({
     name: 'exclude_bank_line',
@@ -298,7 +326,7 @@ const WRITES = [
     action: 'exclude_bank_line',
     description: 'Set a bank feed line aside because it does not belong in the books (a duplicate download, a line of another account). It is kept and can be put back with restore. This posts nothing.',
     required: ['bank_transaction_id'],
-    properties: { bank_transaction_id: { ...ID, description: 'The line.' }, restore: { type: 'boolean', description: 'true: put an excluded line back to review.' } },
+    properties: { bank_transaction_id: { ...ID, description: 'The line.' }, restore: { type: 'boolean', description: 'true: put an excluded line back to review.' }, expected_updated_at: EXPECTED },
   }),
   tool({
     name: 'start_reconciliation',
@@ -325,10 +353,17 @@ const WRITES = [
         reconciliation_id: { ...ID, description: 'The reconciliation.' },
         line_ids: { type: 'array', minItems: 1, maxItems: 20000, items: { ...ID }, description: 'The line_id of each line (from get_reconciliation).' },
         cleared: { type: 'boolean', description: 'true to mark as cleared (default), false to unmark.' },
+        expected_updated_at: EXPECTED,
       },
       ['reconciliation_id', 'line_ids'],
     ),
-    handler: (a, c) => send(c, 'set_cleared', { reconciliationId: a.reconciliation_id, journalEntryLineIds: a.line_ids, isCleared: a.cleared !== false }, a),
+    handler: (a, c) =>
+      send(
+        c,
+        'set_cleared',
+        { reconciliationId: a.reconciliation_id, journalEntryLineIds: a.line_ids, isCleared: a.cleared !== false, ...(a.expected_updated_at ? { expectedUpdatedAt: a.expected_updated_at } : {}) },
+        a,
+      ),
   },
   tool({
     name: 'update_reconciliation_statement',
@@ -340,6 +375,7 @@ const WRITES = [
       reconciliation_id: { ...ID, description: 'The reconciliation.' },
       statement_date: { ...DATE, description: 'The right statement date.' },
       statement_balance: { ...SIGNED, description: 'The right ending balance.' },
+      expected_updated_at: EXPECTED,
     },
   }),
   {
@@ -355,6 +391,7 @@ const WRITES = [
         service_charge_account_id: { ...ID, description: 'The expense account for the service charge.' },
         interest_earned: { ...MONEY, description: 'Interest the bank paid.' },
         interest_account_id: { ...ID, description: 'The income account for the interest.' },
+        expected_updated_at: EXPECTED,
       },
       ['reconciliation_id'],
     ),
@@ -368,6 +405,7 @@ const WRITES = [
           reconciliationId: a.reconciliation_id,
           ...(a.service_charge ? { serviceCharge: { amount: a.service_charge, accountId: a.service_charge_account_id } } : {}),
           ...(a.interest_earned ? { interestEarned: { amount: a.interest_earned, accountId: a.interest_account_id } } : {}),
+          ...(a.expected_updated_at ? { expectedUpdatedAt: a.expected_updated_at } : {}),
         },
         a,
       );
@@ -380,7 +418,7 @@ const WRITES = [
     description:
       'Finish a reconciliation. Only possible when the difference is exactly 0.00 (get_reconciliation shows it); the books are never forced to agree with an adjustment. The cleared lines become reconciled, and the account\'s last reconciled date and balance move to this statement.',
     required: ['reconciliation_id'],
-    properties: { reconciliation_id: { ...ID, description: 'The reconciliation.' } },
+    properties: { reconciliation_id: { ...ID, description: 'The reconciliation.' }, expected_updated_at: EXPECTED },
   }),
   tool({
     name: 'cancel_reconciliation',
@@ -389,7 +427,7 @@ const WRITES = [
     destructive: true,
     description: 'Cancel a reconciliation that is still in progress: its cleared marks are dropped. Entries posted for the statement\'s fee or interest stay.',
     required: ['reconciliation_id'],
-    properties: { reconciliation_id: { ...ID, description: 'The reconciliation.' } },
+    properties: { reconciliation_id: { ...ID, description: 'The reconciliation.' }, expected_updated_at: EXPECTED },
   }),
   tool({
     name: 'undo_last_reconciliation',

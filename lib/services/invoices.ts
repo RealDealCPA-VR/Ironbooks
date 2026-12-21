@@ -32,11 +32,12 @@
 import { systemAccountIdByCode, systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertAccountantDatesOpen, assertAccountantMayBillCosts } from './accountantCopy/guard';
 import { hasAccountantCost, keptSaleCosts, withKeptSaleCostQueue } from './accountantCopy/inventoryCost';
-import { and, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { assertSalesTaxAllowed } from '@/lib/featureGate';
 import { creditLimitFixes } from '@/lib/errorFixes';
 import { assertStockAvailable } from './stockWarning';
 import { Money, allocate, toAmountString } from '@/lib/money';
+import { memoKeepingFcMarkers } from '@/lib/financeChargeMarker';
 import {
   accounts,
   classes,
@@ -54,7 +55,7 @@ import {
   salesReps,
   taxRates,
 } from '@/lib/db/schema';
-import { billLines, bills, depositLines, deposits, expenseLines, expenses, timeEntries } from '@/lib/db/schema';
+import { billLines, bills, depositLines, deposits, expenseLines, expenses, mileageLogs, timeEntries } from '@/lib/db/schema';
 import {
   type ServiceContext,
   ServiceError,
@@ -98,7 +99,8 @@ import {
 
 /** The billable cost or time an invoice line bills (Invoice for Time & Expenses). */
 export interface BillableSource {
-  kind: 'bill_line' | 'expense_line' | 'time_entry';
+  /** 'mileage_log': a billable trip (0102, Add Time/Costs > Mileage). */
+  kind: 'bill_line' | 'expense_line' | 'time_entry' | 'mileage_log';
   id: string;
 }
 
@@ -149,6 +151,16 @@ export interface InvoiceLineInput extends InventoryLineDetail {
    * only by rounding (a pro-rated quantity is kept at 4 decimals). Never accepted from the API.
    */
   amount?: string | null;
+  /**
+   * The day the line's work or delivery was done (the template's "Serviced" column; 0107).
+   * Lines are replaced on an edit, so a line that leaves it out has none.
+   */
+  serviceDate?: Date | null;
+}
+
+/** The service date of the input line a computed line came from (lineOrder = input index). */
+function lineServiceDate(lines: InvoiceLineInput[] | undefined, lineOrder: number): Date | null {
+  return lines?.[lineOrder]?.serviceDate ?? null;
 }
 
 export interface CreateInvoiceInput {
@@ -748,9 +760,10 @@ async function prepareInvoice(
   const usesRetainage = input.retainagePercent != null && Money.of(input.retainagePercent).greaterThan(0);
   if (usesRetainage) {
     // On a chart converted from QuickBooks, 1250 can be another account (Accounts Receivable, a
-    // bank account): the held amount was posted into it. Refused, naming the account.
+    // bank account, Prepaid Expenses): the held amount was posted into it. Refused, naming the
+    // account.
     const state = await retainageAccountState(ctx);
-    if (state.account && !state.holds) throw validation(retainageCodeTakenMessage(state.account.name));
+    if (state.account && !state.holds) throw validation(retainageCodeTakenMessage(state.account.name, state.account.subtype));
   }
   const retainageAcctId = usesRetainage
     ? await getOrCreateAccountByCode(ctx, '1250', {
@@ -1732,7 +1745,8 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
         balanceDue: toAmountString(prep.dueNow.minus(prep.paymentTotal)),
         retainagePercent: prep.usesRetainage ? prep.retainagePct.toFixed(2) : null,
         retainageAmount: toAmountString(prep.retainageAmount),
-        memo: input.memo ?? null,
+        // A finance-charge marker is not the user's to type (lib/financeChargeMarker.ts).
+        memo: memoKeepingFcMarkers(null, input.memo),
         customFields: input.customFields ?? null,
         ...shippingColumns(input),
         customerMessageId: await resolveCustomerMessage(tx, input.customerMessageId),
@@ -1764,6 +1778,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
         pricing: cl.pricing as Record<string, unknown> | null,
         estimateLineId: cl.estimateLineId,
         billableSource: cl.billableSource,
+        serviceDate: lineServiceDate(input.lines, cl.lineOrder),
       })),
     );
 
@@ -1944,6 +1959,10 @@ export async function postDraftInvoice(
         amountPaid: toAmountString(prep.paymentTotal),
         balanceDue: toAmountString(prep.dueNow.minus(prep.paymentTotal)),
         retainageAmount: toAmountString(prep.retainageAmount),
+        // The rate it was just taxed at. The one saved with the draft may be older (the rate
+        // changed while the invoice was pending), and updateInvoice keeps whatever is saved here.
+        taxRateValue: prep.taxRateValue,
+        lineTaxRates: prep.lineTaxRates,
         postedEntryId: entry.id,
         updatedAt: new Date(),
       })
@@ -2050,7 +2069,11 @@ function keepEstimateLinks(
 export function billableSourceOf(v: unknown): BillableSource | null {
   if (!v || typeof v !== 'object') return null;
   const { kind, id } = v as { kind?: unknown; id?: unknown };
-  if ((kind !== 'bill_line' && kind !== 'expense_line' && kind !== 'time_entry') || typeof id !== 'string' || !id) {
+  if (
+    (kind !== 'bill_line' && kind !== 'expense_line' && kind !== 'time_entry' && kind !== 'mileage_log') ||
+    typeof id !== 'string' ||
+    !id
+  ) {
     return null;
   }
   return { kind, id };
@@ -2187,6 +2210,16 @@ async function billableHolder(tx: ServiceContext, src: BillableSource): Promise<
       .where(and(eq(expenseLines.id, src.id), eq(expenses.companyId, tx.companyId)));
     return r ? { invoiceId: r.invoiceId, descriptions: [r.description ?? ''] } : null;
   }
+  if (src.kind === 'mileage_log') {
+    const [r] = await tx.db
+      .select({ invoiceId: mileageLogs.billedInvoiceId, purpose: mileageLogs.purpose, date: mileageLogs.date })
+      .from(mileageLogs)
+      .where(and(eq(mileageLogs.id, src.id), eq(mileageLogs.companyId, tx.companyId)));
+    // The line reads as billables.mileageLineDescription made it: the purpose, else "Mileage — date".
+    return r
+      ? { invoiceId: r.invoiceId, descriptions: [r.purpose ?? '', `Mileage — ${r.date.toISOString().slice(0, 10)}`] }
+      : null;
+  }
   const [r] = await tx.db
     .select({ invoiceId: timeEntries.invoicedInvoiceId, description: timeEntries.description, date: timeEntries.date })
     .from(timeEntries)
@@ -2243,6 +2276,22 @@ async function claimBillable(tx: ServiceContext, invoiceId: string, customerId: 
       .returning({ id: expenseLines.id });
     return r.length === 1;
   }
+  if (src.kind === 'mileage_log') {
+    // A billable trip of this customer that names an item (the line bills it as that item).
+    const freeTrip = and(
+      eq(mileageLogs.id, src.id),
+      eq(mileageLogs.companyId, tx.companyId),
+      eq(mileageLogs.customerId, customerId),
+      eq(mileageLogs.billable, true),
+      isNotNull(mileageLogs.itemId),
+      or(isNull(mileageLogs.billedInvoiceId), eq(mileageLogs.billedInvoiceId, invoiceId)),
+    );
+    const [row] = await tx.db.select({ id: mileageLogs.id }).from(mileageLogs).where(freeTrip);
+    if (!row) return false;
+    await assertAccountantMayBillCosts(tx);
+    const r = await tx.db.update(mileageLogs).set({ billedInvoiceId: invoiceId }).where(freeTrip).returning({ id: mileageLogs.id });
+    return r.length === 1;
+  }
   const free = and(
     eq(timeEntries.id, src.id),
     eq(timeEntries.companyId, tx.companyId),
@@ -2278,6 +2327,18 @@ async function releaseDroppedBillables(
     const keptTime = keep('time_entry');
     const keptBill = keep('bill_line');
     const keptExpense = keep('expense_line');
+    const keptTrips = keep('mileage_log');
+    const m = await tx.db
+      .update(mileageLogs)
+      .set({ billedInvoiceId: null })
+      .where(
+        and(
+          eq(mileageLogs.companyId, tx.companyId),
+          eq(mileageLogs.billedInvoiceId, invoiceId),
+          keptTrips.length ? notInArray(mileageLogs.id, keptTrips) : undefined,
+        ),
+      )
+      .returning({ id: mileageLogs.id });
     const t = await tx.db
       .update(timeEntries)
       .set({ invoicedInvoiceId: null })
@@ -2303,6 +2364,7 @@ async function releaseDroppedBillables(
       ...b.map((r) => ({ kind: 'bill_line' as const, id: r.id })),
       ...e.map((r) => ({ kind: 'expense_line' as const, id: r.id })),
       ...t.map((r) => ({ kind: 'time_entry' as const, id: r.id })),
+      ...m.map((r) => ({ kind: 'mileage_log' as const, id: r.id })),
     );
     return released;
   }
@@ -2343,6 +2405,21 @@ async function releaseDroppedBillables(
       )
       .returning({ id: timeEntries.id });
     released.push(...r.map((x) => ({ kind: 'time_entry' as const, id: x.id })));
+  }
+  const tripIds = ids('mileage_log');
+  if (tripIds.length) {
+    const r = await tx.db
+      .update(mileageLogs)
+      .set({ billedInvoiceId: null })
+      .where(
+        and(
+          eq(mileageLogs.companyId, tx.companyId),
+          inArray(mileageLogs.id, tripIds),
+          eq(mileageLogs.billedInvoiceId, invoiceId),
+        ),
+      )
+      .returning({ id: mileageLogs.id });
+    released.push(...r.map((x) => ({ kind: 'mileage_log' as const, id: x.id })));
   }
   return released;
 }
@@ -2402,6 +2479,22 @@ async function syncSalesOrderClaims(
   // Lazy import: salesOrders.ts imports this module (createInvoice).
   const { syncSoInvoicingForInvoiceEdit } = await import('./salesOrders');
   await syncSoInvoicingForInvoiceEdit(tx, { invoiceId, customerChanged, oldLines, newLines });
+}
+
+/**
+ * The payment recorded on an invoice sits in Undeposited Funds from the invoice's date until the
+ * deposit that banks it. An invoice re-dated to AFTER that deposit would have the deposit take the
+ * money out days before the invoice put it in: Undeposited Funds goes negative in between, and
+ * the bank register shows money that the books say had not been received yet.
+ */
+function assertInvoiceNotDatedAfterItsDeposit(deposit: { date: Date }, invoiceDate: Date): void {
+  const day = (d: Date) => new Date(d).toISOString().slice(0, 10);
+  if (day(invoiceDate) > day(deposit.date)) {
+    throw new ServiceError(
+      'CONFLICT',
+      `The payment recorded on this invoice was deposited on ${day(deposit.date)}, so the invoice cannot be dated after that (${day(invoiceDate)}). Date it on or before ${day(deposit.date)}, or remove the payment from the deposit first.`,
+    );
+  }
 }
 
 export async function updateInvoice(ctx: ServiceContext, id: string, input: CreateInvoiceInput) {
@@ -2464,7 +2557,9 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
   assertEditKeepsApplications(existing, input, prep, externalPaidPre);
   // The payment-item lines are in a bank deposit: that deposit took exactly their amount out of
   // Undeposited Funds, so the edit must keep it (same amount, currency and rate).
-  if (existing.status !== 'draft' && (await invoicePaymentDepositOf(ctx, id))) {
+  const depositedPre = existing.status !== 'draft' ? await invoicePaymentDepositOf(ctx, id) : null;
+  if (depositedPre) {
+    assertInvoiceNotDatedAfterItsDeposit(depositedPre, input.date);
     const oldPayments = await storedPaymentLineTotal(ctx, id);
     if (
       !Money.round2(oldPayments).equals(Money.round2(prep.paymentTotal)) ||
@@ -2523,6 +2618,7 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
           pricing: cl.pricing as Record<string, unknown> | null,
           estimateLineId: cl.estimateLineId,
           billableSource: cl.billableSource,
+          serviceDate: lineServiceDate(input.lines, cl.lineOrder),
         })),
       );
 
@@ -2562,7 +2658,7 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
           balanceDue: toAmountString(prep.dueNow.minus(prep.paymentTotal)),
           retainagePercent: prep.usesRetainage ? prep.retainagePct.toFixed(2) : null,
           retainageAmount: toAmountString(prep.retainageAmount),
-          memo: input.memo ?? null,
+          memo: memoKeepingFcMarkers(invoice.memo, input.memo),
           customFields:
             input.customFields !== undefined ? input.customFields : invoice.customFields,
           ...shippingColumns(input, invoice),
@@ -2605,7 +2701,9 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
     // Same deposit rule as the pre-check, again inside the transaction: a deposit of the
     // payment-item lines saved in between (another user, no version header) took exactly their
     // stored amount out of Undeposited Funds, so the edit may not change it.
-    if (await invoicePaymentDepositOf(tx, id)) {
+    const deposited = await invoicePaymentDepositOf(tx, id);
+    if (deposited) {
+      assertInvoiceNotDatedAfterItsDeposit(deposited, input.date);
       const oldPayments = await storedPaymentLineTotal(tx, id);
       if (
         !Money.round2(oldPayments).equals(Money.round2(prep.paymentTotal)) ||
@@ -2688,6 +2786,7 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
         pricing: cl.pricing as Record<string, unknown> | null,
         estimateLineId: cl.estimateLineId,
         billableSource: cl.billableSource,
+        serviceDate: lineServiceDate(input.lines, cl.lineOrder),
       })),
     );
 
@@ -2734,7 +2833,9 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
         balanceDue: toAmountString(balanceNow),
         retainagePercent: prep.usesRetainage ? prep.retainagePct.toFixed(2) : null,
         retainageAmount: toAmountString(prep.retainageAmount),
-        memo: input.memo ?? null,
+        // A finance-charge invoice keeps its marker through an edit of the memo, and an ordinary
+        // one cannot be given one (lib/financeChargeMarker.ts).
+        memo: memoKeepingFcMarkers(invoice.memo, input.memo),
         customFields:
           input.customFields !== undefined ? input.customFields : invoice.customFields,
         ...shippingColumns(input, invoice),
@@ -2865,6 +2966,7 @@ export async function getInvoice(ctx: ServiceContext, id: string) {
       lineOrder: invoiceLines.lineOrder,
       estimateLineId: invoiceLines.estimateLineId,
       billableSource: invoiceLines.billableSource,
+      serviceDate: invoiceLines.serviceDate,
       itemName: items.name,
       itemType: items.type,
       unitOfMeasure: items.unitOfMeasure,
@@ -2990,6 +3092,9 @@ export async function voidInvoice(ctx: ServiceContext, id: string) {
     );
     await tx.db.update(billLines).set({ billedInvoiceId: null }).where(eq(billLines.billedInvoiceId, id));
     await tx.db.update(expenseLines).set({ billedInvoiceId: null }).where(eq(expenseLines.billedInvoiceId, id));
+    await tx.db.update(mileageLogs).set({ billedInvoiceId: null }).where(
+      and(eq(mileageLogs.companyId, tx.companyId), eq(mileageLogs.billedInvoiceId, id)),
+    );
 
     // Progress invoicing: what this invoice billed goes back onto its estimate(s).
     for (const estimateId of await estimatesBilledByInvoice(tx, id)) {

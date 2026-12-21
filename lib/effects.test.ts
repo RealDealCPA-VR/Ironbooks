@@ -1,11 +1,12 @@
 /**
- * The effects outbox (lib/effects.ts, plan section 5.4): a dry run records email, files, printing
- * and calls to other computers without doing any of them; a real run inside a transaction does
- * them only on release() after the commit, and never after a rollback; outside any scope they
- * happen at once, as they always have. Nothing leaves the machine: emails go to a recorder or to
- * nodemailer's JSON transport, files to a temporary folder, printing to a stub handler.
+ * The effects outbox (lib/effects.ts, plan section 5.4): a dry run records email, files and calls
+ * to other computers without doing any of them; a real run inside a transaction does them only on
+ * release() after the commit, and never after a rollback; outside any scope they happen at once, as
+ * they always have. Nothing leaves the machine: emails go to a recorder or to nodemailer's JSON
+ * transport, files to a temporary folder. Printing is not the outbox's (gap audit F54-09): an
+ * agent prints with the operation shell.print.file (test/agentShell.test.ts).
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +15,6 @@ import {
   EffectNotRunInPreview,
   FILE_NOT_CHECKED,
   PINNED_FOLDER_CHANGED,
-  PRINTING_NOT_AVAILABLE,
   STILL_RUNNING,
   currentEffects,
   currentEffectsMode,
@@ -25,7 +25,6 @@ import {
   outsideEffects,
   pinFile,
   runWithEffects,
-  setPrintHandler,
   type EmailMessage,
 } from './effects';
 import { ServiceError } from '@/lib/services/errors';
@@ -56,10 +55,6 @@ beforeEach(() => {
   refuse = null;
 });
 
-afterEach(() => {
-  setPrintHandler(null);
-});
-
 afterAll(() => {
   fs.rmSync(TMP, { recursive: true, force: true });
 });
@@ -82,7 +77,7 @@ describe('outside any scope: everything happens at once, as today', () => {
     await expect(effects.email(msg('Hi'), send)).rejects.toThrow('Mail server said no');
   });
 
-  it('a file is saved now; a call to another computer runs; printing uses the handler', async () => {
+  it('a file is saved now; a call to another computer runs', async () => {
     const dir = path.join(TMP, 'now');
     const w = await effects.writeFile({ dir, name: 'report.csv', bytes: 'a,b\n1,2\n' });
     expect(w).toMatchObject({ written: true, status: 'done', size: 8, replaces: false });
@@ -90,14 +85,10 @@ describe('outside any scope: everything happens at once, as today', () => {
     expect(fs.readdirSync(dir)).toEqual(['report.csv']); // no temporary file left behind
 
     expect(await effects.network({ purpose: 'reading the statement', host: 'api.example.com' }, () => 42)).toBe(42);
+  });
 
-    // A ServiceError, so a route shows these words and not "Internal server error".
-    await expect(effects.print({ fileId: 'f1' })).rejects.toMatchObject({ code: 'VALIDATION', message: PRINTING_NOT_AVAILABLE });
-    const jobs: unknown[] = [];
-    setPrintHandler(async (job) => void jobs.push(job));
-    const p = await effects.print({ fileId: 'f1', printer: 'Front desk', copies: 2 });
-    expect(p).toMatchObject({ printed: true, status: 'done' });
-    expect(jobs).toEqual([{ fileId: 'f1', printer: 'Front desk', copies: 2, name: null }]);
+  it('has no print path: an agent prints with its own request, shell.print.file (gap audit F54-09)', () => {
+    expect(Object.keys(effects).sort()).toEqual(['email', 'network', 'writeFile']);
   });
 });
 
@@ -170,19 +161,14 @@ describe("capture (a dry run): everything is recorded, nothing happens", () => {
     expect(run.effects[1].summary).toBe('Email to a@x.test and 2 others: (no subject)');
   });
 
-  it('a file is not written and its folder not made; printing is recorded with or without a printer', async () => {
+  it('a file is not written and its folder not made', async () => {
     const dir = path.join(TMP, 'capture');
     const run = await runWithEffects('capture', async () => {
       const w = await effects.writeFile({ dir, name: 'Profit and Loss.pdf', bytes: new Uint8Array(3 * 1024) });
       expect(w).toMatchObject({ written: false, status: 'previewed', path: path.join(dir, 'Profit and Loss.pdf') });
-      await effects.print({ fileId: 'f9', name: 'Check 1042.pdf', copies: 2 });
     });
     expect(fs.existsSync(dir)).toBe(false);
-    expect(run.effects.map((e) => e.summary)).toEqual([
-      `Save Profit and Loss.pdf (3 KB) in ${dir}`,
-      'Print Check 1042.pdf on the default printer, 2 copies',
-    ]);
-    expect(run.effects[1].detail).toMatchObject({ available: false });
+    expect(run.effects.map((e) => e.summary)).toEqual([`Save Profit and Loss.pdf (3 KB) in ${dir}`]);
   });
 
   it('a call to another computer is not made: it throws EffectNotRunInPreview, which carries the effect', async () => {
@@ -222,7 +208,7 @@ describe("capture (a dry run): everything is recorded, nothing happens", () => {
     expect(sent).toEqual([]);
   });
 
-  it('checks still run: a bad file name or copy count fails the preview as it would the real run', async () => {
+  it('checks still run: a bad file name fails the preview as it would the real run', async () => {
     const names = [
       '../evil.txt',
       'a/b.txt',
@@ -247,8 +233,6 @@ describe("capture (a dry run): everything is recorded, nothing happens", () => {
       for (const name of names) {
         await expect(effects.writeFile({ dir: TMP, name, bytes: 'x' }), name).rejects.toMatchObject({ code: 'VALIDATION' });
       }
-      await expect(effects.print({ fileId: 'f1', copies: 0 })).rejects.toMatchObject({ code: 'VALIDATION' });
-      await expect(effects.print({ fileId: 'f1', copies: 101 })).rejects.toMatchObject({ code: 'VALIDATION' });
       await expect(effects.network({ purpose: '', host: 'api.example.com' }, () => 1)).rejects.toMatchObject({ code: 'VALIDATION' });
       expect(currentEffects()).toEqual([]);
     });
@@ -279,29 +263,23 @@ describe("capture (a dry run): everything is recorded, nothing happens", () => {
 describe('defer (a real run in a transaction): queued, done on release after the commit', () => {
   it('sends nothing until release, then everything in order, and reports each', async () => {
     const dir = path.join(TMP, 'defer');
-    const jobs: string[] = [];
-    setPrintHandler(async (job) => void jobs.push(job.fileId));
     const run = await runWithEffects('defer', async () => {
       const a = await effects.email(msg('First'), send);
       expect(a).toMatchObject({ sent: false, status: 'queued' });
       await effects.writeFile({ dir, name: 'out.txt', bytes: 'hello' });
-      await effects.print({ fileId: 'f3' });
       await effects.email(msg('Second'), send);
       return 7;
     });
     expect(run.value).toBe(7);
     expect(sent).toEqual([]);
     expect(fs.existsSync(dir)).toBe(false);
-    expect(jobs).toEqual([]);
 
     const report = await run.release();
     expect(subjects()).toEqual(['First', 'Second']);
     expect(fs.readFileSync(path.join(dir, 'out.txt'), 'utf8')).toBe('hello');
-    expect(jobs).toEqual(['f3']);
     expect(report.map((r) => [r.effect.kind, r.status, r.error])).toEqual([
       ['email', 'sent', null],
       ['file', 'sent', null],
-      ['print', 'sent', null],
       ['email', 'sent', null],
     ]);
   });
@@ -341,14 +319,12 @@ describe('defer (a real run in a transaction): queued, done on release after the
     const run = await runWithEffects('defer', async () => {
       await effects.email(msg('Good 1'), send);
       await effects.email(msg('Bad'), send);
-      await effects.print({ fileId: 'f1' });
       await effects.email(msg('Good 2'), send);
     });
     const report = await run.release();
     expect(report.map((r) => [r.status, r.error])).toEqual([
       ['sent', null],
       ['failed', 'The mail server refused the user name or password.'],
-      ['failed', PRINTING_NOT_AVAILABLE],
       ['sent', null],
     ]);
     expect(subjects()).toEqual(['Good 1', 'Good 2']);
@@ -398,14 +374,6 @@ describe('defer (a real run in a transaction): queued, done on release after the
     expect(out).toMatchObject({ sent: true, status: 'done' });
     refuse = () => 'Refused.';
     await expect(effectsAbout({ entityType: 'invoice', entityId: 'x' }, () => effects.email(msg('No'), send))).rejects.toThrow('Refused.');
-  });
-
-  it('printing with no handler at release reports that printing is not available here', async () => {
-    const run = await runWithEffects('defer', () => effects.print({ fileId: 'f1', printer: 'Office' }));
-    expect(run.effects[0].summary).toBe('Print file f1 on Office');
-    expect(await run.release()).toEqual([
-      expect.objectContaining({ status: 'failed', error: 'Printing is not available here.' }),
-    ]);
   });
 });
 
@@ -753,7 +721,6 @@ describe('the preview shows what is really sent', () => {
     const subject = `Invoice\u202E 1042\nBcc: someone ${'x'.repeat(300)}`;
     const run = await runWithEffects('capture', async () => {
       await effects.email(msg(subject), send);
-      await effects.print({ fileId: 'f1', name: 'Check\u202Efdp.exe', printer: 'Front\ndesk' });
       await effects.network({ purpose: 'reading\u200B the statement\r\n', host: 'api.example.com' }, () => 1).catch(() => undefined);
       await effects.writeFile({ dir: path.join(TMP, 'd'.repeat(200)), name: `${'n'.repeat(150)}.pdf`, bytes: 'x' });
     });
@@ -763,11 +730,10 @@ describe('the preview shows what is really sent', () => {
     }
     expect(run.effects[0].summary).toMatch(/^Email to customer@globex\.test: Invoice 1042 Bcc: someone x+…$/);
     expect(run.effects[0].detail.subject).toBe(subject);
-    expect(run.effects[1].summary).toBe('Print Checkfdp.exe on Front desk');
-    expect(run.effects[2].summary).toBe('Contact api.example.com for reading the statement');
+    expect(run.effects[1].summary).toBe('Contact api.example.com for reading the statement');
     // A long file name and folder keep both ends: the extension and the last folder show.
-    expect(run.effects[3].summary).toMatch(/^Save n+…n+\.pdf \(1 byte\) in .+…d+$/);
-    expect(run.effects[3].detail.name).toBe(`${'n'.repeat(150)}.pdf`);
+    expect(run.effects[2].summary).toMatch(/^Save n+…n+\.pdf \(1 byte\) in .+…d+$/);
+    expect(run.effects[2].detail.name).toBe(`${'n'.repeat(150)}.pdf`);
   });
 });
 

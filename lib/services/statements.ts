@@ -14,7 +14,7 @@
  *
  * vendor1099Report — sums payments to 1099-flagged vendors for a calendar year.
  *   Combines bill payments (via bill_payment_applications) and direct expenses.
- *   Only vendors at or above the year's 1099 threshold ($600; $2,000 from 2026) are included.
+ *   Only vendors at or above the year's 1099 threshold (threshold1099) are included.
  */
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, not, or, sql } from 'drizzle-orm';
 import {
@@ -28,6 +28,8 @@ import {
   companies,
   creditMemos,
   customers,
+  depositLines,
+  deposits,
   expenseLines,
   expenses,
   invoiceLines,
@@ -37,9 +39,12 @@ import {
   journalEntryLines,
   journalItemApplications,
   paymentsReceived,
+  vendorCreditLines,
+  vendorCredits,
   vendors,
 } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
+import { threshold1099Amount, thresholdNote1099 } from '@/lib/form1099Threshold';
 import { inTransaction, notFound, validation, writeAudit, type ServiceContext } from './_base';
 import { taxIdFor } from './access';
 import { journalOpenItems } from './journal';
@@ -1275,13 +1280,12 @@ export interface Vendor1099Row {
 
 /**
  * The amount at which a 1099-NEC / 1099-MISC (rents, other income) is required for payments made
- * in `year`: $600 through 2025; $2,000 for payments made after December 31, 2025 (Public Law
- * 119-21, sec. 70433 — inflation-adjusted after 2026, so $2,000 is the floor the IRS publishes
- * from). The worksheet, the e-file and the NEC PDFs used $600 for every year, so for 2026 every
- * contractor paid $600–$1,999.99 was flagged "Form required" and put in the e-file.
+ * in `year`: $600 through 2025, $2,000 for 2026, then the IRS's inflation-adjusted amount ($2,100
+ * for 2027). The table and its sources are in lib/form1099Threshold.ts. The worksheet, the e-file
+ * and the NEC PDFs used $600 for every year, and later $2,000 for every year from 2026.
  */
 export function threshold1099(year: number): ReturnType<typeof Money.zero> {
-  return Money.of(year >= 2026 ? '2000' : '600');
+  return Money.of(threshold1099Amount(year));
 }
 
 /**
@@ -1451,6 +1455,124 @@ async function journalItemsPaid1099(
   }));
 }
 
+/** Money a 1099 vendor gave back in the year (home currency, positive). */
+interface MoneyBack1099 {
+  vendorId: string;
+  vendorName: string;
+  taxId: string | null;
+  amount: ReturnType<typeof Money.zero>;
+  /** The accounts it was booked to (a deposit line's account; a refunded credit's lines). */
+  accounts: Array<{ accountId: string; amount: string }>;
+}
+
+/**
+ * What 1099 vendors gave back in the year. A 1099 reports what the vendor was paid, so money
+ * returned in the same year comes off it; it never did, and a contractor paid 1,000 who sent 300
+ * back got a 1099 for 1,000. Two ways money comes back:
+ *
+ *  - Make Deposits: a line "received from" the vendor (deposit_lines.entity_type = 'vendor').
+ *    Not a voided deposit, and not one into a credit card account (a card refund belongs to a
+ *    card payment, which was never on the 1099).
+ *  - Vendor Credits > Refund: the refund's journal entry (sourceRef refund:<creditId>, still
+ *    posted, dated in the year). The cash is what the entry put into asset accounts, which is the
+ *    home amount banked for a foreign credit too. A credit that was only APPLIED to a bill needs
+ *    nothing here: the bill payment already counts only the cash paid.
+ */
+async function moneyBack1099(ctx: ServiceContext, yearStart: Date, yearEnd: Date): Promise<MoneyBack1099[]> {
+  const out: MoneyBack1099[] = [];
+
+  const depositRows = await ctx.db
+    .select({
+      vendorId: vendors.id,
+      vendorName: vendors.displayName,
+      taxId: vendors.taxId,
+      accountId: depositLines.accountId,
+      amount: depositLines.amount,
+      rate: deposits.exchangeRate,
+    })
+    .from(depositLines)
+    .innerJoin(deposits, eq(depositLines.depositId, deposits.id))
+    .innerJoin(vendors, eq(depositLines.entityId, vendors.id))
+    .leftJoin(accounts, eq(deposits.depositAccountId, accounts.id))
+    .where(
+      and(
+        eq(deposits.companyId, ctx.companyId),
+        eq(vendors.companyId, ctx.companyId),
+        eq(depositLines.entityType, 'vendor'),
+        isNotNull(depositLines.accountId),
+        eq(vendors.is1099, true),
+        gte(deposits.date, yearStart),
+        lt(deposits.date, yearEnd),
+        isNull(deposits.voidedAt),
+        or(isNull(accounts.id), not(and(eq(accounts.type, 'liability'), eq(accounts.subtype, 'credit_card'))!)),
+      ),
+    );
+  for (const r of depositRows) {
+    const amount = home1099(Money.of(r.amount), r.rate);
+    if (amount.isZero() || !r.accountId) continue;
+    out.push({
+      vendorId: r.vendorId,
+      vendorName: r.vendorName,
+      taxId: r.taxId ?? null,
+      amount,
+      accounts: [{ accountId: r.accountId, amount: toAmountString(amount) }],
+    });
+  }
+
+  const refundRows = await ctx.db
+    .select({
+      entryId: journalEntries.id,
+      creditId: vendorCredits.id,
+      vendorId: vendors.id,
+      vendorName: vendors.displayName,
+      taxId: vendors.taxId,
+      cash: sql<string>`COALESCE(SUM(CAST(${journalEntryLines.debit} AS NUMERIC)), 0) - COALESCE(SUM(CAST(${journalEntryLines.credit} AS NUMERIC)), 0)`,
+    })
+    .from(journalEntryLines)
+    .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
+    .innerJoin(accounts, eq(journalEntryLines.accountId, accounts.id))
+    .innerJoin(vendorCredits, sql`${journalEntries.sourceRef} = 'refund:' || CAST(${vendorCredits.id} AS TEXT)`)
+    .innerJoin(vendors, eq(vendorCredits.vendorId, vendors.id))
+    .where(
+      and(
+        eq(journalEntries.companyId, ctx.companyId),
+        eq(vendorCredits.companyId, ctx.companyId),
+        eq(journalEntries.status, 'posted'),
+        sql`${journalEntries.sourceRef} LIKE 'refund:%'`,
+        gte(journalEntries.date, yearStart),
+        lt(journalEntries.date, yearEnd),
+        eq(accounts.type, 'asset'),
+        eq(vendors.is1099, true),
+      ),
+    )
+    .groupBy(journalEntries.id, vendorCredits.id, vendors.id, vendors.displayName, vendors.taxId);
+  const creditIds = [...new Set(refundRows.map((r) => r.creditId))];
+  const linesByCredit = new Map<string, Array<{ accountId: string; amount: string }>>();
+  if (creditIds.length > 0) {
+    const lineRows = await ctx.db
+      .select({ creditId: vendorCreditLines.vendorCreditId, accountId: vendorCreditLines.accountId, amount: vendorCreditLines.amount })
+      .from(vendorCreditLines)
+      .where(inArray(vendorCreditLines.vendorCreditId, creditIds));
+    for (const l of lineRows) {
+      const list = linesByCredit.get(l.creditId) ?? [];
+      list.push({ accountId: l.accountId, amount: l.amount });
+      linesByCredit.set(l.creditId, list);
+    }
+  }
+  for (const r of refundRows) {
+    const amount = Money.round2(Money.of(r.cash));
+    if (!amount.greaterThan(0)) continue;
+    out.push({
+      vendorId: r.vendorId,
+      vendorName: r.vendorName,
+      taxId: r.taxId ?? null,
+      amount,
+      accounts: linesByCredit.get(r.creditId) ?? [],
+    });
+  }
+  return out;
+}
+
 export async function vendor1099Report(
   ctx: ServiceContext,
   { year }: { year: number },
@@ -1550,8 +1672,12 @@ export async function vendor1099Report(
   for (const j of await journalItemsPaid1099(ctx, yearStart, yearEnd)) {
     accumulate(j.vendorId, j.vendorName, j.taxId, toAmountString(j.amount));
   }
+  // What the vendor gave back in the year comes off (moneyBack1099).
+  for (const b of await moneyBack1099(ctx, yearStart, yearEnd)) {
+    accumulate(b.vendorId, b.vendorName, b.taxId, toAmountString(b.amount.negated()));
+  }
 
-  // --- Filter to the year's 1099 threshold ($600; $2,000 from 2026) ---
+  // --- Filter to the year's 1099 threshold (threshold1099) ---
   const result: Vendor1099Row[] = [];
   for (const [vendorId, { vendorName, taxId, total }] of totals) {
     if (total.greaterThanOrEqualTo(threshold1099(year))) {
@@ -1707,7 +1833,7 @@ export interface Vendor1099WorksheetRow {
   misc3: string;
   /** Sum of all boxes. */
   total: string;
-  /** NEC form required (nec1 >= the year's threshold: $600; $2,000 from 2026). */
+  /** NEC form required (nec1 >= the year's threshold, threshold1099). */
   necEligible: boolean;
   /** MISC form required (misc1 or misc3 >= the year's threshold). */
   miscEligible: boolean;
@@ -1719,7 +1845,80 @@ export interface Vendor1099Worksheet {
   mapped: boolean;
   /** The amount at which a form is required for this year (threshold1099). */
   threshold: string;
+  /** Set when the IRS has not published this year's amount yet: `threshold` is the latest one. */
+  thresholdNote: string | null;
   rows: Vendor1099WorksheetRow[];
+  /**
+   * Payments added in Bank Review in the year that the worksheet CANNOT count: Add records no
+   * vendor, so none of this money is in `rows`. The screen says so (feedPaymentsWithoutVendor).
+   */
+  feedPaymentsWithoutVendor: FeedPaymentsWithoutVendor;
+}
+
+export interface FeedPaymentsWithoutVendor {
+  /** How many bank-feed lines. */
+  count: number;
+  /** Their total on the accounts the worksheet counts, home currency. */
+  total: string;
+}
+
+/**
+ * Money paid out through Bank Review's Add in the year, on accounts the worksheet counts (the
+ * mapped accounts; every expense account when nothing is mapped).
+ *
+ * Add posts an entry with the payee as text only (lib/services/bankCategorize.ts), so the 1099
+ * sources (bill payments, expenses and checks for a vendor, named journal items) never see it
+ * and a contractor paid this way is short on the worksheet with nothing to say so. This is the
+ * figure the screen warns with; it is not added to any vendor. Lines of a credit-card feed are
+ * left out (card payments are not reported on these forms).
+ */
+async function feedPaymentsWithoutVendor(
+  ctx: ServiceContext,
+  yearStart: Date,
+  yearEnd: Date,
+  counts: (accountId: string) => boolean,
+): Promise<FeedPaymentsWithoutVendor> {
+  const lines = await ctx.db
+    .select({
+      entryId: journalEntries.id,
+      accountId: journalEntryLines.accountId,
+      debit: journalEntryLines.debit,
+      credit: journalEntryLines.credit,
+      entityId: journalEntryLines.entityId,
+      type: accounts.type,
+      subtype: accounts.subtype,
+    })
+    .from(journalEntryLines)
+    .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
+    .innerJoin(accounts, eq(journalEntryLines.accountId, accounts.id))
+    .where(
+      and(
+        eq(journalEntries.companyId, ctx.companyId),
+        eq(journalEntries.status, 'posted'),
+        sql`${journalEntries.sourceRef} LIKE 'bank_transaction:%'`,
+        gte(journalEntries.date, yearStart),
+        lt(journalEntries.date, yearEnd),
+      ),
+    );
+  const byEntry = new Map<string, typeof lines>();
+  for (const l of lines) byEntry.set(l.entryId, [...(byEntry.get(l.entryId) ?? []), l]);
+  let count = 0;
+  let total = Money.zero();
+  for (const entryLines of byEntry.values()) {
+    const paidByCard = entryLines.some(
+      (l) => Money.of(l.credit ?? '0').greaterThan(0) && l.type === 'liability' && l.subtype === 'credit_card',
+    );
+    if (paidByCard) continue;
+    let sum = Money.zero();
+    for (const l of entryLines) {
+      if (l.type !== 'expense' || l.entityId || !counts(l.accountId)) continue;
+      sum = sum.plus(Money.of(l.debit ?? '0')).minus(Money.of(l.credit ?? '0'));
+    }
+    if (!sum.greaterThan(0)) continue;
+    count += 1;
+    total = total.plus(sum);
+  }
+  return { count, total: toAmountString(total) };
 }
 
 /**
@@ -1740,6 +1939,8 @@ export interface Vendor1099Worksheet {
  *  - Card-settled payments are EXCLUDED (method 'credit_card' or a credit-card
  *    funding account): reportable on the processor's 1099-K instead.
  *  - Voided expenses / bill payments are excluded.
+ *  - Money the vendor gave back in the year (a deposit received from them, a refunded vendor
+ *    credit) comes off the box of the account it was booked to (moneyBack1099).
  */
 export async function vendor1099Worksheet(
   ctx: ServiceContext,
@@ -1900,6 +2101,19 @@ export async function vendor1099Worksheet(
     }
   }
 
+  // What the vendor gave back in the year comes off the box of the account it was booked to
+  // (moneyBack1099): a deposit line's account, or a refunded credit's lines in proportion.
+  for (const b of await moneyBack1099(ctx, yearStart, yearEnd)) {
+    const lineSum = b.accounts.reduce((s, l) => s.plus(Money.of(l.amount)), Money.zero());
+    if (b.accounts.length === 0 || lineSum.lessThanOrEqualTo(0)) {
+      add(b.vendorId, b.vendorName, b.taxId, mapped ? null : 'nec_1', b.amount.negated());
+      continue;
+    }
+    for (const line of b.accounts) {
+      add(b.vendorId, b.vendorName, b.taxId, boxFor(line.accountId), b.amount.times(Money.of(line.amount)).dividedBy(lineSum).negated());
+    }
+  }
+
   // --- Build rows + thresholds ---
   const THRESHOLD = threshold1099(year);
   const rows: Vendor1099WorksheetRow[] = [];
@@ -1930,5 +2144,12 @@ export async function vendor1099Worksheet(
 
   rows.sort((a, b) => Money.of(b.total).comparedTo(Money.of(a.total)));
 
-  return { year, mapped, threshold: toAmountString(THRESHOLD), rows };
+  return {
+    year,
+    mapped,
+    threshold: toAmountString(THRESHOLD),
+    thresholdNote: thresholdNote1099(year),
+    rows,
+    feedPaymentsWithoutVendor: await feedPaymentsWithoutVendor(ctx, yearStart, yearEnd, (id) => boxFor(id) !== null),
+  };
 }

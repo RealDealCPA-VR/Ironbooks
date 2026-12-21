@@ -21,7 +21,8 @@ import { createInvoice, updateInvoice, voidInvoice } from '../invoices';
 import { createSalesReceipt, voidSalesReceipt } from '../salesReceipts';
 import { createCreditMemo } from '../creditMemos';
 import { receivePayment } from '../payments';
-import { paySalesTax, salesTaxLiabilityByAgency } from '../liabilityPayments';
+import { salesTaxLiabilityByAgency } from '../liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { createManualEntry } from '../journal';
 import { trialBalance } from '../reports';
 import {
@@ -199,7 +200,7 @@ describe('sales tax liability engine ties to the GL', () => {
     const before = await salesTaxLiabilityReport(ctx, { to: d('2026-01-31') });
     const stateRow = before.agencies.find((a) => a.agencyId === state)!;
     expect(Number(stateRow.balance)).toBeGreaterThan(0);
-    await paySalesTax(ctx, {
+    await paySalesTaxForAgency(ctx, {
       amount: stateRow.balance,
       date: d('2026-02-10'),
       paymentAccountId: acct['1000'],

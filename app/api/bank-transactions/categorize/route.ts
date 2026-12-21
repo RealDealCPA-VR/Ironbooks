@@ -17,11 +17,15 @@
  * Response 200: { transaction, entry, ruleOffer }
  *   ruleOffer (bankrules): "Always categorize SHELL OIL as Fuel?" when this was the 2nd+ time the
  *   same pattern went to the same account and no rule covers it yet; otherwise null.
+ *
+ * Header x-expected-updated-at (optional): the line's updatedAt as last read. When someone changed
+ * the line since, the answer is 409 and nothing is posted (lib/services/concurrency.ts).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { ServiceError } from '@/lib/services/_base';
 import { categorize } from '@/lib/services/bankCategorize';
+import { expectedVersion, withVersionCheck } from '@/lib/services/concurrency';
 import { learnRuleFromChoice, offerForTransaction } from '@/lib/services/bankRules';
 import { splitSchema } from '@/lib/bankRules/schemas';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
@@ -57,16 +61,18 @@ export async function POST(req: NextRequest) {
     const checked = categorizeBankLineSchema.safeParse(body);
     if (!checked.success) throw bodyValidationError(checked.error);
 
-    const result = await categorize(ctx, {
-      bankTransactionId,
-      accountId,
-      payee: payee ?? null,
-      memo: memo ?? null,
-      exchangeRate: exchangeRate ?? null,
-      classId: typeof classId === 'string' && classId ? classId : null,
-      splits: parsedSplits?.success ? parsedSplits.data : null,
-      source: 'user',
-    });
+    const result = await withVersionCheck(ctx, 'bank_transaction', String(bankTransactionId), expectedVersion(req), (c) =>
+      categorize(c, {
+        bankTransactionId,
+        accountId,
+        payee: payee ?? null,
+        memo: memo ?? null,
+        exchangeRate: exchangeRate ?? null,
+        classId: typeof classId === 'string' && classId ? classId : null,
+        splits: parsedSplits?.success ? parsedSplits.data : null,
+        source: 'user',
+      }),
+    );
 
     // Proactive rules: this payee gets a suggest-only rule now, so the next import is pre-filled
     // (best effort — never fails the post). A choice a rule already covers may still be offered.

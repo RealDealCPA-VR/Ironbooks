@@ -15,6 +15,8 @@ import { getServerContext } from '@/lib/context';
 import { assessFinanceCharges } from '@/lib/services/financeCharges';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus } from '@/lib/routeErrors';
+import { bodyValidationError, parseDateInput } from '@/lib/validation/helpers';
+import { assessFinanceChargesSchema } from '@/lib/validation/financeCharges';
 
 function errorResponse(err: unknown) {
   if (err instanceof ServiceError) {
@@ -31,10 +33,16 @@ export async function POST(req: NextRequest) {
     if (!body?.asOf) {
       return NextResponse.json({ error: 'asOf is required.' }, { status: 400 });
     }
-    const asOf = new Date(String(body.asOf) + (String(body.asOf).length === 10 ? 'T00:00:00.000Z' : ''));
-    if (isNaN(asOf.getTime())) {
-      return NextResponse.json({ error: 'Invalid asOf date.' }, { status: 400 });
+    // parseDateInput: a day that does not exist ("2026-02-30") is refused. A bare `new Date`
+    // rolled it over to March 2 and assessed charges as of the wrong day.
+    const asOf = typeof body.asOf === 'string' ? parseDateInput(body.asOf) : null;
+    if (!asOf) {
+      return NextResponse.json({ error: 'Invalid asOf date.', code: 'VALIDATION' }, { status: 400 });
     }
+    // The body as agents read it described (lib/validation/financeCharges.ts). The checks above
+    // answer first, and it refuses nothing they let through.
+    const checked = assessFinanceChargesSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
 
     const ctx = await getServerContext();
     const result = await assessFinanceCharges(ctx, {

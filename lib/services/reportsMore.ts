@@ -104,6 +104,11 @@ async function repsOfLines(ctx: ServiceContext, lines: SalesLine[]): Promise<Map
 
 const NO_REP = 'none';
 
+/** Under both Sales by Rep reports: why some sales are under "No sales rep". */
+const SALES_REP_SCOPE_NOTE =
+  'Sales reps are set on invoices. Sales receipts and credit memos carry no rep, so they show under "No sales rep": ' +
+  "a return on a credit memo does not reduce a rep's sales or commission.";
+
 async function salesByRepLines(ctx: ServiceContext, p: ReportParams) {
   const { from, to } = await resolveRange(ctx, p);
   const lines = await salesLinesOnBasis(ctx, { from, to }, { customerId: p.customerId, itemId: p.itemId, classId: p.classId }, p.basis);
@@ -161,7 +166,7 @@ export async function salesByRepSummary(ctx: ServiceContext, p: ReportParams): P
       { key: 'commission', header: 'Commission', type: 'money' },
     ],
     rows,
-    notes: ['Sales reps are set on invoices. Sales receipts and credit memos carry no rep, so they show under "No sales rep".'],
+    notes: [SALES_REP_SCOPE_NOTE],
   };
 }
 
@@ -221,6 +226,7 @@ export async function salesByRepDetail(ctx: ServiceContext, p: ReportParams): Pr
       { key: 'balance', header: 'Balance', type: 'money' },
     ],
     rows,
+    notes: [SALES_REP_SCOPE_NOTE],
   };
 }
 

@@ -35,6 +35,7 @@ import { getDb, closeDb, type DB } from '@/lib/db';
 import {
   accounts,
   billLines,
+  bouncedChecks,
   companies,
   customers,
   estimateLines,
@@ -54,7 +55,7 @@ import type { ServiceContext } from './_base';
 import { createCompany } from './company';
 import { createCustomer, customerBalanceSummary } from './customers';
 import { createInvoice, getInvoice, postDraftInvoice, updateInvoice, voidInvoice } from './invoices';
-import { listBouncedChecks, receivePayment, recordBouncedCheck, refundPayment, updatePayment, voidPayment } from './payments';
+import { receivePayment, recordBouncedCheck, refundPayment, updatePayment, voidPayment } from './payments';
 import { createSalesReceipt, getSalesReceipt, updateSalesReceipt } from './salesReceipts';
 import { adjustInventory } from './inventory';
 import { billRetainage, openRetainage } from './retainage';
@@ -62,7 +63,6 @@ import { assessFinanceCharges, previewFinanceCharges } from './financeCharges';
 import { commissionReport, createSalesRep, updateSalesRep } from './salesReps';
 import { convertToInvoice as convertEstimate, createEstimate, createProgressInvoice, getEstimate } from './estimates';
 import { collectionsCenter, incomeTracker } from './incomeTracker';
-import { listExpiringEstimates } from './estimateExpiry';
 import { customerArLedgerBalance, customerStatement, openItemStatement } from './statements';
 import { buildLinkedTree } from './linkedTransactions';
 import { applyToInvoice, createCreditMemo, listCreditApplications, unapplyCreditApplication } from './creditMemos';
@@ -80,6 +80,13 @@ import { postJournalEntry } from './posting';
 import { createDeposit } from './deposits';
 import { createTimeEntry } from './timeTracking';
 import { commitUndo, performUndo, prepareUndo } from './undo';
+
+/**
+ * The company's bounced check records, as recordBouncedCheck writes them (read straight from the
+ * table: payments.ts listBouncedChecks, which nothing but these tests called, was removed in the
+ * gap audit F34-10).
+ */
+const bouncedCheckRows = (c: ServiceContext) => c.db.select().from(bouncedChecks).where(eq(bouncedChecks.companyId, c.companyId));
 
 let routeCtx: ServiceContext;
 vi.mock('@/lib/context', () => ({ getServerContext: vi.fn(async () => routeCtx) }));
@@ -469,7 +476,9 @@ describe('7. The server’s "today" is the company’s calendar day', () => {
     expect(stmt.lines.find((l) => l.docId === inv.id)?.daysPastDue).toBe(0);
   });
 
-  it('an estimate that expires today is still listed as expiring, and is not expired yet', async () => {
+  // (It was also checked against listExpiringEstimates, removed in the gap audit F36-08: nothing
+  // but the tests called it. Estimate Follow-up lists it from the estimate list.)
+  it('an estimate that expires today is not expired yet', async () => {
     const cust = await newCustomer('Expiring');
     const est = await createEstimate(ctx, {
       customerId: cust,
@@ -479,7 +488,6 @@ describe('7. The server’s "today" is the company’s calendar day', () => {
       lines: [{ description: 'Quote', quantity: 1, rate: '50.00', taxable: false }],
     });
     useEvening();
-    expect((await listExpiringEstimates(ctx, 7)).map((e) => e.id)).toContain(est.id);
     const res = await expirePOST(req('/api/estimates/expire', {}));
     expect(res.status).toBe(200);
     expect((await getEstimate(ctx, est.id)).status).toBe('draft');
@@ -684,7 +692,7 @@ describe('16. Payment double submits', () => {
       recordBouncedCheck(ctx, { paymentId: payment.id, date: d('2026-03-10') }),
     ]);
     expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    expect(await listBouncedChecks(ctx)).toHaveLength(1);
+    expect(await bouncedCheckRows(ctx)).toHaveLength(1);
     expect(await arBalance()).toBe('200.00');
   });
 
@@ -1032,7 +1040,7 @@ describe('25. Record Bounced Check after a save that landed in between', () => {
     expect((await getInvoice(ctx, inv.id)).balanceDue).toBe('200.00');
     expect(await balanceOf('1200')).toBe('200.00');
     expect(await balanceOf('1000')).toBe('0.00');
-    expect(await listBouncedChecks(ctx)).toHaveLength(0);
+    expect(await bouncedCheckRows(ctx)).toHaveLength(0);
   });
 
   it('bounces the amount an edit saved in between, not the one the user opened', async () => {
@@ -1055,7 +1063,7 @@ describe('25. Record Bounced Check after a save that landed in between', () => {
     await expect(recordBouncedCheck(bctx, { paymentId: payment.id, date: d('2026-03-10') })).rejects.toMatchObject({
       code: 'CONFLICT',
     });
-    expect(await listBouncedChecks(ctx)).toHaveLength(0);
+    expect(await bouncedCheckRows(ctx)).toHaveLength(0);
     expect(await balanceOf('1000')).toBe('200.00');
   });
 
@@ -1074,7 +1082,7 @@ describe('25. Record Bounced Check after a save that landed in between', () => {
     ) as never;
     const res = await paymentPOST(r, params(payment.id));
     expect(res.status).toBe(409);
-    expect(await listBouncedChecks(ctx)).toHaveLength(0);
+    expect(await bouncedCheckRows(ctx)).toHaveLength(0);
   });
 });
 

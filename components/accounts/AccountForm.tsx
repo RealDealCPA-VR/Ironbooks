@@ -201,8 +201,8 @@ export interface AddAccountModalProps {
   onCreated: (account: Account) => void;
   /** Flat list of accounts for the parent picker. */
   accounts: Account[];
-  /** Starting values, e.g. the name typed into a register's Account column. */
-  initial?: { name?: string; qbType?: QbAccountType };
+  /** Starting values, e.g. the name typed into a register's Account column, or a Trial Balance line's number and name. */
+  initial?: { name?: string; qbType?: QbAccountType; code?: string };
 }
 
 const EMPTY_FORM = {
@@ -228,7 +228,7 @@ export function AddAccountModal({ open, onClose, onCreated, accounts, initial }:
     if (!open) return;
     const qbType = initial?.qbType ?? EMPTY_FORM.qbType;
     const subtype = initial?.qbType ? (getQbAccountTypeInfo(qbType)?.defaultSubtype ?? EMPTY_FORM.subtype) : EMPTY_FORM.subtype;
-    setForm({ ...EMPTY_FORM, name: initial?.name ?? '', qbType, subtype });
+    setForm({ ...EMPTY_FORM, code: initial?.code ?? '', name: initial?.name ?? '', qbType, subtype });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 

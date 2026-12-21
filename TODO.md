@@ -1,8 +1,17 @@
 # TODO — QB Desktop Parity (Audit of 2026-06-09)
 
-> Source of truth for remaining work. Generated from a 95-agent fan-out audit
+> **Archived record of the 2026-06-09 audit. It is no longer the list of remaining work.**
+> Open work on QuickBooks Desktop parity is tracked in [PARITY.md](PARITY.md): its scorecard
+> and area tables are the current status, and its section "0. Checking the TODO.md "100%
+> complete" claim" lists items ticked here that a later audit found only partly built. The
+> ticks below are as they stood on 2026-06-09; a few items carry a later note, but this list
+> is not kept up to date.
+>
+> Generated from a 95-agent fan-out audit
 > (10 domains; every gap existence-verified, every bug adversarially confirmed).
-> Full machine-readable detail (evidence, file:line, fix sketches): `audit-findings.json`.
+> The machine-readable detail (evidence, file:line, fix sketches) was `audit-findings.json`.
+> It was taken out of the tree as stale in commit b5851c8f (2026-11-18); read it from git
+> history with `git show abd80f62:audit-findings.json`.
 > The previous master plan (claiming completion) is archived at `TODO-archive-2026-06-06.md`.
 >
 > Scope constraints honored: payroll is simple AFTER-THE-FACT (no direct deposit, no IRS
@@ -12,17 +21,20 @@
 **Status legend:** `[ ]` todo · `[~]` in progress · `[x]` done
 
 
-## 📊 Status — 100% COMPLETE (2026-06-09)
+## 📊 Status as recorded on 2026-06-09 (not current: see PARITY.md)
 
-**Every item in this file is done.** All 72 confirmed bugs fixed and all 123 confirmed gaps
-built across four fan-out waves (audit remediation, criticals, highs, final wave) plus a
-UI-perfection pass (design system unified + 188 page findings fixed) and a final mop-up
-(zod on 43 mutating routes, calculator/grid-keys/date-keys wired into all transaction forms,
-packing slips, leave accruals, archived-company filtering, pre-op backups).
+**On 2026-06-09 every item in this file was marked done.** Later audits found some of them
+only partly built; [PARITY.md](PARITY.md) has what is still open. The claim at the time: all
+72 confirmed bugs fixed and all 123 confirmed gaps built across four fan-out waves (audit
+remediation, criticals, highs, final wave) plus a UI-perfection pass (design system unified +
+188 page findings fixed) and a final mop-up (zod on 43 mutating routes,
+calculator/grid-keys/date-keys wired into all transaction forms, packing slips, leave accruals,
+archived-company filtering, pre-op backups).
 
-**Verification:** tsc clean · next build exit 0 · vitest 1,443 tests / 134 files all passing
-(781/74 at session start). Migrations 0011-0016 capture the schema evolution. MIGRATION.md
-documents the QuickBooks Desktop import path.
+**Verification on 2026-06-09:** tsc clean · next build exit 0 · vitest 1,443 tests / 134 files
+all passing (781/74 at session start). Migrations 0011-0016 captured the schema evolution up to
+then; every later migration is in `drizzle/`. MIGRATION.md documents the QuickBooks Desktop
+import path.
 
 Out of scope by design (credential-gated, documented in the audit): live Plaid bank feeds,
 payment processors, CA code-signing certs, IRS e-file/direct deposit, licensed tax tables.
@@ -200,12 +212,12 @@ payment processors, CA code-signing certs, IRS e-file/direct deposit, licensed t
 - [x] **[MEDIUM/medium]** (purchases-ap) 1099 tracking lacks account mapping, 1099-MISC, and payment-method awareness
 - [x] **[MEDIUM/medium]** (purchases-ap) Check printing is disconnected from transactions — no print queue, no check register
 - [x] **[MEDIUM/medium]** (purchases-ap) Memorized bills are half-built: raw-JSON entry, no auto-enter options, limited document types
-- [x] **[MEDIUM/medium]** (purchases-ap) Pay Sales Tax has no per-agency liability tracking; agency liability accounts are dead config
+- [x] **[MEDIUM/medium]** (purchases-ap) Pay Sales Tax has no per-agency liability tracking; agency liability accounts are dead config. Now: payments always debit 2200 Sales Tax Payable; an agency's own liability account is never posted to, but the sales tax ledger counts its activity. It is set or cleared on the Sales Tax Items list (agency Edit, an advanced setting) or through the API (gap audit 2026-12-20, F11-07 / F13-03)
 - [x] **[MEDIUM/medium]** (purchases-ap) Bill class / billable customer:job tagging is dropped by the service even though the schema supports it
 - [x] **[MEDIUM/medium]** (banking) Make Deposits lacks cash back, extra deposit lines, payment-method grouping, and delete/void
 - [x] **[MEDIUM/medium]** (banking) CSV import UI exposes a fraction of the mapper and has no preview
 - [x] **[MEDIUM/medium]** (inventory) Missing QB item types: other charge, discount, subtotal, payment, and sales-tax items
-- [x] **[MEDIUM/medium]** (inventory) Units of measure not implemented (dead schema column)
+- [x] **[MEDIUM/medium]** (inventory) Units of measure not implemented (dead schema column). Only partly: U/M sets are a list assigned to items, but document lines take no unit and nothing converts quantities yet (PARITY.md G2)
 - [x] **[MEDIUM/medium]** (inventory) Inventory valuation reporting is thin: no as-of-date, no valuation detail, no stock status reports, and the average-cost valuation has no UI
 - [x] **[MEDIUM/medium]** (payroll) No pre-tax vs post-tax deduction distinction and no garnishment support
 - [x] **[MEDIUM/medium]** (payroll) No 940 (FUTA) worksheet and no W-3 transmittal worksheet

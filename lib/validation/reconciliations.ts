@@ -1,6 +1,7 @@
 /**
- * Zod schemas for PATCH /api/reconciliations/:id — work on a reconciliation in progress — and
- * POST /api/reconciliations/:id/pay — pay the card after one (lib/services/reconcile.ts).
+ * Zod schemas for POST /api/reconciliations — start one —, PATCH /api/reconciliations/:id — work
+ * on a reconciliation in progress —, POST /api/reconciliations/:id/pay — pay the card after one —
+ * and POST /api/reconciliations/undo — undo the last one (lib/services/reconcile.ts).
  *
  * The route reads this body by hand, and its own checks answer first with the messages they always
  * gave. The schema is checked after them: it says what each field is, for agents (describe_operation,
@@ -83,5 +84,32 @@ export const payCreditCardBalanceSchema = z.object({
   memo: zLenient(z.string().nullable()).describe('Description of the payment entry; leave out for "Credit card payment — <card name>".'),
   exchangeRate: zLenient(z.union([z.string(), z.number()]).nullable()).describe(
     "Foreign-currency cards only: home-currency units per 1 unit of the card's currency, as decimal text such as \"1.10\"; leave out for the currency list's rate.",
+  ),
+});
+
+/**
+ * POST /api/reconciliations — start reconciling an account against a statement. The route checks
+ * that each field is there; the service refuses an id that is not text, a date that is not a real
+ * day and a balance that is not a number, so the schema refuses the same.
+ */
+export const startReconciliationSchema = z.object({
+  bankAccountId: z
+    .string({ invalid_type_error: 'must be the id of a bank account' })
+    .min(1)
+    .describe('Id of the bank or credit card account (bank account list, GET /api/bank-accounts) to reconcile; it may have no reconciliation in progress.'),
+  statementDate: z.string({ invalid_type_error: 'must be a date (YYYY-MM-DD)' }).describe('Ending date of the statement, YYYY-MM-DD.'),
+  statementBalance: z
+    .union([z.string(), z.number()], { invalid_type_error: 'must be a number' })
+    .describe('Ending balance on the statement, as decimal text such as "10432.18".'),
+});
+
+/** POST /api/reconciliations/undo — QB Undo Last Reconciliation. */
+export const undoReconciliationSchema = z.object({
+  bankAccountId: z
+    .string({ invalid_type_error: 'must be the id of a bank account' })
+    .min(1)
+    .describe('Id of the bank or credit card account (bank account list) whose most recent completed reconciliation is undone: its lines can be cleared again. Refused while a reconciliation of the account is in progress.'),
+  expectStatementDate: zLenient(z.string().nullable()).describe(
+    'Statement date (YYYY-MM-DD) of the reconciliation you mean to undo; the undo is refused if the most recent one has another date. Leave out to undo whichever is most recent.',
   ),
 });

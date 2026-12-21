@@ -2,10 +2,16 @@
  * Class-based reporting — QuickBooks-style class tracking.
  *
  * Two reports:
- *  - profitAndLossByClass: P&L matrix with accounts as rows, classes as columns.
+ *  - profitAndLossByClass: P&L matrix with accounts as rows, classes as columns (a parent class's
+ *    subclasses beside each other, then "<Parent> - Other" and "Total <Parent>", as the screen).
  *  - budgetVsActualByClass: budget vs actual broken out by (account, class) pairs.
  *
  * Null classId on a journal entry line is reported as "Unclassified".
+ *
+ * No screen calls these: Profit & Loss by Class and Budget vs. Actual run the standard report
+ * engine. They stay because agents read them through /api/reports/pl-by-class and
+ * /api/reports/budget-vs-actual-class, and must get the numbers the screens show:
+ * legacyReportRoutes.gf-B072.test.ts checks them against those reports (gap audit F19-12).
  */
 import { and, eq, inArray, lte, sql } from 'drizzle-orm';
 import { accounts, budgetLines, budgets, classes, journalEntries, journalEntryLines } from '@/lib/db/schema';
@@ -16,6 +22,7 @@ import { notFiscalCloseEntry } from './reports';
 import { onOrBeforeDay } from './journal';
 import { fiscalYearWindow } from './fiscalClose';
 import { companyFiscalYearEnd } from './reportEngine';
+import { classColumnPlan, loadClassTree } from './classTree';
 
 // ---------------------------------------------------------------------------
 // Shared constants
@@ -30,8 +37,15 @@ const INCOME_EXPENSE_TYPES = ['revenue', 'expense'] as const;
 // ---------------------------------------------------------------------------
 
 export interface PLClassColumn {
-  classId: string; // UNCLASSIFIED_ID for untagged lines
+  /**
+   * UNCLASSIFIED_ID for untagged lines. A parent class's total column (it and all its subclasses)
+   * is keyed `total:<parent class id>` and names the parent in `rollupOf`.
+   */
+  classId: string;
+  /** As the screen heads it: a subclass by its path ("Parent:Sub"), "<Parent> - Other", "Total <Parent>". */
   className: string;
+  /** Set on a parent class's total column: the parent class id. */
+  rollupOf?: string;
 }
 
 export interface PLByClassRow {
@@ -95,37 +109,20 @@ export async function profitAndLossByClass(
   // Filter to revenue/expense only.
   const incomeExpense = rows.filter((r) => r.type === 'revenue' || r.type === 'expense');
 
-  // ---- Collect all referenced classIds (non-null) ----
-  const classIdSet = new Set<string>();
-  let hasUnclassified = false;
-  for (const r of incomeExpense) {
-    if (r.classId) {
-      classIdSet.add(r.classId);
-    } else {
-      hasUnclassified = true;
-    }
-  }
-
-  // ---- Load class names from the DB ----
-  const classIdList = [...classIdSet];
-  const classNameMap = new Map<string, string>();
-  if (classIdList.length > 0) {
-    const classRows = await ctx.db
-      .select({ id: classes.id, name: classes.name })
-      .from(classes)
-      .where(and(eq(classes.companyId, ctx.companyId), inArray(classes.id, classIdList)));
-    for (const c of classRows) {
-      classNameMap.set(c.id, c.name);
-    }
-  }
-
-  // ---- Build ordered column list ----
-  const classColumns: PLClassColumn[] = classIdList
-    .map((id) => ({ classId: id, className: classNameMap.get(id) ?? id }))
-    .sort((a, b) => a.className.localeCompare(b.className));
-  if (hasUnclassified) {
-    classColumns.push({ classId: UNCLASSIFIED_ID, className: UNCLASSIFIED_NAME });
-  }
+  // ---- Columns: the screen's layout (classTree.ts), subclasses rolled up under their parent ----
+  const used = new Set(incomeExpense.map((r) => r.classId ?? ''));
+  const plan = classColumnPlan(await loadClassTree(ctx), used);
+  const classColumns: PLClassColumn[] = plan.map((c) =>
+    c.kind === 'unclassified'
+      ? { classId: UNCLASSIFIED_ID, className: UNCLASSIFIED_NAME }
+      : c.kind === 'total'
+        ? { classId: `total:${c.classId}`, className: c.header, rollupOf: c.classId! }
+        : { classId: c.classId!, className: c.header },
+  );
+  /** The line classes each column adds up (UNCLASSIFIED_ID for untagged lines). */
+  const bucketsOf = new Map(
+    plan.map((c, i) => [classColumns[i].classId, c.buckets.map((b) => (b === '' ? UNCLASSIFIED_ID : b))] as const),
+  );
 
   const allClassIds = classColumns.map((c) => c.classId);
 
@@ -181,7 +178,8 @@ export async function profitAndLossByClass(
     const byClass: Record<string, string> = {};
 
     for (const cid of allClassIds) {
-      const amt = colMap.get(cid) ?? Money.zero();
+      // A total column adds up the parent's own lines and every subclass's.
+      const amt = (bucketsOf.get(cid) ?? [cid]).reduce((sum, b) => sum.plus(colMap.get(b) ?? Money.zero()), Money.zero());
       byClass[cid] = toAmountString(amt);
 
       const prev = totalsByClass.get(cid) ?? Money.zero();

@@ -62,6 +62,8 @@ export default function SendFormsPage() {
   const [busy, setBusy] = useState(false);
   const [confirmPrinted, setConfirmPrinted] = useState(false);
   const [emailConfigured, setEmailConfigured] = useState(true);
+  /** Email is set up in the file, but its password was typed on another computer (F55-05). */
+  const [emailPasswordNotHere, setEmailPasswordNotHere] = useState(false);
   // Statement emailing
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [stmtCustomer, setStmtCustomer] = useState('');
@@ -83,7 +85,13 @@ export default function SendFormsPage() {
     load();
   }, [load]);
   useEffect(() => {
-    api.get<{ configured: boolean }>('/api/email/status').then((r) => setEmailConfigured(!!r.configured)).catch(() => {});
+    api
+      .get<{ configured: boolean; passwordNotHere?: boolean }>('/api/email/status')
+      .then((r) => {
+        setEmailConfigured(!!r.configured);
+        setEmailPasswordNotHere(!r.configured && r.passwordNotHere === true);
+      })
+      .catch(() => {});
     api.get<Customer[]>('/api/customers').then((c) => setCustomers(Array.isArray(c) ? c : [])).catch(() => {});
   }, []);
 
@@ -130,6 +138,31 @@ export default function SendFormsPage() {
     }
   }
 
+  // QB's Remove: take the picked forms off this list without sending or printing them (their "To
+  // be emailed" / "To be printed" mark is cleared; tick it on the form to put one back).
+  async function removeSelected() {
+    if (chosen.length === 0) return toast('Select at least one form.', 'danger');
+    const flags = mode === 'email' ? { toBeEmailed: false } : { toBePrinted: false };
+    setBusy(true);
+    let removed = 0;
+    let failure: unknown = null;
+    try {
+      for (const i of chosen) {
+        try {
+          await api.patch(`/api/sales-forms/${i.kind}/${i.id}/flags`, flags);
+          removed += 1;
+        } catch (err) {
+          failure ??= err;
+        }
+      }
+      if (removed) toast(`${removed} form${removed === 1 ? '' : 's'} taken off the list.`, 'success');
+      if (failure) toastError(failure, 'Could not take a form off the list.');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function emailStatement() {
     if (!stmtCustomer) return toast('Pick a customer.', 'danger');
     setBusy(true);
@@ -157,11 +190,18 @@ export default function SendFormsPage() {
       />
       {!emailConfigured && mode === 'email' && (
         <div className="mb-4 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800">
-          Email is not set up yet, so forms can&apos;t be sent. You can still print them. Add the mail server under{' '}
+          {emailPasswordNotHere ? (
+            <>
+              The mail server is set up, but its password is kept on the computer where it was typed, so forms
+              can&apos;t be sent from this one yet. You can still print them. Type the password once under{' '}
+            </>
+          ) : (
+            <>Email is not set up yet, so forms can&apos;t be sent. You can still print them. Add the mail server under{' '}</>
+          )}
           <Link href="/settings?tab=sendForms" className="font-semibold underline">
             Preferences &gt; Send Forms
           </Link>
-          .
+          {emailPasswordNotHere ? ' and save.' : '.'}
         </div>
       )}
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -172,6 +212,14 @@ export default function SendFormsPage() {
           To be printed
         </Button>
         <span className="ml-auto text-sm text-navy/50">{chosen.length} selected</span>
+        <Button
+          variant="secondary"
+          disabled={busy || chosen.length === 0}
+          onClick={removeSelected}
+          title="Take the selected forms off this list without sending or printing them"
+        >
+          Remove from list
+        </Button>
         {mode === 'email' ? (
           <Button loading={busy} disabled={!emailConfigured || chosen.length === 0} onClick={sendEmails}>
             Send selected

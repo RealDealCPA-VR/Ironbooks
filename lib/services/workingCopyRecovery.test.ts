@@ -208,6 +208,19 @@ describe('a working copy that will not start after a crash', () => {
     expect(await probeRows()).toEqual([1, 3]);
   }, 120_000);
 
+  it('the test start drops a settings line that names a library to load (as opening does), so the copy starts and stays', async () => {
+    const dir = process.env.BKA_DATA_DIR!;
+    await closeDb();
+    const before = damagedCopies();
+    const conf = path.join(dir, 'postgresql.conf');
+    const pristine = fs.readFileSync(conf, 'utf8');
+    fs.appendFileSync(conf, "\nshared_preload_libraries = 'ironbooks_no_such_library'\n");
+    expect(await recoverUnstartableWorkingCopy(dir)).toBe('retry');
+    expect(fs.readFileSync(conf, 'utf8').trimEnd()).toBe(pristine.trimEnd());
+    expect(damagedCopies()).toEqual(before);
+    expect(await probeRows()).toEqual([1, 3]);
+  }, 120_000);
+
   it('requests that arrive together all wait for ONE recovery and get the reopened books', async () => {
     await crash();
     damageCheckpoint(process.env.BKA_DATA_DIR!);

@@ -81,13 +81,6 @@ export function toHome(amount: string | number | Decimal, rate: string | number 
   return Money.round2(Money.of(amount).times(Money.of(rate)));
 }
 
-/** Foreign value of a home amount, rounded to the cent. */
-export function fromHome(homeAmount: string | number | Decimal, rate: string | number | Decimal): Decimal {
-  const r = Money.of(rate);
-  if (!r.greaterThan(0)) throw validation('Exchange rate must be greater than zero.');
-  return Money.round2(Money.of(homeAmount).dividedBy(r));
-}
-
 export interface RealizedGainLoss {
   /** Home value at the rate the item was booked at. */
   bookedHome: Decimal;
@@ -148,9 +141,4 @@ export async function accountCurrencyOf(
   if (!a) throw notFound('Account');
   const home = await homeCode(ctx);
   return { currency: foreignCode(a.currency, home), home, name: a.name, type: a.type, subtype: a.subtype };
-}
-
-/** Plain-language label for a currency (home currency shows its code or "home currency"). */
-export function currencyLabel(code: string | null, home: string | null): string {
-  return code ?? home ?? 'home currency';
 }

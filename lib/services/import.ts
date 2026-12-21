@@ -23,10 +23,10 @@ const Papa = require('papaparse') as {
     },
   ): { data: T[]; errors: Array<{ message: string }>; meta?: { fields?: string[] } };
 };
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { csvUnsafeText } from '@/lib/csv';
 import { refreshPlannerStats } from '@/lib/db/plannerStats';
-import { bankAccounts, bankTransactions, fileImports } from '@/lib/db/schema';
+import { accounts, bankAccounts, bankTransactions, fileImports, users } from '@/lib/db/schema';
 import { currentEffectsMode } from '@/lib/effects';
 import { Money, toAmountString } from '@/lib/money';
 import { type ServiceContext, ServiceError, inTransaction, notFound, validation, writeAudit } from './_base';
@@ -88,12 +88,30 @@ export interface CsvMapping {
   checkNumberCol?: string | number;
 }
 
+/**
+ * A transaction of the file that the database refused, so it was left out of the import. Kept in
+ * file_imports.error_log and returned with the summary: a count alone did not say which lines
+ * were missing or why.
+ */
+export interface ImportErrorRow {
+  /** Its place among the file's transactions (1 = the first one read). */
+  line: number;
+  /** The line's date (YYYY-MM-DD), description and amount, as read from the file. */
+  date: string;
+  description: string;
+  amount: string;
+  /** Why it was refused. */
+  error: string;
+}
+
 export interface ImportSummary {
   fileImportId: string;
   parsed: number;
   imported: number;
   skippedDupes: number;
   errors: number;
+  /** The lines counted in `errors`, each with the reason (present when `errors` is above 0). */
+  errorRows?: ImportErrorRow[];
   /** Lines the AI posted by itself right after the import (auto-posting on, confidence at/above the bar). */
   autoPosted?: number;
 }
@@ -1056,8 +1074,10 @@ export async function importTransactions(
     const rules = await listRules(tx);
 
     // 6. Insert + apply rules row-by-row. Each row in its own savepoint: a row the database refuses
-    // is logged and skipped without aborting the rest of the import.
-    const errorLog: Array<{ line: number; error: string }> = [];
+    // is logged and skipped without aborting the rest of the import. The log names the line by its
+    // place in the file (duplicates left out above still count) and by its date, text and amount.
+    const errorLog: ImportErrorRow[] = [];
+    const placeInFile = new Map(parsed.map((p, i) => [p, i + 1] as const));
     let importedCount = 0;
 
     for (let i = 0; i < toInsert.length; i++) {
@@ -1081,6 +1101,9 @@ export async function importTransactions(
             date: txn.date,
             description: txn.description,
             payee: (match?.setPayee ?? txn.payee)?.slice(0, 255) ?? null,
+            // The bank's own payee, kept whatever a rule does to payee, so later rules can still
+            // match the bank's text (lib/bankRules/core.ts checks both).
+            bankPayee: txn.payee?.slice(0, 255) ?? null,
             amount: txn.amount,
             matched: false,
             suggestedAccountId: match?.setAccountId ?? null,
@@ -1088,7 +1111,13 @@ export async function importTransactions(
         );
         importedCount += 1;
       } catch (err) {
-        errorLog.push({ line: i + 1, error: err instanceof Error ? err.message : String(err) });
+        errorLog.push({
+          line: placeInFile.get(txn) ?? i + 1,
+          date: isNaN(txn.date.getTime()) ? '' : txn.date.toISOString().slice(0, 10),
+          description: txn.description,
+          amount: txn.amount,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
@@ -1157,6 +1186,111 @@ export async function importTransactions(
     imported: importedCount,
     skippedDupes,
     errors: errorLog.length,
+    ...(errorLog.length > 0 ? { errorRows: errorLog } : {}),
     ...(autoPosted ? { autoPosted } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Import history
+// ---------------------------------------------------------------------------
+
+/** One bank file import as Import history lists it (Banking › Import Transactions). */
+export interface FileImportHistoryRow {
+  id: string;
+  filename: string;
+  /** As stored: 'csv' (CSV, Excel and reviewed statement rows), 'qbo', or 'ofx' (OFX and QFX). */
+  fileType: string;
+  /**
+   * completed, failed (nothing could be imported), or processing / pending: the import never
+   * finished (the app stopped part way, or it is running right now).
+   */
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  /** Transactions read from the file. */
+  total: number;
+  imported: number;
+  /** Lines already in the feed (or twice in the file), left out. */
+  duplicates: number;
+  /** Lines the database refused (each in `errorRows`). */
+  failed: number;
+  /** Why the whole file could not be read, when it could not. */
+  fileError: string | null;
+  /** The refused lines: their place in the file, and date, description and amount when known. */
+  errorRows: Array<{ line: number; error: string; date?: string; description?: string; amount?: string }>;
+  /** Who imported it (null when the user is no longer known). */
+  importedBy: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  /**
+   * The bank account its lines went into, read from the lines it staged: null when it staged none
+   * (a file that could not be read, or one with only duplicates).
+   */
+  bankAccount: { id: string; bankName: string; accountName: string } | null;
+}
+
+/**
+ * The bank files imported into this company, newest first, with what each brought in, what it
+ * left out and why (file_imports, written by importTransactions). `limit` defaults to 50 (at
+ * most 200).
+ */
+export async function listFileImports(ctx: ServiceContext, opts: { limit?: number } = {}): Promise<FileImportHistoryRow[]> {
+  const asked = Number(opts.limit);
+  const limit = Number.isInteger(asked) && asked > 0 ? Math.min(asked, 200) : 50;
+  const rows = await ctx.db
+    .select({ imp: fileImports, importedBy: users.name })
+    .from(fileImports)
+    .leftJoin(users, eq(users.id, fileImports.uploadedBy))
+    .where(eq(fileImports.companyId, ctx.companyId))
+    .orderBy(desc(fileImports.createdAt), desc(fileImports.id))
+    .limit(limit);
+  if (rows.length === 0) return [];
+
+  // file_imports keeps no account: the lines each import staged say where they went.
+  const accountOf = new Map<string, { id: string; bankName: string; accountName: string }>();
+  for (const a of await ctx.db
+    .selectDistinct({
+      fileImportId: bankTransactions.fileImportId,
+      id: bankAccounts.id,
+      bankName: bankAccounts.bankName,
+      accountName: accounts.name,
+    })
+    .from(bankTransactions)
+    .innerJoin(bankAccounts, eq(bankAccounts.id, bankTransactions.bankAccountId))
+    .innerJoin(accounts, eq(accounts.id, bankAccounts.accountId))
+    .where(
+      and(
+        eq(bankTransactions.companyId, ctx.companyId),
+        inArray(
+          bankTransactions.fileImportId,
+          rows.map((r) => r.imp.id),
+        ),
+      ),
+    )) {
+    if (a.fileImportId && !accountOf.has(a.fileImportId)) accountOf.set(a.fileImportId, { id: a.id, bankName: a.bankName, accountName: a.accountName });
+  }
+
+  return rows.map(({ imp, importedBy }) => {
+    const log = Array.isArray(imp.errorLog) ? (imp.errorLog as FileImportHistoryRow['errorRows']) : [];
+    // A file that could not be read is logged as line 0 (importTransactions); lines start at 1.
+    const fileError = log.find((e) => e.line === 0)?.error ?? null;
+    const total = imp.totalTransactions ?? 0;
+    const imported = imp.importedTransactions ?? 0;
+    const failed = imp.failedTransactions ?? 0;
+    return {
+      id: imp.id,
+      filename: imp.filename,
+      fileType: imp.fileType,
+      status: imp.status,
+      total,
+      imported,
+      duplicates: imp.status === 'completed' || imp.status === 'failed' ? Math.max(0, total - imported - failed) : 0,
+      failed,
+      fileError,
+      errorRows: log.filter((e) => e.line !== 0),
+      importedBy: importedBy ?? null,
+      createdAt: imp.createdAt.toISOString(),
+      completedAt: imp.completedAt ? imp.completedAt.toISOString() : null,
+      bankAccount: accountOf.get(imp.id) ?? null,
+    };
+  });
 }

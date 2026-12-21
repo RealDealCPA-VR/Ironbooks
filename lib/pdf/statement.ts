@@ -50,6 +50,8 @@ export async function renderStatementPdf(
   companyName: string,
   template?: PdfTemplate | null,
   company?: { addressLines?: string[]; phone?: string | null; email?: string | null },
+  /** The company's home currency code; amounts printed as dollars when left out. */
+  currency?: string,
 ): Promise<Uint8Array> {
   // This computer's calendar day (the UTC day is already tomorrow on a US evening).
   const now = new Date();
@@ -88,6 +90,7 @@ export async function renderStatementPdf(
   return renderFormPdf(
     {
       formType: 'statement',
+      ...(currency ? { currency } : {}),
       company: { name: companyName, ...(company ?? {}) },
       fields: { date: fmtDate(data.to ?? today), period },
       parties: {

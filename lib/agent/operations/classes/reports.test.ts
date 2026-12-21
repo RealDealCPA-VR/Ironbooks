@@ -96,6 +96,16 @@ describe('classification: reports', () => {
     }
   });
 
+  it('gives the real reasons about the effects outbox: no note says a send or call is still outside it', () => {
+    // Gap audit F26-06: the AI call of the summary and the files and emails of a scheduled run go
+    // through the outbox. The summary still has no dry run, for the GET reason above; the scheduled
+    // run now has one (lib/agent/bridge.runDue.gf.test.ts runs it).
+    for (const o of ops()) expect(o.why ?? '', o.id).not.toMatch(/not (yet )?(through|behind) the effects outbox/);
+    expect(op('reports.summary.get')).toMatchObject({ method: 'GET', class: 'outside', dryRun: 'none', effects: ['network'] });
+    expect(op('reports.summary.get').why).toMatch(/hand the agent the summary before anyone approved it/);
+    for (const id of ['report-schedules.run-due', 'reports.schedules.run-due']) expect(op(id).dryRun, id).toBe('transaction');
+  });
+
   it('says that a schedule an agent made or changed waits until a person saves its recipients', () => {
     for (const id of ['report-schedules.create', 'report-schedules.update']) {
       expect(op(id).describe, id).toContain(HELD);

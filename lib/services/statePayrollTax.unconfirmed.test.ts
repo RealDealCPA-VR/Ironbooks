@@ -5,16 +5,19 @@ const base = { wagesPerPeriod: '2000', periodsPerYear: 26, stateW4: { filingStat
 
 describe('state withholding figures not yet confirmed against the published guide', () => {
   it('a paycheck using an unconfirmed table gets a check-the-amount note', () => {
-    const ga = calculateStateWithholding({ ...base, state: 'GA', year: 2026 } as never);
-    expect(ga.notes.some((n) => /not yet confirmed/.test(n) && /Georgia 2026/.test(n))).toBe(true);
-    expect(Number(ga.amount)).toBeGreaterThan(0);
+    const ny = calculateStateWithholding({ ...base, state: 'NY', year: 2025 } as never);
+    expect(ny.notes.some((n) => /not yet confirmed/.test(n) && /New York 2025/.test(n))).toBe(true);
+    expect(Number(ny.amount)).toBeGreaterThan(0);
   });
   it('confirmed tables carry no such note', () => {
     const nc = calculateStateWithholding({ ...base, state: 'NC', year: 2026 } as never);
     expect(nc.notes.some((n) => /not yet confirmed/.test(n))).toBe(false);
+    const ny = calculateStateWithholding({ ...base, state: 'NY', year: 2026 } as never);
+    expect(ny.notes.some((n) => /not yet confirmed/.test(n))).toBe(false);
   });
-  it('lists the figures the review flagged', () => {
-    expect(UNCONFIRMED_TABLES.GA).toContain(2026);
-    for (const s of ['IL', 'KY', 'MI', 'NY', 'MA', 'VA', 'OH', 'UT', 'CA']) expect(UNCONFIRMED_TABLES[s]).toContain(2025);
+  it('lists only the figures still unchecked (checked against the guides on 2026-12-20)', () => {
+    expect(UNCONFIRMED_TABLES.MA).toContain(2025);
+    expect(UNCONFIRMED_TABLES.NY).toEqual([2025]);
+    for (const s of ['CA', 'GA', 'IL', 'KY', 'MI', 'OH', 'UT', 'VA']) expect(UNCONFIRMED_TABLES[s], s).toBeUndefined();
   });
 });

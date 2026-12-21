@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { deposits, purchaseOrders, recurringTemplates, transfers } from '@/lib/db/schema';
+import { classes, deposits, purchaseOrders, recurringTemplates, transfers } from '@/lib/db/schema';
 import { trialBalance } from './reports';
 import { createCustomer } from './customers';
 import { createVendor } from './vendors';
@@ -22,6 +22,11 @@ import {
   updateTemplate,
 } from './recurring';
 import { makeTestCompany, type TestCompany } from './testkit.prefs';
+import { createInvoice, getInvoice, type CreateInvoiceInput } from './invoices';
+import { memorizedInvoiceTemplate } from '@/lib/invoiceMemorize';
+import { memorizedBillTemplate, memorizedExpenseTemplate } from '@/lib/purchaseMemorize';
+import { createBill, getBill, type CreateBillInput } from './bills';
+import { createExpense, getExpense, type CreateExpenseInput } from './expenses';
 
 let t: TestCompany;
 let customerId: string;
@@ -148,6 +153,99 @@ describe('Memorized transactions (integration)', () => {
     // Entering it manually works for both.
     await runTemplateNow(t.ctx, remind.id, day('2026-01-05'));
     await runTemplateNow(t.ctx, never.id, day('2026-01-05'));
+    await balanced();
+  });
+
+  it('a memorized invoice enters the same invoice that Save made: discount, terms, memo and classes kept', async () => {
+    // The body the invoice form's Save sends: a header discount of 10%, terms, a subtotal-free body.
+    const saveBody = {
+      customerId,
+      date: day('2026-03-01'),
+      dueDate: day('2026-03-31'),
+      terms: 'Net 30',
+      discount: '10',
+      discountType: 'percent' as const,
+      memo: 'Monthly service',
+      poNumber: 'PO-77',
+      status: 'open' as const,
+      refNumber: 'MEMO-1',
+      lines: [
+        { accountId: t.acct['4000'], description: 'Service', quantity: '2', rate: '100.00', taxable: false },
+        { accountId: t.acct['4000'], description: 'Support', quantity: '1', rate: '50.00', taxable: false },
+      ],
+    };
+    const saved = await createInvoice(t.ctx, saveBody as unknown as CreateInvoiceInput);
+    expect(saved.total).toBe('225.00'); // 250.00 less 10%
+
+    // Memorize stores that body less what belongs to one invoice.
+    const template = memorizedInvoiceTemplate(saveBody);
+    expect(template).not.toHaveProperty('refNumber');
+    const tpl = await createTemplate(t.ctx, { name: 'Monthly service', docType: 'invoice', frequency: 'monthly', nextRunDate: day('2026-04-01'), template });
+    const doc = await runTemplateNow(t.ctx, tpl.id, day('2026-04-01'));
+    const entered = await getInvoice(t.ctx, doc.docId);
+    expect(entered.subtotal).toBe(saved.subtotal);
+    expect(entered.discount).toBe('25.00');
+    expect(entered.discountType).toBe('percent');
+    expect(entered.total).toBe('225.00');
+    expect(entered.terms).toBe('Net 30');
+    expect(entered.memo).toBe('Monthly service');
+    expect(entered.poNumber).toBe('PO-77');
+    expect(entered.refNumber).not.toBe('MEMO-1');
+    // Due 30 days after its own date, as the saved one was.
+    expect(new Date(entered.dueDate!).toISOString().slice(0, 10)).toBe('2026-05-01');
+    await balanced();
+  });
+
+  it('a memorized bill and check enter what Save made: terms, memo, class and each line’s customer kept', async () => {
+    const [east] = await t.ctx.db.insert(classes).values({ companyId: t.ctx.companyId, name: 'East' }).returning();
+    // The body Enter Bills sends on Save.
+    const billBody = {
+      vendorId,
+      billNumber: 'RENT-03',
+      date: day('2026-03-01'),
+      dueDate: day('2026-03-31'),
+      terms: 'net_30',
+      memo: 'Monthly rent',
+      classId: east.id,
+      lines: [{ accountId: t.acct['6300'], description: 'Rent', amount: '1500.00', classId: east.id, customerId, jobId: null }],
+    };
+    const savedBill = await getBill(t.ctx, (await createBill(t.ctx, billBody as unknown as CreateBillInput)).id);
+    const billTpl = await createTemplate(t.ctx, {
+      name: 'Rent',
+      docType: 'bill',
+      frequency: 'monthly',
+      nextRunDate: day('2026-04-01'),
+      template: memorizedBillTemplate(billBody),
+    });
+    const bill = await getBill(t.ctx, (await runTemplateNow(t.ctx, billTpl.id, day('2026-04-01'))).docId);
+    expect([bill.terms, bill.memo, bill.classId, bill.total]).toEqual([savedBill.terms, 'Monthly rent', east.id, '1500.00']);
+    expect(bill.lines.map((l) => [l.classId, l.customerId])).toEqual([[east.id, customerId]]);
+    expect(bill.billNumber ?? null).not.toBe('RENT-03');
+
+    // The body Write Checks sends on Save.
+    const checkBody = {
+      vendorId,
+      date: day('2026-03-05'),
+      method: 'check' as const,
+      isRefund: false,
+      reference: '1042',
+      toPrint: false,
+      paymentAccountId: t.acct['1000'],
+      memo: 'Supplies',
+      lines: [{ accountId: t.acct['6300'], description: 'Delivery', amount: '12.00', classId: east.id, customerId }],
+    };
+    await createExpense(t.ctx, checkBody as unknown as CreateExpenseInput);
+    const checkTpl = await createTemplate(t.ctx, {
+      name: 'Supplies',
+      docType: 'check',
+      frequency: 'monthly',
+      nextRunDate: day('2026-04-05'),
+      template: memorizedExpenseTemplate(checkBody),
+    });
+    const check = await getExpense(t.ctx, (await runTemplateNow(t.ctx, checkTpl.id, day('2026-04-05'))).docId);
+    expect([check.memo, check.total]).toEqual(['Supplies', '12.00']);
+    expect(check.lines.map((l) => [l.classId, l.customerId])).toEqual([[east.id, customerId]]);
+    expect(check.reference).not.toBe('1042');
     await balanced();
   });
 

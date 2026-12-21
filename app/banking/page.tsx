@@ -6,6 +6,7 @@ import { ArrowRight, Landmark, ListChecks, Plus } from 'lucide-react';
 import {
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Input,
   Select,
@@ -27,6 +28,9 @@ import { HIDDEN_BALANCE_TITLE } from '@/lib/permissions/balances';
 import { StatementReview, type StatementExtract, type ReviewedStatement } from '@/components/StatementReview';
 import { usePreferences } from '@/lib/usePreferences';
 import { openBankFileWithDialog, readBankFileText, type OpenFileBridge } from '@/lib/bankFileClient';
+import { qbAccountTypeLabel } from '@/lib/accountTypes';
+import { BankRuleDialog, draftFromRule, type ClassRow, type Rule as BankRule } from '@/components/BankRuleEditor';
+import { ImportHistoryModal } from '@/components/ImportHistory';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -37,6 +41,8 @@ interface Account {
   code: string;
   name: string;
   type: string;
+  subtype?: string | null;
+  isActive?: boolean;
   /** wave2 purchases: currency of a bank / credit-card account (null = home). */
   currency?: string | null;
 }
@@ -54,10 +60,21 @@ interface BankAccount {
   accountNumber: string;
   lastReconciledDate: string | null;
   lastReconciledBalance: string | null;
+  /** The GL account's current balance (home currency, as on Registers). */
+  balance?: string | null;
   glAccountName: string;
   glAccountCode: string;
   /** prefsperms: no View Balance on Bank Accounts (lib/permissions/balances.ts). */
   balanceHidden?: boolean;
+}
+
+/** A line of the file the database refused (lib/services/import.ts ImportErrorRow). */
+interface ImportErrorRow {
+  line: number;
+  date: string;
+  description: string;
+  amount: string;
+  error: string;
 }
 
 interface ImportSummary {
@@ -66,8 +83,18 @@ interface ImportSummary {
   imported: number;
   skippedDupes: number;
   errors: number;
+  /** The lines counted in `errors`, with the reason each was left out. */
+  errorRows?: ImportErrorRow[];
   /** Lines the AI posted by itself (auto-posting on, AI & Automation). */
   autoPosted?: number;
+}
+
+/** How many refused lines the import summary lists before it says "and N more". */
+const ERROR_ROWS_SHOWN = 50;
+
+/** ", 2 not imported (listed below)" when the database refused some lines. */
+function errorsText(s: ImportSummary): string {
+  return s.errors > 0 ? `, ${s.errors} not imported (listed below)` : '';
 }
 
 /** "…, 12 posted by the AI" when auto-posting took some lines. */
@@ -92,16 +119,8 @@ interface CsvPreviewResult {
 /** Common bank-export date formats offered in the mapper. '' = auto-detect. */
 const DATE_FORMATS = ['MM/DD/YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD', 'MM-DD-YYYY', 'DD.MM.YYYY'];
 
-interface Rule {
-  id: string;
-  name: string;
-  matchField: string;
-  matchOperator: string;
-  matchValue: string;
-  setAccountId: string;
-  priority: number;
-  isActive: boolean;
-}
+/** A row of transaction_rules as GET /api/rules returns it: the same rules Bank Rules manages. */
+type Rule = BankRule & { isActive: boolean };
 
 // ---------------------------------------------------------------------------
 // Add Bank Account Modal
@@ -178,9 +197,10 @@ function AddBankAccountModal({
             required
           >
             <option value="">Select account…</option>
+            {/* Each with its Chart of Accounts type (Bank, Credit Card…), as the how-to says to choose by. */}
             {glAccounts.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.code} — {a.name} ({a.type})
+                {a.code} — {a.name} ({qbAccountTypeLabel(a)})
               </option>
             ))}
           </Select>
@@ -204,6 +224,92 @@ function AddBankAccountModal({
             onChange={(e) => setAccountNumber(e.target.value)}
           />
         </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edit Bank Account Modal
+// ---------------------------------------------------------------------------
+
+/** Change a linked account's bank name or account number (there was no way to fix a wrong one). */
+function EditBankAccountModal({
+  account,
+  onClose,
+  onSaved,
+}: {
+  account: BankAccount | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [bankName, setBankName] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (account) {
+      setBankName(account.bankName);
+      setAccountNumber(account.accountNumber ?? '');
+    }
+  }, [account]);
+
+  async function handleSubmit(e?: { preventDefault(): void }) {
+    e?.preventDefault();
+    if (!account) return;
+    if (!bankName.trim()) {
+      toast('Bank name is required.', 'danger');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.patch(`/api/bank-accounts/${account.id}`, {
+        bankName: bankName.trim(),
+        // Sent only when it was changed. Someone who sees the number masked ("••••6789") keeps it
+        // by leaving the box alone; the masked text itself is never saved.
+        ...(accountNumber !== (account.accountNumber ?? '') ? { accountNumber: accountNumber.trim() } : {}),
+      });
+      toast('Bank account updated.', 'success');
+      onSaved();
+      onClose();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to update the bank account.', 'danger');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={account !== null}
+      onClose={onClose}
+      title="Edit Bank Account"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={() => handleSubmit()} loading={saving}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <Label htmlFor="ba-edit-bank-name">Bank Name</Label>
+          <Input id="ba-edit-bank-name" value={bankName} onChange={(e) => setBankName(e.target.value)} required />
+        </div>
+        <div>
+          <Label htmlFor="ba-edit-account-number">Account Number</Label>
+          <Input id="ba-edit-account-number" value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} />
+        </div>
+        {account && (
+          <p className="text-xs text-navy/50">
+            Linked to {account.glAccountCode} {account.glAccountName} in the chart of accounts. That link cannot be
+            changed here: the reconciliation history belongs to it.
+          </p>
+        )}
       </form>
     </Modal>
   );
@@ -450,7 +556,16 @@ export default function BankingPage() {
 
   // Modals
   const [showAddBankAccount, setShowAddBankAccount] = useState(false);
+  const [editingBankAccount, setEditingBankAccount] = useState<BankAccount | null>(null);
+  const [unlinkingBankAccount, setUnlinkingBankAccount] = useState<BankAccount | null>(null);
+  const [unlinking, setUnlinking] = useState(false);
   const [showAddRule, setShowAddRule] = useState(false);
+  // A rule of the card opened in the full rule editor (the one Bank Rules uses), or asked about.
+  const [editingRule, setEditingRule] = useState<Rule | null>(null);
+  const [deletingRule, setDeletingRule] = useState<Rule | null>(null);
+  const [deletingRuleBusy, setDeletingRuleBusy] = useState(false);
+  /** Classes for the rule editor (read when it first opens; a role without the class list gets none). */
+  const [classList, setClassList] = useState<ClassRow[] | null>(null);
 
   // Import form
   const [importBankAccountId, setImportBankAccountId] = useState('');
@@ -459,6 +574,7 @@ export default function BankingPage() {
   const [importFilename, setImportFilename] = useState('');
   const [importing, setImporting] = useState(false);
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   // CSV mapping — the full mapper the import service supports
   const [csvDateCol, setCsvDateCol] = useState('Date');
@@ -594,6 +710,52 @@ export default function BankingPage() {
       .catch(() => setCurrencyList([]));
   }, [fetchBankAccounts, fetchRules, fetchAccounts]);
 
+  /** Unlink a bank account added by mistake; the server refuses one with lines, reconciliations or rules. */
+  async function unlinkBankAccount() {
+    const ba = unlinkingBankAccount;
+    if (!ba) return;
+    setUnlinking(true);
+    try {
+      await api.del(`/api/bank-accounts/${ba.id}`);
+      toast(`${ba.bankName} is unlinked.`, 'success');
+      setUnlinkingBankAccount(null);
+      if (importBankAccountId === ba.id) setImportBankAccountId('');
+      await fetchBankAccounts();
+    } catch (err) {
+      setUnlinkingBankAccount(null);
+      toast(err instanceof ApiError ? err.message : 'Could not unlink the bank account.', 'danger');
+    } finally {
+      setUnlinking(false);
+    }
+  }
+
+  function openRuleEditor(r: Rule) {
+    if (classList === null) {
+      api
+        .get<ClassRow[]>('/api/classes')
+        .then((rows) => setClassList(Array.isArray(rows) ? rows : []))
+        .catch(() => setClassList([]));
+    }
+    setEditingRule(r);
+  }
+
+  /** Delete as Bank Rules does (DELETE /api/bank-rules/[id]: switched off, kept for the audit trail). */
+  async function deleteRule() {
+    const r = deletingRule;
+    if (!r) return;
+    setDeletingRuleBusy(true);
+    try {
+      await api.del(`/api/bank-rules/${r.id}`);
+      toast(`Rule "${r.name}" deleted.`, 'success');
+      setDeletingRule(null);
+      await fetchRules();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not delete the rule.', 'danger');
+    } finally {
+      setDeletingRuleBusy(false);
+    }
+  }
+
   // Multi-currency: a bank / card account can hold a foreign currency (only before it is used).
   // A2: the currency column / picker only while Preferences > Multiple Currencies is on.
   const multiCurrency = currencyList.length > 1 && prefs.company.multiCurrencyEnabled;
@@ -701,7 +863,7 @@ export default function BankingPage() {
       });
       setImportSummary(summary);
       setStatementExtract(null);
-      toast(`Import complete: ${summary.imported} imported${autoPostedText(summary)}, ${summary.skippedDupes} duplicates skipped. Review the rest in Review bank transactions.`, 'success');
+      toast(`Import complete: ${summary.imported} imported${autoPostedText(summary)}, ${summary.skippedDupes} duplicates skipped${errorsText(summary)}. Review the rest in Review bank transactions.`, summary.errors > 0 ? 'info' : 'success');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Import failed.', 'danger');
     } finally {
@@ -798,8 +960,8 @@ export default function BankingPage() {
       const summary = await api.post<ImportSummary>('/api/import', body);
       setImportSummary(summary);
       toast(
-        `Import complete: ${summary.imported} imported${autoPostedText(summary)}, ${summary.skippedDupes} duplicates skipped.`,
-        'success',
+        `Import complete: ${summary.imported} imported${autoPostedText(summary)}, ${summary.skippedDupes} duplicates skipped${errorsText(summary)}.`,
+        summary.errors > 0 ? 'info' : 'success',
       );
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Import failed.', 'danger');
@@ -863,9 +1025,13 @@ export default function BankingPage() {
                 <Th>Bank</Th>
                 <Th>Account #</Th>
                 <Th>GL Account</Th>
+                <Th numeric>Balance</Th>
                 <Th>Last Reconciled</Th>
                 <Th numeric>Reconciled Balance</Th>
                 {multiCurrency && <Th>Currency</Th>}
+                <Th>
+                  <span className="sr-only">Actions</span>
+                </Th>
               </Tr>
             </thead>
             <tbody>
@@ -874,8 +1040,32 @@ export default function BankingPage() {
                   <Td className="font-medium">{ba.bankName}</Td>
                   <Td className="font-mono text-sm">{ba.accountNumber || '—'}</Td>
                   <Td>
-                    <span className="text-navy/60 text-xs mr-1">{ba.glAccountCode}</span>
-                    {ba.glAccountName}
+                    {/* The account's register: its transactions (page help: "Click an account to see its transactions"). */}
+                    <Link
+                      href={`/registers/${ba.accountId}`}
+                      className="hover:text-electric hover:underline"
+                      title={`Open the register of ${ba.glAccountName}`}
+                    >
+                      <span className="text-navy/60 text-xs mr-1">{ba.glAccountCode}</span>
+                      {ba.glAccountName}
+                    </Link>
+                  </Td>
+                  <Td numeric>
+                    {ba.balanceHidden ? (
+                      <span className="text-navy/50" title={HIDDEN_BALANCE_TITLE}>Hidden</span>
+                    ) : ba.balance != null ? (
+                      <span
+                        title={
+                          multiCurrency && allAccounts.find((a) => a.id === ba.accountId)?.currency
+                            ? `In the home currency${homeCode ? ` (${homeCode})` : ''}, as on Registers`
+                            : undefined
+                        }
+                      >
+                        {formatCurrency(ba.balance)}
+                      </span>
+                    ) : (
+                      '—'
+                    )}
                   </Td>
                   <Td>{formatDate(ba.lastReconciledDate)}</Td>
                   <Td numeric>
@@ -905,6 +1095,26 @@ export default function BankingPage() {
                       </Select>
                     </Td>
                   )}
+                  <Td>
+                    <span className="flex gap-3">
+                      <button
+                        type="button"
+                        className="text-sm text-electric hover:underline"
+                        aria-label={`Edit ${ba.bankName}`}
+                        onClick={() => setEditingBankAccount(ba)}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="text-sm text-red-600 hover:underline"
+                        aria-label={`Unlink ${ba.bankName}`}
+                        onClick={() => setUnlinkingBankAccount(ba)}
+                      >
+                        Unlink
+                      </button>
+                    </span>
+                  </Td>
                 </Tr>
               ))}
             </tbody>
@@ -952,7 +1162,12 @@ export default function BankingPage() {
             </p>
           </div>
         )}
-        <h2 className="text-lg font-bold text-navy mb-4">Import Transactions</h2>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-navy">Import Transactions</h2>
+          <Button type="button" size="sm" variant="secondary" onClick={() => setHistoryOpen(true)}>
+            Import history
+          </Button>
+        </div>
         <p className="-mt-3 mb-4 text-xs text-navy/50">Tip: drag a statement file from your computer and drop it here.</p>
         <form onSubmit={handleImport} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1267,6 +1482,48 @@ export default function BankingPage() {
               </div>
             )}
           </div>
+          {/* The lines the database refused: which ones and why (a count alone said neither). */}
+          {importSummary && importSummary.errors > 0 && (
+            <div className="rounded-lg border border-red-200 bg-red-50/60 px-4 py-3" role="region" aria-label="Lines not imported">
+              <p className="text-sm font-semibold text-red-700">
+                {importSummary.errors} line{importSummary.errors === 1 ? ' was' : 's were'} not imported.
+              </p>
+              <p className="mb-2 text-xs text-navy/60">
+                Fix them in the file and import it again (the lines already imported are skipped as duplicates), or enter them by hand.
+              </p>
+              {importSummary.errorRows && importSummary.errorRows.length > 0 && (
+                <Table>
+                  <thead>
+                    <Tr>
+                      <Th numeric>
+                        <span title="Its place among the file's transactions (1 = the first)">#</span>
+                      </Th>
+                      <Th>Date</Th>
+                      <Th>Description</Th>
+                      <Th numeric>Amount</Th>
+                      <Th>Reason</Th>
+                    </Tr>
+                  </thead>
+                  <tbody>
+                    {importSummary.errorRows.slice(0, ERROR_ROWS_SHOWN).map((r) => (
+                      <Tr key={r.line}>
+                        <Td numeric>{r.line}</Td>
+                        <Td>{r.date ? formatDate(r.date) : '—'}</Td>
+                        <Td>{r.description}</Td>
+                        <Td numeric className="font-mono">{r.amount}</Td>
+                        <Td className="text-sm text-red-700">{r.error}</Td>
+                      </Tr>
+                    ))}
+                  </tbody>
+                </Table>
+              )}
+              {importSummary.errorRows && importSummary.errorRows.length > ERROR_ROWS_SHOWN && (
+                <p className="mt-2 text-xs text-navy/60">
+                  …and {importSummary.errorRows.length - ERROR_ROWS_SHOWN} more.
+                </p>
+              )}
+            </div>
+          )}
           {/* Next step: imported lines wait in Review bank transactions until each gets its
               account — they are not in the books yet. Rules pre-fill the payees seen before. */}
           {pendingReview > 0 && (
@@ -1295,10 +1552,16 @@ export default function BankingPage() {
       <Card className="p-6">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-navy">Categorization Rules</h2>
-          <Button size="sm" onClick={() => setShowAddRule(true)}>
-            <Plus className="h-4 w-4" />
-            Add Rule
-          </Button>
+          <div className="flex items-center gap-4">
+            {/* The same rules, with their order, on / off, test and learned offers. */}
+            <Link href="/bank-rules" className="text-sm text-electric hover:underline">
+              Manage all in Bank Rules
+            </Link>
+            <Button size="sm" onClick={() => setShowAddRule(true)}>
+              <Plus className="h-4 w-4" />
+              Add Rule
+            </Button>
+          </div>
         </div>
 
         {loadingRules ? (
@@ -1325,6 +1588,9 @@ export default function BankingPage() {
                 <Th>Assign Account</Th>
                 <Th>Status</Th>
                 <Th numeric>Priority</Th>
+                <Th>
+                  <span className="sr-only">Actions</span>
+                </Th>
               </Tr>
             </thead>
             <tbody>
@@ -1346,6 +1612,8 @@ export default function BankingPage() {
                           <span className="text-navy/60 text-xs mr-1">{acct.code}</span>
                           {acct.name}
                         </>
+                      ) : r.splits && r.splits.length > 0 ? (
+                        <span className="text-navy/60 text-sm">Split by percent</span>
                       ) : (
                         <span className="text-navy/40 text-xs italic">Unknown account</span>
                       )}
@@ -1357,6 +1625,26 @@ export default function BankingPage() {
                     </Td>
                     <Td numeric>
                       <Badge tone="neutral">{r.priority}</Badge>
+                    </Td>
+                    <Td>
+                      <span className="flex gap-3">
+                        <button
+                          type="button"
+                          className="text-sm text-electric hover:underline"
+                          aria-label={`Edit rule ${r.name}`}
+                          onClick={() => openRuleEditor(r)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="text-sm text-red-600 hover:underline"
+                          aria-label={`Delete rule ${r.name}`}
+                          onClick={() => setDeletingRule(r)}
+                        >
+                          Delete
+                        </button>
+                      </span>
                     </Td>
                   </Tr>
                 );
@@ -1373,11 +1661,50 @@ export default function BankingPage() {
         onAdded={fetchBankAccounts}
         glAccounts={glAccounts}
       />
+      <EditBankAccountModal account={editingBankAccount} onClose={() => setEditingBankAccount(null)} onSaved={fetchBankAccounts} />
+      <ImportHistoryModal open={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <ConfirmDialog
+        open={unlinkingBankAccount !== null}
+        title="Unlink bank account?"
+        message={
+          unlinkingBankAccount
+            ? `${unlinkingBankAccount.bankName} will no longer be offered for importing and reconciling. ${unlinkingBankAccount.glAccountCode} ${unlinkingBankAccount.glAccountName} stays in the chart of accounts with all its transactions. A bank account with imported lines, reconciliations or bank rules of its own cannot be unlinked.`
+            : undefined
+        }
+        confirmLabel="Unlink"
+        tone="danger"
+        loading={unlinking}
+        onConfirm={() => void unlinkBankAccount()}
+        onClose={() => setUnlinkingBankAccount(null)}
+      />
       <AddRuleModal
         open={showAddRule}
         onClose={() => setShowAddRule(false)}
         onAdded={fetchRules}
         allAccounts={allAccounts}
+      />
+      {editingRule && (
+        <BankRuleDialog
+          initial={draftFromRule(editingRule)}
+          accounts={allAccounts.filter((a) => a.isActive !== false)}
+          classList={(classList ?? []).filter((c) => c.isActive !== false)}
+          bankAccounts={bankAccounts}
+          onSaved={() => {
+            setEditingRule(null);
+            void fetchRules();
+          }}
+          onClose={() => setEditingRule(null)}
+        />
+      )}
+      <ConfirmDialog
+        open={deletingRule !== null}
+        title="Delete rule?"
+        message={deletingRule ? `"${deletingRule.name}" will no longer be used. Transactions it already categorized stay as they are.` : undefined}
+        confirmLabel="Delete rule"
+        tone="danger"
+        loading={deletingRuleBusy}
+        onConfirm={() => void deleteRule()}
+        onClose={() => setDeletingRule(null)}
       />
     </main>
   );

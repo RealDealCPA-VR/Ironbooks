@@ -181,6 +181,22 @@ export async function loadSettings(ctx: ServiceContext): Promise<SettingsRecord>
   };
 }
 
+/**
+ * Only the auto-apply switch and threshold, for the learned categorizer's auto-apply, which runs on
+ * this computer. Unlike loadSettings it reads no AI server: loadSettings looks every *.ts.net server
+ * address up in DNS, which leaves this computer, and an agent's auto-apply is judged as book work,
+ * not as sending outside (lib/agent/operations/classes/documents.ts).
+ */
+export async function loadAutoApplySettings(
+  ctx: ServiceContext,
+): Promise<Pick<SettingsRecord, 'autoApplyEnabled' | 'autoApplyThreshold'>> {
+  const [row] = await ctx.db
+    .select({ autoApplyEnabled: aiSettings.autoApplyEnabled, autoApplyThreshold: aiSettings.autoApplyThreshold })
+    .from(aiSettings)
+    .where(eq(aiSettings.companyId, ctx.companyId));
+  return row ?? { autoApplyEnabled: DEFAULTS.autoApplyEnabled, autoApplyThreshold: DEFAULTS.autoApplyThreshold };
+}
+
 /** Providers with no server address of their own: Anthropic's default endpoint, the ChatGPT plan. */
 function noEndpoint(p: { kind: string; baseUrl?: string | null }): boolean {
   return p.kind === 'chatgpt' || (p.kind === 'anthropic' && !p.baseUrl);
@@ -320,7 +336,9 @@ export async function updateSettings(ctx: ServiceContext, input: UpdateSettingsI
         model: p.model || (p.kind === 'anthropic' ? DEFAULT_ANTHROPIC_MODEL : ''),
         apiKeyEnc,
         enabled: p.enabled,
-        timeoutMs: p.timeoutMs ?? null,
+        // Left out (an older page, an agent, the free-AI setup): keep the stored time limit.
+        // null clears it back to the default.
+        timeoutMs: p.timeoutMs !== undefined ? p.timeoutMs : prev?.timeoutMs ?? null,
       };
     });
   }
@@ -338,7 +356,7 @@ export async function updateSettings(ctx: ServiceContext, input: UpdateSettingsI
   if (body.llmSuggestEnabled !== undefined) next.llmSuggestEnabled = body.llmSuggestEnabled;
 
   const auditView = (s: SettingsRecord) => ({
-    providers: s.providers.map((p) => ({ id: p.id, kind: p.kind, label: p.label, baseUrl: p.baseUrl, model: p.model, enabled: p.enabled, hasApiKey: !!p.apiKeyEnc })),
+    providers: s.providers.map((p) => ({ id: p.id, kind: p.kind, label: p.label, baseUrl: p.baseUrl, model: p.model, enabled: p.enabled, timeoutMs: p.timeoutMs ?? null, hasApiKey: !!p.apiKeyEnc })),
     taskPolicies: s.taskPolicies,
     cloudEnabled: s.cloudEnabled,
     cloudDailyCap: s.cloudDailyCap,
@@ -454,10 +472,12 @@ export function buildProviders(
  * customers (and their ship-to addresses), vendors, employees, Other Names (owners, partners —
  * QuickBooks' list for anyone who is not a customer, vendor or employee), leads and sales reps —
  * with their emails, phones, street addresses, tax ids and account numbers, plus the company's
- * own bank account numbers. Built lazily — only when a cloud call actually happens.
+ * own bank account numbers and the company ITSELF: its name, legal name, EIN, phone, e-mail and
+ * street address (they were left out, so every cloud request named the business whose books
+ * these are). Built lazily — only when a cloud call actually happens.
  */
 export async function buildCompanyRedactor(ctx: ServiceContext): Promise<Redactor> {
-  const [custs, vends, emps, others, leadRows, reps, banks, jobRows] = await Promise.all([
+  const [custs, vends, emps, others, leadRows, reps, banks, jobRows, own] = await Promise.all([
     ctx.db.select({
       displayName: customers.displayName, companyName: customers.companyName, email: customers.email,
       phone: customers.phone, billingAddress: customers.billingAddress, shippingAddress: customers.shippingAddress,
@@ -484,6 +504,7 @@ export async function buildCompanyRedactor(ctx: ServiceContext): Promise<Redacto
     ctx.db.select({ accountNumber: bankAccounts.accountNumber }).from(bankAccounts).where(eq(bankAccounts.companyId, ctx.companyId)),
     // prefsperms (review 5 leftover): job-costing job names ("Kowalski Kitchen Remodel").
     ctx.db.select({ name: jobs.name }).from(jobs).where(eq(jobs.companyId, ctx.companyId)),
+    ctx.db.select({ name: companies.name, settings: companies.settings }).from(companies).where(eq(companies.id, ctx.companyId)),
   ]);
   const ents: KnownEntity[] = [];
   const push = (text: string | null | undefined, kind: KnownEntity['kind']) => {
@@ -550,6 +571,22 @@ export async function buildCompanyRedactor(ctx: ServiceContext): Promise<Redacto
   }
   for (const b of banks) push(b.accountNumber, 'ACCOUNT');
   for (const j of jobRows) push(j.name, 'CUSTOMER');
+  // The company itself (Company Settings): the answer is restored on the way back, so the person
+  // still reads their own name; the service never sees it.
+  for (const c of own) {
+    const text = (v: unknown) => (typeof v === 'string' ? v : null);
+    const set = (c.settings ?? {}) as Record<string, unknown>;
+    push(c.name, 'PERSON');
+    push(text(set.legalName), 'PERSON');
+    push(text(set.ein), 'EIN');
+    push(text(set.phone), 'PHONE');
+    push(text(set.email), 'EMAIL');
+    for (const key of ['address', 'addressLine1', 'addressLine2']) {
+      const line = text(set[key]);
+      if (line && line.trim().length >= 5) push(line, 'ADDRESS');
+    }
+    if (set.address && typeof set.address === 'object') ents.push(...addressEntities(set.address as Record<string, unknown>));
+  }
   return new Redactor(ents);
 }
 
@@ -569,6 +606,7 @@ export async function buildRouter(ctx: ServiceContext, opts: BuildRouterOptions 
     cloudEnabled: s.cloudEnabled,
     taskPolicies: s.taskPolicies,
     providerTimeouts: Object.fromEntries(s.providers.map((p) => [p.id, p.timeoutMs ?? undefined])),
+    providerLabels: Object.fromEntries(s.providers.map((p) => [p.id, p.label])),
     redactorFactory: () => (redactor ??= buildCompanyRedactor(ctx)),
     retries: opts.retries,
     sleep: opts.sleep,

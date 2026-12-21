@@ -202,11 +202,6 @@ export function stickyFlags(fix: Pick<ErrorFix, 'patch'>, keys: readonly string[
   return out;
 }
 
-/** Paths a fix changes (forms use this to copy the new values back into their own state). */
-export function patchedPaths(fix: Pick<ErrorFix, 'patch'>): string[] {
-  return (fix.patch ?? []).map((p) => p.path);
-}
-
 /** Parse "lines.3.credit" style paths: { collection: 'lines', index: 3, field: 'credit' }. */
 export function parseLinePath(path: string): { collection: string; index: number; field: string } | null {
   const m = /^([A-Za-z_]\w*)\.(\d+)\.([A-Za-z_][\w.]*)$/.exec(path);

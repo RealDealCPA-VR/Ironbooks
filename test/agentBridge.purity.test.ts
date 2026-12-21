@@ -46,6 +46,11 @@ const SERVICE_DEPTH = 2;
 /** The dry-run kinds the bridge wraps in its own transaction (a commit of 'none' is not wrapped). */
 const WRAPPED: readonly string[] = ['transaction', 'preview'];
 
+/** The bridge wraps some request of this operation: by its own kind, or by one its input names. */
+function wrappedSometimes(o: { dryRun: string; classByInput?: { dryRuns?: Readonly<Partial<Record<string, string>>> } }): boolean {
+  return WRAPPED.includes(o.dryRun) || Object.values(o.classByInput?.dryRuns ?? {}).some((k) => typeof k === 'string' && WRAPPED.includes(k));
+}
+
 interface Allowance {
   why: string;
   /** Covered only while every module reaching the file imports just these names from it. */
@@ -69,13 +74,19 @@ const ALLOWED: Record<string, Allowance | Allowance[]> = {
       'getDb() is only on the desktop timer path, which needs the x-bka-internal header. The bridge sends only ' +
       'SERVICE_SCOPE_HEADERS, so a bridged run always takes getServerContext() and the scope context.',
   },
+  'app/api/report-schedules/_internal.ts': {
+    why:
+      'getDb() is only in internalContexts, after hasInternalToken: the desktop timer path, which needs the ' +
+      'x-bka-internal header. The bridge sends only SERVICE_SCOPE_HEADERS, so a bridged run-due gets null there and ' +
+      'takes getServerContext() and runDueForUser on the scope context.',
+  },
   'lib/services/fileProtection.ts': [
     {
       names: ['syncPasswordSlot', 'requestFileKeyRotation', 'assertCopyPasswordGiven'],
       why:
         'getDb() is only in protectionForDir (backups) and unsealCompanyFile (opening a protected file). ' +
         'syncPasswordSlot and assertCopyPasswordGiven use the database handle they are given; ' +
-        'requestFileKeyRotation only marks the next save in memory.',
+        'requestFileKeyRotation only marks the next save (in memory and in the folder marker beside the working copy).',
     },
     { ops: RESTORE_OPS, why: RESTORE_WHY },
   ],
@@ -324,13 +335,15 @@ interface Violation {
   names: string[];
 }
 
-function violations(): { found: Violation[]; allowedUsed: Set<string>; missingRoutes: string[]; checked: number; previews: number } {
+function violations(): { found: Violation[]; allowedUsed: Set<string>; missingRoutes: string[]; checked: number; previews: number; ids: string[] } {
   const found: Violation[] = [];
   const allowedUsed = new Set<string>();
   const missingRoutes: string[] = [];
   // Only what the bridge runs inside its own transaction: it refuses person-only and hard-floor
-  // operations before anything, and commits a dryRun 'none' operation without wrapping it.
-  const ops = allOperations().filter((o) => o.kind === 'route' && o.availability === 'agent' && WRAPPED.includes(o.dryRun));
+  // operations before anything, and commits a dryRun 'none' operation without wrapping it. A
+  // request whose own input names a wrapped kind (classByInput.dryRuns: the bank feed's AI
+  // auto-apply) is wrapped too, so its route is checked as well.
+  const ops = allOperations().filter((o) => o.kind === 'route' && o.availability === 'agent' && wrappedSometimes(o));
   for (const op of ops) {
     const file = routeFileOf(op.route);
     if (!file) {
@@ -348,7 +361,7 @@ function violations(): { found: Violation[]; allowedUsed: Set<string>; missingRo
       found.push({ key: `${op.id} ${r}`, chain: reach.chain, names: [...reach.names] });
     }
   }
-  return { found, allowedUsed, missingRoutes, checked: ops.length, previews: ops.filter((o) => o.dryRun === 'preview').length };
+  return { found, allowedUsed, missingRoutes, checked: ops.length, previews: ops.filter((o) => o.dryRun === 'preview').length, ids: ops.map((o) => o.id) };
 }
 
 describe('bridge purity: nothing behind an operation the bridge wraps in its transaction opens its own database handle', () => {
@@ -358,6 +371,8 @@ describe('bridge purity: nothing behind an operation the bridge wraps in its tra
     expect(result.checked).toBeGreaterThan(100);
     expect(result.previews).toBeGreaterThan(0);
     expect(result.missingRoutes).toEqual([]);
+    // Wrapped only for some of its input (auto-apply, not asking the AI): still checked.
+    expect(result.ids).toContain('ai.bank-suggestions.run');
   });
 
   it('no route, route helper or service reached from such a route calls getDb(), beyond the lists', () => {

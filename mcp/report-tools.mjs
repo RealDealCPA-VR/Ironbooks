@@ -10,8 +10,10 @@
  *   report_drilldown  reports.drilldown.get GET /api/reports/drilldown/[report]
  *   export_report     reports.std.get, then export.reports (POST /api/export/reports): the rows
  *                     the report answered, made into a file the same way the report window's own
- *                     Excel and PDF buttons make it (lib/reports/types.ts reportToTable). The file
- *                     is staged, and the answer names it for get_file and save_file.
+ *                     Excel and PDF buttons make it (lib/reports/types.ts reportToTable), with
+ *                     every row expanded and plain amounts (the window's files also fold the rows
+ *                     a person collapsed, and its PDF uses their Fonts & Numbers). The file is
+ *                     staged, and the answer names it for get_file and save_file.
  *
  * The connector ships on its own (no TypeScript, no app modules), so the report catalog
  * (lib/reports/catalog.ts) is copied here: key, title, group, what it shows, the controls its
@@ -149,7 +151,7 @@ export const REPORTS = [
   { key: 'job-profitability-detail', title: 'Job Profitability Detail', group: 'Jobs, Time & Mileage', about: 'Revenue and cost by item for one job.', controls: 'optionalRange customer job jobType' },
   { key: 'job-estimates-vs-actuals', title: 'Job Estimates vs. Actuals', group: 'Jobs, Time & Mileage', about: 'Estimated revenue vs what you actually billed.', controls: 'optionalRange jobType' },
   { key: 'item-estimates-vs-actuals', title: 'Item Estimates vs. Actuals', group: 'Jobs, Time & Mileage', about: 'Estimated vs actual quantity and revenue per item.', controls: 'optionalRange' },
-  { key: 'unbilled-costs-by-job', title: 'Unbilled Costs by Job', group: 'Jobs, Time & Mileage', about: 'Billable expenses and time not yet invoiced.', controls: '' },
+  { key: 'unbilled-costs-by-job', title: 'Unbilled Costs by Job', group: 'Jobs, Time & Mileage', about: 'Billable expenses, time and mileage not yet invoiced.', controls: '' },
   { key: 'time-by-job', title: 'Time by Job', group: 'Jobs, Time & Mileage', about: 'Hours per customer or job.', controls: 'range view employee customer item' },
   { key: 'time-by-name', title: 'Time by Name', group: 'Jobs, Time & Mileage', about: 'Hours per person.', controls: 'range view employee customer item' },
   { key: 'time-by-item', title: 'Time by Item', group: 'Jobs, Time & Mileage', about: 'Hours per service item.', controls: 'range view employee customer item' },

@@ -78,22 +78,48 @@ function pressNew(): boolean {
   return true;
 }
 
+const MODIFIER_KEYS = new Set(['Alt', 'Control', 'Shift', 'Meta', 'AltGraph']);
+
 /**
  * Save, then — when the dialog it lives in closes (the save worked) — open a new form with the
  * page's New button. If the save fails the dialog stays open and nothing else happens.
+ *
+ * "Nothing else" has to hold for what the user does next, too. The form closing is the only sign
+ * that the save worked, so the wait ends as soon as the user goes back to the form: a click in
+ * it, or a key while it is the dialog in use. Otherwise a failed save, followed by Cancel or Esc
+ * within the wait, opened a blank form nobody asked for. A question the save asks in a dialog of
+ * its own (answered there) is not "going back to the form", and the wait goes on.
  */
 function saveThenNew(saveBtn: HTMLElement, dialog: HTMLElement | null) {
   pressSoon(saveBtn, () => {
     if (!dialog) return;
     const started = Date.now();
+    const stop = () => {
+      window.clearInterval(timer);
+      document.removeEventListener('pointerdown', onUser, true);
+      document.removeEventListener('keydown', onUser, true);
+    };
+    const onUser = (e: Event) => {
+      // While the save runs, its button is disabled: nothing done then is a new decision.
+      if ((saveBtn as HTMLButtonElement).disabled) return;
+      if (e instanceof KeyboardEvent) {
+        if (e.repeat || MODIFIER_KEYS.has(e.key)) return;
+        if (openDialog() === dialog) stop();
+        return;
+      }
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('[role="dialog"], [role="alertdialog"]') === dialog) stop();
+    };
     const timer = window.setInterval(() => {
       if (!dialog.isConnected) {
-        window.clearInterval(timer);
+        stop();
         window.setTimeout(pressNew, 50);
       } else if (Date.now() - started > 15_000) {
-        window.clearInterval(timer);
+        stop();
       }
     }, 100);
+    document.addEventListener('pointerdown', onUser, true);
+    document.addEventListener('keydown', onUser, true);
   });
 }
 

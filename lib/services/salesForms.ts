@@ -4,12 +4,14 @@
  *  - `renderSalesFormPdf(kind, id)` renders any A/R form — invoice, estimate, sales receipt,
  *    credit memo/refund, sales order — or a customer statement, with shipping details (B6).
  *    Every form prints with its form template (B11): the explicit `templateId` when given, else
- *    the form's default template, else the built-in layout (resolveFormTemplate).
+ *    the form's default template, else the built-in layout (resolveFormTemplate). A voided form
+ *    prints with VOID across every page (lib/pdf/voidStamp.ts) and is not emailed.
  *  - `emailSalesForm` sends it as a PDF attachment through `sendMail` (lib/services/email.ts),
  *    which uses the company's mail server (Preferences > Send Forms) and enforces the company
  *    network policy (lib/net/guard.ts). The subject and message are the form's Send Forms
  *    template (Preferences > Send Forms > Company Preferences) with its merge fields filled. A
- *    successful send clears the form's "to be emailed" flag and stamps `lastEmailedAt`.
+ *    successful send clears the form's "to be emailed" flag and stamps `lastEmailedAt`. In a
+ *    sandbox or training file every send here is refused first, before the mail set-up is asked.
  *  - `setSendFlags` / `listSendQueue` / `markPrinted` / `sendQueuedEmails` implement QB's
  *    "To be printed" / "To be e-mailed" checkboxes and the batch Print Forms / Send Forms queues.
  *
@@ -36,7 +38,8 @@ import { customerStatement } from './statements';
 import { getCompany, getPreferences } from './company';
 import { Money, formatCurrency } from '@/lib/money';
 import { docRef } from './docNumbers';
-import { emailNotSetUpError, isConfigured, sendMail } from './email';
+import { emailNotReadyError, isConfigured, sendMail } from './email';
+import { assertNotSandbox } from './sandboxState';
 import { recipientProblem, senderMergeFields } from './emailSettings';
 import { currentEffectsMode, effectsAbout } from '@/lib/effects';
 import { getHomeCurrencyCode } from './currencies';
@@ -45,9 +48,10 @@ import { fillMergeFields, type EmailTemplateType } from '@/lib/preferences';
 import { renderEstimatePdf } from '@/lib/pdf/estimate';
 import { renderSalesReceiptPdf } from '@/lib/pdf/salesReceipt';
 import { renderCreditMemoPdf } from '@/lib/pdf/creditMemo';
+import { stampIfVoid } from '@/lib/pdf/voidStamp';
 import { renderSalesOrderPdf } from '@/lib/pdf/salesOrder';
 import type { SalesShippingInfo } from '@/lib/pdf/salesForm';
-import { addressToLines, buildInvoicePdf, buildStatementPdf, companyLetterhead } from '@/lib/pdf/forms';
+import { addressToLines, buildInvoicePdf, buildStatementPdf, companyLetterhead, repAndProjectNames } from '@/lib/pdf/forms';
 import { resolveFormTemplate } from './formTemplates';
 import { customerMessageText } from './salesFormLists';
 
@@ -198,7 +202,7 @@ export async function renderSalesForm(
     case 'estimate': {
       const est = await getEstimate(ctx, id);
       const cust = await customerInfo(ctx, est.customerId);
-      const bytes = await renderEstimatePdf({
+      const rendered = await renderEstimatePdf({
         company: letterhead,
         currency: currencyOf(est) ?? (await homeCurrencyOf(ctx)),
         customerMessage: await customerMessageText(ctx, est.customerMessageId),
@@ -212,10 +216,13 @@ export async function renderSalesForm(
           taxAmount: est.taxAmount,
           total: est.total,
           memo: est.memo ?? null,
+          // 0104: the template's Rep and Project fields, as the printed estimate (lib/pdf/forms.ts).
+          ...(await repAndProjectNames(ctx, est.salesRepId, est.jobId)),
         },
         shipTo: est.shipTo ?? null,
         lines: est.lines.map(lineOf),
       }, template);
+      const bytes = await stampIfVoid(rendered, est.status); // a voided estimate says VOID
       return {
         bytes,
         filename: `estimate-${fileSafe(docRef(est.refNumber, est.estimateNumber))}.pdf`,
@@ -232,7 +239,7 @@ export async function renderSalesForm(
     case 'sales_receipt': {
       const r = await getSalesReceipt(ctx, id);
       const cust = await customerInfo(ctx, r.customerId);
-      const bytes = await renderSalesReceiptPdf({
+      const rendered = await renderSalesReceiptPdf({
         company: letterhead,
         currency: currencyOf(r) ?? (await homeCurrencyOf(ctx)),
         customerMessage: await customerMessageText(ctx, r.customerMessageId),
@@ -251,6 +258,7 @@ export async function renderSalesForm(
         lines: r.lines.map(lineOf),
         shipping: shippingOf(r),
       }, customTemplate);
+      const bytes = await stampIfVoid(rendered, r.status); // a voided receipt says VOID
       return {
         bytes,
         filename: `sales-receipt-${fileSafe(docRef(r.refNumber, r.receiptNumber))}.pdf`,
@@ -267,7 +275,7 @@ export async function renderSalesForm(
     case 'credit_memo': {
       const m = await getCreditMemo(ctx, id);
       const cust = await customerInfo(ctx, m.customerId);
-      const bytes = await renderCreditMemoPdf({
+      const rendered = await renderCreditMemoPdf({
         company: letterhead,
         currency: currencyOf(m) ?? (await homeCurrencyOf(ctx)),
         customerMessage: await customerMessageText(ctx, m.customerMessageId),
@@ -282,9 +290,12 @@ export async function renderSalesForm(
           remaining: m.unapplied,
           refunded: m.refundedAmount,
           memo: m.memo,
+          // 0105: the customer's P.O. number (the template's P.O. Number field).
+          poNumber: m.poNumber ?? null,
         },
         lines: m.lines.map(lineOf),
       }, customTemplate);
+      const bytes = await stampIfVoid(rendered, m.status); // a voided credit memo says VOID
       return {
         bytes,
         filename: `credit-memo-${fileSafe(docRef(m.refNumber, m.memoNumber))}.pdf`,
@@ -301,7 +312,7 @@ export async function renderSalesForm(
     case 'sales_order': {
       const o = await getSalesOrder(ctx, id);
       const cust = await customerInfo(ctx, o.customerId);
-      const bytes = await renderSalesOrderPdf({
+      const rendered = await renderSalesOrderPdf({
         company: letterhead,
         currency: currencyOf(o) ?? (await homeCurrencyOf(ctx)),
         customerMessage: await customerMessageText(ctx, o.customerMessageId),
@@ -318,6 +329,7 @@ export async function renderSalesForm(
         }),
         shipping: shippingOf(o),
       }, customTemplate);
+      const bytes = await stampIfVoid(rendered, o.status); // a voided sales order says VOID
       return {
         bytes,
         filename: `sales-order-${fileSafe(docRef(o.refNumber, o.orderNumber))}.pdf`,
@@ -458,8 +470,26 @@ const SALES_FORM_ACTIVITY: Record<SalesFormKind, ActivityKey> = {
 };
 
 /**
+ * A voided form is no longer owed or in force, so it is not sent to the customer as if it were:
+ * refused before anything is claimed or rendered. It can still be printed (it prints marked VOID).
+ * An id that is not a UUID is left to the render, which answers NOT_FOUND.
+ */
+async function refuseVoidForm(ctx: ServiceContext, kind: SalesFormKind, id: string): Promise<void> {
+  if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) return;
+  const t = TABLE[kind] as unknown as typeof invoices;
+  const [row] = await ctx.db
+    .select({ status: t.status })
+    .from(t)
+    .where(and(eq(t.companyId, ctx.companyId), eq(t.id, id)));
+  if (row?.status === 'void') {
+    throw validation(`This ${FORM_LABEL[kind].toLowerCase()} is void, so it is not emailed. Print it if you need a copy: it prints marked VOID.`);
+  }
+}
+
+/**
  * Email one sales form to the customer (or `to`). Clears its "to be emailed" flag. The PDF prints
- * with `templateId` when given, else the form's default template (B11).
+ * with `templateId` when given, else the form's default template (B11). A voided form is refused
+ * (refuseVoidForm).
  */
 export async function emailSalesForm(
   ctx: ServiceContext,
@@ -469,11 +499,16 @@ export async function emailSalesForm(
   templateId?: string | null,
   opts?: { queued?: boolean },
 ): Promise<{ ok: true; to: string }> {
-  if (!(await isConfigured(ctx))) throw emailNotSetUpError();
+  // A practice copy sends nothing: said first, before the mail set-up and before the form is
+  // claimed from the queue or drawn up (sendMail would refuse it only after all that).
+  assertNotSandbox('Email');
+  // Not set up, or set up with a password typed on another computer: each says so (F55-05).
+  if (!(await isConfigured(ctx))) throw await emailNotReadyError(ctx);
   // The form's own right (print), not only Send Forms: a batch-only user emailed any receipt.
   requireActivity(ctx, SALES_FORM_ACTIVITY[kind], 'print');
   // Checked before the form is claimed from the queue (deliver checks it again).
   checkTypedRecipient(ctx, to);
+  await refuseVoidForm(ctx, kind, id);
   const t = TABLE[kind];
   // Emailing changes nothing in the books: a member who may only view and print forms (the
   // legacy 'viewer' role) may send one. The flag and audit are written without that role —
@@ -569,7 +604,8 @@ export async function emailCustomerStatement(
   customerId: string,
   opts?: { from?: Date; to?: Date; email?: string | null },
 ): Promise<{ ok: true; to: string }> {
-  if (!(await isConfigured(ctx))) throw emailNotSetUpError();
+  assertNotSandbox('Email'); // first, as for a form (emailSalesForm)
+  if (!(await isConfigured(ctx))) throw await emailNotReadyError(ctx);
   // One address, as on a form's email: before the statement is drawn up.
   if (opts?.email && opts.email.trim()) checkTypedRecipient(ctx, opts.email);
   const form = await renderCustomerStatement(ctx, customerId, { from: opts?.from, to: opts?.to });
@@ -716,7 +752,8 @@ export async function sendQueuedEmails(
   /** false: forms picked elsewhere (Income Tracker's Email), not only those waiting in the queue. */
   opts: { queued?: boolean } = { queued: true },
 ) {
-  if (!(await isConfigured(ctx))) throw emailNotSetUpError();
+  assertNotSandbox('Email'); // first, as for one form (emailSalesForm)
+  if (!(await isConfigured(ctx))) throw await emailNotReadyError(ctx);
   const sent: Array<{ kind: SalesFormKind; id: string; to: string }> = [];
   const failed: Array<{ kind: SalesFormKind; id: string; error: string }> = [];
   for (const it of items) {

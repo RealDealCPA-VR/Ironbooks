@@ -13,7 +13,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { closeDb, getDb, type DB } from '@/lib/db';
 import { aiSettings, companies, users } from '@/lib/db/schema';
 import { openStoredSecret, readVaultSecret } from '@/lib/ai/keyVault';
@@ -22,7 +22,8 @@ import { AiError, type StoredProviderConfig } from '@/lib/ai/types';
 import type { ServiceContext } from './_base';
 import { createCompany } from './company';
 import { buildProviders, getPublicSettings, loadSettings, testConnection, updateSettings } from './aiSettings';
-import { getNetworkPolicy, setNetworkPolicy } from './networkPolicy';
+import { SIGN_IN_CLOUD_UNDO_KEY, getNetworkPolicy, setNetworkPolicy } from './networkPolicy';
+import { policyFetch } from '@/lib/net/guard';
 import { cancelChatGptSignIn, chatGptSignInStatus, disconnectChatGpt, persistChatGptCredentials, startChatGptSignIn } from './chatgptSignIn';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-chatgpt-signin');
@@ -322,5 +323,66 @@ describe('Continue with ChatGPT', () => {
   it('offline mode is respected: sign-in does not start', async () => {
     await setNetworkPolicy(ctx, { mode: 'offline' });
     await expect(startChatGptSignIn(ctx, { fetch: fakeOpenAi().fn, port: 0 })).rejects.toThrow(/Offline mode/);
+  });
+});
+
+describe('the app quits in the middle of "Continue with ChatGPT"', () => {
+  const quit = () => (globalThis as unknown as { __ibChatGptAttempts: Map<string, { close: () => void; result: unknown }> }).__ibChatGptAttempts;
+  const settingsNow = async () => ((await db.select({ settings: companies.settings }).from(companies).where(eq(companies.id, ctx.companyId)))[0].settings ?? {}) as Record<string, unknown>;
+
+  it('cloud AI no longer stays allowed: the policy reads as it was before the sign-in, and a cloud call is refused', async () => {
+    await disconnectChatGpt(ctx, { fetch: fakeOpenAi().fn }).catch(() => undefined);
+    await setNetworkPolicy(ctx, { mode: 'tailnet-only' });
+    await startChatGptSignIn(ctx, { fetch: fakeOpenAi().fn, port: 0 });
+    // The browser is open: cloud AI is on, and what it was before is noted with the company.
+    expect(await getNetworkPolicy(ctx)).toMatchObject({ mode: 'allow-cloud', cloudOptIn: { ai: true } });
+    expect((await settingsNow())[SIGN_IN_CLOUD_UNDO_KEY]).toEqual({ ai: false, mode: 'tailnet-only' });
+
+    // The app quits: the program's list of sign-ins is gone and no undo ever ran. (The listeners
+    // are closed here only so the test leaves no open port.)
+    const waiting = [...quit().values()];
+    quit().clear();
+    for (const a of waiting) {
+      a.result = { status: 'error', error: 'the app quit' }; // so closing the listener runs no undo
+      a.close();
+    }
+
+    expect((await settingsNow()).networkPolicy).toMatchObject({ mode: 'allow-cloud', cloudOptIn: { ai: true } }); // still stored
+    expect(await getNetworkPolicy(ctx)).toMatchObject({ mode: 'tailnet-only', cloudOptIn: { ai: false } }); // but read as before
+    await expect(
+      policyFetch('https://api.openai.com/v1/models', undefined, { purpose: 'ai', ctx: { db, companyId: ctx.companyId }, fetchImpl: async () => new Response('{}') }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('the next save of Privacy & Network is the person\'s choice and removes the note', async () => {
+    const shown = await getNetworkPolicy(ctx);
+    await setNetworkPolicy(ctx, { mode: 'allow-cloud', cloudOptIn: { ...shown.cloudOptIn, ai: true } });
+    expect((await settingsNow())[SIGN_IN_CLOUD_UNDO_KEY]).toBeUndefined();
+    expect(await getNetworkPolicy(ctx)).toMatchObject({ mode: 'allow-cloud', cloudOptIn: { ai: true } });
+  });
+
+  it('a note can only turn cloud AI off, never on, and a cancelled or finished sign-in leaves none', async () => {
+    await setNetworkPolicy(ctx, { mode: 'tailnet-only' });
+    // A note that claims cloud AI was on (a crafted company file): nothing is turned on.
+    await db
+      .update(companies)
+      .set({ settings: sql`coalesce(${companies.settings}, '{}'::jsonb) || jsonb_build_object(${SIGN_IN_CLOUD_UNDO_KEY}::text, '{"ai":true,"mode":"allow-cloud"}'::jsonb)` })
+      .where(eq(companies.id, ctx.companyId));
+    expect(await getNetworkPolicy(ctx)).toMatchObject({ mode: 'tailnet-only', cloudOptIn: { ai: false } });
+    await setNetworkPolicy(ctx, { mode: 'tailnet-only' });
+
+    const { attemptId } = await startChatGptSignIn(ctx, { fetch: fakeOpenAi().fn, port: 0 });
+    expect((await settingsNow())[SIGN_IN_CLOUD_UNDO_KEY]).toBeDefined();
+    await cancelChatGptSignIn(ctx, attemptId);
+    for (let i = 0; i < 50 && (await settingsNow())[SIGN_IN_CLOUD_UNDO_KEY] !== undefined; i++) await new Promise((r) => setTimeout(r, 20));
+    expect((await settingsNow())[SIGN_IN_CLOUD_UNDO_KEY]).toBeUndefined();
+    expect((await getNetworkPolicy(ctx)).mode).toBe('tailnet-only');
+
+    const fake = fakeOpenAi();
+    const started = await startChatGptSignIn(ctx, { fetch: fake.fn, port: 0 });
+    expect((await browserReturn(started.url, fake)).status).toBe(200);
+    expect(await waitDone(started.attemptId)).toMatchObject({ status: 'done' });
+    expect((await settingsNow())[SIGN_IN_CLOUD_UNDO_KEY]).toBeUndefined();
+    expect(await getNetworkPolicy(ctx)).toMatchObject({ mode: 'allow-cloud', cloudOptIn: { ai: true } });
   });
 });

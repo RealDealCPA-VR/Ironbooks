@@ -7,9 +7,10 @@
  * product knowledge base (lib/kb/articles.ts), which also answers Ask AI and is published as
  * docs/guide. Add or change a guide there, not here.
  */
-import { BookOpenCheck, LifeBuoy, Wrench } from 'lucide-react';
+import { ArrowRightLeft, BookOpenCheck, LifeBuoy, Wrench } from 'lucide-react';
 import { GLOSSARY, GLOSSARY_KEYS, glossaryAnchor, type GlossaryEntry } from '@/lib/glossary';
 import HelpGuides from '@/components/HelpGuides';
+import QuickBooksNames from '@/components/QuickBooksNames';
 
 export default function HelpPage() {
   return (
@@ -26,7 +27,12 @@ export default function HelpPage() {
         example &ldquo;I got paid&rdquo; or &ldquo;pay a bill&rdquo;. Or click <strong>Ask AI</strong> in the top bar and ask in your
         own words: it answers from these same guides and links you to the right screen. Coming from QuickBooks Desktop? Its keys work here
         (Ctrl+W, Ctrl+I, Ctrl+J, Ctrl+A, Ctrl+E, Ctrl+D, the date keys…): press{' '}
-        <kbd className="rounded border border-slate-300 bg-white px-1">?</kbd> on any page for the full list.
+        <kbd className="rounded border border-slate-300 bg-white px-1">?</kbd> on any page for the full list, and find the screens you
+        know under{' '}
+        <a href="#qb-names" className="font-semibold text-electric hover:underline">
+          QuickBooks names
+        </a>{' '}
+        at the end of this page.
       </p>
 
       <section aria-labelledby="guides" className="mb-10">
@@ -56,6 +62,17 @@ export default function HelpPage() {
             );
           })}
         </dl>
+      </section>
+
+      {/* The list docs/guide/quickbooks-names.md prints: the installed app has no docs folder. */}
+      <section aria-labelledby="qb-names-h" id="qb-names" className="mt-10 scroll-mt-6">
+        <h2 id="qb-names-h" className="mb-2 flex items-center gap-2 text-xl font-bold text-navy">
+          <ArrowRightLeft className="h-5 w-5 text-electric" aria-hidden="true" /> QuickBooks names
+        </h2>
+        <p className="mb-4 max-w-2xl text-sm text-navy/60">
+          Every QuickBooks Desktop screen name beside its Ironbooks screen. Click a screen to open it.
+        </p>
+        <QuickBooksNames />
       </section>
     </main>
   );

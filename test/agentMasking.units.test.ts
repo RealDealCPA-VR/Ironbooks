@@ -63,10 +63,10 @@ import {
   checkMemoFor,
   getPaymentCheck,
   listPaymentChecks,
-  paySalesTax,
   paySalesTaxAgencies,
   voidPaymentCheck,
 } from '@/lib/services/liabilityPayments';
+import { legacyUnattributedSalesTaxCheck } from '@/test/helpers/salesTaxPayments';
 import {
   accountRegister,
   createManualEntry,
@@ -359,7 +359,8 @@ describe('2. Sales Tax Payment checks', () => {
   });
 
   it('a payment with no agency keeps its voucher text (the check memo is not printed there)', async () => {
-    const entry = await paySalesTax(masked, {
+    // The app no longer writes such a check; books from older versions still hold them.
+    const entry = await legacyUnattributedSalesTaxCheck(masked, {
       amount: '2.00',
       date: d('2026-10-09'),
       paymentAccountId: acct['1000'],

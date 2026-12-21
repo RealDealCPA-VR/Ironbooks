@@ -14,7 +14,8 @@
  *   (monetary values as 2-dp decimal strings)
  *
  * Same year-keyed engine as paychecks (lib/services/statePayrollTax.ts); states the app does not
- * calculate return 0 with a note (never a guess).
+ * calculate return 0 with a note (never a guess). filingStatus also stands for the federal W-4
+ * filing status, which Colorado uses when no DR 0004 allowance is entered.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { statePerPeriod, SUPPORTED_STATE_CODES } from '@/lib/services/statePayrollTax';
@@ -93,6 +94,9 @@ export async function POST(req: NextRequest) {
       state: stateCode,
       year: taxYear,
       stateW4: fs ? { filingStatus: fs as 'single' } : null,
+      // The calculator has one filing status, the federal W-4's. Colorado's DR 1098 subtracts an
+      // amount by it when no DR 0004 Line 2 is entered (married filing separately counts as single).
+      federalFilingStatus: fs === 'married' || fs === 'head_of_household' ? fs : fs ? 'single' : null,
     });
 
     return NextResponse.json({

@@ -1,6 +1,8 @@
 'use client';
 
 import { Suspense, useEffect, useState } from 'react';
+import { MAIL_LINK_PROPS } from '@/lib/mailLink';
+import { CustomFieldInputs, saveCustomFieldValues, useCustomFieldNames } from '@/components/CustomFieldInputs';
 import {
   Truck,
   Pencil,
@@ -9,6 +11,7 @@ import {
   Phone,
   Mail,
   Download,
+  UserCheck,
 } from 'lucide-react';
 import {
   AmountInput,
@@ -67,6 +70,8 @@ interface Vendor {
   prefillAccountIds?: string[] | null;
   /** B4: Vendor Type list entry. */
   vendorTypeId?: string | null;
+  /** Values of the company's custom fields for vendors (Preferences > Custom Fields). */
+  customFields?: Record<string, string> | null;
 }
 
 /** B4: Vendor Type list entry (GET /api/type-lists/vendor). */
@@ -175,6 +180,8 @@ function VendorsPageContent() {
   const prefs = usePreferences();
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [loading, setLoading] = useState(true);
+  // "Show inactive": lists vendors made inactive too, each with Make Active.
+  const [includeInactive, setIncludeInactive] = useState(false);
   const [accountOptions, setAccountOptions] = useState<AccountOption[]>([]);
   const [currencyOptions, setCurrencyOptions] = useState<CurrencyOption[]>([]);
 
@@ -182,6 +189,9 @@ function VendorsPageContent() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingVendor, setEditingVendor] = useState<Vendor | null>(null);
   const [form, setForm] = useState<VendorFormState>(EMPTY_FORM);
+  // Custom fields defined for vendors, and this vendor's values.
+  const customFieldNames = useCustomFieldNames('vendor');
+  const [customValues, setCustomValues] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
 
   // Terms list (wave-2 lists)
@@ -212,7 +222,9 @@ function VendorsPageContent() {
     setLoading(true);
     try {
       // Balances come from the A/P ledger (the stored vendors.balance column is not kept up to date).
-      const data = await api.get<Vendor[]>('/api/vendors?withBalances=true');
+      const data = await api.get<Vendor[]>(
+        includeInactive ? '/api/vendors?includeInactive=true&withBalances=true' : '/api/vendors?withBalances=true',
+      );
       setVendors(data);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to load vendors';
@@ -224,6 +236,10 @@ function VendorsPageContent() {
 
   useEffect(() => {
     fetchVendors();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [includeInactive]);
+
+  useEffect(() => {
     // Lists for the pre-fill account and currency pickers (non-fatal if unavailable).
     api
       .get<AccountOption[]>('/api/accounts')
@@ -240,6 +256,7 @@ function VendorsPageContent() {
     setEditingVendor(null);
     // Preferences > Bills: default terms for new vendors.
     setForm({ ...EMPTY_FORM, terms: prefs.company.defaultVendorTerms, openingBalanceDate: todayISO() });
+    setCustomValues({});
     setModalOpen(true);
   }
 
@@ -263,6 +280,7 @@ function VendorsPageContent() {
       openingBalance: '',
       openingBalanceDate: '',
     });
+    setCustomValues({ ...(vendor.customFields ?? {}) });
     setModalOpen(true);
   }
 
@@ -314,16 +332,30 @@ function VendorsPageContent() {
         ...(vendorTypesLoaded || !editingVendor ? { vendorTypeId: form.vendorTypeId || null } : {}),
       };
 
+      // The vendor is saved first; its custom-field values go with it (a failure there is said,
+      // and the vendor stays saved).
+      const saveCustom = async (id: string | undefined, original?: Record<string, string> | null) => {
+        if (!id) return;
+        try {
+          await saveCustomFieldValues('vendor', id, customFieldNames, customValues, original !== undefined ? { original } : undefined);
+        } catch (cfErr) {
+          toast(`The vendor was saved, but its custom fields were not: ${cfErr instanceof Error ? cfErr.message : 'the save failed'}`, 'danger');
+        }
+      };
+
       if (editingVendor) {
         await api.patch(`/api/vendors/${editingVendor.id}`, payload);
+        // Only what changed; a field cleared on the form is cleared on the vendor.
+        await saveCustom(editingVendor.id, editingVendor.customFields ?? null);
         toast('Vendor updated.', 'success');
       } else {
         // QB "Opening Balance ... as of": recorded as a bill in the same save.
-        const created = await api.post<{ openingBalanceDoc?: { kind: string } }>('/api/vendors', {
+        const created = await api.post<{ id?: string; openingBalanceDoc?: { kind: string } }>('/api/vendors', {
           ...payload,
           openingBalance: form.openingBalance.trim() || undefined,
           openingBalanceDate: form.openingBalance.trim() ? form.openingBalanceDate || undefined : undefined,
         });
+        await saveCustom(created.id);
         const ob = created.openingBalanceDoc;
         toast(
           ob
@@ -360,6 +392,17 @@ function VendorsPageContent() {
     }
   }
 
+  /** Make an inactive vendor active again (shown on the rows of "Show inactive"). */
+  async function handleMakeActive(v: Vendor) {
+    try {
+      await api.patch(`/api/vendors/${v.id}`, { isActive: true });
+      toast(`${v.displayName} is active again`, 'success');
+      await fetchVendors();
+    } catch (err: unknown) {
+      toast(err instanceof Error ? err.message : 'Could not make the vendor active', 'danger');
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
@@ -383,6 +426,15 @@ function VendorsPageContent() {
         icon={Truck}
         action={
           <div className="flex items-center gap-2">
+            <label className="flex items-center gap-2 text-sm text-navy/60 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeInactive}
+                onChange={(e) => setIncludeInactive(e.target.checked)}
+                className="rounded border-slate-300 text-electric focus:ring-electric/40"
+              />
+              Show inactive
+            </label>
             <Button
               variant="secondary"
               onClick={() => setLayout(wide ? 'center' : 'list')}
@@ -421,8 +473,12 @@ function VendorsPageContent() {
         ) : vendors.length === 0 ? (
           <EmptyState
             icon={Truck}
-            title="No vendors yet"
-            message="Add the businesses you buy from to start entering bills and expenses."
+            title={includeInactive ? 'No vendors found' : 'No vendors yet'}
+            message={
+              includeInactive
+                ? 'There are no vendors, active or inactive.'
+                : 'Add the businesses you buy from to start entering bills and expenses.'
+            }
             action={
               <Button variant="secondary" size="sm" onClick={openAdd}>
                 <Plus className="h-4 w-4" />
@@ -457,7 +513,10 @@ function VendorsPageContent() {
                   data-use-prefill={listItemPrefill({ vendorId: v.id })}
                 >
                   <Td>
-                    <div className="font-semibold text-navy">{v.displayName}</div>
+                    <div className="font-semibold text-navy">
+                      {v.displayName}
+                      {!v.isActive && <span className="ml-2 text-xs font-normal text-navy/40">(inactive)</span>}
+                    </div>
                     {wide && v.companyName && (
                       <div className="text-xs text-navy/50 mt-0.5">{v.companyName}</div>
                     )}
@@ -468,6 +527,7 @@ function VendorsPageContent() {
                     {v.email ? (
                       <a
                         href={`mailto:${v.email}`}
+                        {...MAIL_LINK_PROPS}
                         className="inline-flex items-center gap-1 text-electric hover:underline text-sm"
                       >
                         <Mail className="h-3.5 w-3.5" />
@@ -525,15 +585,28 @@ function VendorsPageContent() {
                       >
                         <Pencil className="h-4 w-4" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-red-400 hover:text-red-600 hover:bg-red-50"
-                        onClick={() => setDeactivateTarget(v)}
-                        title="Deactivate vendor"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      {v.isActive ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-red-400 hover:text-red-600 hover:bg-red-50"
+                          onClick={() => setDeactivateTarget(v)}
+                          title="Deactivate vendor"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleMakeActive(v)}
+                          title="Make this vendor active again"
+                          aria-label={wide ? undefined : 'Make Active'}
+                        >
+                          <UserCheck className="h-4 w-4" />
+                          {wide && 'Make Active'}
+                        </Button>
+                      )}
                     </div>
                   </Td>
                 </Tr>
@@ -778,10 +851,18 @@ function VendorsPageContent() {
                 1099 Contractor
               </label>
               <p className="text-xs text-navy/50 mt-0.5">
-                Mark this vendor as a 1099-MISC contractor for year-end reporting.
+                Include this vendor in the year-end 1099 reports. With no accounts mapped on the 1099 report, payments
+                count as 1099-NEC Box 1; once accounts are mapped, only payments to a mapped account count, in its box.
               </p>
             </div>
           </div>
+
+          <CustomFieldInputs
+            names={customFieldNames}
+            values={customValues}
+            onChange={(name, value) => setCustomValues((prev) => ({ ...prev, [name]: value }))}
+            idPrefix="vendor-cf"
+          />
 
           {/* Notes */}
           <div>
@@ -808,7 +889,8 @@ function VendorsPageContent() {
           <>
             Are you sure you want to deactivate{' '}
             <strong>{deactivateTarget?.displayName}</strong>? The vendor will be hidden
-            from active lists but existing bills and expenses will be preserved.
+            from active lists but existing bills and expenses will be preserved. To bring it
+            back later, tick Show inactive and click Make Active.
           </>
         }
         confirmLabel="Deactivate"

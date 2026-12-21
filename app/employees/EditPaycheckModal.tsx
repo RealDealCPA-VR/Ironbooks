@@ -6,13 +6,24 @@
  * the old journal entry is voided and the corrected check posted in one step. The server
  * refuses when the check was cleared in a completed bank reconciliation or its period is closed.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import { Button, Input, Label, Modal, Select, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
+import { PaycheckDeductions } from '@/components/PaycheckDeductions';
+import {
+  deductionLinesForRequest,
+  deductionRowsProblem,
+  deductionsTotal,
+  refreshPercentDeductions,
+  type DeductionItem,
+  type DeductionRow,
+} from '@/lib/paycheckDeductions';
+import { earningLineParts } from '@/lib/paycheckEarnings';
+import { LEAVE_LINE_LABELS } from '@/lib/payrollLeave';
 
-type EarningKind = 'regular' | 'overtime' | 'bonus' | 'commission';
+type EarningKind = 'regular' | 'overtime' | 'bonus' | 'commission' | 'sick' | 'vacation';
 interface Line {
   kind: string;
   name: string;
@@ -48,15 +59,29 @@ const KINDS: Record<string, EarningKind> = {
   bonus: 'bonus',
   commission: 'commission',
   'gross pay': 'regular',
+  // Leave taken: read back as leave, or saving the check would turn it into regular pay and give
+  // the hours back to the balance.
+  [LEAVE_LINE_LABELS.sick.toLowerCase()]: 'sick',
+  [LEAVE_LINE_LABELS.vacation.toLowerCase()]: 'vacation',
 };
 
+const KIND_OPTIONS: Array<[EarningKind, string]> = [
+  ['regular', 'Regular'],
+  ['overtime', 'Overtime'],
+  ['bonus', 'Bonus'],
+  ['commission', 'Commission'],
+  ['sick', LEAVE_LINE_LABELS.sick],
+  ['vacation', LEAVE_LINE_LABELS.vacation],
+];
+
 function toEarnRow(l: Line): EarnRow {
-  const m = /^(.*?)\s*\((\d+(?:\.\d+)?)\s*hrs?\s*@\s*(\d+(?:\.\d+)?)\)\s*$/i.exec(l.name);
-  const base = (m ? m[1] : l.name).trim().toLowerCase();
+  // Hours and rate ride along in the line's name; the rate there is rounded to cents, so it is
+  // read back from the amount when the two disagree (lib/paycheckEarnings.ts).
+  const parts = earningLineParts(l.name, l.amount);
   return {
-    kind: KINDS[base] ?? 'regular',
-    hours: m ? m[2] : '',
-    rate: m ? m[3] : '',
+    kind: KINDS[parts.label.toLowerCase()] ?? 'regular',
+    hours: parts.hours,
+    rate: parts.rate,
     amount: l.amount,
     payrollItemId: l.payrollItemId,
   };
@@ -70,6 +95,31 @@ const sum = (rows: Array<{ amount: string }>) =>
       return s;
     }
   }, new Decimal(0));
+
+/** Gross pay of the earnings as typed: an amount, or hours times rate. */
+function grossOf(earnings: EarnRow[]): Decimal {
+  return earnings.reduce((s, e) => {
+    try {
+      if (e.amount) return s.plus(new Decimal(e.amount));
+      if (e.hours && e.rate) return s.plus(new Decimal(e.hours).times(e.rate).toDecimalPlaces(2));
+    } catch {
+      /* ignore partial input */
+    }
+    return s;
+  }, new Decimal(0));
+}
+
+/** What a check's taxes depend on, as one text to compare: its gross pay and its deductions. */
+function payKey(earnings: EarnRow[], deductions: DeductionRow[]): string {
+  const cents = (v: string) => {
+    try {
+      return new Decimal(v || '0').toFixed(2);
+    } catch {
+      return v;
+    }
+  };
+  return JSON.stringify([grossOf(earnings).toFixed(2), deductions.map((d) => [d.name, cents(d.amount), d.payrollItemId ?? null])]);
+}
 
 export function EditPaycheckModal({
   paycheckId,
@@ -85,56 +135,115 @@ export function EditPaycheckModal({
   const [loaded, setLoaded] = useState<PaycheckDetail | null>(null);
   const [payDate, setPayDate] = useState('');
   const [earnings, setEarnings] = useState<EarnRow[]>([]);
-  const [deductions, setDeductions] = useState<SimpleRow[]>([]);
+  const [deductions, setDeductions] = useState<DeductionRow[]>([]);
+  // Payroll items: a deduction comes out before tax only through its item, so the lines offer them.
+  const [items, setItems] = useState<DeductionItem[]>([]);
+  useEffect(() => {
+    if (!paycheckId) return;
+    api
+      .get<DeductionItem[]>('/api/payroll-items?includeInactive=true')
+      .then(setItems)
+      .catch(() => {
+        setItems([]);
+        // Without the list, a deduction cannot be switched to another item; lines that already
+        // have one keep it (components/PaycheckDeductions.tsx).
+        toast('The payroll items could not be loaded. Deductions keep the items they have; close and open the paycheck again to pick a different one.', 'danger');
+      });
+  }, [paycheckId]);
   const [taxes, setTaxes] = useState<SimpleRow[]>([]);
   const [employer, setEmployer] = useState<SimpleRow[]>([]);
-  const [recalc, setRecalc] = useState(true);
+  // Off to begin with: the taxes stay as they are on the check. It used to start ticked, so
+  // opening an old check to fix its date and saving worked every tax out again from today's W-4
+  // and year-to-date pay, without a word and without showing the new net pay.
+  const [recalc, setRecalc] = useState(false);
+  /** payKey of the check as loaded: tells whether the pay or the deductions were changed. */
+  const [originalKey, setOriginalKey] = useState<string | null>(null);
+  /** The gross pay the percent deductions were last worked out on (changeEarnings). */
+  const percentBase = useRef<Decimal | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!paycheckId) return;
     setLoaded(null);
+    // Another paycheck opened (or the window closed) before this one arrived: its answer is
+    // dropped, or the window would show one check and save another.
+    let current = true;
     api
       .get<PaycheckDetail>(`/api/payroll/${paycheckId}`)
       .then((pc) => {
+        if (!current) return;
         setLoaded(pc);
         setPayDate(String(pc.payDate).slice(0, 10));
-        setEarnings(pc.lines.filter((l) => l.kind === 'earning').map(toEarnRow));
+        const earningRows = pc.lines.filter((l) => l.kind === 'earning').map(toEarnRow);
+        setEarnings(earningRows);
+        percentBase.current = grossOf(earningRows);
         const simple = (k: string) =>
           pc.lines.filter((l) => l.kind === k).map((l) => ({ name: l.name, amount: l.amount, payrollItemId: l.payrollItemId, taxTracking: l.taxTracking ?? null }));
-        setDeductions(simple('deduction'));
+        setDeductions(
+          pc.lines.filter((l) => l.kind === 'deduction').map((l) => ({ name: l.name, amount: l.amount, payrollItemId: l.payrollItemId })),
+        );
         setTaxes(simple('tax'));
         setEmployer(simple('employer_contribution'));
+        setOriginalKey(
+          payKey(
+            pc.lines.filter((l) => l.kind === 'earning').map(toEarnRow),
+            pc.lines.filter((l) => l.kind === 'deduction').map((l) => ({ name: l.name, amount: l.amount, payrollItemId: l.payrollItemId })),
+          ),
+        );
+        setRecalc(false);
       })
-      .catch((err) => toast(err instanceof ApiError ? err.message : 'Could not load the paycheck.', 'danger'));
+      .catch((err) => {
+        if (current) toast(err instanceof ApiError ? err.message : 'Could not load the paycheck.', 'danger');
+      });
+    return () => {
+      current = false;
+    };
   }, [paycheckId]);
 
-  const gross = earnings.reduce((s, e) => {
-    try {
-      if (e.amount) return s.plus(new Decimal(e.amount));
-      if (e.hours && e.rate) return s.plus(new Decimal(e.hours).times(e.rate).toDecimalPlaces(2));
-    } catch {
-      /* ignore partial input */
+  /**
+   * The earnings as edited. A percent-of-gross deduction (a 5% 401(k)) follows the new gross pay,
+   * as it does on Pay Runs; an amount typed over it stays. It used to keep the amount worked out
+   * on the old gross, so raising the pay left the 401(k) short.
+   */
+  function changeEarnings(next: EarnRow[]) {
+    const now = grossOf(next);
+    // Measured from the last gross above zero: an amount cleared on the way to typing a new one
+    // must not leave the deduction stuck at what it was one keystroke before. Without the payroll
+    // items (not loaded yet, or not at all) nothing can follow, so the base stays where it was.
+    if (now.greaterThan(0) && items.length) {
+      const before = percentBase.current ?? grossOf(earnings);
+      percentBase.current = now;
+      setDeductions((rows) => refreshPercentDeductions(rows, items, before, now));
     }
-    return s;
-  }, new Decimal(0));
-  const net = recalc ? null : gross.minus(sum(taxes)).minus(sum(deductions));
+    setEarnings(next);
+  }
+
+  const gross = grossOf(earnings);
+  const payChanged = originalKey !== null && payKey(earnings, deductions) !== originalKey;
+  const net = recalc ? null : gross.minus(sum(taxes)).minus(deductionsTotal(deductions));
 
   async function save() {
     if (!loaded) return;
+    const problem = deductionRowsProblem(deductions);
+    if (problem) {
+      toast(problem, 'danger');
+      return;
+    }
     setSaving(true);
     try {
-      await api.patch(`/api/payroll/${loaded.id}`, {
+      const saved = await api.patch<{ liabilityNotice?: string } | null>(`/api/payroll/${loaded.id}`, {
         payDate,
         periodStart: loaded.periodStart ? String(loaded.periodStart).slice(0, 10) : null,
         periodEnd: loaded.periodEnd ? String(loaded.periodEnd).slice(0, 10) : null,
         earnings: earnings.map((e) => ({
           kind: e.kind,
           ...(e.hours && e.rate ? { hours: e.hours, rate: e.rate } : {}),
+          // Leave taken always carries its hours (they come off the balance), rate or not.
+          ...((e.kind === 'sick' || e.kind === 'vacation') && e.hours && !e.rate ? { hours: e.hours } : {}),
           ...(e.amount ? { amount: e.amount } : {}),
           payrollItemId: e.payrollItemId,
         })),
-        deductions: deductions.filter((d) => d.name && d.amount).map((d) => ({ kind: 'deduction', ...d })),
+        deductions: deductionLinesForRequest(deductions),
         ...(recalc
           ? {}
           : {
@@ -145,6 +254,7 @@ export function EditPaycheckModal({
       toast('Paycheck updated.', 'success');
       onSaved();
       onClose();
+      if (saved?.liabilityNotice) window.alert(saved.liabilityNotice);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not update the paycheck.', 'danger');
     } finally {
@@ -204,27 +314,62 @@ export function EditPaycheckModal({
           <div>
             <Label>Earnings</Label>
             {earnings.map((e, i) => (
-              <div key={i} className="grid grid-cols-4 gap-2 mb-2">
+              <div key={i} className="grid grid-cols-5 gap-2 mb-2">
                 <Select aria-label="Earning type" value={e.kind} onChange={(ev) => setEarnings(earnings.map((x, j) => (j === i ? { ...x, kind: ev.target.value as EarningKind } : x)))}>
-                  <option value="regular">Regular</option>
-                  <option value="overtime">Overtime</option>
-                  <option value="bonus">Bonus</option>
-                  <option value="commission">Commission</option>
+                  {KIND_OPTIONS.map(([k, label]) => (
+                    <option key={k} value={k}>{label}</option>
+                  ))}
                 </Select>
-                <Input aria-label="Hours" placeholder="Hours" inputMode="decimal" value={e.hours} onChange={(ev) => setEarnings(earnings.map((x, j) => (j === i ? { ...x, hours: ev.target.value, amount: '' } : x)))} />
-                <Input aria-label="Rate" placeholder="Rate" inputMode="decimal" value={e.rate} onChange={(ev) => setEarnings(earnings.map((x, j) => (j === i ? { ...x, rate: ev.target.value, amount: '' } : x)))} />
-                <Input aria-label="Amount" placeholder="Amount" inputMode="decimal" value={e.amount} onChange={(ev) => setEarnings(earnings.map((x, j) => (j === i ? { ...x, amount: ev.target.value } : x)))} />
+                {/* The earning payroll item decides which expense account the wages post to. */}
+                <Select
+                  aria-label="Wage item"
+                  title="Payroll item: the wages post to its expense account"
+                  value={e.payrollItemId ?? ''}
+                  onChange={(ev) => setEarnings(earnings.map((x, j) => (j === i ? { ...x, payrollItemId: ev.target.value || null } : x)))}
+                >
+                  <option value="">Default account</option>
+                  {items
+                    .filter((it) => it.kind === 'earning' && (it.isActive !== false || it.id === e.payrollItemId))
+                    .map((it) => (
+                      <option key={it.id} value={it.id}>{it.name}</option>
+                    ))}
+                  {/* The list did not load: keep the item the line already has. */}
+                  {e.payrollItemId && !items.some((it) => it.id === e.payrollItemId) && (
+                    <option value={e.payrollItemId}>Item on this paycheck</option>
+                  )}
+                </Select>
+                <Input aria-label="Hours" placeholder="Hours" inputMode="decimal" value={e.hours} onChange={(ev) => changeEarnings(earnings.map((x, j) => (j === i ? { ...x, hours: ev.target.value, amount: '' } : x)))} />
+                <Input aria-label="Rate" placeholder="Rate" inputMode="decimal" value={e.rate} onChange={(ev) => changeEarnings(earnings.map((x, j) => (j === i ? { ...x, rate: ev.target.value, amount: '' } : x)))} />
+                <Input aria-label="Amount" placeholder="Amount" inputMode="decimal" value={e.amount} onChange={(ev) => changeEarnings(earnings.map((x, j) => (j === i ? { ...x, amount: ev.target.value } : x)))} />
               </div>
             ))}
-            <button type="button" className="text-xs text-electric hover:underline" onClick={() => setEarnings([...earnings, { kind: 'regular', hours: '', rate: '', amount: '', payrollItemId: null }])}>
+            <button type="button" className="text-xs text-electric hover:underline" onClick={() => changeEarnings([...earnings, { kind: 'regular', hours: '', rate: '', amount: '', payrollItemId: null }])}>
               + Add earning
             </button>
+            {earnings.some((e) => e.kind === 'sick' || e.kind === 'vacation') && (
+              <p className="text-[11px] text-navy/50 mt-1">
+                {LEAVE_LINE_LABELS.sick} and {LEAVE_LINE_LABELS.vacation} need the hours taken: they come off the employee&apos;s balance.
+              </p>
+            )}
           </div>
-          {rowEditor(deductions, setDeductions, 'Deductions')}
+          <PaycheckDeductions rows={deductions} onChange={setDeductions} items={items} gross={gross} who={employeeName} />
+          <p className="text-[11px] text-navy/40">
+            A deduction comes out before tax only when it uses a payroll item set up that way (401(k), health and
+            other Section 125 items). Custom lines and garnishments come out after tax.
+          </p>
           <label className="flex items-start gap-2 text-sm text-navy">
             <input type="checkbox" className="mt-1" checked={recalc} onChange={(e) => setRecalc(e.target.checked)} />
-            <span>Recalculate the taxes for the new amounts (uses the employee&apos;s W-4 and year-to-date pay)</span>
+            <span>
+              Recalculate the taxes for the new amounts (uses the employee&apos;s W-4 and year-to-date pay). Left
+              unticked, the taxes stay exactly as they are on the check.
+            </span>
           </label>
+          {!recalc && payChanged && (
+            <p role="status" className="text-sm text-amber-700">
+              You changed the pay or the deductions, and the taxes below are still the ones on the original check.
+              Tick &quot;Recalculate the taxes&quot; to work them out again, or change them by hand.
+            </p>
+          )}
           {!recalc && (
             <div className="grid gap-4 sm:grid-cols-2">
               {rowEditor(taxes, setTaxes, 'Taxes withheld')}
@@ -234,6 +379,7 @@ export function EditPaycheckModal({
           <p className="text-sm text-navy">
             Gross {formatCurrency(gross.toFixed(2))}
             {net !== null && <> · Net pay {formatCurrency(net.toFixed(2))}</>}
+            {net === null && <> · Net pay is worked out again when you save</>}
           </p>
         </div>
       )}

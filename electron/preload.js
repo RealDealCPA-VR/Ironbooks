@@ -151,6 +151,10 @@ if (!shellPage) contextBridge.exposeInMainWorld('bookkeeper', {
         'chrome:setFavorites',
         Array.isArray(items) ? items.map((f) => ({ label: String(f && f.label), route: String(f && f.route) })) : [],
       ),
+    // Pages the sidebar hides (features turned off in Preferences, components/AppShell.tsx): the
+    // application menus leave them off too.
+    setHiddenMenuPaths: (paths) =>
+      ipcRenderer.invoke('chrome:setHiddenMenuPaths', Array.isArray(paths) ? paths.map((p) => String(p)) : []),
   },
   /**
    * window.confirm / window.alert replacements (components/DesktopBridge.tsx installs them): the

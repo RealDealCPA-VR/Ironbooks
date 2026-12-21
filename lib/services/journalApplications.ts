@@ -34,6 +34,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type Decimal from 'decimal.js';
 import {
   accounts,
+  billPayments,
   bills,
   invoices,
   journalEntries,
@@ -50,6 +51,7 @@ import { effectiveHomeCurrency } from './multiCurrency';
 import { foreignCode } from './fxLines';
 import { journalOpenItems, resolveEntityNames } from './journal';
 import { markPaidAmount } from './invoices';
+import { docRef } from './docNumbers';
 
 /**
  * Accountant's Copy (I1): in the accountant's copy an application may only touch records dated on
@@ -973,4 +975,100 @@ export async function listJournalApplications(
     .innerJoin(journalEntries, eq(journalItemApplications.journalEntryId, journalEntries.id))
     .where(and(...conds))
     .orderBy(asc(journalItemApplications.createdAt));
+}
+
+/** One application of a journal entry's customer (A/R) or vendor (A/P) lines, as people read it. */
+export interface EntryApplicationRow {
+  /** The id to unapply. A General Journal credit applied to a General Journal charge is listed once. */
+  id: string;
+  kind: JournalApplicationKind;
+  amount: string;
+  /** The day the application counts from (YYYY-MM-DD). */
+  date: string;
+  /** What the line was applied to or paid by: "Invoice #1001", "Bill B-7", "General Journal #12". */
+  label: string;
+  /**
+   * Saved as part of a Receive Payments or Pay Bills transaction: it is changed by editing or
+   * voiding that payment, not removed on its own.
+   */
+  withPayment: boolean;
+}
+
+/**
+ * The applications of one journal entry's A/R ('ar') or A/P ('ap') lines, for the entry's detail
+ * view. An application saved with a received payment or a bill payment is changed in that payment.
+ * Any other one (Pay Bills that applied credits only, an agent, an Accountant's Copy) has no payment
+ * to edit: the detail view removes it with unapplyJournalApplication, and until it is removed the
+ * entry cannot be voided or edited (assertNoJournalApplications). Gap audit F28-07.
+ */
+export async function listEntryApplications(
+  ctx: ServiceContext,
+  side: Side,
+  journalEntryId: string,
+): Promise<EntryApplicationRow[]> {
+  const rows = await ctx.db
+    .select({
+      id: journalItemApplications.id,
+      kind: journalItemApplications.kind,
+      amount: journalItemApplications.amount,
+      date: journalItemApplications.date,
+      pairId: journalItemApplications.pairId,
+      paymentId: journalItemApplications.paymentId,
+      billPaymentId: journalItemApplications.billPaymentId,
+      invoiceNumber: invoices.invoiceNumber,
+      invoiceRef: invoices.refNumber,
+      billNumber: bills.billNumber,
+      paymentRef: paymentsReceived.reference,
+      billPaymentRef: billPayments.reference,
+    })
+    .from(journalItemApplications)
+    .leftJoin(invoices, eq(invoices.id, journalItemApplications.invoiceId))
+    .leftJoin(bills, eq(bills.id, journalItemApplications.billId))
+    .leftJoin(paymentsReceived, eq(paymentsReceived.id, journalItemApplications.paymentId))
+    .leftJoin(billPayments, eq(billPayments.id, journalItemApplications.billPaymentId))
+    .where(
+      and(
+        eq(journalItemApplications.companyId, ctx.companyId),
+        eq(journalItemApplications.side, side),
+        eq(journalItemApplications.journalEntryId, journalEntryId),
+      ),
+    )
+    .orderBy(asc(journalItemApplications.date), asc(journalItemApplications.createdAt));
+  // A credit applied to a charge is two rows (one on each line): the other row names the entry
+  // it was applied to. Both rows sit on this entry when the credit and the charge are its own lines.
+  const pairIds = [...new Set(rows.map((r) => r.pairId).filter((x): x is string => !!x))];
+  const partners = pairIds.length
+    ? await ctx.db
+        .select({ id: journalItemApplications.id, pairId: journalItemApplications.pairId, entryNumber: journalEntries.entryNumber })
+        .from(journalItemApplications)
+        .innerJoin(journalEntries, eq(journalEntries.id, journalItemApplications.journalEntryId))
+        .where(and(eq(journalItemApplications.companyId, ctx.companyId), inArray(journalItemApplications.pairId, pairIds)))
+    : [];
+  const withRef = (text: string, ref: string | null) => (ref?.trim() ? `${text} #${ref.trim()}` : text);
+  const seenPairs = new Set<string>();
+  const out: EntryApplicationRow[] = [];
+  for (const r of rows) {
+    if (r.pairId) {
+      if (seenPairs.has(r.pairId)) continue;
+      seenPairs.add(r.pairId);
+    }
+    let label: string;
+    if (r.kind === 'invoice_credit') label = `Invoice #${docRef(r.invoiceRef, r.invoiceNumber)}`;
+    else if (r.kind === 'bill_credit') label = r.billNumber?.trim() ? `Bill ${r.billNumber.trim()}` : 'Bill (no number)';
+    else if (r.kind === 'payment') label = withRef('Payment received', r.paymentRef);
+    else if (r.kind === 'bill_payment') label = withRef('Bill payment', r.billPaymentRef);
+    else {
+      const other = partners.find((p) => p.pairId === r.pairId && p.id !== r.id);
+      label = other ? `General Journal #${other.entryNumber}` : 'General Journal';
+    }
+    out.push({
+      id: r.id,
+      kind: r.kind as JournalApplicationKind,
+      amount: toAmountString(r.amount),
+      date: r.date.toISOString().slice(0, 10),
+      label,
+      withPayment: !!(r.paymentId || r.billPaymentId),
+    });
+  }
+  return out;
 }

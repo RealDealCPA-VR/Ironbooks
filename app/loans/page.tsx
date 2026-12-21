@@ -12,8 +12,11 @@
  * amount, a balloon at the end and interest on the exact days between payments (365- or 360-day
  * year) are supported; What If Scenarios compare another rate, payment, term, a lump sum or
  * extra principal (and "Estimate" works out a new loan before it is saved).
+ *
+ * "Remove loan" takes a paid-off or mistaken loan off the list (DELETE /api/loans/:id; its checks
+ * and bills stay on the books); "Show removed loans" lists those again with a Restore button.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Landmark, Plus } from 'lucide-react';
 import {
   Badge,
@@ -81,6 +84,8 @@ interface LoanRow {
   /** p1 fx: loan currency (null = home) and the rate it was booked at. */
   currency?: string | null;
   exchangeRate?: string | null;
+  /** False once removed from the Loan Manager (listed only with "Show removed loans"). */
+  isActive?: boolean;
   /** F1: 'account' = read from the liability account; 'schedule' = the Loan Manager's own figures. */
   balanceSource?: 'account' | 'schedule';
   balanceReason?: 'shared' | 'currency' | 'not_recorded' | null;
@@ -233,14 +238,48 @@ export default function LoansPage() {
   const [payKind, setPayKind] = useState<'check' | 'bill'>('check');
   const [pay, setPay] = useState({ date: today(), paymentAccountId: '', principal: '', interest: '', escrow: '', reference: '', toPrint: false, exchangeRate: '' });
 
+  // A paid-off or mistaken loan can be removed from the list (its checks and bills stay on the
+  // books); "Show removed loans" lists those again so one can be restored.
+  const [showRemoved, setShowRemoved] = useState(false);
+  const showRemovedRef = useRef(false);
+
   const refresh = useCallback(async () => {
     try {
-      const data = await api.get<{ loans: LoanRow[] }>('/api/loans');
+      const data = await api.get<{ loans: LoanRow[] }>(`/api/loans${showRemovedRef.current ? '?includeInactive=true' : ''}`);
       setLoans(data.loans);
     } catch (err) {
       toastError(err, 'Failed to load loans.');
     }
   }, []);
+
+  async function toggleShowRemoved(on: boolean) {
+    setShowRemoved(on);
+    showRemovedRef.current = on;
+    await refresh();
+  }
+
+  async function removeLoan(d: LoanDetail) {
+    if (!confirm(`Remove "${d.name}" from the Loan Manager? Its checks and bills stay on the books, and you can restore it with "Show removed loans".`)) return;
+    try {
+      await api.del(`/api/loans/${d.id}`);
+      toast('Loan removed from the Loan Manager.', 'success');
+      setDetail(null);
+      await refresh();
+    } catch (err) {
+      toastError(err, 'Failed to remove the loan.');
+    }
+  }
+
+  async function restoreLoan(id: string) {
+    try {
+      await api.post(`/api/loans/${id}/restore`, {});
+      toast('Loan restored to the Loan Manager.', 'success');
+      await refresh();
+      if (detail?.id === id) await openDetail(id);
+    } catch (err) {
+      toastError(err, 'Failed to restore the loan.');
+    }
+  }
 
   useEffect(() => {
     (async () => {
@@ -457,6 +496,15 @@ export default function LoansPage() {
         bill, split between the part that pays down the loan (principal) and the interest. Record the money you
         received from the loan the usual way (a deposit or journal entry into the loan account).
       </p>
+      <label className="mb-2 inline-flex items-center gap-2 text-sm text-navy/70">
+        <input
+          type="checkbox"
+          className="h-4 w-4 rounded border-slate-300"
+          checked={showRemoved}
+          onChange={(e) => void toggleShowRemoved(e.target.checked)}
+        />
+        Show removed loans
+      </label>
 
       <Card className="p-0 overflow-hidden mb-6">
         {loading ? (
@@ -464,7 +512,11 @@ export default function LoansPage() {
             <Spinner className="h-4 w-4" /> Loading loans…
           </div>
         ) : loans.length === 0 ? (
-          <EmptyState icon={Landmark} title="No loans yet" message="Add a loan to see its payment schedule and set up payments." />
+          <EmptyState
+            icon={Landmark}
+            title={showRemoved ? 'No loans' : 'No loans yet'}
+            message="Add a loan to see its payment schedule and set up payments."
+          />
         ) : (
           <Table>
             <thead>
@@ -479,16 +531,30 @@ export default function LoansPage() {
             </thead>
             <tbody>
               {loans.map((l) => (
-                <Tr key={l.id}>
-                  <Td className="font-medium">{l.name}</Td>
+                <Tr key={l.id} data-loan-row={l.id}>
+                  <Td className="font-medium">
+                    {l.name}
+                    {l.isActive === false && (
+                      <Badge tone="neutral" className="ml-2">
+                        Removed
+                      </Badge>
+                    )}
+                  </Td>
                   <Td>{l.lenderName ?? '—'}</Td>
                   <Td numeric>{formatCurrency(l.payment, l.currency ?? undefined)}</Td>
                   <Td numeric className="font-semibold">{formatCurrency(l.balance, l.currency ?? undefined)}</Td>
                   <Td>{l.next ? `#${l.next.number} on ${formatDate(l.next.date, 'MMM d, yyyy')}` : <Badge tone="success">Paid off</Badge>}</Td>
                   <Td className="text-right">
-                    <Button size="sm" variant="secondary" onClick={() => openDetail(l.id)}>
-                      Open
-                    </Button>
+                    <div className="inline-flex gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => openDetail(l.id)}>
+                        Open
+                      </Button>
+                      {l.isActive === false && (
+                        <Button size="sm" variant="ghost" onClick={() => void restoreLoan(l.id)}>
+                          Restore
+                        </Button>
+                      )}
+                    </div>
                   </Td>
                 </Tr>
               ))}
@@ -536,17 +602,29 @@ export default function LoansPage() {
                 </p>
               )}
             </div>
-            <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => openEdit(detail)}>
-                Edit loan
-              </Button>
-              <Button disabled={!detail.next} onClick={() => openPay('check')}>
-                Set up payment (check)
-              </Button>
-              <Button variant="secondary" disabled={!detail.next || !detail.lenderVendorId} onClick={() => openPay('bill')} title={detail.lenderVendorId ? '' : 'Set the lender on the loan to enter bills'}>
-                Set up payment (bill)
-              </Button>
-            </div>
+            {detail.isActive === false ? (
+              <div className="flex flex-col items-end gap-2">
+                <p className="text-xs text-navy/60 max-w-xs text-right">
+                  This loan was removed from the Loan Manager. Its checks and bills are still on the books.
+                </p>
+                <Button onClick={() => void restoreLoan(detail.id)}>Restore loan</Button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <Button variant="secondary" onClick={() => openEdit(detail)}>
+                  Edit loan
+                </Button>
+                <Button disabled={!detail.next} onClick={() => openPay('check')}>
+                  Set up payment (check)
+                </Button>
+                <Button variant="secondary" disabled={!detail.next || !detail.lenderVendorId} onClick={() => openPay('bill')} title={detail.lenderVendorId ? '' : 'Set the lender on the loan to enter bills'}>
+                  Set up payment (bill)
+                </Button>
+                <Button variant="ghost" onClick={() => void removeLoan(detail)}>
+                  Remove loan
+                </Button>
+              </div>
+            )}
           </div>
 
           {detail.payments.length > 0 && (
@@ -743,8 +821,11 @@ export default function LoansPage() {
             </Select>
             {lenderCurrency && (
               <div className="mt-2">
-                <Label htmlFor="ln-rate">Booked rate (1 {lenderCurrency} = ? home)</Label>
-                <Input id="ln-rate" inputMode="decimal" placeholder="Blank = Currencies list rate" value={form.exchangeRate} onChange={set('exchangeRate')} />
+                {/* Its own id: sharing "ln-rate" with the interest rate gave both labels to this field
+                    and none to the interest rate, so clicking "Interest rate" came here and, with the
+                    automatic decimal point on, a typed rate of 6 was read as money and became 0.06. */}
+                <Label htmlFor="ln-fx-rate">Booked rate (1 {lenderCurrency} = ? home)</Label>
+                <Input id="ln-fx-rate" inputMode="decimal" placeholder="Blank = Currencies list rate" value={form.exchangeRate} onChange={set('exchangeRate')} />
                 <p className="text-xs text-navy/40 mt-1">The loan is in {lenderCurrency}; pay it from a {lenderCurrency} bank account.</p>
               </div>
             )}

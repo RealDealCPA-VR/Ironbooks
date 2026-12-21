@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Ban, Calculator, Plus, Ship } from 'lucide-react';
 import {
+  AmountInput,
   Badge,
   Button,
   Card,
@@ -347,11 +348,8 @@ function AllocateModal({ open, onClose, onPosted }: { open: boolean; onClose: ()
           </div>
           <div>
             <Label htmlFor="lc-amount">Amount</Label>
-            <Input
+            <AmountInput
               id="lc-amount"
-              type="number"
-              min="0"
-              step="0.01"
               value={amount}
               onChange={(e) => {
                 setAmount(e.target.value);

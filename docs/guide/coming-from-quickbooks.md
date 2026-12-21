@@ -21,13 +21,13 @@ Start fresh from QuickBooks in one go: export four files from QuickBooks, drop t
 **Where:** **Setup › Migrate from QuickBooks** (`/qb-import`)
 
 1. Open Migrate from QuickBooks (File > Migrate from QuickBooks…, or "Convert from QuickBooks…" on the start screen). → **Setup › Migrate from QuickBooks** (`/qb-import`)
-2. In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start, and the Open Invoices and Unpaid Bills reports for the same day.
+2. In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start (with every sub-account showing, not collapsed), and the Open Invoices and Unpaid Bills reports for the same day.
 3. Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again, and a file the conversion does not use is left out with the reason. A company with nothing open can drop its empty Open Invoices or Unpaid Bills report.
 4. Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none.
-5. If a Trial Balance line has no matching account, the screen lists it under "Choose an account for these Trial Balance lines". Pick an account for each line, then click Rehearse again.
+5. If a Trial Balance line has no matching account, the screen lists it under "Choose an account for these Trial Balance lines". Pick an account for each line, then click Rehearse again. Without a lists file, a line that fits no account can get one: choose "Add it as a new account…" and create it.
 6. The report card is saved with the company. Open it, compare it with QuickBooks, type your name under "Reviewed by" and click "Sign off", then click "Print" or "Download PDF" for the client file. → **Reports › Conversion Report Card** (`/reports/conversion-report-card`)
-7. After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks. → **Setup › Migrate from QuickBooks** (`/qb-import`)
-8. Need every past transaction instead? Open "Import one file at a time (advanced)" and import the General Ledger history there.
+7. After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, the 1099 totals when you start during the year, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks. → **Setup › Migrate from QuickBooks** (`/qb-import`)
+8. Need every past transaction instead? Choose "Full history" under "How much history do you want to bring?" and add the General Ledger and the Trial Balance as of its last day: every transaction comes over, checked against the Trial Balance. "Import one file at a time (advanced)" still imports a General Ledger on its own.
 9. Payroll mid-year? Enter what was already paid this year in Payroll setup. → **Accounting › Payroll Setup** (`/employees/setup`)
 
 > Good to know: One file at a time (advanced): do the steps in order; history needs the accounts from Step 1.
@@ -48,11 +48,11 @@ Every screen keeps its QuickBooks name for search, and the menus can show QuickB
 
 **Where:** **Setup › My Preferences** (`/my-preferences`)
 
-1. Press Ctrl+K, or use the menu search box, and type the QuickBooks name: "Write Checks", "Memorized Transactions", "Finance Charges".
+1. Press Ctrl+K, or use the menu search box, and type the QuickBooks name: "Write Checks", "Memorized Transactions", "Finance Charges". → **QuickBooks names** (`/help#qb-names`)
 2. To have the menus use QuickBooks names, turn on "Use QuickBooks names in the menu" in My Preferences. → **Setup › My Preferences** (`/my-preferences`)
 3. Press ? on any page for the shortcuts: Ctrl+W Write Checks, Ctrl+I Invoice, Ctrl+J Customer Center, Ctrl+A Chart of Accounts, Ctrl+R Register, Ctrl+F Find.
 
-> Good to know: docs/guide/quickbooks-names.md lists every QuickBooks screen name beside its Ironbooks screen.
+> Good to know: Help & Glossary lists every QuickBooks screen name beside its Ironbooks screen, under "QuickBooks names" at the end of the page.
 
 *In the app: Help & Glossary → "Where is the QuickBooks screen I am used to?", or ask Ask AI.*
 

@@ -27,6 +27,7 @@ import { api, ApiError } from '@/lib/client';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
 import { todayISO } from '@/lib/dates';
 import { usePreferences } from '@/lib/usePreferences';
+import { confirmClassAssigned } from '@/lib/formPrefs';
 import { recallNote, useSmartDefaults } from '@/lib/useSmartDefaults';
 import { salesRowsFromRecall } from '@/lib/smartDefaults';
 import { formatCurrency } from '@/lib/money';
@@ -98,6 +99,19 @@ interface Estimate {
   toBeEmailed?: boolean;
   /** Customer Message list entry printed at the foot of the estimate. */
   customerMessageId?: string | null;
+  /** The sales rep (Rep) and the customer's job (Project); both carry to the invoice. */
+  salesRepId?: string | null;
+  jobId?: string | null;
+}
+
+/** A sales rep or a job, as the Rep and Project pickers need them. */
+interface RepChoice {
+  id: string;
+  name: string;
+  isActive?: boolean | null;
+}
+interface JobChoice extends RepChoice {
+  customerId: string | null;
 }
 
 interface EstimateDetailLine {
@@ -157,6 +171,9 @@ interface EstimateForm {
   memo: string;
   /** Customer Message list entry ('' = none). */
   customerMessageId: string;
+  /** Sales rep and job ('' = none). */
+  salesRepId: string;
+  jobId: string;
   lines: EstimateLineForm[];
 }
 
@@ -177,6 +194,8 @@ const EMPTY_FORM: EstimateForm = {
   taxRateId: '',
   memo: '',
   customerMessageId: '',
+  salesRepId: '',
+  jobId: '',
   lines: [{ ...EMPTY_LINE }],
 };
 
@@ -218,9 +237,14 @@ function EstimateFormBody({
   customerTax,
   messages,
   onItemAdded,
+  salesReps = [],
+  jobs = [],
 }: {
   form: EstimateForm;
   customers: Customer[];
+  /** Sales Rep list and Job list, for the Rep and Project pickers. */
+  salesReps?: RepChoice[];
+  jobs?: JobChoice[];
   taxRates: TaxRate[];
   items: PricedLineItem[];
   /** Quick Add put a new item on the Item List. */
@@ -253,6 +277,11 @@ function EstimateFormBody({
     ),
     selectedRate ? parseFloat(selectedRate.rate) || 0 : 0,
   );
+  // The customer's own jobs and jobs of no customer, as on the invoice (active ones, plus the
+  // saved job if it was made inactive since).
+  const customerJobs = form.customerId
+    ? jobs.filter((j) => (!j.customerId || j.customerId === form.customerId) && (j.isActive !== false || j.id === form.jobId))
+    : [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -262,7 +291,13 @@ function EstimateFormBody({
           <Select
             id="customerId"
             value={form.customerId}
-            onChange={(e) => onChange('customerId', e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              onChange('customerId', next);
+              // A job belongs to one customer: another customer's job would be refused on save.
+              const job = jobs.find((j) => j.id === form.jobId);
+              if (form.jobId && (!job || (job.customerId && job.customerId !== next))) onChange('jobId', '');
+            }}
             required
             autoFocus
           >
@@ -313,6 +348,41 @@ function EstimateFormBody({
           </Select>
         </div>)}
       </div>
+
+      {/* Rep and Project (the template's fields), shown once there is something to pick or a
+          saved value; both are copied to the invoice made from the estimate. */}
+      {(salesReps.length > 0 || form.salesRepId || customerJobs.length > 0 || form.jobId) && (
+        <div className="grid grid-cols-2 gap-3">
+          {(salesReps.length > 0 || form.salesRepId) && (
+            <div>
+              <Label htmlFor="est-rep">Rep (optional)</Label>
+              <Select id="est-rep" value={form.salesRepId} onChange={(e) => onChange('salesRepId', e.target.value)}>
+                <option value="">No rep</option>
+                {salesReps
+                  .filter((r) => r.isActive !== false || r.id === form.salesRepId)
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+              </Select>
+            </div>
+          )}
+          {(customerJobs.length > 0 || form.jobId) && (
+            <div>
+              <Label htmlFor="est-job">Project (optional)</Label>
+              <Select id="est-job" value={form.jobId} onChange={(e) => onChange('jobId', e.target.value)}>
+                <option value="">No job</option>
+                {customerJobs.map((j) => (
+                  <option key={j.id} value={j.id}>
+                    {j.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+        </div>
+      )}
 
       <div>
         <Label>Line Items *</Label>
@@ -379,13 +449,16 @@ export default function EstimatesPage() {
 }
 
 function EstimatesPageContent() {
+  const prefs = usePreferences();
   // Preferences > Jobs & Estimates 'Use progress invoicing' (the server refuses it when off).
-  const progressOn = usePreferences().company.progressInvoicingEnabled;
+  const progressOn = prefs.company.progressInvoicingEnabled;
   const [estimates, setEstimates] = useState<Estimate[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [taxRates, setTaxRates] = useState<TaxRate[]>([]);
   const [items, setItems] = useState<PricedLineItem[]>([]);
   const [classList, setClassList] = useState<Array<{ id: string; name: string }>>([]);
+  const [salesReps, setSalesReps] = useState<RepChoice[]>([]);
+  const [jobs, setJobs] = useState<JobChoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [customerMap, setCustomerMap] = useState<Map<string, string>>(new Map());
 
@@ -534,6 +607,18 @@ function EstimatesPageContent() {
       .catch(() => {
         // Non-fatal; lines just have no class picker.
       });
+    api
+      .get<RepChoice[]>('/api/sales-reps')
+      .then((r) => setSalesReps(Array.isArray(r) ? r : []))
+      .catch(() => {
+        // Non-fatal (no right to the Sales Rep list): the Rep picker stays hidden.
+      });
+    api
+      .get<JobChoice[]>('/api/jobs')
+      .then((r) => setJobs(Array.isArray(r) ? r : []))
+      .catch(() => {
+        // Non-fatal: the Project picker stays hidden.
+      });
   }, [fetchEstimates, fetchCustomers, fetchTaxRates]);
 
   // ---------------------------------------------------------------------------
@@ -594,6 +679,8 @@ function EstimatesPageContent() {
         memo: detail.memo ?? '',
         // The saved message shows even if it was made inactive since.
         customerMessageId: detail.customerMessageId ?? '',
+        salesRepId: detail.salesRepId ?? '',
+        jobId: detail.jobId ?? '',
         lines: detail.lines.map((l) => ({
           id: l.id,
           itemId: l.itemId ?? '',
@@ -649,6 +736,8 @@ function EstimatesPageContent() {
       taxRateId: addForm.taxRateId || null,
       memo: addForm.memo || null,
       customerMessageId: customerMessagePayload(addForm.customerMessageId),
+      salesRepId: addForm.salesRepId || null,
+      jobId: addForm.jobId || null,
       lines: addForm.lines.map((l, i) => ({
         itemId: l.itemId || null,
         description: l.description.trim(),
@@ -679,6 +768,8 @@ function EstimatesPageContent() {
       toast(bad.error, 'danger');
       return;
     }
+    // Class tracking "Warn me when a transaction has no class": an estimate's classes are on its lines.
+    if (!confirmClassAssigned(null, prefs, addForm.lines)) return;
 
     setAddSaving(true);
     try {
@@ -692,6 +783,9 @@ function EstimatesPageContent() {
         memo: addForm.memo || null,
         // null clears a saved message.
         customerMessageId: customerMessagePayload(addForm.customerMessageId),
+        // Rep and Project (null clears a saved one); both carry to the invoice made from it.
+        salesRepId: addForm.salesRepId || null,
+        jobId: addForm.jobId || null,
         lines: addForm.lines.map((l, i) => ({
           ...(editingId && l.id ? { id: l.id } : {}),
           itemId: l.itemId || null,
@@ -914,8 +1008,8 @@ function EstimatesPageContent() {
                   </Td>
                   <Td className="text-right">
                     <div className="flex items-center justify-end gap-1">
-                      {/* Print (PDF) + Email */}
-                      <FormSendButtons kind="estimate" id={e.id} />
+                      {/* Print (PDF) + Email; a voided estimate prints marked VOID and is not emailed */}
+                      <FormSendButtons kind="estimate" id={e.id} canEmail={e.status !== 'void'} />
                       {e.status !== 'closed' && e.status !== 'partial' && e.status !== 'void' && (
                         <Button variant="ghost" size="sm" title="Edit estimate" aria-label="Edit estimate" onClick={() => openEditModal(e)}>
                           <Pencil className="h-3.5 w-3.5" />
@@ -1067,6 +1161,8 @@ function EstimatesPageContent() {
           taxCodes={taxCodes}
           customerTax={customerTax}
           messages={customerMessages}
+          salesReps={salesReps}
+          jobs={jobs}
         />
         <div className="mt-4">
           <ShippingSection

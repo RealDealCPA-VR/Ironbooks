@@ -165,7 +165,7 @@
       },
       "steps": [
         {
-          "text": "Open it with File > Open or Restore Company… (Ctrl+O), from File > Open Previous Company, or by double-clicking the file."
+          "text": "Open it with File > Open or Restore Company… (Ctrl+O while no company is open), from File > Open Previous Company, or by double-clicking the file."
         },
         {
           "text": "Ironbooks saves your work into the file a few seconds after each change and when you close it. The title bar says Saved."
@@ -396,6 +396,93 @@
       "links": [
         "/attention",
         "/dashboard"
+      ]
+    },
+    {
+      "id": "to-do-list",
+      "area": "start",
+      "title": "How do I keep a to-do list and see it on a calendar?",
+      "summary": "The To Do list keeps the calls, emails, meetings and tasks you want to remember, about a customer, vendor, employee or lead if you like. The Calendar shows them by day, with what is due.",
+      "go": {
+        "label": "To Do list",
+        "href": "/todos",
+        "menu": "To Do list"
+      },
+      "steps": [
+        {
+          "text": "Open To Do list and click \"New to-do\". Describe it, pick a due date and, if it is about someone, pick them under \"About a…\".",
+          "link": {
+            "label": "To Do list",
+            "href": "/todos?new=1"
+          }
+        },
+        {
+          "text": "Done? Click the tick (Mark done) on its row. \"Show\" lists the to-dos not done, done or inactive; \"Only to-dos assigned to me\" keeps just yours."
+        },
+        {
+          "text": "Open Calendar for a day, week or month: what was entered, invoices and bills due, and to-dos. Click a day to see it, or click \"Add to-do\".",
+          "link": {
+            "label": "Calendar",
+            "href": "/calendar"
+          }
+        }
+      ],
+      "notes": [
+        "To-dos also show in Reminders (\"Remind me on\" puts one there from that day), and a lead's to-dos are on its page in the Lead Center."
+      ],
+      "asks": [
+        "add a to-do",
+        "to do list",
+        "make a task",
+        "follow up with a customer later",
+        "see my calendar",
+        "calendar view"
+      ],
+      "links": [
+        "/todos",
+        "/todos?new=1",
+        "/calendar"
+      ]
+    },
+    {
+      "id": "reminders",
+      "area": "start",
+      "title": "How do I see reminders of what is due?",
+      "summary": "Reminders lists what needs doing soon: overdue invoices, bills to pay, checks to print, money to deposit, to-dos and more. You choose what it shows and how many days ahead it looks.",
+      "go": {
+        "label": "Reminders",
+        "href": "/reminders",
+        "menu": "Admin › Reminders"
+      },
+      "steps": [
+        {
+          "text": "Open Reminders and click a line to go straight to the screen that handles it.",
+          "link": {
+            "label": "Reminders",
+            "href": "/reminders"
+          }
+        },
+        {
+          "text": "To change what is listed, click \"Choose what to show\" (Preferences > Reminders). For each kind pick Summary, Full list or \"Don't remind me\", and set its Days.",
+          "link": {
+            "label": "Preferences",
+            "href": "/settings"
+          }
+        }
+      ],
+      "notes": [
+        "Needs attention, on Home, is the shorter list of what is most urgent, with a button to act on each line."
+      ],
+      "asks": [
+        "reminders",
+        "show reminders",
+        "turn off a reminder",
+        "change what reminders show",
+        "remind me about bills to pay"
+      ],
+      "links": [
+        "/reminders",
+        "/settings"
       ]
     },
     {
@@ -688,7 +775,7 @@
       "go": {
         "label": "A/R Aging",
         "href": "/reports/ar-aging",
-        "menu": null
+        "menu": "Reports › Report Center › A/R Aging Summary"
       },
       "steps": [
         {
@@ -739,7 +826,7 @@
       "go": {
         "label": "Customer Statement",
         "href": "/reports/statements",
-        "menu": null
+        "menu": "Reports › Report Center › Customer Statements"
       },
       "steps": [
         {
@@ -806,7 +893,7 @@
         }
       ],
       "notes": [
-        "The name and address your forms are sent from, and \"Bcc me\", are in My Preferences.",
+        "The name and address your forms are sent from, and \"Send me a copy (Bcc) of every form I email\", are in My Preferences.",
         "One invoice to mail right now? \"Save & Print\" on the invoice saves it and opens it as a PDF to print. \"PDF\" on the invoice list opens one you saved earlier."
       ],
       "asks": [
@@ -870,6 +957,82 @@
         "/customers",
         "/jobs",
         "/lists/multiple"
+      ]
+    },
+    {
+      "id": "leads",
+      "area": "sales",
+      "title": "How do I track a lead and turn it into a customer?",
+      "summary": "The Lead Center keeps the people who might buy from you, with their contacts, notes, to-dos and how likely they are to buy. When one buys, make it a customer in one click.",
+      "go": {
+        "label": "Leads",
+        "href": "/leads",
+        "menu": "Sales › Leads"
+      },
+      "steps": [
+        {
+          "text": "Open Leads and click \"New lead\". Enter the name, company, contacts and \"How likely to buy\" (Hot, Warm or Cold), and save.",
+          "link": {
+            "label": "Leads",
+            "href": "/leads"
+          }
+        },
+        {
+          "text": "Click a lead to see it. To plan a follow-up, type it under \"Add a to-do\", pick the Due date and click Add."
+        },
+        {
+          "text": "They bought? Click \"Convert to customer\". The details and open to-dos move to the new customer."
+        }
+      ],
+      "notes": [],
+      "asks": [
+        "add a lead",
+        "track a prospect",
+        "convert a lead to a customer",
+        "lead center",
+        "potential customer"
+      ],
+      "links": [
+        "/leads"
+      ]
+    },
+    {
+      "id": "letters-and-labels",
+      "area": "sales",
+      "title": "How do I print letters, mailing labels or envelopes?",
+      "summary": "Letters & Labels fills in a letter for each person you pick (customers, vendors, employees or leads) and prints the letters, Avery 5160 mailing labels or #10 envelopes.",
+      "go": {
+        "label": "Letters & Labels",
+        "href": "/letters",
+        "menu": "Admin › Letters & Labels"
+      },
+      "steps": [
+        {
+          "text": "Open Letters & Labels. Under \"Send to\" pick Customers, Vendors, Employees or Leads (customers can be only those overdue by at least so many days), and tick the people.",
+          "link": {
+            "label": "Letters & Labels",
+            "href": "/letters"
+          }
+        },
+        {
+          "text": "Pick a Letter and type who it is \"Signed by\". Change the text if you like: its fill-in fields, such as the name and the overdue balance, are filled in for each person."
+        },
+        {
+          "text": "Click Preview to check, then \"Print letters\". For labels or envelopes, click \"Mailing labels (Avery 5160)\" or \"Envelopes (#10)\"."
+        }
+      ],
+      "notes": [
+        "\"Save as my template\" keeps your changed letter for next time. The built-in letters cannot be renamed or deleted."
+      ],
+      "asks": [
+        "print mailing labels",
+        "print envelopes",
+        "write a letter to customers",
+        "collection letter",
+        "mail merge"
+      ],
+      "links": [
+        "/letters"
       ]
     },
     {
@@ -949,6 +1112,52 @@
       ]
     },
     {
+      "id": "write-off-invoices",
+      "area": "sales",
+      "title": "How do I write off an invoice a customer will never pay?",
+      "summary": "Write Off Invoices clears the open balance of invoices that will never be paid to a bad debt expense account. Each write-off is a credit memo applied to the invoice, so the customer balance, A/R and your reports agree.",
+      "go": {
+        "label": "Write Off Invoices",
+        "href": "/accountant/write-off",
+        "menu": "Admin › Write off unpaid invoices"
+      },
+      "steps": [
+        {
+          "text": "Open Write Off Invoices (in the Accountant Center). Set \"At least this many days past due\" and, if you like, \"Balance no more than\", then click \"Find invoices\".",
+          "link": {
+            "label": "Write Off Invoices",
+            "href": "/accountant/write-off"
+          }
+        },
+        {
+          "text": "Tick the invoices to clear. Pick the \"Write-off date\" and the \"Bad debt account\" (an expense account), add a memo if you like, then click \"Write off\"."
+        },
+        {
+          "text": "Check the customer’s balance on the A/R Aging report.",
+          "link": {
+            "label": "A/R Aging",
+            "href": "/reports/ar-aging"
+          }
+        }
+      ],
+      "notes": [
+        "If a customer pays after all, you can void the credit memo the write-off made.",
+        "Invoices in a foreign currency cannot be written off here."
+      ],
+      "asks": [
+        "write off an invoice",
+        "bad debt",
+        "customer will never pay",
+        "write off bad debt",
+        "uncollectible invoice",
+        "clear small unpaid balances"
+      ],
+      "links": [
+        "/accountant/write-off",
+        "/reports/ar-aging"
+      ]
+    },
+    {
       "id": "sales-tax",
       "area": "sales",
       "title": "How do I set up, charge and pay sales tax?",
@@ -974,7 +1183,7 @@
           }
         },
         {
-          "text": "To pay: open Pay Sales Tax, pick the bank account and the \"show tax due through\" date, tick the agencies and pay.",
+          "text": "To pay: open Pay Sales Tax, pick the bank account and the \"Show sales tax due through\" date, tick the agencies and pay.",
           "link": {
             "label": "Pay Sales Tax",
             "href": "/sales-tax"
@@ -1077,7 +1286,7 @@
           "text": "Have the bill as a PDF or photo? Drag it onto the new bill (or click \"Choose a file\"). It is read on this computer, and by your AI when you have one set up, and fills in the vendor, bill #, dates and lines. Check them and save: the file is attached to the bill."
         },
         {
-          "text": "When you pay: open Pay Bills, tick the bills, choose the bank account and payment date, then pay.",
+          "text": "When you pay: open Pay Bills, pick the vendor (or All vendors to pay several vendors at once, one payment each), tick the bills, choose the bank account and payment date, then pay.",
           "link": {
             "label": "Pay Bills",
             "href": "/pay-bills"
@@ -1134,7 +1343,7 @@
           "text": "Pick the bank account, the payee and the expense account, and enter the amount. The payee can be a vendor or someone on the Other Names list."
         },
         {
-          "text": "Save. To print it later, mark it \"to be printed\" and use Print Checks.",
+          "text": "Save. To print it later, tick \"Print later\" before you save, then use Print Checks.",
           "link": {
             "label": "Print Checks",
             "href": "/print-checks"
@@ -1219,7 +1428,7 @@
       "id": "print-checks",
       "area": "purchases",
       "title": "How do I print checks?",
-      "summary": "Print Checks prints the checks you marked \"to be printed\" on your check stock: voucher, 3 per sheet or wallet.",
+      "summary": "Print Checks prints the checks you saved with \"Print later\" (or \"To be printed\" when paying bills, sales tax or payroll liabilities) on your check stock: voucher, 3 per sheet or wallet.",
       "go": {
         "label": "Print Checks",
         "href": "/print-checks",
@@ -1240,11 +1449,11 @@
           "text": "Pick the Bank Account and the Next Check Number, tick the checks and print."
         },
         {
-          "text": "Answer \"Did checks print OK?\" so the check numbers are recorded."
+          "text": "Answer \"Did check(s) print OK?\" so the check numbers are recorded."
         }
       ],
       "notes": [
-        "Paychecks and customer refund checks can be added to the same queue from this screen."
+        "Paychecks run with \"Print later\" (on Run payroll or a single paycheck) are already in the queue. Other paychecks and customer refund checks can be added to it from this screen."
       ],
       "asks": [
         "print checks",
@@ -1300,6 +1509,82 @@
       ]
     },
     {
+      "id": "expense-reports",
+      "area": "purchases",
+      "title": "How do I pay an employee back for expenses?",
+      "summary": "Expense Reports records what an employee spent for the business and pays them back from a bank account.",
+      "go": {
+        "label": "Expense Reports",
+        "href": "/expense-reports",
+        "menu": "Operations › Expense Reports"
+      },
+      "steps": [
+        {
+          "text": "Open Expense Reports and click \"New Report\". Pick the employee and add a line for each expense (account, date, what it was for, amount), then click \"Create Report\".",
+          "link": {
+            "label": "Expense Reports",
+            "href": "/expense-reports"
+          }
+        },
+        {
+          "text": "Click Submit on the report. To pay it, click Reimburse, choose the bank account and the date, and click Reimburse in the window."
+        },
+        {
+          "text": "A mistake before it is paid? Click Edit or Delete (Reject sends a submitted report back). After it is paid, click Void: the payment is reversed and the report stays on file."
+        }
+      ],
+      "notes": [],
+      "asks": [
+        "reimburse an employee",
+        "expense report",
+        "pay back an employee",
+        "employee paid with their own money",
+        "void an expense report"
+      ],
+      "links": [
+        "/expense-reports"
+      ]
+    },
+    {
+      "id": "mileage",
+      "area": "purchases",
+      "title": "How do I track business mileage?",
+      "summary": "Mileage logs your business trips and adds up the deduction at the IRS business rate for each trip's date. Logging a trip does not change your books.",
+      "go": {
+        "label": "Mileage",
+        "href": "/mileage",
+        "menu": "Operations › Mileage"
+      },
+      "steps": [
+        {
+          "text": "Open Mileage and click \"Log Miles\". Enter the Date and Miles, and the Vehicle, Purpose, odometer readings and customer or job if you like.",
+          "link": {
+            "label": "Mileage",
+            "href": "/mileage"
+          }
+        },
+        {
+          "text": "Leave \"Rate per Mile\" blank for the IRS business rate on the trip's date, or type your own rate."
+        },
+        {
+          "text": "To charge a customer for the trip, tick \"Billable to customer\" and pick the Item it is billed as. It then shows under \"Add billable time & costs\" on that customer's next invoice."
+        }
+      ],
+      "notes": [
+        "The rate per mile is your deduction rate, not what the customer is charged: a billable trip is billed at its item's price per mile."
+      ],
+      "asks": [
+        "track mileage",
+        "log miles",
+        "mileage deduction",
+        "bill a customer for mileage",
+        "vehicle mileage"
+      ],
+      "links": [
+        "/mileage"
+      ]
+    },
+    {
       "id": "purchase-orders",
       "area": "purchases",
       "title": "How do I order from a vendor and receive the items?",
@@ -1311,7 +1596,7 @@
       },
       "steps": [
         {
-          "text": "Open Purchase Orders and click \"New Purchase Order\". Pick the vendor and the items you are ordering.",
+          "text": "Open Purchase Orders and click \"New PO\". Pick the vendor and the items you are ordering.",
           "link": {
             "label": "Purchase Orders",
             "href": "/purchase-orders"
@@ -1332,7 +1617,9 @@
           }
         }
       ],
-      "notes": [],
+      "notes": [
+        "Nothing more is coming? Click \"Close\" on the order's row. Closed one by mistake? Click \"Reopen\" on its row."
+      ],
       "asks": [
         "create a purchase order",
         "order from a vendor",
@@ -1434,7 +1721,7 @@
       "go": {
         "label": "1099 Worksheets",
         "href": "/reports/1099",
-        "menu": null
+        "menu": "Reports › Report Center › 1099 Summary"
       },
       "steps": [
         {
@@ -1451,14 +1738,18 @@
           "text": "Check the list. \"Not on file\" under Tax ID means the vendor still needs one. \"Download CSV\" exports the figures."
         },
         {
-          "text": "1099 E-File prepares the file for filing.",
+          "text": "\"Print\" on a vendor opens its 1099-NEC as a PDF for your records; \"Print all 1099-NEC\" opens every vendor's, one page each."
+        },
+        {
+          "text": "The 1099 Data File downloads the 1099-NEC figures as a file to check, or to give to your accountant or filing service. It is not a file the IRS accepts as it is.",
           "link": {
-            "label": "1099 E-File",
+            "label": "1099 Data File",
             "href": "/reports/1099-efile"
           }
         }
       ],
       "notes": [
+        "Money a vendor gave back in the year comes off their total: a deposit recorded as received from the vendor, or a vendor credit refunded to the bank.",
         "Check the figures against current IRS rules before filing."
       ],
       "asks": [
@@ -1486,7 +1777,7 @@
       },
       "steps": [
         {
-          "text": "Open Bank Feeds / Import and choose \"Import a statement file\", or drop the file onto the window. In the menu: File > Import Bank File….",
+          "text": "Open Bank Feeds / Import and choose \"Import a statement file\", then choose the file or drop it onto the Import Transactions box. In the menu: File > Import Bank File….",
           "link": {
             "label": "Bank Feeds / Import",
             "href": "/bank-feeds"
@@ -1845,7 +2136,11 @@
           }
         },
         {
-          "text": "Choose the right type: a checking or savings account is a Bank account, a card is a Credit Card account."
+          "text": "Pick its account in the Chart of Accounts, shown with its type: a checking or savings account is a Bank account, a card is a Credit Card account. If it is not on the list, add it in the Chart of Accounts first.",
+          "link": {
+            "label": "Chart of Accounts",
+            "href": "/accounts"
+          }
         },
         {
           "text": "Enter its balance on your start date in the Setup Interview, or import its history.",
@@ -1865,6 +2160,7 @@
       ],
       "links": [
         "/banking",
+        "/accounts",
         "/onboarding"
       ]
     },
@@ -2003,7 +2299,7 @@
         }
       ],
       "notes": [
-        "Any account picker also offers \"Set Up\" for a name it does not know, so you can add the account without leaving the form."
+        "On a check, bill, deposit or journal entry, type a name that is not in your chart in the Account column and leave the field: \"Add Account\" opens with that name filled in, so you can add the account without leaving the form."
       ],
       "asks": [
         "add an account",
@@ -2045,18 +2341,64 @@
       ],
       "notes": [
         "Not an accountant? Most things have their own screen (invoice, bill, check, transfer). Use those first.",
-        "Ask AI can draft a journal entry for you to approve: ask it to \"record…\" and review the proposed entry."
+        "Ask AI can draft a journal entry for you to approve: ask it to \"record…\" and review the proposed entry.",
+        "Lines already posted to the wrong account or class? Reclassify Transactions moves them without a journal entry."
       ],
       "asks": [
         "make a journal entry",
         "adjusting entry",
         "general journal",
         "move an amount between accounts",
-        "reclassify",
         "record depreciation"
       ],
       "links": [
         "/journal?new=1"
+      ]
+    },
+    {
+      "id": "reclassify-transactions",
+      "area": "accounting",
+      "title": "How do I move many transactions to the right account or class?",
+      "summary": "Reclassify Transactions moves lines that were posted to the wrong account or class, many at a time. Amounts never change, so your books stay balanced.",
+      "go": {
+        "label": "Reclassify Transactions",
+        "href": "/accountant/reclassify",
+        "menu": "Admin › Reclassify transactions"
+      },
+      "steps": [
+        {
+          "text": "Open Reclassify Transactions (in the Accountant Center). Choose the \"Account to look in\" and the dates, then click \"Show transactions\".",
+          "link": {
+            "label": "Reclassify Transactions",
+            "href": "/accountant/reclassify"
+          }
+        },
+        {
+          "text": "Tick the lines that belong elsewhere. Choose \"Change account to\", and \"Change class to\" if you use classes, then click \"Reclassify\"."
+        },
+        {
+          "text": "The original invoice, bill, check or deposit is updated too, and each change is recorded in the Audit Trail.",
+          "link": {
+            "label": "Audit Trail",
+            "href": "/audit-trail"
+          }
+        }
+      ],
+      "notes": [
+        "Lines that come from an item keep the item’s account (you can still change their class): change the item’s account instead.",
+        "Accounts linked to bank, customer, vendor, inventory, sales tax or payroll records cannot be reclassified here. Edit the original transaction instead."
+      ],
+      "asks": [
+        "reclassify",
+        "reclassify transactions",
+        "wrong account on many transactions",
+        "move transactions to another account",
+        "change the class on many transactions",
+        "recode expenses"
+      ],
+      "links": [
+        "/accountant/reclassify",
+        "/audit-trail"
       ]
     },
     {
@@ -2121,7 +2463,7 @@
           }
         },
         {
-          "text": "Open Year-End Close, enter the Fiscal Year and confirm.",
+          "text": "Open Year-End Close, check the Fiscal Year (it starts at the most recent year that has ended; the years already closed are listed below it) and confirm.",
           "link": {
             "label": "Year-End Close",
             "href": "/year-end"
@@ -2129,10 +2471,14 @@
         },
         {
           "text": "To reverse it, void the closing entry it created."
+        },
+        {
+          "text": "To lock the year against changes, click \"Set Closing Date…\" on the same page. After a close the date starts at the year’s last day."
         }
       ],
       "notes": [
-        "Reports work without this step: they show prior-year profit as Retained Earnings on their own. Ask your accountant whether they want the closing entry."
+        "Reports work without this step: they show prior-year profit as Retained Earnings on their own. Ask your accountant whether they want the closing entry.",
+        "A fiscal year can be closed only after its last day has passed (Fiscal Year End is under Preferences > Accounting)."
       ],
       "asks": [
         "close the year",
@@ -2367,6 +2713,9 @@
         },
         {
           "text": "Schedule shows every period and which ones are posted."
+        },
+        {
+          "text": "To correct an asset, click its pencil (Edit). Its cost, salvage value, useful life and in-service date can change only until depreciation is posted; after that, void its depreciation entries in Journal Entries first. When an asset is sold or scrapped, click Make Inactive: it leaves the list and takes no more depreciation, and nothing is posted. \"Show inactive\" lists it again."
         }
       ],
       "notes": [
@@ -2381,6 +2730,58 @@
       ],
       "links": [
         "/fixed-assets"
+      ]
+    },
+    {
+      "id": "multi-currency",
+      "area": "accounting",
+      "title": "How do I use more than one currency?",
+      "summary": "Turn on Multiple Currencies, list each currency with its rate to your home currency, then enter transactions in it. The books stay in your home currency, at each transaction’s own rate.",
+      "go": {
+        "label": "Currencies",
+        "href": "/currencies",
+        "menu": "Accounting › Currencies"
+      },
+      "steps": [
+        {
+          "text": "In Preferences > Multiple Currencies, tick \"I use more than one currency\". Once there are foreign-currency transactions it cannot be turned off.",
+          "link": {
+            "label": "Preferences",
+            "href": "/settings"
+          }
+        },
+        {
+          "text": "Open Currencies and click \"Add / Update Currency\" for each currency: its code, its name and the \"Rate to Base Currency\", what 1 unit of it is worth in your home currency.",
+          "link": {
+            "label": "Currencies",
+            "href": "/currencies"
+          }
+        },
+        {
+          "text": "Give a vendor its Currency, or a bank or card account its currency on the Banking screen; on an invoice, type the Currency. A transaction saved without an exchange rate uses the rate on Currencies."
+        },
+        {
+          "text": "When rates move, click \"Home Currency Adjustment\" on Currencies. Pick the date, check each rate, click \"Calculate\", then \"Post adjustment\"."
+        }
+      ],
+      "notes": [
+        "Each currency has one current rate. Saving a new rate replaces the old one, and no history of rates by date is kept. A saved transaction keeps the rate it was saved with.",
+        "When a foreign invoice or bill is paid at another rate, the difference is posted to Exchange Gain/Loss.",
+        "Home Currency Adjustment posts the unrealized gain or loss on foreign bank and card accounts, customer and vendor balances and loans to Exchange Gain/Loss. The customer, vendor and loan part reverses the next day, so the gain or loss is counted once, when they are paid. A posted adjustment can be voided from the list on Currencies.",
+        "FX Adjustment posts one gain or loss against a single account. It cannot be used on Accounts Receivable or Payable: Home Currency Adjustment revalues those."
+      ],
+      "asks": [
+        "use more than one currency",
+        "foreign currency",
+        "exchange rate",
+        "home currency adjustment",
+        "invoice in euros",
+        "revalue foreign balances",
+        "multi-currency"
+      ],
+      "links": [
+        "/currencies",
+        "/settings"
       ]
     },
     {
@@ -2466,7 +2867,20 @@
           "text": "Enter the Pay Date and the Period Start and Period End, and pick the employees. \"Pull time\" brings in hours from Time Tracking."
         },
         {
-          "text": "Check the paychecks, then click \"Run Payroll\"."
+          "text": "After your first pay run, \"Next pay date\" shows when the next one is due by your pay frequency (Preferences > Payroll & Employees), and \"Use these dates\" fills in its pay date and period."
+        },
+        {
+          "text": "To take out a 401(k), health insurance or a garnishment, open \"Deductions\" on the employee's line and pick the payroll item. \"Same as last paycheck\" copies the ones from the last check."
+        },
+        {
+          "text": "To print the paychecks on check stock, tick \"Print paychecks later\". They then wait in Print Checks, which assigns the check numbers.",
+          "link": {
+            "label": "Print Checks",
+            "href": "/print-checks"
+          }
+        },
+        {
+          "text": "Click \"Preview taxes\" to see each paycheck's taxes, deductions and net pay before anything is saved. Check them, then click \"Run Payroll\"."
         },
         {
           "text": "Print the checks or the pay stubs.",
@@ -2483,10 +2897,12 @@
         "create paychecks",
         "do payroll",
         "pay my staff",
-        "print pay stubs"
+        "print pay stubs",
+        "when is payroll due"
       ],
       "links": [
         "/pay-runs",
+        "/print-checks",
         "/pay-stubs"
       ]
     },
@@ -2509,7 +2925,7 @@
           }
         },
         {
-          "text": "Under \"Pay Payroll Liabilities by Item\", pick what you are paying, the Payment Date and the Payment Account, then \"Record Payment\"."
+          "text": "Under \"Pay Payroll Liabilities by Item\", tick what you are paying (the amounts owed through today), pick the Payment Date and the Payment Account, then \"Pay Selected\"."
         },
         {
           "text": "Make the actual payment to the agency yourself: Ironbooks records it, it does not send it."
@@ -2573,6 +2989,102 @@
       ]
     },
     {
+      "id": "employee-portal",
+      "area": "payroll",
+      "title": "How do employees see their pay stubs online?",
+      "summary": "The employee portal lets each employee sign in with their email and a password you set, to see their own pay stubs.",
+      "go": {
+        "label": "Employees & payroll",
+        "href": "/employees",
+        "menu": "Accounting › Employees & payroll"
+      },
+      "steps": [
+        {
+          "text": "Open Employees & payroll. Make sure the employee has an email address (Edit): it is their sign-in name.",
+          "link": {
+            "label": "Employees & payroll",
+            "href": "/employees"
+          }
+        },
+        {
+          "text": "Click \"Portal\" on the employee's row, type a password for them and click \"Set Password\"."
+        },
+        {
+          "text": "The same window shows the sign-in address (it ends in /portal/login). Click \"Copy\" and give it to the employee with their password."
+        },
+        {
+          "text": "For employees to sign in from their own phone or computer, turn on multi-user hosting first; without it the address only works on this computer.",
+          "link": {
+            "label": "Multi-user",
+            "href": "/multi-user"
+          }
+        }
+      ],
+      "notes": [
+        "\"Remove Access\" in the same window ends the employee's portal access.",
+        "Preferences > Integrated Applications can turn the employee portal off for everyone.",
+        "The portal shows pay stubs only, no W-2 or other tax form: print the W-2s from Payroll Forms and give them to your employees yourself."
+      ],
+      "asks": [
+        "employee portal",
+        "employee self service",
+        "employees view their pay stubs",
+        "portal sign in address",
+        "give an employee access to pay stubs"
+      ],
+      "links": [
+        "/employees",
+        "/multi-user"
+      ]
+    },
+    {
+      "id": "sick-vacation-leave",
+      "area": "payroll",
+      "title": "How do I track sick and vacation time?",
+      "summary": "Set how fast each employee earns sick and vacation hours, then pay the hours they take as Sick Pay or Vacation Pay: the balances go up with each paycheck and down by the hours taken.",
+      "go": {
+        "label": "Employees & payroll",
+        "href": "/employees",
+        "menu": "Accounting › Employees & payroll"
+      },
+      "steps": [
+        {
+          "text": "Open Employees & payroll and click \"Edit\" on the employee.",
+          "link": {
+            "label": "Employees & payroll",
+            "href": "/employees"
+          }
+        },
+        {
+          "text": "Under \"Leave Accruals\", enter the sick and vacation accrual rates, the starting balances and the date they are as of, then click \"Save Accruals\"."
+        },
+        {
+          "text": "When the employee takes time off, click \"Paycheck\" on their row and add a line of type Sick Pay or Vacation Pay with the hours taken. For a salaried employee, lower the Regular line by the same amount."
+        },
+        {
+          "text": "Pay Stubs shows each employee's hours accrued, taken and left, and each pay stub prints the balances.",
+          "link": {
+            "label": "Pay Stubs",
+            "href": "/pay-stubs"
+          }
+        }
+      ],
+      "notes": [
+        "Hours on Sick Pay and Vacation Pay lines do not earn leave themselves. A pay run cannot add them: add them on the single paycheck, or later with Edit Paycheck."
+      ],
+      "asks": [
+        "sick leave balance",
+        "vacation balance",
+        "paid time off",
+        "record vacation taken",
+        "pto accrual"
+      ],
+      "links": [
+        "/employees",
+        "/pay-stubs"
+      ]
+    },
+    {
       "id": "time-tracking",
       "area": "payroll",
       "title": "How do I track hours worked?",
@@ -2584,11 +3096,14 @@
       },
       "steps": [
         {
-          "text": "Open Time Tracking and click \"Log Time\". Pick the employee, the hours and, for billable work, the customer, service item and rate.",
+          "text": "Open Time Tracking and click \"Log Time\". Pick the name (an employee, or a vendor or other name for a subcontractor), the hours and, for billable work, the customer or one of its jobs (Customer:Job), service item and rate.",
           "link": {
             "label": "Time Tracking",
             "href": "/time-tracking"
           }
+        },
+        {
+          "text": "To fix an entry, click Edit on its row."
         },
         {
           "text": "To bill the customer: \"Create Invoice from Billable Time\" on the same screen."
@@ -2601,13 +3116,16 @@
           }
         }
       ],
-      "notes": [],
+      "notes": [
+        "Invoiced time cannot be edited or deleted until the invoice is voided. Time paid on a paycheck can be edited, but its employee, date and hours stay as paid until the paycheck is voided."
+      ],
       "asks": [
         "track time",
         "enter a timesheet",
         "bill hours to a customer",
         "employee hours",
-        "billable time"
+        "billable time",
+        "edit a time entry"
       ],
       "links": [
         "/time-tracking",
@@ -2636,12 +3154,21 @@
           "text": "Choose the kind: Service, Inventory (a product you keep in stock), Non-Inventory, Bundle (group), Other Charge or Discount. Then enter the name, Sales Price and income account."
         },
         {
-          "text": "Pick the item on invoices, sales receipts, purchase orders and bills."
+          "text": "For a Bundle (group), create it, then add its parts in Build products: pick the bundle, click \"Add Component\" for each part with its quantity, then \"Save BOM\". Editing the bundle on the Item List shows its parts and \"Add or change the parts\".",
+          "link": {
+            "label": "Build products",
+            "href": "/assemblies"
+          }
+        },
+        {
+          "text": "Pick the item on invoices, sales receipts, purchase orders and bills. On a sales form a bundle becomes one line for each of its parts."
         }
       ],
       "notes": [
         "You can also add a service or product without leaving an invoice, estimate, sales order, sales receipt or credit memo: click \"New item\" on the form, enter its price and click \"Add item\".",
-        "On an invoice, estimate or sales order, typing a name that is not on your Item List offers to add it. On a sales receipt or credit memo, choose \"+ Add a new item…\" at the foot of the item list."
+        "On an invoice, estimate or sales order, typing a name that is not on your Item List offers to add it. On a sales receipt or credit memo, choose \"+ Add a new item…\" at the foot of the item list.",
+        "An inventory item is costed at average cost. To cost it first in, first out, choose FIFO under \"Costing\" when you enter its opening stock, or use \"Receive Stock\" on FIFO Inventory for an item you already have.",
+        "To bring back an item you deactivated, tick \"Show inactive\" on the Item List and click \"Make Active\" on its row."
       ],
       "asks": [
         "add an item",
@@ -2652,7 +3179,8 @@
         "item list"
       ],
       "links": [
-        "/items"
+        "/items",
+        "/assemblies"
       ]
     },
     {
@@ -2680,7 +3208,9 @@
           "text": "Value Adjustment changes what the stock is worth without changing the quantity."
         }
       ],
-      "notes": [],
+      "notes": [
+        "A FIFO item is counted like any other: units short come out of its oldest cost layers, and units found are added as a new layer at its current FIFO cost."
+      ],
       "asks": [
         "adjust inventory",
         "inventory count",
@@ -2761,7 +3291,10 @@
           "text": "Under Build / Unbuild, enter the Quantity and build. \"Queue as Pending\" holds a build until the parts are in stock; Finalize it from Pending Builds."
         }
       ],
-      "notes": [],
+      "notes": [
+        "FIFO items can be built and unbuilt too: a FIFO part is costed from its oldest cost layers, and a FIFO product gets a new cost layer worth what its parts cost.",
+        "To be reminded to build more, open the product on the Item List and fill in its Build Point (the Reorder Point field, named Build Point once the product has parts). Reminders lists it under Assemblies to Build when on hand falls to that number."
+      ],
       "asks": [
         "build an assembly",
         "bill of materials",
@@ -2919,6 +3452,56 @@
       ]
     },
     {
+      "id": "schedule-reports",
+      "area": "reports",
+      "title": "How do I get a report saved or emailed automatically?",
+      "summary": "Scheduled Reports runs a memorized report, or a whole group, every day, week or month and saves it as a CSV or Excel file on this computer. It can also email the files.",
+      "go": {
+        "label": "Scheduled Reports",
+        "href": "/reports/schedules",
+        "menu": "Reports › Report schedules"
+      },
+      "steps": [
+        {
+          "text": "Memorize the report first: open it, set it up and click Memorize. It is then listed under Saved reports.",
+          "link": {
+            "label": "Saved reports",
+            "href": "/reports/memorized"
+          }
+        },
+        {
+          "text": "Open Scheduled Reports and click \"New schedule\".",
+          "link": {
+            "label": "Scheduled Reports",
+            "href": "/reports/schedules"
+          }
+        },
+        {
+          "text": "Name it, pick the report or group under \"What to run\", then choose \"How often\", the \"First run\" date and the \"File type\"."
+        },
+        {
+          "text": "To email the files as well, type the addresses in \"Email to\", separated by commas. Then click \"Save schedule\"."
+        }
+      ],
+      "notes": [
+        "Due schedules run while the desktop app is open. \"Run due reports now\" runs them at once.",
+        "Emails go out with your Send Forms email settings. Without addresses in \"Email to\", the files stay on this computer.",
+        "Dates saved in the memorized report are used as they are each time it runs.",
+        "To rename a schedule or change how often it runs, its file type, its sub-folder or its next run, click the pencil on its row. The envelope changes who it emails."
+      ],
+      "asks": [
+        "schedule a report",
+        "email a report automatically",
+        "send a report every month",
+        "run a report automatically",
+        "scheduled reports"
+      ],
+      "links": [
+        "/reports/schedules",
+        "/reports/memorized"
+      ]
+    },
+    {
       "id": "report-column-widths",
       "area": "reports",
       "title": "How do I make a report column wider or narrower?",
@@ -3000,7 +3583,7 @@
       "go": {
         "label": "A/P Aging",
         "href": "/reports/ap-aging",
-        "menu": null
+        "menu": "Reports › Report Center › A/P Aging Summary"
       },
       "steps": [
         {
@@ -3138,7 +3721,8 @@
         }
       ],
       "notes": [
-        "Restoring replaces the current books with the backup. Anything entered since that backup is not in it."
+        "Restoring replaces the current books with the backup. Anything entered since that backup is not in it.",
+        "Size limits: a backup file picked on the Back Up & Restore page can be up to 256 MB, and one from the Backup history up to 2 GB. For a larger backup use the desktop app: File > Open or Restore Company restores one of up to 2 GB \"Into the Open Company\", and one of any size \"As a New Company File\"."
       ],
       "asks": [
         "restore a backup",
@@ -3188,6 +3772,45 @@
       ],
       "links": [
         "/company-file"
+      ]
+    },
+    {
+      "id": "attach-documents",
+      "area": "file",
+      "title": "How do I keep documents with my records?",
+      "summary": "Attached documents (the Doc Center) keeps receipts, bills and other files with the invoice, bill, customer or other record they belong to.",
+      "go": {
+        "label": "Attached documents",
+        "href": "/attachments",
+        "menu": "Admin › Attached documents"
+      },
+      "steps": [
+        {
+          "text": "Open Attached documents. Drag files onto the Inbox, or click \"Browse files\". They wait there until you file them.",
+          "link": {
+            "label": "Attached documents",
+            "href": "/attachments"
+          }
+        },
+        {
+          "text": "On each file in the Inbox, pick the kind of record and the record, then click File."
+        },
+        {
+          "text": "Find a file later under \"All documents\" (search by file name or description), or open \"By record\" to see and add the files of one record."
+        }
+      ],
+      "notes": [
+        "You can also drag a file onto a new invoice or bill: it is attached when you save."
+      ],
+      "asks": [
+        "attach a document",
+        "doc center",
+        "attach a file to an invoice",
+        "where are my attachments",
+        "store documents"
+      ],
+      "links": [
+        "/attachments"
       ]
     },
     {
@@ -3354,7 +3977,7 @@
         }
       ],
       "notes": [
-        "Working from outside the office: host over your Tailscale tailnet with \"Host on Tailscale\" on the Multi-user screen, and give the other person the connection code."
+        "Working from outside the office: host over your Tailscale tailnet with \"Host on Tailscale\" on the Multi-user screen. The screen then shows the address to give the other person, who enters it under File > Open company on host. (A connection code is only shown for hosting on your office network.)"
       ],
       "asks": [
         "multi user",
@@ -3389,7 +4012,14 @@
           }
         },
         {
-          "text": "Practice or test anything. Emails, bank feeds, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy."
+          "text": "Practice or test anything. Emails, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy."
+        },
+        {
+          "text": "To practice the bank feed without a statement file: on Review bank transactions, pick a bank account with nothing to review and click \"Load sample transactions\" (it shows only in a practice copy). Eight made-up bank lines come in to review.",
+          "link": {
+            "label": "Review bank transactions",
+            "href": "/bank-review"
+          }
         },
         {
           "text": "When you are done: discard the sandbox (the copy is deleted) or keep it as a training file with a name you choose. Nothing is ever copied back into your real books."
@@ -3403,10 +4033,12 @@
         "test without changing my books",
         "training file",
         "try something safely",
-        "sample company"
+        "sample company",
+        "sample bank transactions"
       ],
       "links": [
-        "/sandbox"
+        "/sandbox",
+        "/bank-review"
       ]
     },
     {
@@ -3519,7 +4151,7 @@
           "text": "Free, on this computer: click \"Set up free AI on this computer\". On Windows Ironbooks installs Ollama, downloads a starter model and connects it."
         },
         {
-          "text": "Your subscription: click \"Continue with ChatGPT\" and sign in in your browser. Then turn on \"Allow cloud AI for this company\"."
+          "text": "Your subscription: click \"Continue with ChatGPT\" and sign in in your browser. Signing in turns on \"Allow cloud AI for this company\" for you, and lets AI through Privacy & Network (unless the company is set to Offline)."
         },
         {
           "text": "Click \"Test connection\". Ask AI and the automatic suggestions now use your model."
@@ -3755,7 +4387,7 @@
       "id": "error-review",
       "area": "ai",
       "title": "How do I have my books checked for mistakes?",
-      "summary": "Error Review looks for unbalanced, duplicate and miscategorized entries and other common problems, and explains how to fix each one.",
+      "summary": "Error Review looks for unbalanced entries, possible duplicates, entries with no description or with zero-amount lines, and amounts far larger than usual for their account, and explains how to fix each one.",
       "go": {
         "label": "Error Review",
         "href": "/errors",
@@ -3774,6 +4406,9 @@
         },
         {
           "text": "Fix it where it says, or apply the suggested correction when one is offered."
+        },
+        {
+          "text": "If a suggestion is wrong, click \"Reject suggestion\", then \"Re-analyze\" for a new one. If the issue is not a mistake (two real payments that only look alike), click \"Not a problem\": nothing is posted and Run Checks does not raise it again. An unbalanced entry cannot be dismissed."
         }
       ],
       "notes": [
@@ -3839,7 +4474,7 @@
           }
         },
         {
-          "text": "In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start, and the Open Invoices and Unpaid Bills reports for the same day."
+          "text": "In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start (with every sub-account showing, not collapsed), and the Open Invoices and Unpaid Bills reports for the same day."
         },
         {
           "text": "Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again, and a file the conversion does not use is left out with the reason. A company with nothing open can drop its empty Open Invoices or Unpaid Bills report."
@@ -3848,7 +4483,7 @@
           "text": "Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none."
         },
         {
-          "text": "If a Trial Balance line has no matching account, the screen lists it under \"Choose an account for these Trial Balance lines\". Pick an account for each line, then click Rehearse again."
+          "text": "If a Trial Balance line has no matching account, the screen lists it under \"Choose an account for these Trial Balance lines\". Pick an account for each line, then click Rehearse again. Without a lists file, a line that fits no account can get one: choose \"Add it as a new account…\" and create it."
         },
         {
           "text": "The report card is saved with the company. Open it, compare it with QuickBooks, type your name under \"Reviewed by\" and click \"Sign off\", then click \"Print\" or \"Download PDF\" for the client file.",
@@ -3858,14 +4493,14 @@
           }
         },
         {
-          "text": "After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks.",
+          "text": "After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, the 1099 totals when you start during the year, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks.",
           "link": {
             "label": "Migrate from QuickBooks",
             "href": "/qb-import"
           }
         },
         {
-          "text": "Need every past transaction instead? Open \"Import one file at a time (advanced)\" and import the General Ledger history there."
+          "text": "Need every past transaction instead? Choose \"Full history\" under \"How much history do you want to bring?\" and add the General Ledger and the Trial Balance as of its last day: every transaction comes over, checked against the Trial Balance. \"Import one file at a time (advanced)\" still imports a General Ledger on its own."
         },
         {
           "text": "Payroll mid-year? Enter what was already paid this year in Payroll setup.",
@@ -3910,7 +4545,11 @@
       },
       "steps": [
         {
-          "text": "Press Ctrl+K, or use the menu search box, and type the QuickBooks name: \"Write Checks\", \"Memorized Transactions\", \"Finance Charges\"."
+          "text": "Press Ctrl+K, or use the menu search box, and type the QuickBooks name: \"Write Checks\", \"Memorized Transactions\", \"Finance Charges\".",
+          "link": {
+            "label": "QuickBooks names",
+            "href": "/help#qb-names"
+          }
         },
         {
           "text": "To have the menus use QuickBooks names, turn on \"Use QuickBooks names in the menu\" in My Preferences.",
@@ -3924,7 +4563,7 @@
         }
       ],
       "notes": [
-        "docs/guide/quickbooks-names.md lists every QuickBooks screen name beside its Ironbooks screen."
+        "Help & Glossary lists every QuickBooks screen name beside its Ironbooks screen, under \"QuickBooks names\" at the end of the page."
       ],
       "asks": [
         "where is the quickbooks screen",
@@ -3934,7 +4573,8 @@
         "same as quickbooks"
       ],
       "links": [
-        "/my-preferences"
+        "/my-preferences",
+        "/help#qb-names"
       ]
     },
     {
@@ -3992,7 +4632,7 @@
       },
       "steps": [
         {
-          "text": "Just saved it? Click Undo on the message that appears: it works for 30 seconds after a save, void or delete."
+          "text": "Just saved it? Click Undo on the message that appears. It works for 30 seconds after you save, void or delete an invoice, sales receipt, credit memo, customer payment, deposit, bill, bill payment, check, cash or credit card expense, vendor credit, transfer, journal entry or expense report; after you save an estimate, or save or void a purchase order; and after you add, change or make inactive a customer, vendor, item or account."
         },
         {
           "text": "Wrong amount, date, customer or account on an invoice, bill, check or receipt: open it from its list, change it and save. If it is linked to a payment or deposit, you may need to undo that first."
@@ -4012,10 +4652,10 @@
           }
         },
         {
-          "text": "Money is in the wrong account: open the transaction and change the account, or for many at once use a journal entry.",
+          "text": "Money is in the wrong account or class: open the transaction and change it, or for many at once use Reclassify Transactions.",
           "link": {
-            "label": "Journal entries",
-            "href": "/journal"
+            "label": "Reclassify Transactions",
+            "href": "/accountant/reclassify"
           }
         },
         {
@@ -4026,7 +4666,10 @@
           }
         }
       ],
-      "notes": [],
+      "notes": [
+        "Many to void or delete at once? Use Batch Delete/Void in the Accountant Center.",
+        "No Undo message means that change has no Undo: paychecks, payroll liability and sales tax payments, sales orders, item receipts, inventory adjustments and transfers, assembly builds, time entries, employees, classes, Reverse on a journal entry, and a few changes tied to other records (such as voiding an invoice made from a sales order). Change or void those by hand."
+      ],
       "asks": [
         "fix a mistake",
         "i made a mistake",
@@ -4042,8 +4685,56 @@
         "/find",
         "/audit-trail",
         "/payments",
-        "/journal",
+        "/accountant/reclassify",
         "/errors"
+      ]
+    },
+    {
+      "id": "batch-void",
+      "area": "fixes",
+      "title": "How do I void or delete many transactions at once?",
+      "summary": "Batch Delete/Void voids or deletes many transactions in one step. Transactions that others depend on (for example an invoice with a payment applied), reconciled lines and closed periods are protected.",
+      "go": {
+        "label": "Batch Delete/Void",
+        "href": "/accountant/batch-void",
+        "menu": "Admin › Void or delete many"
+      },
+      "steps": [
+        {
+          "text": "Open Batch Delete/Void (in the Accountant Center). Pick the dates and the Type, then click \"Show transactions\".",
+          "link": {
+            "label": "Batch Delete/Void",
+            "href": "/accountant/batch-void"
+          }
+        },
+        {
+          "text": "Tick the transactions, choose the Action (Void, or \"Delete (where allowed)\") and click the button below the list. A transaction that cannot be changed shows the reason in the Result column."
+        },
+        {
+          "text": "Deleted one by mistake? Tick it under \"Deleted transactions you can restore\" and click Restore."
+        },
+        {
+          "text": "Each void and delete is listed on the Voided/Deleted Transactions report.",
+          "link": {
+            "label": "Voided/Deleted Transactions",
+            "href": "/reports/voided-deleted"
+          }
+        }
+      ],
+      "notes": [
+        "Voiding keeps the transaction on record with a zero amount. Delete works for General Journal entries you entered, estimates, sales orders and purchase orders (the \"Can delete\" column); void the others."
+      ],
+      "asks": [
+        "void many transactions",
+        "delete many transactions",
+        "batch void",
+        "batch delete",
+        "bulk void",
+        "restore a batch delete"
+      ],
+      "links": [
+        "/accountant/batch-void",
+        "/reports/voided-deleted"
       ]
     },
     {
@@ -4106,7 +4797,10 @@
           }
         },
         {
-          "text": "If a check fails, click \"Preview Rebuild\" to see what would change, then \"Rebuild\"."
+          "text": "If a failed check shows \"Preview Rebuild\", click it to see what would change, then \"Rebuild\". The account balance, A/R and A/P checks can be rebuilt."
+        },
+        {
+          "text": "The other checks (unbalanced entries, lines from another company, ledger guards) cannot be rebuilt: the failed check says what to do instead, such as reopening the company file or restoring a backup."
         }
       ],
       "notes": [
@@ -4189,7 +4883,15 @@
       "menu": "Agent requests",
       "simpleLabel": "Agent requests",
       "what": "On its own an agent does only what its settings allow, usually looking and drafting; what it must ask for waits here, showing the change. The Audit Trail and Agent Activity report keep the record.",
-      "first": "Approve once, Approve similar… (standing permission) or Deny. Whoever manages users can pause an agent; an Admin can pause all."
+      "first": "Approve once, Approve similar… (standing permission) or Deny. Whoever manages users can pause an agent; an Admin can pause all.",
+      "more": [
+        "Usually an agent looks and prepares drafts by itself and asks before it enters, changes, deletes, emails or prints anything. Work set to Never is refused without asking.",
+        "Approve similar… lets the agent do requests like this one by itself, within limits you tick, until the end of the day at most (30 minutes for emails and printing).",
+        "Deleting, closed periods, settings, users, the company file and passwords are always asked one request at a time. Some requests need an Admin, a second person or a password.",
+        "\"The books changed since the agent asked\" means a record the request uses was changed since. It shows what would happen now: approve again only if that is still right.",
+        "An agent sees full Social Security or account numbers only through a request a person approves. The Audit Trail says which kinds were shown, to which agent and who approved it.",
+        "Whoever manages users can pause an agent or Revoke standing permission in Users & Roles > Agents. Everything is kept in the Audit Trail and Reports > Accountant & Taxes > Agent Activity."
+      ]
     },
     {
       "path": "/todos",
@@ -4217,7 +4919,7 @@
       "menu": "Sales › Sales Receipts",
       "quickbooks": "Enter Sales Receipts",
       "what": "Record a sale that was paid on the spot (cash, card or check), so no invoice is needed.",
-      "first": "Click \"New sales receipt\", pick the customer, add what you sold and how they paid."
+      "first": "Click \"New Sales Receipt\", pick the customer, add what you sold and how they paid."
     },
     {
       "path": "/estimates",
@@ -4226,7 +4928,7 @@
       "menu": "Sales › Estimates",
       "quickbooks": "Create Estimates",
       "what": "A price quote for a customer. It does not change your books until you turn it into an invoice.",
-      "first": "Click \"New estimate\", add the work or items, then send it to the customer."
+      "first": "Click \"New Estimate\", add the work or items, then send it to the customer."
     },
     {
       "path": "/sales-orders",
@@ -4235,7 +4937,7 @@
       "menu": "Sales › Sales Orders",
       "quickbooks": "Create Sales Orders",
       "what": "Track an order a customer placed that you will deliver and invoice later. It does not change your books by itself.",
-      "first": "Click \"New sales order\", add the items, and invoice it when you ship."
+      "first": "Click \"New Sales Order\", add the items, and invoice it when you ship."
     },
     {
       "path": "/so-fulfillment",
@@ -4263,7 +4965,7 @@
       "menu": "Sales › Credit Memos",
       "quickbooks": "Create Credit Memos/Refunds",
       "what": "Give a customer a credit (for a return or a mistake) that lowers what they owe, or refund them.",
-      "first": "Click \"New credit memo\", pick the customer and add what you are crediting. Prices follow the price level set on the customer."
+      "first": "Click \"New Credit Memo\", pick the customer and add what you are crediting. Prices follow the price level set on the customer."
     },
     {
       "path": "/customers",
@@ -4273,7 +4975,7 @@
       "simpleLabel": "Customers",
       "quickbooks": "Customer Center",
       "what": "Everyone you sell to, with their contact details, balance owed and history.",
-      "first": "Click \"New customer\" to add one, or click a name to see what they owe."
+      "first": "Click \"Add Customer\" to add one, or click a name to see what they owe."
     },
     {
       "path": "/leads",
@@ -4328,7 +5030,7 @@
       "simpleLabel": "Items",
       "quickbooks": "Item List",
       "what": "The products and services you buy and sell. Each item knows its price and which account it goes to.",
-      "first": "Click \"New item\" and add the things you sell most."
+      "first": "Click \"Add Item\" and add the things you sell most."
     },
     {
       "path": "/sales-reps",
@@ -4355,7 +5057,7 @@
       "menu": "Purchases › Purchase Orders",
       "quickbooks": "Create Purchase Orders",
       "what": "An order you send a vendor. It does not change your books until the items arrive or the bill comes.",
-      "first": "Click \"New purchase order\", pick the vendor and the items you are ordering."
+      "first": "Click \"New PO\", pick the vendor and the items you are ordering."
     },
     {
       "path": "/item-receipts",
@@ -4383,7 +5085,7 @@
       "simpleLabel": "Enter Bill",
       "quickbooks": "Enter Bills",
       "what": "Record a bill you received and will pay later, so you know what you owe each vendor.",
-      "first": "Click \"New bill\" and pick the vendor, amount and account, or drag the bill (PDF or photo) onto it to fill it in."
+      "first": "Click \"New Bill\" and pick the vendor, amount and account, or drag the bill (PDF or photo) onto it to fill it in."
     },
     {
       "path": "/pay-bills",
@@ -4393,7 +5095,7 @@
       "simpleLabel": "Pay Bills",
       "quickbooks": "Pay Bills",
       "what": "Pay the bills you already entered. Each payment lowers what you owe the vendor.",
-      "first": "Tick the bills to pay, choose the bank account and payment date, then pay."
+      "first": "Pick a vendor, or All vendors for one payment per vendor; tick the bills, choose the bank account and date, then pay."
     },
     {
       "path": "/expenses",
@@ -4403,7 +5105,7 @@
       "simpleLabel": "Write Check",
       "quickbooks": "Write Checks",
       "what": "Record money you paid right away by check, debit card or cash, and what it was for.",
-      "first": "Click \"New check\", pick the bank account, the payee and the expense. The payee can be a vendor or someone on the Other Names list."
+      "first": "Fill in the form at the top: the bank account, the payee (a vendor or an Other Name) and the expense, then click \"Save Check\"."
     },
     {
       "path": "/receipts",
@@ -4422,7 +5124,7 @@
       "menu": "Purchases › Vendor Credits",
       "quickbooks": "Enter Credit from Vendor",
       "what": "A credit from a vendor (for a return or overcharge) that lowers what you owe them.",
-      "first": "Click \"New vendor credit\", pick the vendor and the amount; use it when you pay bills."
+      "first": "Click \"New Vendor Credit\", pick the vendor and the amount; use it when you pay bills."
     },
     {
       "path": "/sales-tax",
@@ -4431,7 +5133,7 @@
       "menu": "Purchases › Pay Sales Tax",
       "quickbooks": "Pay Sales Tax",
       "what": "See the sales tax you collected and owe each tax agency, and pay it.",
-      "first": "Pick the bank account and the \"show tax due through\" date, tick the agencies to pay, then pay."
+      "first": "Pick the bank account and the \"Show sales tax due through\" date, tick the agencies to pay, then pay."
     },
     {
       "path": "/print-checks",
@@ -4439,8 +5141,8 @@
       "group": "Purchases",
       "menu": "Purchases › Print Checks",
       "quickbooks": "Print Checks",
-      "what": "Print the checks you marked \"to be printed\" on your check stock.",
-      "first": "Pick the bank account and starting check number, then print. Answer \"Did checks print OK?\" to record check numbers."
+      "what": "Print the checks you saved with \"Print later\" or \"To be printed\" on your check stock.",
+      "first": "Pick the bank account and starting check number, then print. Answer \"Did check(s) print OK?\" to record check numbers."
     },
     {
       "path": "/vendors",
@@ -4450,7 +5152,7 @@
       "simpleLabel": "Vendors",
       "quickbooks": "Vendor Center",
       "what": "Everyone you buy from, with their details, balance you owe and history.",
-      "first": "Click \"New vendor\" to add one, or click a name to see open bills."
+      "first": "Click \"Add Vendor\" to add one, or click a name to see open bills."
     },
     {
       "path": "/banking",
@@ -4571,8 +5273,8 @@
       "group": "Accounting",
       "menu": "Accounting › Pay payroll taxes",
       "quickbooks": "Pay Payroll Liabilities",
-      "what": "Send the payroll taxes you withheld and owe to the government.",
-      "first": "Pick the date range, tick what you are paying and choose the bank account."
+      "what": "Record paying the payroll taxes you withheld and owe to the government (make the payment itself to the agency).",
+      "first": "Tick what you are paying (owed through today), set the Payment Date and bank account, then choose Pay Selected."
     },
     {
       "path": "/employees",
@@ -4588,7 +5290,9 @@
       "label": "Payroll Setup",
       "group": "Accounting",
       "menu": "Accounting › Payroll Setup",
-      "quickbooks": "Payroll Setup"
+      "quickbooks": "Payroll Setup",
+      "what": "Year-to-date amounts for employees you start paying partway through the year, liability adjustments, state unemployment and disability rates, and workers' comp codes.",
+      "first": "Pick a tab. Starting payroll mid-year? Enter what each employee was already paid under Year-to-date amounts."
     },
     {
       "path": "/pay-runs",
@@ -4619,14 +5323,18 @@
       "label": "Payroll Tax",
       "group": "Accounting",
       "menu": "Accounting › Payroll Tax",
-      "quickbooks": "Payroll Tax"
+      "quickbooks": "Payroll Tax",
+      "what": "Estimates one paycheck's federal income tax, Social Security, Medicare and state withholding from its gross pay. It saves and posts nothing: check the result before you file.",
+      "first": "Enter the Gross Pay per Period, pick the Pay Frequency, Filing Status, Tax year and State, then click Calculate."
     },
     {
       "path": "/tracking",
       "label": "Classes & locations",
       "group": "Accounting",
       "menu": "Accounting › Classes & locations",
-      "quickbooks": "Class List / Tracking"
+      "quickbooks": "Class List / Tracking",
+      "what": "Tags such as a department or a store that you put on transactions, so reports can be split by them. They do not change any account balance.",
+      "first": "Click \"Add Class\" or \"Add Location\" for each one, then pick it when you enter transactions."
     },
     {
       "path": "/sales-tax-components",
@@ -4651,7 +5359,16 @@
       "label": "Currencies",
       "group": "Accounting",
       "menu": "Accounting › Currencies",
-      "quickbooks": "Currency List"
+      "quickbooks": "Currency List",
+      "what": "Your home currency and each foreign currency, with one current rate to the home currency (no history of rates by date). A transaction saved without a rate uses it.",
+      "first": "Click \"Add / Update Currency\" for each currency. When rates move, \"Home Currency Adjustment\" revalues foreign balances.",
+      "more": [
+        "The screen is there only while Preferences > Multiple Currencies (\"I use more than one currency\") is on.",
+        "Saving a new rate replaces the old one. A saved transaction keeps the rate it was saved with, and a form can take another rate for one transaction.",
+        "When a foreign invoice or bill is paid at another rate, the difference is posted to Exchange Gain/Loss.",
+        "Home Currency Adjustment revalues foreign bank and card accounts, customer and vendor balances and loans as of a date, posting the unrealized gain or loss to Exchange Gain/Loss. The customer, vendor and loan part reverses the next day. Void one in the list on this screen.",
+        "FX Adjustment posts one gain or loss against a single account, never Accounts Receivable or Payable."
+      ]
     },
     {
       "path": "/fiscal-periods",
@@ -4682,7 +5399,9 @@
       "label": "Report Builder",
       "group": "Reports",
       "menu": "Reports › Report Builder",
-      "quickbooks": "Custom Reports"
+      "quickbooks": "Custom Reports",
+      "what": "Build your own report from your accounts: pick the dates, the account types and what to group the amounts by.",
+      "first": "Set the dates, tick the account types and choose Group By, then click Run Report. Save Report keeps it for later."
     },
     {
       "path": "/reports/profit-loss",
@@ -4709,7 +5428,9 @@
       "label": "Profit & Loss (cash basis)",
       "group": "Reports",
       "menu": "Reports › Profit & Loss (cash basis)",
-      "quickbooks": "Profit & Loss (cash basis)"
+      "quickbooks": "Profit & Loss (cash basis)",
+      "what": "Money in minus money out for a period, counting income and expenses only when they are paid.",
+      "first": "Choose the dates at the top; click any amount to see the transactions behind it."
     },
     {
       "path": "/reports/pl-comparative",
@@ -4730,7 +5451,9 @@
       "label": "Balance Sheet (cash basis)",
       "group": "Reports",
       "menu": "Reports › Balance Sheet (cash basis)",
-      "quickbooks": "Balance Sheet (cash basis)"
+      "quickbooks": "Balance Sheet (cash basis)",
+      "what": "What the business owns and owes on one date, on a cash basis: income and expenses on unpaid invoices and bills are left out.",
+      "first": "Pick the date at the top; click any amount to see the details."
     },
     {
       "path": "/reports/pl-by-class",
@@ -4765,14 +5488,18 @@
       "label": "Payroll Item Reports",
       "group": "Reports",
       "menu": "Reports › Payroll Item Reports",
-      "quickbooks": "Payroll Item Detail"
+      "quickbooks": "Payroll Item Detail",
+      "what": "Employee Earnings Summary, Payroll Item Detail, Payroll Transactions by Payee, Workers' Comp Summary and the state quarterly wage worksheet, with year-to-date amounts entered at setup.",
+      "first": "Choose the Report and the dates (for the wage worksheet: the state, quarter and year), then click \"Run report\"."
     },
     {
       "path": "/reports/reconciliation",
       "label": "Reconciliation Reports",
       "group": "Reports",
       "menu": "Reports › Reconciliation Reports",
-      "quickbooks": "Previous Reconciliation"
+      "quickbooks": "Previous Reconciliation",
+      "what": "Every past reconciliation with what cleared and what did not, and the reconciled transactions changed or voided afterwards.",
+      "first": "Click View Report on a reconciliation to see its summary and detail, or download the list as CSV."
     },
     {
       "path": "/reports/sales-tax",
@@ -4786,14 +5513,26 @@
       "label": "Combined company reports",
       "group": "Reports",
       "menu": "Reports › Combined company reports",
-      "quickbooks": "Combine Reports from Multiple Companies"
+      "quickbooks": "Combine Reports from Multiple Companies",
+      "what": "A Profit & Loss or Balance Sheet across the company files you may report on, one column each, with the combined total in the last column.",
+      "first": "Choose Profit & Loss or Balance Sheet, then set the dates and run it. More combined reports are linked at the top."
     },
     {
       "path": "/reports/memorized",
       "label": "Saved reports",
       "group": "Reports",
       "menu": "Reports › Saved reports",
-      "quickbooks": "Memorized Reports"
+      "quickbooks": "Memorized Reports",
+      "what": "Reports you saved with their settings, in groups. Run several at once and export them together into one Excel workbook.",
+      "first": "Click a report's name to run it, or tick several and click Export selected to Excel."
+    },
+    {
+      "path": "/reports/schedules",
+      "label": "Report schedules",
+      "group": "Reports",
+      "menu": "Reports › Report schedules",
+      "what": "Memorized reports saved as files on this computer every day, week or month. A schedule can also email the files to the people you list.",
+      "first": "Click \"New schedule\", pick a memorized report or group and how often, then click Save schedule."
     },
     {
       "path": "/reports/conversion-report-card",
@@ -4818,14 +5557,18 @@
       "label": "Graphs",
       "group": "Reports",
       "menu": "Reports › Graphs",
-      "quickbooks": "Graphs"
+      "quickbooks": "Graphs",
+      "what": "Charts of income and expenses, net worth, sales, what customers owe you, what you owe vendors, and budget vs. actual.",
+      "first": "Pick a graph and its dates, then click Draw graph. Click a bar to see the report behind it."
     },
     {
       "path": "/reports/pivot",
       "label": "Advanced Reporting",
       "group": "Reports",
       "menu": "Reports › Advanced Reporting",
-      "quickbooks": "Advanced Reporting"
+      "quickbooks": "Advanced Reporting",
+      "what": "A summary table built from your own books: choose what goes down the side, what goes across the top and what to add up.",
+      "first": "Pick the Data, Rows, Columns and Add up, then click Build table. Click any number to see what is behind it."
     },
     {
       "path": "/find",
@@ -4839,7 +5582,8 @@
       "label": "Error Review",
       "group": "Reports",
       "menu": "Reports › Error Review",
-      "quickbooks": "Client Data Review"
+      "what": "Checks your journal for unbalanced entries, duplicates, missing fields and unusual amounts, and suggests a correction for each issue it finds.",
+      "first": "Click \"Run Checks\", then Analyze an issue: approve or reject the suggestion, or click \"Not a problem\"."
     },
     {
       "path": "/audit-trail",
@@ -4853,7 +5597,81 @@
       "label": "Accountant Center",
       "group": "Admin",
       "menu": "Admin › Accountant Center",
-      "quickbooks": "Accountant Center"
+      "quickbooks": "Accountant Center",
+      "what": "An accountant's starting point: the closing date, sales tax owed, list changes to review and the last data review, then every accountant tool, reconciliation status and accountant reports.",
+      "first": "Check the four figures at the top, then pick a tool under Tools, such as Client Data Review or Working Trial Balance."
+    },
+    {
+      "path": "/accountant/client-data-review",
+      "label": "Client Data Review",
+      "group": "Admin",
+      "menu": "Admin › Client Data Review",
+      "quickbooks": "Client Data Review",
+      "what": "An accountant's clean-up checklist. Each task lists what it found, such as unapplied payments, old undeposited funds or balances changed since the last review, and how to fix it.",
+      "first": "Work down the tasks and set each one's status. When done, pick the review end date and click \"Save review balances\"."
+    },
+    {
+      "path": "/accountant/reclassify",
+      "label": "Reclassify transactions",
+      "group": "Admin",
+      "menu": "Admin › Reclassify transactions",
+      "quickbooks": "Reclassify Transactions",
+      "what": "Move lines posted to the wrong account or class to the right one, many at once. Amounts never change, so the books stay balanced.",
+      "first": "Choose the account and dates, click \"Show transactions\", tick the lines, pick where they belong, then click Reclassify."
+    },
+    {
+      "path": "/accountant/working-trial-balance",
+      "label": "Working Trial Balance",
+      "group": "Admin",
+      "menu": "Admin › Working Trial Balance",
+      "quickbooks": "Working Trial Balance",
+      "what": "Each account's starting balance, the period's transactions, your adjusting entries and the ending balance, with a workpaper reference and notes for each account.",
+      "first": "Pick the period and click Refresh. Add an adjusting entry or a note where an account needs one."
+    },
+    {
+      "path": "/accountant/batch-void",
+      "label": "Void or delete many",
+      "group": "Admin",
+      "menu": "Admin › Void or delete many",
+      "quickbooks": "Batch Delete/Void Transactions",
+      "what": "Void or delete many transactions in one step. Transactions others depend on, reconciled lines and closed periods are protected.",
+      "first": "Pick the dates and type, click \"Show transactions\", tick the ones to remove, choose Void or Delete, then confirm."
+    },
+    {
+      "path": "/accountant/write-off",
+      "label": "Write off unpaid invoices",
+      "group": "Admin",
+      "menu": "Admin › Write off unpaid invoices",
+      "quickbooks": "Write Off Invoices",
+      "what": "Clear invoices a customer will never pay to a bad debt expense account. Each write-off is a credit memo applied to the invoice, so A/R and your reports agree.",
+      "first": "Set how many days past due, click \"Find invoices\", tick them, choose the bad debt account, then click \"Write off\"."
+    },
+    {
+      "path": "/accountant/list-changes",
+      "label": "Review list changes",
+      "group": "Admin",
+      "menu": "Admin › Review list changes",
+      "quickbooks": "Review List Changes",
+      "what": "Everything added, changed or deleted in your lists (accounts, items, customers, vendors, payroll items) since a date, with who did it and which fields changed.",
+      "first": "Pick the date and the list, click \"Show changes\", then tick what you have checked and click \"Mark reviewed\"."
+    },
+    {
+      "path": "/accountant/fix-sales-tax",
+      "label": "Fix recorded sales tax",
+      "group": "Admin",
+      "menu": "Admin › Fix recorded sales tax",
+      "quickbooks": "Fix Incorrectly Recorded Sales Tax",
+      "what": "Finds sales tax paid with a regular check or a journal entry, which Pay Sales Tax does not count as paid, so you can tie each one to its agency.",
+      "first": "For each line, choose the agency, then click the button that says what it was, such as \"It was a tax payment\"."
+    },
+    {
+      "path": "/accountant/sales-tax-adjustment",
+      "label": "Adjust sales tax due",
+      "group": "Admin",
+      "menu": "Admin › Adjust sales tax due",
+      "quickbooks": "Adjust Sales Tax Due",
+      "what": "Lower what you owe a sales tax agency (an early-payment discount or rounding) or raise it (a penalty or interest). It shows on Pay Sales Tax and the Sales Tax Liability report.",
+      "first": "Pick the date, the agency and the reason, enter the amount, then click \"Record adjustment\"."
     },
     {
       "path": "/month-end",
@@ -4879,14 +5697,18 @@
       "label": "Transaction Log",
       "group": "Admin",
       "menu": "Admin › Transaction Log",
-      "quickbooks": "Transaction Log"
+      "quickbooks": "Transaction Log",
+      "what": "Every change saved to this company file, in plain words: who, when and what. Each record is chained to the one before it, so a check shows nothing was altered or removed.",
+      "first": "Filter by dates, user, type or action, or search, and click a row for its details. \"Verify now\" checks the whole log."
     },
     {
       "path": "/attachments",
       "label": "Attached documents",
       "group": "Admin",
       "menu": "Admin › Attached documents",
-      "quickbooks": "Doc Center"
+      "quickbooks": "Doc Center",
+      "what": "Every document kept in this company: receipts, bills and other files. New files wait in the Inbox until you file them to an invoice, bill, customer or other record.",
+      "first": "Drag files onto the Inbox (or click \"Browse files\"), then pick a record for each and click File."
     },
     {
       "path": "/reminders",
@@ -4911,7 +5733,9 @@
       "label": "Letters & Labels",
       "group": "Admin",
       "menu": "Admin › Letters & Labels",
-      "quickbooks": "Prepare Letters with Envelopes"
+      "quickbooks": "Prepare Letters with Envelopes",
+      "what": "Print letters, mailing labels and envelopes for customers, vendors, employees or leads, such as a collection letter to customers who are overdue.",
+      "first": "Tick who to write to, pick a letter and click Preview, then \"Print letters\" (or print labels or envelopes)."
     },
     {
       "path": "/integrity",
@@ -4932,28 +5756,36 @@
       "label": "Clean Up Lists",
       "group": "Admin",
       "menu": "Admin › Clean Up Lists",
-      "quickbooks": "Clean Up Company Data"
+      "quickbooks": "Clean Up Company Data",
+      "what": "Inactive list entries that nothing in the company file uses. Removing them only tidies your lists: your books and reports do not change.",
+      "first": "Untick any entry you want to keep, then click Remove and confirm. Only a backup brings removed entries back."
     },
     {
       "path": "/reports/1099-efile",
-      "label": "1099 E-File",
+      "label": "1099 Data File",
       "group": "Admin",
-      "menu": "Admin › 1099 E-File",
-      "quickbooks": "1099 Wizard"
+      "menu": "Admin › 1099 Data File",
+      "quickbooks": "1099 Wizard",
+      "what": "The 1099-NEC figures as an XML file, to check or to give your accountant or filing service. It does not file your 1099s, and the IRS does not accept it as it is.",
+      "first": "Pick the calendar year, check the vendors found, then click \"Download XML data file\"."
     },
     {
       "path": "/estimates-followup",
       "label": "Estimate Follow-up",
       "group": "Admin",
       "menu": "Admin › Estimate Follow-up",
-      "quickbooks": "Estimates follow-up"
+      "quickbooks": "Estimates follow-up",
+      "what": "Estimates that expire within 7 or 30 days, and the other quotes still waiting for an answer, so you can chase them in time.",
+      "first": "Click an estimate number to open it. \"Expire Overdue Now\" marks quotes past their expiration date as expired."
     },
     {
       "path": "/jobs",
       "label": "Jobs",
       "group": "Operations",
       "menu": "Operations › Jobs",
-      "quickbooks": "Customer:Job"
+      "quickbooks": "Customer:Job",
+      "what": "Projects you do for a customer. Each job adds up what its sales earned and its bills and checks cost, so you see its profit against its budget.",
+      "first": "Click \"New Job\", name it and pick the customer. Click a job to see its Job P&L."
     },
     {
       "path": "/time-tracking",
@@ -4967,14 +5799,18 @@
       "label": "Mileage",
       "group": "Operations",
       "menu": "Operations › Mileage",
-      "quickbooks": "Enter Vehicle Mileage"
+      "quickbooks": "Enter Vehicle Mileage",
+      "what": "A log of business trips and the mileage deduction they add up to, at the IRS business rate unless you type your own. Logging a trip does not change your books.",
+      "first": "Click \"Log Miles\" and enter the date and miles. Tick \"Billable to customer\" to bill the trip on their next invoice."
     },
     {
       "path": "/fixed-assets",
       "label": "Fixed Assets",
       "group": "Operations",
       "menu": "Operations › Fixed Assets",
-      "quickbooks": "Fixed Asset Item List"
+      "quickbooks": "Fixed Asset Item List",
+      "what": "Equipment, vehicles and other things the business owns for more than a year, with their cost and straight-line depreciation. Posting depreciation records it in your books.",
+      "first": "Click \"Add Asset\" and enter its cost, salvage value, useful life and in-service date. Each period, click Depreciate."
     },
     {
       "path": "/assemblies",
@@ -5002,28 +5838,36 @@
       "label": "FIFO Inventory",
       "group": "Operations",
       "menu": "Operations › FIFO Inventory",
-      "quickbooks": "FIFO cost"
+      "quickbooks": "FIFO cost",
+      "what": "Items costed first in, first out: each batch received is a cost layer at its own price, and stock sold or used comes from the oldest layer first. An item with a layer is costed this way.",
+      "first": "Click \"Receive Stock\" to add a layer or \"Consume Stock\" to use stock. The arrow beside an item shows its layers."
     },
     {
       "path": "/inventory-sites",
       "label": "Inventory Sites",
       "group": "Operations",
       "menu": "Operations › Inventory Sites",
-      "quickbooks": "Inventory Site List"
+      "quickbooks": "Inventory Site List",
+      "what": "Where your stock is kept (warehouses, stores, trucks) and the bins in each. A line that names no site uses the default site; moving stock between sites never changes your books.",
+      "first": "Click \"New Site\" for each place you keep stock, then add its bins. Adjust Quantity and Reorder Points are tabs here."
     },
     {
       "path": "/inventory-transfers",
       "label": "Transfer Inventory",
       "group": "Operations",
       "menu": "Operations › Transfer Inventory",
-      "quickbooks": "Transfer Inventory"
+      "quickbooks": "Transfer Inventory",
+      "what": "Move stock from one site (and bin) to another. A transfer changes where the quantity is, never its cost, so your books do not change.",
+      "first": "Click \"New Transfer\" (it needs two sites), pick the sites, add the items and quantities, then click Transfer."
     },
     {
       "path": "/landed-cost",
       "label": "Landed Cost",
       "group": "Operations",
       "menu": "Operations › Landed Cost",
-      "quickbooks": "Landed Cost"
+      "quickbooks": "Landed Cost",
+      "what": "Spread freight, duty or handling from a vendor bill onto the item receipts it belongs to. Units still on hand take the cost into inventory; units already sold send it to cost of goods sold.",
+      "first": "Enter the charge as an expense line on the bill, click \"Allocate Charges\", pick it and the receipts, Preview, then post."
     },
     {
       "path": "/customer-pricing",
@@ -5037,28 +5881,36 @@
       "label": "Expense Reports",
       "group": "Operations",
       "menu": "Operations › Expense Reports",
-      "quickbooks": "Expense Reports"
+      "quickbooks": "Expense Reports",
+      "what": "Pay an employee back for money they spent for the business. Reimburse posts it from a bank account; Edit or Delete fixes an unpaid report, and Void takes back a payment.",
+      "first": "Click \"New Report\", pick the employee and add a line for each expense. Then Submit it, and Reimburse to pay."
     },
     {
       "path": "/lists",
       "label": "Lists",
       "group": "Operations",
       "menu": "Operations › Lists",
-      "quickbooks": "Lists menu"
+      "quickbooks": "Lists menu",
+      "what": "The smaller lists in one place: Terms, Other Names, customer, vendor and job types, sales tax codes, payment methods, Ship Via, customer messages and vehicles, plus the list tools.",
+      "first": "Pick a list on the left and click \"New\" to add an entry. The pencil changes one; \"Make inactive\" hides it."
     },
     {
       "path": "/lists/multiple",
       "label": "Add/Edit Multiple",
       "group": "Operations",
       "menu": "Operations › Add/Edit Multiple",
-      "quickbooks": "Add/Edit Multiple List Entries"
+      "quickbooks": "Add/Edit Multiple List Entries",
+      "what": "Type or paste many customers, vendors or items at once in a grid, or change existing ones. Nothing is saved unless every row is correct.",
+      "first": "Pick the List and whether to add or edit, type or paste the rows, click \"Check rows\", then \"Save all\"."
     },
     {
       "path": "/companies",
       "label": "Companies",
       "group": "Setup",
       "menu": "Setup › Companies",
-      "quickbooks": "Open or Restore Company"
+      "quickbooks": "Open or Restore Company",
+      "what": "The companies you keep books for here. Open one to switch to it, rename it with the pencil, or archive one you no longer use: its books are kept and it can be restored.",
+      "first": "Click Open on a company to switch to it, or \"New Company\" to start another. \"Show archived\" lists archived ones to restore."
     },
     {
       "path": "/company-file",
@@ -5082,7 +5934,7 @@
       "group": "Setup",
       "menu": "Setup › Try it on a copy",
       "quickbooks": "Sandbox / practice file",
-      "what": "Opens a throwaway copy of your whole company file so you can practice or test a change. Emails, bank feeds and automatic backups are off there.",
+      "what": "Opens a throwaway copy of your whole company file so you can practice or test a change. Emails, scheduled reports and automatic backups are off there.",
       "first": "Click \"Try it on a copy\". When done, discard the copy or keep it as a training file."
     },
     {
@@ -5101,7 +5953,23 @@
       "menu": "Setup › Users & Roles",
       "quickbooks": "Set Up Users and Roles",
       "what": "Who can sign in to this company file and what each person may do. A role sets access per activity, such as Invoices or Receive Payments.",
-      "first": "Add a user and give them one or more roles, or clone a built-in role to make your own."
+      "first": "Add a user and give them one or more roles, or clone a built-in role to make your own.",
+      "tabs": [
+        {
+          "key": "/users/agents",
+          "title": "Agents",
+          "what": "AI agents you let into this file. For each kind of work choose Allow (does it alone), Ask (waits in Agent requests, where a person approves once or gives standing permission) or Never.",
+          "first": "Click an agent. Pause this agent stops it; an Admin can pause all. The Audit Trail and Agent Activity report keep the record.",
+          "more": [
+            "A preset is the starting point: Read only, Ask for every change (the usual choice), Trusted bookkeeper, or Full, with asks.",
+            "Anyone who may see Users & Roles > Users sees this tab. Only an Admin can add or remove an agent, or let one do more by itself: a higher preset, Allow, a higher limit or another folder.",
+            "Whoever may change users can make an agent stricter, pause it, or Revoke standing permission it was given. Nothing an agent already did is undone.",
+            "Standing permission lets an agent do requests like one a person approved by itself, for a while. It is never given for deleting, closed periods, settings, users, the company file or passwords.",
+            "An Admin can stop every agent at once with Pause all agents, on this tab and in the desktop app at the top of the window.",
+            "Each agent’s Activity lists its recent work and requests. The Audit Trail and the Agent Activity report keep the full record, including which kinds of numbers were shown to it and who approved."
+          ]
+        }
+      ]
     },
     {
       "path": "/users/permissions",
@@ -5166,7 +6034,7 @@
       "group": "Setup",
       "menu": "Setup › My Preferences",
       "quickbooks": "Edit > Preferences > My Preferences",
-      "what": "Your own settings, open to every user: the name and email address your forms are sent from, Bcc me, menus and more.",
+      "what": "Your own settings, open to every user: the name and email address your forms are sent from, a copy (Bcc) to yourself, menus and more.",
       "first": "Pick a category on the left, change what you need and save. Only you are affected."
     },
     {
@@ -5174,8 +6042,8 @@
       "label": "System Accounts",
       "group": "Setup",
       "menu": "Setup › System Accounts",
-      "quickbooks": "Accounts Ironbooks posts to (A/P, Inventory, COGS, Sales Tax, Payroll)",
-      "what": "The accounts Ironbooks posts to on its own: Accounts Payable, Inventory, Cost of Goods Sold, Sales Tax and Payroll Liabilities. A converted QuickBooks file may number them differently.",
+      "quickbooks": "Accounts Ironbooks posts to (A/R, A/P, Inventory, COGS, Sales Tax, Payroll)",
+      "what": "The accounts Ironbooks posts to on its own: Accounts Receivable and Payable, Inventory, Cost of Goods Sold, Sales Tax and Payroll Liabilities. A converted QuickBooks file may number them differently.",
       "first": "Check the account each line posts to. If one is wrong, choose the right account and click Save."
     },
     {
@@ -5192,7 +6060,9 @@
       "label": "Document Numbers",
       "group": "Setup",
       "menu": "Setup › Document Numbers",
-      "quickbooks": "Document numbering"
+      "quickbooks": "Document numbering",
+      "what": "The number each new invoice, estimate, order or other document gets next: the last one used plus one. Numbers may have letters, like INV-1001; the digits at the end count up.",
+      "first": "To start a new series, type the next number in \"Start the next one at\" and click Save."
     },
     {
       "path": "/templates",
@@ -5207,6 +6077,23 @@
       "group": "Setup",
       "menu": "Setup › AI & Automation",
       "quickbooks": "AI settings"
+    },
+    {
+      "path": "/invoices/send-forms",
+      "label": "Print & Send Forms",
+      "group": "Other",
+      "menu": null,
+      "quickbooks": "Print Forms / Send Forms",
+      "what": "Sales forms marked \"To be emailed\" or \"To be printed\" wait here to go out together. You can also email one customer statement.",
+      "first": "Choose To be emailed or To be printed, tick the forms, then click Send selected or Print selected."
+    },
+    {
+      "path": "/receipts/phone",
+      "label": "Send receipts from your phone",
+      "group": "Other",
+      "menu": null,
+      "what": "A short-lived link that lets your phone send receipt photos straight to this computer over your private network, not through a cloud service.",
+      "first": "Click \"Make a phone link\", scan the code with your phone’s camera, then photograph each receipt and tap Send."
     },
     {
       "path": "/reports/drilldown",
@@ -5237,6 +6124,209 @@
       "label": "Transactions",
       "group": "Other",
       "menu": null
+    },
+    {
+      "path": "/lists/billing-rates",
+      "label": "Billing Rate Levels",
+      "group": "Other",
+      "menu": "Operations › Lists › Billing Rate Levels",
+      "what": "Hourly rates used when billing time."
+    },
+    {
+      "path": "/lists/uom",
+      "label": "Units of Measure",
+      "group": "Other",
+      "menu": "Operations › Lists › Units of Measure",
+      "what": "Each, case of 12, box of 100: the units items are bought and sold in."
+    },
+    {
+      "path": "/lists/item-prices",
+      "label": "Change Item Prices",
+      "group": "Other",
+      "menu": "Operations › Lists › Change Item Prices",
+      "what": "Raise or lower many prices at once."
+    },
+    {
+      "path": "/invoices/statement-charges",
+      "label": "Statement Charges",
+      "group": "Other",
+      "menu": "Sales › Invoices › Statement Charges",
+      "what": "Add an amount to what a customer owes without sending an invoice; it shows on their next statement."
+    },
+    {
+      "path": "/invoices/retainage",
+      "label": "Retainage",
+      "group": "Other",
+      "menu": "Sales › Invoices › Retainage",
+      "what": "What customers still owe as held-back retainage, and Bill retainage when the work is accepted."
+    },
+    {
+      "path": "/reports/pl-percent",
+      "label": "P&L — % of Income",
+      "group": "Other",
+      "menu": "Reports › Report Center › P&L — % of Income",
+      "what": "Common-size income statement: each line as a % of income."
+    },
+    {
+      "path": "/reports/balance-sheet-classified",
+      "label": "Classified Balance Sheet",
+      "group": "Other",
+      "menu": "Reports › Report Center › Classified Balance Sheet",
+      "what": "Current and long-term assets and liabilities."
+    },
+    {
+      "path": "/reports/trial-balance",
+      "label": "Trial Balance",
+      "group": "Other",
+      "menu": "Reports › Report Center › Trial Balance",
+      "what": "All account debit and credit balances as of a date."
+    },
+    {
+      "path": "/reports/general-ledger",
+      "label": "General Ledger",
+      "group": "Other",
+      "menu": "Reports › Report Center › General Ledger",
+      "what": "Every account: beginning balance, transactions and ending balance."
+    },
+    {
+      "path": "/reports/transaction-detail",
+      "label": "Transaction Detail",
+      "group": "Other",
+      "menu": "Reports › Report Center › Transaction Detail",
+      "what": "Filterable journal-line listing with running totals."
+    },
+    {
+      "path": "/reports/cash-flow",
+      "label": "Statement of Cash Flows",
+      "group": "Other",
+      "menu": "Reports › Report Center › Statement of Cash Flows",
+      "what": "Operating, investing, and financing cash movements."
+    },
+    {
+      "path": "/reports/voided-deleted",
+      "label": "Voided/Deleted Transactions",
+      "group": "Other",
+      "menu": "Reports › Report Center › Voided/Deleted Transactions",
+      "what": "Every transaction voided or deleted, who did it and when."
+    },
+    {
+      "path": "/reports/closing-date-exceptions",
+      "label": "Closing Date Exceptions",
+      "group": "Other",
+      "menu": "Reports › Report Center › Closing Date Exceptions",
+      "what": "Changes made on or before the closing date with the closing date password."
+    },
+    {
+      "path": "/reports/ar-aging",
+      "label": "A/R Aging Summary",
+      "group": "Other",
+      "menu": "Reports › Report Center › A/R Aging Summary",
+      "what": "Outstanding customer balances bucketed by days past due."
+    },
+    {
+      "path": "/reports/ar-aging-detail",
+      "label": "A/R Aging Detail",
+      "group": "Other",
+      "menu": "Reports › Report Center › A/R Aging Detail",
+      "what": "Each open invoice listed under its aging bucket."
+    },
+    {
+      "path": "/reports/open-invoices",
+      "label": "Open Invoices",
+      "group": "Other",
+      "menu": "Reports › Report Center › Open Invoices",
+      "what": "Every unpaid invoice with its current balance due."
+    },
+    {
+      "path": "/reports/collections",
+      "label": "Collections Report",
+      "group": "Other",
+      "menu": "Reports › Report Center › Collections Report",
+      "what": "Overdue invoices grouped by customer with contact details."
+    },
+    {
+      "path": "/reports/ap-aging",
+      "label": "A/P Aging Summary",
+      "group": "Other",
+      "menu": "Reports › Report Center › A/P Aging Summary",
+      "what": "Vendor bills owed, bucketed by days past due."
+    },
+    {
+      "path": "/reports/ap-aging-detail",
+      "label": "A/P Aging Detail",
+      "group": "Other",
+      "menu": "Reports › Report Center › A/P Aging Detail",
+      "what": "Each open bill listed under its aging bucket."
+    },
+    {
+      "path": "/reports/statements",
+      "label": "Customer Statements",
+      "group": "Other",
+      "menu": "Reports › Report Center › Customer Statements",
+      "what": "Per-customer invoice and payment history statements."
+    },
+    {
+      "path": "/reports/1099",
+      "label": "1099 Summary",
+      "group": "Other",
+      "menu": "Reports › Report Center › 1099 Summary",
+      "what": "Annual vendor payments for 1099-NEC / 1099-MISC filing."
+    },
+    {
+      "path": "/reports/sales-by-customer",
+      "label": "Sales by Customer Summary",
+      "group": "Other",
+      "menu": "Reports › Report Center › Sales by Customer Summary",
+      "what": "Sales per customer and job over a date range."
+    },
+    {
+      "path": "/reports/sales-by-item",
+      "label": "Sales by Item Summary",
+      "group": "Other",
+      "menu": "Reports › Report Center › Sales by Item Summary",
+      "what": "Quantity, sales, COGS, and gross margin per item."
+    },
+    {
+      "path": "/reports/sales-by-rep",
+      "label": "Sales by Rep",
+      "group": "Other",
+      "menu": "Reports › Report Center › Sales by Rep",
+      "what": "Sales totals and earned commission per sales rep."
+    },
+    {
+      "path": "/reports/purchases-by-vendor",
+      "label": "Purchases by Vendor Summary",
+      "group": "Other",
+      "menu": "Reports › Report Center › Purchases by Vendor Summary",
+      "what": "Items bought from each vendor over a date range."
+    },
+    {
+      "path": "/reports/purchases-by-item",
+      "label": "Purchases by Item Summary",
+      "group": "Other",
+      "menu": "Reports › Report Center › Purchases by Item Summary",
+      "what": "Quantity and cost per item from vendor bills."
+    },
+    {
+      "path": "/reports/check-detail",
+      "label": "Check Detail",
+      "group": "Other",
+      "menu": "Reports › Report Center › Check Detail",
+      "what": "Every check written, with split lines and paid bills."
+    },
+    {
+      "path": "/reports/missing-checks",
+      "label": "Missing Checks",
+      "group": "Other",
+      "menu": "Reports › Report Center › Missing Checks",
+      "what": "Gaps in the check-number sequence per bank account."
+    },
+    {
+      "path": "/reports/deposit-detail",
+      "label": "Deposit Detail",
+      "group": "Other",
+      "menu": "Reports › Report Center › Deposit Detail",
+      "what": "Bank deposits with their deposited payments and lines."
     },
     {
       "path": "/help",

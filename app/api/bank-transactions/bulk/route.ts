@@ -7,6 +7,8 @@
  *   {
  *     bankAccountId: string;
  *     action: 'applyRules' | 'categorizeSuggested';
+ *     exchangeRate?: string | number;   — categorizeSuggested on a foreign-currency account:
+ *                                          the rate for the lines added (else the list's rate)
  *   }
  *
  * Response 200:
@@ -30,7 +32,7 @@ export async function POST(req: NextRequest) {
     const ctx = await getServerContext();
     const body = await requireJsonObject(req);
 
-    const { bankAccountId, action } = body ?? {};
+    const { bankAccountId, action, exchangeRate } = body ?? {};
 
     if (!bankAccountId) {
       return NextResponse.json({ error: 'bankAccountId is required.' }, { status: 400 });
@@ -46,7 +48,10 @@ export async function POST(req: NextRequest) {
     if (action === 'applyRules') {
       count = await bulkApplyRules(ctx, bankAccountId);
     } else {
-      count = await categorizeSuggested(ctx, bankAccountId);
+      if (exchangeRate != null && typeof exchangeRate !== 'string' && typeof exchangeRate !== 'number') {
+        return NextResponse.json({ error: 'exchangeRate must be a number, such as 1.10.' }, { status: 400 });
+      }
+      count = await categorizeSuggested(ctx, bankAccountId, { exchangeRate: exchangeRate ?? null });
     }
 
     return NextResponse.json({ count });

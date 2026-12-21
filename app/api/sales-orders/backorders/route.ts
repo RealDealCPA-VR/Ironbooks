@@ -2,6 +2,10 @@
  * GET /api/sales-orders/backorders — backorder report: every open / partially
  * invoiced sales-order line with remaining (uninvoiced) quantity, including
  * customer and item context. QB "Open Sales Orders by Item/Customer" data.
+ *
+ * No screen calls this route (gap audit F36-10): the screens show the same lines as the reports
+ * Open Sales Orders by Item / by Customer (report engine). It stays for agents (agent operation
+ * sales-orders.backorders), and must list what those reports list (legacyReports.gf-B040.test.ts).
  */
 import { NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

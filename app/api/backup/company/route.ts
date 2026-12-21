@@ -12,6 +12,7 @@
  * matching flags. Restore requires File Utilities 'delete' in the active company (route map).
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { readUpload } from '@/lib/net/requestBody';
 import { getServerContext } from '@/lib/context';
 import { createCompanyBackup, restoreCompanyBackup } from '@/lib/services/backup';
 import { ServiceError } from '@/lib/services/_base';
@@ -74,7 +75,8 @@ export async function POST(req: NextRequest) {
     if (!ctx.userId) throw new ServiceError('FORBIDDEN', 'Authentication required.');
     await assertExclusiveAccess(ctx, 'Restore'); // adds a NEW company: other companies untouched
 
-    const arrayBuffer = await req.arrayBuffer();
+    // readUpload: a file cut off on its way here says so, not "damaged" (lib/net/requestBody.ts).
+    const arrayBuffer = await readUpload(req, 'backup');
     if (!arrayBuffer.byteLength) {
       return NextResponse.json({ error: 'Request body is empty.' }, { status: 400 });
     }

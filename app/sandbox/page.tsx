@@ -38,7 +38,6 @@ import { ApiError } from '@/lib/client';
 
 const OFF_IN_SANDBOX = [
   'Sending email (invoices, statements, reminders)',
-  'Bank feed downloads',
   'Scheduled reports',
   'Automatic backups of your real file',
   'App update prompts (desktop)',
@@ -151,7 +150,7 @@ export default function SandboxPage() {
           <p className="text-sm text-navy/70 mb-3">
             {status?.trainingName ? <>&ldquo;{status.trainingName}&rdquo; is </> : 'This is '}a practice copy of
             {status?.sourceName ? <> &ldquo;{status.sourceName}&rdquo;</> : ' your company file'}. Nothing you do here
-            changes your real books, and emails, bank feeds, scheduled reports and automatic backups stay off.
+            changes your real books, and emails, scheduled reports and automatic backups stay off.
           </p>
           {isDesktop ? (
             <p className="text-sm text-navy/70">

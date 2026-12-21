@@ -76,4 +76,11 @@ describe('training-file help text', () => {
     expect(leaveTrainingHelp(true)).toMatch(/File > Open Company/);
     expect(leaveTrainingHelp(false)).toMatch(/BKA_DATA_DIR/);
   });
+
+  it('names no bank feed (gap audit F20-12: Ironbooks never connects to a bank, so none is switched off)', () => {
+    for (const desktop of [true, false]) {
+      expect(keepTrainingHelp(desktop)).not.toMatch(/bank.?feed/i);
+      expect(keepTrainingHelp(desktop)).toMatch(/emails stay off/);
+    }
+  });
 });

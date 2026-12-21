@@ -190,7 +190,7 @@ describe('the tools and the app agree on names', () => {
     );
     expect(new Set(TOOLS.map((t) => t.name)).size).toBe(TOOLS.length);
     // Well under the ~100 tools past which clients slow down and models choose badly (plan §6).
-    expect(TOOLS.length).toBe(82);
+    expect(TOOLS.length).toBe(83);
     expect(AGENT_ACTION_ROUTE).toBe('/api/agent/actions');
   });
 

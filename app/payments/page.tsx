@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { createLatestGate } from '@/lib/latestRequest';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { HandCoins, Plus } from 'lucide-react';
 import {
@@ -63,7 +64,7 @@ function cleanPaymentBody(body: PaymentBody): PaymentBody {
 }
 // cmdbar: "receive payment from Acme" opens Receive Payments with the customer picked.
 import { usePrefill } from '@/lib/commands/usePrefill';
-import { TransactionNav, useAdjacentTransactions } from '@/components/TransactionNav';
+import { TransactionNav } from '@/components/TransactionNav';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
 // salesar: Payment Method list entry (B7), credits split across invoices (C4), deep link.
 import { PaymentMethodField, usePaymentMethods } from '@/components/sales/FormLists';
@@ -309,14 +310,13 @@ function ReceivePaymentModal({
   paymentMethods = [],
   nav = null,
 }: ReceivePaymentModalProps) {
-  const today = todayISO();
   const prefs = usePreferences();
   // Preferences > Payments: once the user edits one side by hand, stop recalculating it.
   const [amountTouched, setAmountTouched] = useState(false);
   const [appsTouched, setAppsTouched] = useState(false);
 
   const [customerId, setCustomerId] = useState('');
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(() => todayISO());
   const [method, setMethod] = useState<string>('check');
   // B7: the Payment Method picker value — `pm:<list entry id>`, or `type:<type>` for a payment
   // saved before the list was used (lib/salesFormListsClient.ts).
@@ -400,7 +400,7 @@ function ReceivePaymentModal({
       setExchangeRate(editing.currency && editing.exchangeRate ? String(Number(editing.exchangeRate)) : '');
     } else {
       setCustomerId(prefillCustomerId ?? '');
-      setDate(today);
+      setDate(todayISO());
       setMethod('check');
       setMethodValue(defaultMethodValue(paymentMethods));
       setAmount('');
@@ -425,7 +425,9 @@ function ReceivePaymentModal({
     fixer.clear();
     setShowErrors(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editing, today, prefillCustomerId, prefillInvoiceId]);
+  // Today's date is read when the form opens, and is not a reason to run this again: with it in
+  // the list, a form left open past midnight was emptied at the next keystroke.
+  }, [open, editing, prefillCustomerId, prefillInvoiceId]);
 
   // B7: the Payment Method list arrives after the form opened — a new payment the user has not
   // touched moves onto the "Check" entry.
@@ -1762,14 +1764,40 @@ interface RefundPaymentModalProps {
 function RefundPaymentModal({ open, payment, accounts, onClose, onRefunded }: RefundPaymentModalProps) {
   const [bankAccountId, setBankAccountId] = useState('');
   const [amount, setAmount] = useState('');
+  // The refund check's date (today in YOUR calendar by default) and, for a foreign payment, the
+  // rate the bank paid it at: the service books the difference from the payment's own rate as a
+  // realized exchange gain / loss (refundPayment). Blank = the payment's rate, no gain or loss.
+  const [refundDate, setRefundDate] = useState(() => todayISO());
+  const [rate, setRate] = useState('');
+  const [homeCode, setHomeCode] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (open && payment) {
       setBankAccountId('');
       setAmount(Number(payment.unapplied).toFixed(2));
+      setRefundDate(todayISO());
+      setRate('');
     }
   }, [open, payment]);
+
+  // The home currency, to tell a foreign payment from one tagged with the home code.
+  useEffect(() => {
+    if (!open || !payment?.currency) return;
+    let cancelled = false;
+    api
+      .get<CurrencyRow[]>('/api/currencies')
+      .then((rows) => {
+        if (!cancelled) setHomeCode(((Array.isArray(rows) ? rows : []).find((c) => c.isBase)?.code ?? '').toUpperCase());
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, payment]);
+
+  const foreignCur =
+    payment?.currency && payment.currency.toUpperCase() !== homeCode ? payment.currency.toUpperCase() : null;
 
   // Refunds are paid from a bank or cash account (the server refuses A/R, inventory and the like);
   // Undeposited Funds is left out — a refund check is written on a bank account.
@@ -1783,12 +1811,17 @@ function RefundPaymentModal({ open, payment, accounts, onClose, onRefunded }: Re
       toast(`Only ${formatCurrency(payment.unapplied)} of this payment is unapplied.`, 'danger');
       return;
     }
+    if (!refundDate) { toast('Enter the refund date.', 'danger'); return; }
+    const typedRate = foreignCur ? rate.trim() : '';
+    if (typedRate && !(Number(typedRate) > 0)) { toast('Enter an exchange rate greater than zero, or leave it blank.', 'danger'); return; }
     setSaving(true);
     try {
       await api.post(`/api/payments/${payment.id}`, {
         action: 'refund',
         bankAccountId,
         amount,
+        date: refundDate,
+        ...(typedRate ? { exchangeRate: typedRate } : {}),
       });
       toast('Refund recorded.', 'success');
       onRefunded();
@@ -1840,6 +1873,11 @@ function RefundPaymentModal({ open, payment, accounts, onClose, onRefunded }: Re
         </div>
 
         <div>
+          <Label htmlFor="rf-date" required>Refund Date</Label>
+          <DateInput id="rf-date" value={refundDate} onChange={(e) => setRefundDate(e.target.value)} aria-required="true" />
+        </div>
+
+        <div>
           <Label htmlFor="rf-amount" required>Refund Amount</Label>
           <AmountInput
             id="rf-amount"
@@ -1848,6 +1886,25 @@ function RefundPaymentModal({ open, payment, accounts, onClose, onRefunded }: Re
             onChange={(e) => setAmount(e.target.value)}
           />
         </div>
+
+        {payment && foreignCur && (
+          <div>
+            <Label htmlFor="rf-rate">
+              Exchange rate on the refund date (1 {foreignCur} = ? {homeCode || 'home'})
+            </Label>
+            <Input
+              id="rf-rate"
+              inputMode="decimal"
+              placeholder={payment.exchangeRate ? `Blank = this payment's rate (${Number(payment.exchangeRate)})` : "Blank = this payment's rate"}
+              value={rate}
+              onChange={(e) => setRate(e.target.value)}
+            />
+            <p className="text-xs text-navy/50 mt-1">
+              This payment is in {foreignCur}. Enter the rate the bank paid the refund at: any difference from the
+              payment&apos;s own rate is recorded as an exchange gain or loss.
+            </p>
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -1858,6 +1915,40 @@ function RefundPaymentModal({ open, payment, accounts, onClose, onRefunded }: Re
 // ---------------------------------------------------------------------------
 
 const PAGE_SIZE = 50;
+
+/**
+ * Previous / Next of the Receive Payment form, over EVERY payment, as QuickBooks walks them: the
+ * server's neighbours of the open payment (GET /api/payments/[id]/adjacent), and from a new form
+ * the latest payment. They used to come from the list on screen, one page of 50 that may be
+ * filtered, so Previous stopped at the bottom of the page. Asked again when the list reloads (a
+ * save or a void can change the neighbours). Until the answer comes, the buttons are off.
+ */
+function usePaymentNeighbours(open: boolean, currentId: string | null, reloadKey: unknown) {
+  const [found, setFound] = useState<{ prev: { id: string } | null; next: { id: string } | null }>({ prev: null, next: null });
+  useEffect(() => {
+    setFound({ prev: null, next: null });
+    if (!open) return;
+    let live = true;
+    const ask = currentId
+      ? api
+          .get<{ previous: { id: string } | null; next: { id: string } | null }>(`/api/payments/${currentId}/adjacent`)
+          .then((r) => ({ prev: r.previous, next: r.next }))
+      : api
+          .get<{ payments: Payment[] } | Payment[]>('/api/payments?limit=1')
+          .then((d) => ({ prev: (Array.isArray(d) ? d : d.payments ?? [])[0] ?? null, next: null }));
+    ask
+      .then((r) => {
+        if (live) setFound(r);
+      })
+      .catch(() => {
+        /* No neighbours known: the buttons stay off; the form itself still works. */
+      });
+    return () => {
+      live = false;
+    };
+  }, [open, currentId, reloadKey]);
+  return found;
+}
 
 function PaymentsPageContent() {
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -1885,9 +1976,10 @@ function PaymentsPageContent() {
 
   /** Remounts the form: Revert / Clear, and moving to another payment (Previous / Next). */
   const [formKey, setFormKey] = useState(0);
-  const nav = useAdjacentTransactions(payments, editTarget?.id ?? null, (p) => p.date);
-  async function goTo(p: Payment) {
-    await openEdit(p);
+  const nav = usePaymentNeighbours(modalOpen || !!editTarget, editTarget?.id ?? null, payments);
+  async function goTo(p: { id: string }) {
+    // A newer request took over while this one loaded: leave the form it opened alone.
+    if (!(await openEdit(p as Payment))) return;
     setModalOpen(false);
     setFormKey((k) => k + 1);
   }
@@ -1895,11 +1987,21 @@ function PaymentsPageContent() {
   // QuickZoom from a report line (/reports/open → ?open=<id>): open that payment.
   useOpenParam((id) => void openEdit({ id } as Payment), !loading);
 
-  async function openEdit(p: Payment) {
+  // Only the last payment asked for opens: a slow answer for one clicked before it is dropped
+  // (lib/latestRequest.ts).
+  const openGate = useRef(createLatestGate());
+
+  /** True when this payment is the one now open (false: it failed, or a newer request won). */
+  async function openEdit(p: Payment): Promise<boolean> {
+    const isLatest = openGate.current.begin();
     try {
-      setEditTarget(await api.get<PaymentDetail>(`/api/payments/${p.id}`));
+      const detail = await api.get<PaymentDetail>(`/api/payments/${p.id}`);
+      if (!isLatest()) return false;
+      setEditTarget(detail);
+      return true;
     } catch (err: unknown) {
-      toastError(err, 'Could not open the payment.');
+      if (isLatest()) toastError(err, 'Could not open the payment.');
+      return false;
     }
   }
 

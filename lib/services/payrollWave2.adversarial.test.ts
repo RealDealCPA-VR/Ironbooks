@@ -18,7 +18,6 @@ import { createCompany, setClosingDate } from './company';
 import { trialBalance, balanceSheet } from './reports';
 import { createEmployee, editPaycheck, runPaycheck, updateEmployee, voidPaycheck } from './payroll';
 import {
-  assignWorkersCompCode,
   createLiabilityAdjustment,
   createWorkersCompCode,
   createYtdAdjustment,
@@ -448,6 +447,29 @@ describe('wave-2 payroll — adversarial QA', { timeout: 120_000 }, () => {
       }
     });
 
+    it('Void on the paycheck list refuses an unposted adjustment in a closed period too', async () => {
+      const e = await emp('Ytd', 'VoidClosed', '52000');
+      const adj = await createLiabilityAdjustment(ctx, {
+        employeeId: e.id,
+        date: d('2026-08-31'),
+        affectsAccounts: false, // year-to-date figures only: no journal entry
+        lines: [{ kind: 'tax', name: 'Federal Income Tax', amount: '25.00' }],
+      });
+      expect(adj.postedEntryId).toBeNull();
+      await setClosingDate(ctx, { closingDate: '2026-08-31' });
+      try {
+        await expect(voidPaycheck(ctx, adj.id)).rejects.toMatchObject({ code: 'PERIOD_CLOSED' });
+      } finally {
+        await setClosingDate(ctx, { closingDate: null });
+      }
+      const [row] = await ctx.db.select().from(paychecks).where(eq(paychecks.id, adj.id));
+      expect(row.voidedAt).toBeNull();
+      // With the period open again it can be voided.
+      await voidPaycheck(ctx, adj.id);
+      const [after] = await ctx.db.select().from(paychecks).where(eq(paychecks.id, adj.id));
+      expect(after.voidedAt).not.toBeNull();
+    });
+
     it('voiding a posted adjustment in a closed period is refused (adjustment stays active)', async () => {
       const e = await emp('Liab', 'VoidClosed', '52000');
       const adj = await createLiabilityAdjustment(ctx, {
@@ -502,13 +524,15 @@ describe('wave-2 payroll — adversarial QA', { timeout: 120_000 }, () => {
       await expect(createWorkersCompCode(ctx, { code: '', ratePer100: '1' })).rejects.toMatchObject({ code: 'VALIDATION' });
 
       const e = await emp('Comp', 'Round', '30', 'hourly');
-      await assignWorkersCompCode(ctx, e.id, code.id);
+      // The code is set the way the employee screen sets it (assignWorkersCompCode, which
+      // nothing else called, was removed in the gap audit F34-10).
+      await updateEmployee(ctx, e.id, { workersCompCodeId: code.id });
       const pc = await runPaycheck(ctx, { employeeId: e.id, payDate: d('2026-10-02'), grossPay: '333.33' });
       expect((await linesOf(pc.id))['employer_contribution:Workers Compensation (5403)']).toBe('1.17'); // 1.166655
       await assertBooksBalanced(ctx);
 
       const otherCode = await createWorkersCompCode(other, { code: '9999', ratePer100: '5' });
-      await expect(assignWorkersCompCode(ctx, e.id, otherCode.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(updateEmployee(ctx, e.id, { workersCompCodeId: otherCode.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
       const { updateWorkersCompCode } = await import('./payrollAdjustments');
       await updateWorkersCompCode(ctx, code.id, { isActive: false });

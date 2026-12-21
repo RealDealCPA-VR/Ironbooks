@@ -147,6 +147,43 @@ describe('undo service', () => {
     await expectBalanced();
   });
 
+  it('undo of an invoice with a percent discount keeps the discount in dollars (edit and void)', async () => {
+    // 10% of 200.00 is stored as discount 20.00 with discountType "percent".
+    const tenPercent = { ...invoiceInput('200.00', 'INV-PCT'), discount: '10', discountType: 'percent' as const };
+    const inv = await createInvoice(ctx, tenPercent);
+    expect(inv.total).toBe('180.00');
+    const arBefore = await balance('1200');
+
+    // Undo an edit: the invoice is 200.00 less 10% again, not less 20%.
+    const { token: editToken } = await track('invoices', 'update', inv.id, () =>
+      updateInvoice(ctx, inv.id, { ...tenPercent, memo: 'touched' }),
+    );
+    await performUndo(ctx, editToken);
+    const back = await getInvoice(ctx, inv.id);
+    expect(back.discount).toBe('20.00');
+    expect(back.discountType).toBe('percent');
+    expect(back.total).toBe('180.00');
+    expect(await balance('1200')).toBe(arBefore);
+
+    // Undo a void: the copy has the same total.
+    const { token: voidToken } = await track('invoices', 'void', inv.id, () => voidInvoice(ctx, inv.id));
+    const out = await performUndo(ctx, voidToken);
+    const copy = await getInvoice(ctx, out.newId!);
+    expect(copy.discount).toBe('20.00');
+    expect(copy.total).toBe('180.00');
+    expect(await balance('1200')).toBe(arBefore);
+
+    // A percent that cannot be recovered from the dollars (an odd stored amount) travels as dollars.
+    const odd = await createInvoice(ctx, { ...invoiceInput('10.00', 'INV-ODD'), discount: '0.01', discountType: 'amount' });
+    await db.update(invoices).set({ discountType: 'percent', discount: '0.01', subtotal: '1000.00' }).where(eq(invoices.id, odd.id));
+    const { token: oddToken } = await track('invoices', 'update', odd.id, () =>
+      updateInvoice(ctx, odd.id, { ...invoiceInput('1000.00', 'INV-ODD'), discount: '0.01', discountType: 'amount', memo: 'x' }),
+    );
+    await performUndo(ctx, oddToken);
+    expect((await getInvoice(ctx, odd.id)).discount).toBe('0.01');
+    await expectBalanced();
+  });
+
   it('undoes an invoice void by re-entering a copy with the same number, and says so', async () => {
     const inv = await createInvoice(ctx, invoiceInput('320.00', 'INV-900'));
     const arBefore = await balance('1200');

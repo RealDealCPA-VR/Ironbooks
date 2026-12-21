@@ -6,15 +6,17 @@
  * actuals (a fiscal year's actual amounts), Copy & adjust (into another year / as a forecast,
  * +/- a percentage) and Adjust amounts (+/- a percentage from a month on). Budget Overview and
  * Budget vs. Actual open as standard reports for the budget and the class / Customer:Job shown.
+ * The selected budget can be renamed or deleted (QB Edit > Delete Budget).
  */
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { BarChart2, Copy, History, Percent, Plus } from 'lucide-react';
+import { BarChart2, Copy, History, Pencil, Percent, Plus, Trash2 } from 'lucide-react';
 import {
   Badge,
   Select,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Input,
   Label,
@@ -511,6 +513,12 @@ export default function BudgetsPage() {
   }, []);
   // Budget tools (QB Create from actuals / Copy & adjust / Adjust Row Amounts).
   const [tool, setTool] = useState<'fill' | 'copy' | 'adjust' | null>(null);
+  // Rename and Delete of the selected budget (QB Edit > Delete Budget).
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameName, setRenameName] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   // ---------------------------------------------------------------------------
   // Load budget list
@@ -576,6 +584,45 @@ export default function BudgetsPage() {
     if (!selected) return;
     setSelected(await api.get<BudgetWithLines>(`/api/budgets/${selected.id}`));
     setVsActual(null);
+  }
+
+  async function handleRename() {
+    if (!selected) return;
+    const name = renameName.trim();
+    if (!name) {
+      toast('Budget name is required', 'danger');
+      return;
+    }
+    setRenaming(true);
+    try {
+      const b = await api.put<Budget>(`/api/budgets/${selected.id}`, { name });
+      setSelected((prev) => (prev && prev.id === b.id ? { ...prev, name: b.name } : prev));
+      setBudgets((prev) => prev.map((x) => (x.id === b.id ? { ...x, name: b.name } : x)));
+      setVsActual(null);
+      setRenameOpen(false);
+      toast(`${selected.isForecast ? 'Forecast' : 'Budget'} renamed`, 'success');
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to rename', 'danger');
+    } finally {
+      setRenaming(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!selected) return;
+    setDeleting(true);
+    try {
+      await api.del(`/api/budgets/${selected.id}`);
+      toast(`"${selected.name}" deleted`, 'success');
+      setBudgets((prev) => prev.filter((x) => x.id !== selected.id));
+      setSelected(null);
+      setVsActual(null);
+      setDeleteOpen(false);
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to delete', 'danger');
+    } finally {
+      setDeleting(false);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -743,6 +790,23 @@ export default function BudgetsPage() {
                     >
                       {selected.isForecast ? 'Forecast' : 'Budget'} vs. Actual report
                     </Link>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-electric hover:underline"
+                      onClick={() => {
+                        setRenameName(selected.name);
+                        setRenameOpen(true);
+                      }}
+                    >
+                      <Pencil className="h-3 w-3" /> Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-red-500 hover:underline"
+                      onClick={() => setDeleteOpen(true)}
+                    >
+                      <Trash2 className="h-3 w-3" /> Delete
+                    </button>
                   </div>
                 </div>
                 <div className="flex gap-1">
@@ -911,6 +975,52 @@ export default function BudgetsPage() {
           }}
         />
       )}
+
+      {/* Rename the selected budget or forecast */}
+      <Modal
+        open={renameOpen && !!selected}
+        onClose={() => setRenameOpen(false)}
+        title={`Rename ${selected?.isForecast ? 'Forecast' : 'Budget'}`}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRenameOpen(false)} disabled={renaming}>
+              Cancel
+            </Button>
+            <Button loading={renaming} onClick={handleRename}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <div>
+          <Label htmlFor="budget-rename">Name</Label>
+          <Input
+            id="budget-rename"
+            maxLength={255}
+            value={renameName}
+            onChange={(e) => setRenameName(e.target.value)}
+            autoFocus
+          />
+          <p className="mt-1 text-xs text-navy/50">Its amounts, fiscal year and type stay as they are.</p>
+        </div>
+      </Modal>
+
+      {/* Delete the selected budget or forecast (QB Edit > Delete Budget) */}
+      <ConfirmDialog
+        open={deleteOpen && !!selected}
+        title={`Delete ${selected?.isForecast ? 'Forecast' : 'Budget'}`}
+        message={
+          <>
+            Delete <strong className="text-navy">{selected?.name}</strong> (FY{selected?.fiscalYear}) and every
+            amount in it? This cannot be undone. Nothing in your books changes: budgets are never posted.
+          </>
+        }
+        confirmLabel="Yes, Delete"
+        tone="danger"
+        loading={deleting}
+        onConfirm={handleDelete}
+        onClose={() => setDeleteOpen(false)}
+      />
 
       {/* New Budget modal */}
       <NewBudgetModal

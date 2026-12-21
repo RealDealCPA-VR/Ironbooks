@@ -1,4 +1,8 @@
 /**
+ * GET /api/year-end-close
+ * The years already closed (posted closing entries) and the most recent fiscal year that has ended,
+ * so the Year-End Close screen starts on that year and warns before a running year is sent.
+ *
  * POST /api/year-end-close
  * Body: { fiscalYear: number }
  *
@@ -11,9 +15,11 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
-import { yearEndClose } from '@/lib/services/fiscalClose';
+import { yearEndClose, yearEndCloseStatus } from '@/lib/services/fiscalClose';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
+import { bodyValidationError } from '@/lib/validation/helpers';
+import { yearEndCloseSchema } from '@/lib/validation/fiscalClose';
 
 function errorResponse(err: unknown) {
   if (err instanceof ServiceError) {
@@ -22,6 +28,15 @@ function errorResponse(err: unknown) {
   }
   console.error('[year-end-close] error:', err);
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+}
+
+export async function GET() {
+  try {
+    const ctx = await getServerContext();
+    return NextResponse.json(await yearEndCloseStatus(ctx));
+  } catch (err) {
+    return errorResponse(err);
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -36,6 +51,10 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    // The body as agents read it described (lib/validation/fiscalClose.ts). The check above answers
+    // first, and it refuses nothing that check lets through.
+    const checked = yearEndCloseSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
 
     const result = await yearEndClose(ctx, { fiscalYear });
 

@@ -39,7 +39,7 @@ import { computeDiscount, computeDueDate, describeTerms } from './termsMath';
 import { dueDateFor, resolveTermsRef } from './terms';
 import { createEntry, listEntries, removeEntry, updateEntry } from './simpleLists';
 import { addNote, listNotes } from './notes';
-import { createTodo, listTodos, updateTodo } from './todos';
+import { createTodo, listTodos, parseTodoBody, updateTodo } from '../todos';
 import { assignBillingRateLevel, createBillingRateLevel, resolveBillingRate } from './billingRates';
 import { convertToBase, createUomSet, toBaseQuantity, updateUomSet } from './uom';
 import { createItemWithOpeningStock } from './openingStock';
@@ -49,7 +49,7 @@ import { bulkSave } from './bulk';
 import { changeItemPrices, createPurchaseOrdersFromReorder, stockStatusByVendor } from './itemTools';
 import { inventoryCenterList, inventoryItemDetail } from './inventoryCenter';
 import { findReferences } from './references';
-import { resolvePaymentMethod } from './paymentMethods';
+import { resolvePaymentMethod } from '../salesFormLists';
 import { assignJobType } from './jobTypes';
 import { jobs as jobsTable } from '@/lib/db/schema';
 import { setComponents } from '../combinedTax';
@@ -161,11 +161,14 @@ describe('simple lists + Terms list', () => {
   });
 
   it('maps payment method list entries to the payment enum', async () => {
-    expect(await resolvePaymentMethod(ctx, 'Visa')).toMatchObject({ type: 'credit_card' });
+    // The resolver the payment and sales receipt forms use (the old lists/paymentMethods.ts hook
+    // was never adopted and is gone): a list entry stores its type, whatever method was sent.
+    const visa = (await listEntries(ctx, 'payment-methods')).find((e) => e.name === 'Visa')!;
+    expect(await resolvePaymentMethod(ctx, { paymentMethodId: visa.id, method: 'cash' })).toEqual({ paymentMethodId: visa.id, method: 'credit_card' });
     const custom = await createEntry(ctx, 'payment-methods', { name: 'Venmo', type: 'other' });
-    expect(await resolvePaymentMethod(ctx, custom.id)).toMatchObject({ id: custom.id, type: 'other' });
-    expect(await resolvePaymentMethod(ctx, 'check')).toMatchObject({ type: 'check' });
-    await expect(resolvePaymentMethod(ctx, 'Bitcoin')).rejects.toThrow(/not found/i);
+    expect(await resolvePaymentMethod(ctx, { paymentMethodId: custom.id })).toEqual({ paymentMethodId: custom.id, method: 'other' });
+    expect(await resolvePaymentMethod(ctx, { paymentMethodId: null, method: 'check' })).toEqual({ paymentMethodId: null, method: 'check' });
+    await expect(resolvePaymentMethod(ctx, { paymentMethodId: '00000000-0000-4000-8000-000000000000' })).rejects.toThrow(/not found/i);
   });
 
   it('customers and items follow their sales tax code; resale number is kept', async () => {
@@ -191,11 +194,12 @@ describe('notes, to-dos, billing rates, U/M, tax rate edit, vehicles', () => {
     const notes = await listNotes(ctx, 'customer', c.id);
     expect(notes.map((n) => n.body)).toEqual(['Second call', 'First call']);
     await expect(addNote(ctx, { entityType: 'vendor', entityId: c.id, body: 'x' })).rejects.toThrow(/not found/i);
-    const todo = await createTodo(ctx, { title: 'Call back', entityType: 'customer', entityId: c.id, dueDate: '2026-03-01T00:00:00.000Z', priority: 'high' });
-    expect((await listTodos(ctx, { entityType: 'customer', entityId: c.id }))[0].entityName).toBe('Noted Customer');
-    const done = await updateTodo(ctx, todo.id, { status: 'done' });
+    // The one To Do list (lib/services/todos.ts), with the old Lists field names as /api/todos reads them.
+    const todo = await createTodo(ctx, parseTodoBody({ title: 'Call back', entityType: 'customer', entityId: c.id, dueDate: '2026-03-01T00:00:00.000Z', priority: 'high' }));
+    expect((await listTodos(ctx, { status: 'all', entityType: 'customer', entityId: c.id }))[0].entityName).toBe('Noted Customer');
+    const done = await updateTodo(ctx, todo.id, parseTodoBody({ status: 'done' }));
     expect(done.completedAt).not.toBeNull();
-    await expect(createTodo(ctx, { title: 'Half link', entityType: 'customer' })).rejects.toThrow(/both/);
+    await expect(createTodo(ctx, parseTodoBody({ title: 'Half link', entityType: 'customer' }))).rejects.toThrow(/both/);
   });
 
   it('resolves billing rates by level, falling back to the item price', async () => {

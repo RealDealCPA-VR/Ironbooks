@@ -3,9 +3,9 @@
  * A "company file" maps to a PGlite data directory (see lib/db). For now we operate on the
  * active database; multi-file management is layered on in the Electron shell.
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { requireRole } from './rbac';
-import { accounts, aiSettings, companies, currencies, users, userCompanies } from '@/lib/db/schema';
+import { accounts, aiSettings, companies, currencies, monthEndCloses, users, userCompanies } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
 import { ServiceError, inTransaction, notFound, validation, writeAudit } from './_base';
 import { hashPassword, verifyPassword } from '@/lib/auth';
@@ -597,8 +597,38 @@ export async function setClosingDate(
       newValues: { closingDate: after.closingDate, hasPassword: after.hasPassword },
     });
 
+    await reopenMonthEndClosesAfter(tx, after.closingDate);
+
     return ctx.access ? { ...after, currentPasswordRequired: after.hasPassword && !access.isAdmin } : after;
   });
+}
+
+/**
+ * A month closed with the month-end wizard stays closed only while the closing date covers it.
+ * When the date moves back before its period end (or is cleared), the month is open again for
+ * good: its checklist can be changed now, so closing a later month afterwards must not show it as
+ * closed by the earlier person on the earlier day. Each month reopened gets its own audit row, and
+ * its version moves on, so a checklist screen still showing it closed is refused on its next save.
+ */
+async function reopenMonthEndClosesAfter(ctx: ServiceContext, closingDate: string | null): Promise<void> {
+  const conds = [eq(monthEndCloses.companyId, ctx.companyId), eq(monthEndCloses.status, 'closed')];
+  if (closingDate) conds.push(gt(monthEndCloses.periodEnd, closingDate));
+  const rows = await ctx.db.select().from(monthEndCloses).where(and(...conds));
+  for (const row of rows) {
+    // Past the previous version even inside the same millisecond (as monthEndClose.ts saveRow).
+    const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1));
+    await ctx.db
+      .update(monthEndCloses)
+      .set({ status: 'open', closedAt: null, closedBy: null, updatedAt: now })
+      .where(eq(monthEndCloses.id, row.id));
+    await writeAudit(ctx, {
+      action: 'update',
+      entityType: 'month_end_close',
+      entityId: row.id,
+      oldValues: { periodEnd: row.periodEnd, status: 'closed', closedAt: row.closedAt?.toISOString() ?? null, closedBy: row.closedBy },
+      newValues: { periodEnd: row.periodEnd, status: 'open', closingDate, reason: 'The closing date moved back before this period end.' },
+    });
+  }
 }
 
 /** 'YYYY-MM-DD' naming a day that exists (not 2026-02-30, not 2026-13-01). */

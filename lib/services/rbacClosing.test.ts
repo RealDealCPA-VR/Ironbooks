@@ -1,7 +1,7 @@
 /**
  * rbac-closing package tests:
  *  - RBAC enforcement: viewer contexts are read-only app-wide (central choke-point in
- *    _base.ts writeAudit/inTransaction + assertWrite), member listing/role changes.
+ *    _base.ts writeAudit/inTransaction + assertWrite), member roles/role changes.
  *  - Closing date + password: assertPeriodOpen blocks postings/voids dated on/before
  *    companies.settings.closingDate unless ctx.closingDateOverride is set.
  */
@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { getDb, closeDb, type DB } from '@/lib/db';
 import { users, companies, userCompanies } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
-import { assertWrite, listMembers, setMemberRole, getRole } from './rbac';
+import { assertWrite, setMemberRole, getRole } from './rbac';
 import {
   getClosingDateSettings,
   setClosingDate,
@@ -111,8 +111,7 @@ describe('RBAC enforcement + closing date', () => {
   describe('viewer is read-only app-wide', () => {
     it('lets a viewer read (reports/lists)', async () => {
       await expect(listPeriods(viewerCtx)).resolves.toEqual([]);
-      const members = await listMembers(viewerCtx);
-      expect(members.length).toBe(4);
+      expect(await getRole(viewerCtx)).toBe('viewer');
     });
 
     it('blocks a viewer from posting a journal entry (central choke-point)', async () => {
@@ -137,14 +136,9 @@ describe('RBAC enforcement + closing date', () => {
   });
 
   describe('member management', () => {
-    it('lists members with the owner flagged', async () => {
-      const members = await listMembers(ownerCtx);
-      const owner = members.find((m) => m.email === 'owner@rc.local');
-      expect(owner).toMatchObject({ role: 'owner', isOwner: true });
-      expect(members.find((m) => m.email === 'member2@rc.local')).toMatchObject({
-        role: 'viewer',
-        isOwner: false,
-      });
+    it("reads each member's role, the company owner as owner", async () => {
+      expect(await getRole(ownerCtx)).toBe('owner');
+      expect(await getRole({ db, companyId, userId: member2Id })).toBe('viewer');
     });
 
     it('lets an admin/owner change a member role', async () => {
@@ -163,9 +157,7 @@ describe('RBAC enforcement + closing date', () => {
     });
 
     it("never changes the company owner's role", async () => {
-      const members = await listMembers(ownerCtx);
-      const owner = members.find((m) => m.isOwner)!;
-      await expect(setMemberRole(ownerCtx, owner.userId, 'viewer')).rejects.toMatchObject({
+      await expect(setMemberRole(ownerCtx, ownerCtx.userId!, 'viewer')).rejects.toMatchObject({
         code: 'FORBIDDEN',
       });
     });

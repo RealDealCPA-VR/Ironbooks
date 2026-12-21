@@ -25,6 +25,16 @@ export const PLANNING_CLASSES: ClassificationMap = {
     describe: 'Add sales tax agency {name}',
     why: 'Sales tax setup: the agency is what sales tax items report to and what Pay Sales Tax pays (plan section 8 puts agencies under settings).',
   },
+  'PATCH /api/tax-agencies/[id]': {
+    class: 'settings',
+    describe: 'Change sales tax agency {id}',
+    why: 'Sales tax setup, like adding an agency: the name is how the agency is picked on the Sales Tax Items list and shown on Pay Sales Tax, the liability account widens which entries the Sales Tax Liability report and Pay Sales Tax count, and making it inactive takes it off the pick-lists (refused while an active sales tax item is paid to it). Nothing is posted.',
+  },
+  'DELETE /api/tax-agencies/[id]': {
+    class: 'remove',
+    describe: 'Delete sales tax agency {id}',
+    why: 'Deletes the agency for good; nothing in the app brings it back. Refused while any sales tax item, combined-rate part, payment, adjustment or fixed line names it, so only an agency nothing uses can go, and nothing in the books changes.',
+  },
 
   // Sales tax items (rates) and the parts of a combined rate: sales tax setup.
   'GET /api/tax-rates': { class: 'read', describe: 'List sales tax items' },
@@ -92,6 +102,13 @@ export const PLANNING_CLASSES: ClassificationMap = {
     class: 'change',
     describe: 'Set the amount of budget {id} for account {accountId} in month {month} to {amount}',
   },
+  // id: the rule would say "replace" (a PUT beside a PATCH), but it only renames.
+  'PUT /api/budgets/[id]': { class: 'change', id: 'budgets.rename', describe: 'Rename budget {id} to {name}' },
+  'DELETE /api/budgets/[id]': {
+    class: 'remove',
+    describe: 'Delete budget {id} with all its amounts',
+    why: 'Deletes the budget or forecast and every amount in it for good; nothing in the app brings it back.',
+  },
   'GET /api/budgets/[id]/vs-actual': { class: 'read', describe: 'Compare budget {id} with the actual amounts' },
   'POST /api/budgets/[id]/adjust': {
     class: 'bulk',
@@ -123,6 +140,7 @@ export const PLANNING_CLASSES: ClassificationMap = {
   // Mileage log.
   'GET /api/mileage': { class: 'read', describe: 'List mileage trips or the mileage summary' },
   'POST /api/mileage': { class: 'enter', describe: 'Log a mileage trip ({miles} miles)' },
+  'PATCH /api/mileage/[id]': { class: 'change', describe: 'Change mileage trip {id}' },
   'DELETE /api/mileage/[id]': { class: 'remove', describe: 'Delete mileage trip {id}' },
 
   // Fixed assets and their monthly depreciation.
@@ -134,6 +152,12 @@ export const PLANNING_CLASSES: ClassificationMap = {
     describe: 'Post depreciation for fixed asset {id} on {date}',
     why: 'Posts one month of depreciation for this one asset as a new journal entry (refused when that month is already posted), so it is entry, not a depreciation run across assets. The first post may also add the Depreciation Expense and Accumulated Depreciation accounts.',
     amountField: 'periodAmount',
+  },
+  'PATCH /api/fixed-assets/[id]': { class: 'change', describe: 'Edit fixed asset {id}' },
+  'DELETE /api/fixed-assets/[id]': {
+    class: 'change',
+    describe: 'Make fixed asset {id} inactive',
+    why: 'Only makes the asset inactive (deactivateAsset): nothing is posted or deleted, and PATCH { isActive: true } makes it active again.',
   },
 
   // Loan Manager: loans, their payments and What If scenarios.
@@ -149,7 +173,12 @@ export const PLANNING_CLASSES: ClassificationMap = {
   'DELETE /api/loans/[id]': {
     class: 'remove',
     describe: 'Remove loan {id} from the Loan Manager',
-    why: 'Takes the loan off the Loan Manager. Its checks and bills stay on the books, but no screen or route puts the loan back.',
+    why: 'Takes the loan off the Loan Manager. Its checks and bills stay on the books. POST /api/loans/[id]/restore puts the loan back.',
+  },
+  'POST /api/loans/[id]/restore': {
+    class: 'change',
+    describe: 'Put removed loan {id} back on the Loan Manager',
+    why: 'Puts a loan that was removed from the Loan Manager back on its list. Nothing on the books changes. The body is empty.',
   },
   'POST /api/loans/[id]/payments': {
     class: 'enter',

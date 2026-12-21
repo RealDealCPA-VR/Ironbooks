@@ -324,6 +324,3 @@ export function isCurrentLiability(a: AcctLike): boolean {
   if (a.type !== 'liability') return false;
   return BY_SUBTYPE.get(a.subtype ?? '')?.section !== 'long_term_liability';
 }
-export function isLongTermLiability(a: AcctLike): boolean {
-  return a.type === 'liability' && a.subtype === 'long_term_liability';
-}

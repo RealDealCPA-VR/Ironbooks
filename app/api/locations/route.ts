@@ -1,5 +1,6 @@
 /**
- * GET  /api/locations  — list active locations for the current company.
+ * GET  /api/locations  — list active locations for the current company
+ *                        (?includeInactive=true lists inactive ones too, for the Tracking page).
  * POST /api/locations  — create a new location.
  *
  * POST body: { name: string }
@@ -21,10 +22,11 @@ function errorResponse(err: unknown) {
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const ctx = await getServerContext();
-    const list = await listLocations(ctx);
+    const includeInactive = req?.nextUrl?.searchParams.get('includeInactive') === 'true';
+    const list = await listLocations(ctx, { includeInactive });
     return NextResponse.json(list);
   } catch (err) {
     return errorResponse(err);

@@ -86,16 +86,33 @@ export default function MemorizeButton({
   // Ctrl+M (QB Memorize) — works from inside form fields too.
   const startRef = React.useRef(start);
   startRef.current = start;
+  const openRef = React.useRef(open);
+  openRef.current = open;
   React.useEffect(() => {
     if (!shortcut) return;
+    let pending = 0;
     function onKey(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === MEMORIZE_SHORTCUT) {
         e.preventDefault();
-        startRef.current();
+        // Already asking for the name and schedule: starting again would throw away what was
+        // typed there (a second Ctrl+M, or the key held down).
+        if (openRef.current || e.repeat) return;
+        // Leave the field first, as a click on the button does: an amount being typed
+        // (QuickMath "100+50"), a picker or a date commits when its field is left. Then take the
+        // form on the next tick, once React has applied that last change.
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+        window.clearTimeout(pending);
+        pending = window.setTimeout(() => {
+          if (!openRef.current) startRef.current();
+        }, 0);
       }
     }
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.clearTimeout(pending);
+      window.removeEventListener('keydown', onKey, true);
+    };
   }, [shortcut]);
 
   async function save() {

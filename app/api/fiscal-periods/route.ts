@@ -7,7 +7,8 @@ import { getServerContext } from '@/lib/context';
 import { listPeriods, closePeriod } from '@/lib/services/fiscalPeriods';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
-import { parseDateInput } from '@/lib/validation/helpers';
+import { bodyValidationError, parseDateInput } from '@/lib/validation/helpers';
+import { closeFiscalPeriodSchema } from '@/lib/validation/fiscalClose';
 
 function errorResponse(err: unknown) {
   if (err instanceof ServiceError) {
@@ -46,6 +47,10 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    // The body as agents read it described (lib/validation/fiscalClose.ts). The checks above
+    // answer first, and it refuses nothing they let through.
+    const checked = closeFiscalPeriodSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
     const period = await closePeriod(ctx, { periodStart, periodEnd });
     return NextResponse.json(period, { status: 201 });
   } catch (err) {

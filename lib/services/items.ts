@@ -57,7 +57,7 @@ export interface CreateItemInput {
   preferredVendorId?: string | null;
   /** Sales Tax Code list entry; when set, `taxable` follows the code's taxable flag. */
   salesTaxCodeId?: string | null;
-  /** Unit of measure set (quantities on lines convert to the set's base unit). */
+  /** Unit of measure set: stock is counted in its base unit. Document lines take no unit yet. */
   uomSetId?: string | null;
 }
 
@@ -81,7 +81,7 @@ export interface UpdateItemInput {
   preferredVendorId?: string | null;
   /** Sales Tax Code list entry; when set, `taxable` follows the code's taxable flag. */
   salesTaxCodeId?: string | null;
-  /** Unit of measure set (quantities on lines convert to the set's base unit). */
+  /** Unit of measure set: stock is counted in its base unit. Document lines take no unit yet. */
   uomSetId?: string | null;
 }
 

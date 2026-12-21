@@ -917,17 +917,35 @@ describe('item 8: the person is told when the balance is not in the account docu
     expect((await arApReconciliation(ctx)).ap.inBalance).toBe(true);
   });
 
-  it('A/R in "11000 A/R - Trade": the two accounts together are the receivables', async () => {
+  it('A/R in "11000 A/R - Trade": the preview and the result point to System Accounts, and choosing the account there settles it', async () => {
+    // Gap F04-05: Accounts Receivable is a role under System Accounts, so A/R gets the advice A/P gets.
     const ctx = await newCompany('AR note');
-    await createAccount(ctx, { code: '11000', name: 'A/R - Trade', type: 'asset', subtype: 'accounts_receivable' });
+    const trade = await createAccount(ctx, { code: '11000', name: 'A/R - Trade', type: 'asset', subtype: 'accounts_receivable' });
     await glOpening(ctx, [{ code: '11000', debit: '1800.00' }, { code: '3000', credit: '1800.00' }]);
     const own = `1200 ${(await acct(ctx, '1200')).name}`;
     const note =
       `Invoices post to ${own}, and the balance brought over from QuickBooks stays in 11000 A/R - Trade. ` +
-      `Together these accounts are your receivables: payments on these invoices show in ${own}.`;
+      'To keep your receivables in one account, choose 11000 A/R - Trade for Accounts Receivable under Setup > System Accounts before you enter any invoices or receive any payments.';
     expect((await previewOpenItems(ctx, { file: file(OPEN_INVOICES_CSV) })).heldElsewhere).toBe(note);
     const r = await importOpenItems(ctx, { file: file(OPEN_INVOICES_CSV), alreadyInGl: true });
     expect(r.issues.filter((i) => i.reason === 'note').map((i) => [i.name, i.message])).toEqual([['Accounts Receivable', note]]);
+
+    // What the note tells the person to do is accepted after the import, and then nothing is left
+    // to say: a payment on an imported invoice comes off the account that holds its balance.
+    await setAccountRole(ctx, 'accounts_receivable', trade.id);
+    expect((await previewOpenItems(ctx, { file: file(OPEN_INVOICES_CSV) })).heldElsewhere).toBeNull();
+    const inv = (await ctx.db.select().from(invoices).where(eq(invoices.companyId, ctx.companyId))).find((i) => i.balanceDue === '1000.00')!;
+    await receivePayment(ctx, {
+      customerId: inv.customerId,
+      date: new Date('2026-01-12T00:00:00Z'),
+      method: 'check',
+      amount: '400.00',
+      depositAccountId: (await acct(ctx, '1050')).id,
+      applications: [{ invoiceId: inv.id, amountApplied: '400.00' }],
+    });
+    expect(await ledger(ctx, '11000')).toBe('1400.00');
+    expect(await ledger(ctx, '1200')).toBe('0.00');
+    expect((await arApReconciliation(ctx)).ar).toMatchObject({ control: '1400.00', aging: '1400.00', inBalance: true });
   });
 
   it('nothing is said when the balance is in the account documents post to, or without a General Ledger import', async () => {
@@ -1236,6 +1254,39 @@ describe('item 8: the line about another account is given only when it is true a
     });
     await expect(setAccountRole(ctx, 'accounts_payable', trade.id)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect((await previewOpenItems(ctx, { file: file(UNPAID_BILLS_CSV) })).heldElsewhere).toBeNull();
+  });
+
+  it('A/R in two other accounts: the two accounts together are the receivables, without advice no setting can carry out', async () => {
+    const ctx = await newCompany('AR in two others');
+    await createAccount(ctx, { code: '11000', name: 'A/R - Trade', type: 'asset', subtype: 'accounts_receivable' });
+    await createAccount(ctx, { code: '11500', name: 'A/R - Retail', type: 'asset', subtype: 'accounts_receivable' });
+    await glOpening(ctx, [{ code: '11000', debit: '1500.00' }, { code: '11500', debit: '300.00' }, { code: '3000', credit: '1800.00' }]);
+    const own = `1200 ${(await acct(ctx, '1200')).name}`;
+    expect((await previewOpenItems(ctx, { file: file(OPEN_INVOICES_CSV) })).heldElsewhere).toBe(
+      `Invoices post to ${own}, and the balance brought over from QuickBooks stays in 11000 A/R - Trade and 11500 A/R - Retail. ` +
+        `Together these accounts are your receivables: payments on these invoices show in ${own}.`,
+    );
+  });
+
+  it('A/R: once a payment is received on an imported invoice, System Accounts would refuse the change, and the line is no longer shown', async () => {
+    const ctx = await newCompany('AR note, then a payment');
+    const trade = await createAccount(ctx, { code: '11000', name: 'A/R - Trade', type: 'asset', subtype: 'accounts_receivable' });
+    await glOpening(ctx, [{ code: '11000', debit: '1800.00' }, { code: '3000', credit: '1800.00' }]);
+    await importOpenItems(ctx, { file: file(OPEN_INVOICES_CSV), alreadyInGl: true });
+    expect((await previewOpenItems(ctx, { file: file(OPEN_INVOICES_CSV) })).heldElsewhere).toContain(
+      'under Setup > System Accounts before you enter any invoices or receive any payments.',
+    );
+    const inv = (await ctx.db.select().from(invoices).where(eq(invoices.companyId, ctx.companyId))).find((i) => i.balanceDue === '1000.00')!;
+    await receivePayment(ctx, {
+      customerId: inv.customerId,
+      date: new Date('2026-01-12T00:00:00Z'),
+      method: 'check',
+      amount: '400.00',
+      depositAccountId: (await acct(ctx, '1050')).id,
+      applications: [{ invoiceId: inv.id, amountApplied: '400.00' }],
+    });
+    await expect(setAccountRole(ctx, 'accounts_receivable', trade.id)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect((await previewOpenItems(ctx, { file: file(OPEN_INVOICES_CSV) })).heldElsewhere).toBeNull();
   });
 });
 

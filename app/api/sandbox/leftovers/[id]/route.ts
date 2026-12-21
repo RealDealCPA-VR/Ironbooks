@@ -2,14 +2,17 @@
  * Copies of this company file left over from an earlier sandbox (e.g. the web server restarted
  * while in the sandbox, which brings it back on the real file).
  *
- * POST   /api/sandbox/leftovers/[id] → re-open that copy as the sandbox (same rules as starting one)
- * DELETE /api/sandbox/leftovers/[id] → delete that copy
+ * POST   /api/sandbox/leftovers/[id] → re-open that copy as the sandbox (same rules as starting one,
+ *                                       only at the computer that holds the company file)
+ * DELETE /api/sandbox/leftovers/[id] → delete that copy (the server stays on the real file, so
+ *                                       the host's desktop shell has nothing to follow)
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { routeError } from '@/lib/routeErrors';
 import { discardLeftoverSandbox, resumeSandbox } from '@/lib/services/sandbox';
 import { heldUnlock, reissueUnlockCookie } from '@/lib/sandboxUnlock';
+import { HOST_ONLY_ACTION_MESSAGE, hostOnlyResponse, isRemoteRequest } from '@/lib/net/hostOnly';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -20,6 +23,7 @@ interface RouteParams {
 export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
     const ctx = await getServerContext();
+    if (isRemoteRequest(req)) return hostOnlyResponse(HOST_ONLY_ACTION_MESSAGE);
     const { id } = await params;
     const held = await heldUnlock();
     return reissueUnlockCookie(NextResponse.json(await resumeSandbox(ctx, id)), held, req.headers);

@@ -29,7 +29,8 @@ import {
 } from './model';
 import { API_ROUTE_PERMISSIONS, PAGE_AREAS, apiActivityFor, pageAccessFor, pageAreasFor, type HttpMethod } from './routes';
 import { authorizeRequest } from './enforce';
-import { activityForRoute } from './routeActivities';
+import { PAGE_ACTIVITIES, activityForRoute } from './routeActivities';
+import { canSeePage } from './pageAccess';
 import { REPORT_CATALOG, reportActivity } from '@/lib/reports/catalog';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
@@ -153,6 +154,16 @@ describe('route map: every area route names an activity of its area that has the
       for (const k of need.activities) if (!areas.includes(activityDef(k)!.area)) problems.push(`${page}: ${k} not in ${areas.join('/')}`);
     }
     expect(problems).toEqual([]);
+  });
+
+  // Gap audit F31-11: both maps named /reports/commissions and /reports/customer-statement, pages
+  // that never existed (those reports are only API routes, shown by Sales Reps and Statements).
+  it('every page the two page maps name is a folder of app/', async () => {
+    const fs = await import('node:fs');
+    const nodePath = await import('node:path');
+    const exists = (page: string) => fs.existsSync(nodePath.join('app', ...page.split('/').filter(Boolean)));
+    expect(Object.keys(PAGE_AREAS).filter((p) => !exists(p))).toEqual([]);
+    expect(Object.keys(PAGE_ACTIVITIES).filter((p) => !exists(p))).toEqual([]);
   });
 });
 
@@ -278,6 +289,17 @@ describe('per-activity rights', () => {
     }
   });
 
+  // Gap audit G3: the Sales role had no view of the sales tax items, so the one refused lookup
+  // failed the whole first load of Invoices and Sales Receipts ("Failed to load invoices.").
+  it('the built-in Sales role may read every list its Invoices and Sales Receipts screens load', () => {
+    const sales = unionRoles([BUILTIN_ROLES.find((r) => r.key === 'sales')!]);
+    for (const path of ['/api/invoices', '/api/sales-receipts', '/api/customers', '/api/items', '/api/tax-rates', '/api/classes', '/api/jobs', '/api/accounts', '/api/email/status']) {
+      expect.soft(decide(path, 'GET', sales), path).toBe(true);
+    }
+    // Reading the tax items is all it got: it still cannot change them.
+    expect(decide('/api/tax-rates', 'POST', sales)).toBe(false);
+  });
+
   it('the company file itself (rename / archive) is its own activity, given to every old Company grant', () => {
     expect(supportedActions(activityDef('company.company_file')!)).toEqual(['view', 'modify', 'delete']);
     const accountant = unionRoles([BUILTIN_ROLES.find((r) => r.key === 'accountant')!]);
@@ -292,6 +314,44 @@ describe('per-activity rights', () => {
     expect(decide('/api/export/statements/batch', 'GET', access)).toBe(true);
     expect(decide('/api/sales-forms/statement-email', 'POST', access)).toBe(true);
     expect(decide('/api/invoices', 'GET', access)).toBe(false);
+  });
+
+  // Gap audit F31-07: a screen under /invoices, /lists, /backup or Payroll Setup whose own routes
+  // need another activity opened only with the parent screen's activity, so a role holding just
+  // the activity the screen uses was told "You don't have access to this page".
+  it('a role with only the activity a sub-screen uses may open that screen and use its routes', () => {
+    const cases: Array<{ grant: PermissionGrant; page: string; route: [string, string] }> = [
+      { grant: { 'customers.statement_charges': ['view', 'create'] }, page: '/invoices/statement-charges', route: ['/api/invoices/statement-charges', 'POST'] },
+      { grant: { 'customers.send_forms': ['view', 'print'] }, page: '/invoices/send-forms', route: ['/api/sales-forms/queue', 'GET'] },
+      { grant: { 'customers.statements': ['view', 'print'] }, page: '/invoices/send-forms', route: ['/api/sales-forms/statement-email', 'POST'] },
+      { grant: { 'customers.statements': ['view', 'print'] }, page: '/reports/statements', route: ['/api/export/statements/batch', 'GET'] },
+      { grant: { 'lists.billing_rates': ['view', 'create'] }, page: '/lists/billing-rates', route: ['/api/billing-rate-levels', 'POST'] },
+      { grant: { 'file_utilities.restore': ['view', 'delete'] }, page: '/backup', route: ['/api/backups/restore', 'POST'] },
+      { grant: { 'file_utilities.condense': ['view', 'delete'] }, page: '/backup', route: ['/api/condense', 'POST'] },
+      { grant: { 'payroll.adjustments': ['view', 'create'] }, page: '/employees/setup', route: ['/api/payroll/adjustments', 'POST'] },
+      { grant: { 'payroll.setup': ['view', 'modify'] }, page: '/employees/setup', route: ['/api/payroll/state-settings', 'POST'] },
+    ];
+    for (const c of cases) {
+      const access = unionRoles([role(c.grant)]);
+      const what = `${c.page} with ${Object.keys(c.grant)[0]}`;
+      expect(decide(c.page, 'GET', access), what).toBe(true);
+      expect(decide(c.route[0], c.route[1], access), `${what}: ${c.route[1]} ${c.route[0]}`).toBe(true);
+      // The menus, links and the shell's "no access" screen (pageAccess.ts) agree with the server.
+      expect(canSeePage(c.page, { ...access.activities, ...access.permissions } as Record<string, string[]>), `${what} (menus)`).toBe(true);
+    }
+    // The parent's activity alone no longer opens a screen whose every call it would be refused;
+    // the screens that really are Invoices still open.
+    const invoicesOnly = unionRoles([role({ 'customers.invoices': ['view', 'create', 'modify', 'delete', 'print'] })]);
+    expect(decide('/api/invoices/statement-charges', 'GET', invoicesOnly)).toBe(false);
+    expect(decide('/invoices/statement-charges', 'GET', invoicesOnly)).toBe(false);
+    expect(decide('/invoices/send-forms', 'GET', invoicesOnly)).toBe(false);
+    expect(decide('/invoices', 'GET', invoicesOnly)).toBe(true);
+    expect(decide('/invoices/retainage', 'GET', invoicesOnly)).toBe(true);
+    // A role with none of them is still refused.
+    const leads = unionRoles([role({ 'customers.leads': ['view'] })]);
+    for (const page of ['/invoices/statement-charges', '/invoices/send-forms', '/reports/statements', '/backup']) {
+      expect(decide(page, 'GET', leads), page).toBe(false);
+    }
   });
 
   it('sales form PDFs follow the form kind', () => {
@@ -358,5 +418,109 @@ describe('reports: every catalog report needs an activity of its own area', () =
       if (page?.length === 1 && activityDef(page[0])?.area === e.area && page[0] !== want) problems.push(`/reports/${e.key}: ${page[0]} vs catalog ${want}`);
     }
     expect(problems).toEqual([]);
+  });
+});
+
+/**
+ * Gap audit F31-05: the role editor offered about twenty Create / Modify / Delete boxes that no
+ * route or service ever checked (Locations Delete, Currency List Modify, Inventory Center Create
+ * and Modify, Import Modify…), so ticking or clearing them changed nothing. Each such right must
+ * now be demanded by the route map, or by a check in code listed here with the file that makes it.
+ * (Print is checked below for the report activities, gap audit F31-04; elsewhere Print buttons are
+ * greyed on the page by lib/permissions/buttonRights.ts.)
+ */
+const DEMANDED_IN_CODE: Record<string, string> = {
+  // A merge retires the merged entry, so it needs the owning list's Delete (MERGE_OWNER_ACTIVITY).
+  'lists.classes:delete': 'app/api/merge/route.ts',
+  'payroll.employees:delete': 'app/api/merge/route.ts',
+  // Rename / archive / delete a company file (canActivity checks).
+  'company.company_file:modify': 'app/api/companies/[id]/manage.ts',
+  'company.company_file:delete': 'app/api/companies/[id]/manage.ts',
+  // Changing a document that is not filed to a record (attachmentRef → Doc Center & Receipts).
+  'lists.doc_center:modify': 'lib/services/attachments.ts',
+};
+
+describe('every Create / Modify / Delete right in the role editor is checked somewhere', () => {
+  it('is demanded by a route, or by a check in code that really exists', async () => {
+    const fs = await import('node:fs');
+    const demanded = new Set<string>();
+    for (const r of areaRoutes()) {
+      for (const path of r.paths) {
+        const activity = apiActivityFor(path, r.method);
+        if (activity) demanded.add(`${activity}:${r.action}`);
+      }
+    }
+    const dead: string[] = [];
+    for (const a of ACTIVITIES as readonly { key: string; actions: readonly string[] }[]) {
+      for (const x of a.actions) {
+        if (x === 'print') continue;
+        const k = `${a.key}:${x}`;
+        if (!demanded.has(k) && !DEMANDED_IN_CODE[k]) dead.push(k);
+      }
+    }
+    expect(dead).toEqual([]);
+    for (const [k, file] of Object.entries(DEMANDED_IN_CODE)) {
+      const [activity, action] = k.split(':');
+      expect(supportedActions(activityDef(activity)!), k).toContain(action);
+      expect(fs.readFileSync(file, 'utf8'), `${file} checks ${activity}`).toContain(`'${activity}'`);
+    }
+  });
+
+  /**
+   * Gap audit F31-04: the Print right of eleven report activities was asked for by nothing on the
+   * server. Each report Print right must now be asked for: by a route, by the report file rule
+   * (Excel, PDF and Email of a report window name the report, lib/reports/exportRight.ts) for a
+   * catalog report or a page with the report toolbar, or by a check in code listed here.
+   */
+  it('every Print right of a report activity is checked by the server (F31-04)', async () => {
+    const fs = await import('node:fs');
+    const nodePath = await import('node:path');
+    const { exportNeeds } = await import('@/lib/reports/exportRight');
+    const PRINT_IN_CODE: Record<string, string> = {
+      // The W-2, W-3, 940 and 941 PDFs (their figures as JSON need View).
+      'reports_payroll.tax_forms': 'app/api/payroll/w2/route.ts',
+      // The Physical Inventory Worksheet file.
+      'reports_inventory.stock': 'app/api/inventory/worksheet/route.ts',
+    };
+    const checked = new Set<string>(Object.keys(PRINT_IN_CODE));
+    for (const r of areaRoutes()) {
+      if (r.action !== 'print') continue;
+      for (const path of r.paths) {
+        const activity = apiActivityFor(path, r.method);
+        if (activity) checked.add(activity);
+      }
+    }
+    for (const e of REPORT_CATALOG) checked.add(reportActivity(e));
+    // Pages that show the report toolbar name themselves when they save a file.
+    const walk = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+        const p = nodePath.join(dir, d.name);
+        return d.isDirectory() ? (d.name.startsWith('[') || d.name === 'api' ? [] : walk(p)) : d.name === 'page.tsx' ? [p] : [];
+      });
+    for (const file of walk('app')) {
+      if (!/ReportToolbar|SimpleReport|StdReportView/.test(fs.readFileSync(file, 'utf8'))) continue;
+      const page = '/' + nodePath.relative('app', nodePath.dirname(file)).split(nodePath.sep).join('/');
+      const need = exportNeeds(page);
+      if ('activities' in need) for (const k of need.activities) checked.add(k);
+    }
+    const unchecked = (ACTIVITIES as readonly { key: string; area: string; actions: readonly string[] }[])
+      .filter((a) => a.area.startsWith('reports_') && a.actions.includes('print') && !checked.has(a.key))
+      .map((a) => a.key);
+    expect(unchecked).toEqual([]);
+    for (const [activity, file] of Object.entries(PRINT_IN_CODE)) {
+      expect(fs.readFileSync(file, 'utf8'), `${file} checks ${activity}`).toContain(`'${activity}', 'print'`);
+    }
+  });
+
+  it('Fixed Asset Items Modify and Delete are the edit and make-inactive routes (F48-02)', () => {
+    const asset = `/api/fixed-assets/${UUID}`;
+    expect(apiActivityFor(asset, 'PATCH')).toBe('lists.fixed_assets');
+    expect(apiActivityFor(asset, 'DELETE')).toBe('lists.fixed_assets');
+    const allowed = (actions: string[]) =>
+      unionRoles([role({ 'lists.fixed_assets': actions } as PermissionGrant)]);
+    expect(decide(asset, 'PATCH', allowed(['view', 'modify']))).toBe(true);
+    expect(decide(asset, 'PATCH', allowed(['view', 'create', 'delete']))).toBe(false);
+    expect(decide(asset, 'DELETE', allowed(['view', 'delete']))).toBe(true);
+    expect(decide(asset, 'DELETE', allowed(['view', 'create', 'modify']))).toBe(false);
   });
 });

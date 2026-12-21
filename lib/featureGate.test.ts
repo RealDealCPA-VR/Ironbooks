@@ -134,7 +134,7 @@ describe('feature gate through the API (integration)', () => {
     expect((await blocked.json()).error).toMatch(/^Class tracking is turned off for this company/);
 
     stamp('GET', '/api/classes');
-    expect((await classesRoute.GET()).status).toBe(200);
+    expect((await classesRoute.GET(new NextRequest('http://localhost/api/classes'))).status).toBe(200);
 
     stamp('PATCH', '/api/company');
     await updateCompany(await getServerContext(), { settings: { classTrackingEnabled: true } });

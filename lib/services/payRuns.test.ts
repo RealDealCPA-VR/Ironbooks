@@ -17,12 +17,15 @@ import { trialBalance } from './reports';
 import {
   createEmployee,
   createPayRun,
+  getPaycheck,
   listPayRuns,
   runPaycheck,
   unpaidTimeForPayroll,
   updateEmployee,
 } from './payroll';
 import { createTimeEntry } from './timeTracking';
+import { createPayrollItem, listPayrollItems } from './payrollItems';
+import { deductionLinesForRequest, deductionsFromPaycheckLines } from '@/lib/paycheckDeductions';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-pay-runs');
 let ctx: ServiceContext;
@@ -120,6 +123,47 @@ describe('Pay runs + time link', () => {
 
     const tb = await trialBalance(ctx);
     expect(tb.balanced).toBe(true);
+  });
+
+  it('a pay run carries deductions: a 401(k) item comes out before tax, and next time they copy over', async () => {
+    const dana = await createEmployee(ctx, { firstName: 'Dana', lastName: 'Deducted', payType: 'salary', payRate: '104000.00' });
+    const twin = await createEmployee(ctx, { firstName: 'Tess', lastName: 'Twin', payType: 'salary', payRate: '104000.00' });
+    const payable = await createAccount(ctx, { code: '2350', name: '401(k) Payable', type: 'liability' as never, subtype: 'long_term_liability' });
+    const k401 = await createPayrollItem(ctx, { name: 'Test 401(k)', kind: 'deduction', pretax: true, taxTracking: '401k', liabilityAccountId: payable.id });
+
+    // What the Pay Runs screen sends for the row's deduction lines.
+    const deductions = deductionLinesForRequest([
+      { name: 'Test 401(k)', amount: '400', payrollItemId: k401.id },
+      { name: 'Uniform', amount: '25', payrollItemId: null },
+    ]);
+    const { results } = await createPayRun(ctx, {
+      payDate: new Date('2025-02-14'),
+      employees: [{ employeeId: dana.id, deductions }, { employeeId: twin.id }],
+    });
+    const byId = new Map(results.map((r) => [r.employeeId, r]));
+    expect(byId.get(dana.id)!.ok).toBe(true);
+    expect(byId.get(twin.id)!.ok).toBe(true);
+
+    const withDeductions = await getPaycheck(ctx, byId.get(dana.id)!.paycheckId!);
+    const without = await getPaycheck(ctx, byId.get(twin.id)!.paycheckId!);
+    const line = (pc: typeof withDeductions, tracking: string) => pc.lines.find((l) => l.taxTracking === tracking)!.amount;
+    expect(withDeductions.grossPay).toBe('4000.00');
+    // Federal withholding is figured on 400.00 less pay; Social Security is not (a 401(k) rule).
+    expect(Number(line(withDeductions, 'federal_withholding'))).toBeLessThan(Number(line(without, 'federal_withholding')));
+    expect(line(withDeductions, 'social_security')).toBe(line(without, 'social_security'));
+    // Both deductions are on the check, the 401(k) one tied to its payroll item.
+    const ded = withDeductions.lines.filter((l) => l.kind === 'deduction');
+    expect(ded.map((l) => [l.name, l.amount, l.payrollItemId])).toEqual([
+      ['Test 401(k)', '400.00', k401.id],
+      ['Uniform', '25.00', null],
+    ]);
+    expect(withDeductions.totalDeductions).toBe('425.00');
+    expect((await trialBalance(ctx)).balanced).toBe(true);
+
+    // "Same as last paycheck" on the next run gives the same lines back.
+    const copied = deductionsFromPaycheckLines(withDeductions.lines, await listPayrollItems(ctx));
+    expect(copied.dropped).toEqual([]);
+    expect(deductionLinesForRequest(copied.rows)).toEqual(deductions);
   });
 
   it('records a failure for a commission employee without an amount', async () => {

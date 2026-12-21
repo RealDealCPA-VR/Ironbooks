@@ -34,7 +34,8 @@ import { depositToEdit } from '@/lib/depositEdit';
 import { createTransfer } from './transfers';
 import { payBills, updateBillPayment } from './billPayments';
 import { vendor1099Report } from './statements';
-import { payCreditCard, payPayrollLiabilities, paySalesTax } from './liabilityPayments';
+import { payCreditCard, payPayrollLiabilities } from './liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { createBankAccount } from './bankAccounts';
 import {
   addStatementAdjustments,
@@ -568,7 +569,7 @@ describe('liability payments', () => {
     const cust = await createCustomer(ctx, { displayName: 'Taxed customer' } as never);
     await createInvoice(ctx, { customerId: cust.id, date: d('2026-02-01'), taxRateId: rate.id, lines: [{ description: 'Goods', quantity: 1, rate: '100.00' }] } as never);
     expect(await gl('2200')).toBe('-5.00');
-    await paySalesTax(ctx, { agencyId: agency.id, amount: '4.00', paymentAccountId: acct['1000'], date: d('2026-02-20') });
+    await paySalesTaxForAgency(ctx, { agencyId: agency.id, amount: '4.00', paymentAccountId: acct['1000'], date: d('2026-02-20') });
     await createSalesTaxAdjustment(ctx, {
       date: d('2026-02-21'),
       agencyId: agency.id,

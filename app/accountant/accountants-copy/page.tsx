@@ -32,6 +32,7 @@ import {
 } from '@/components/ui';
 import { api } from '@/lib/client';
 import { desktopBridge, niceDate, postAndSave } from '@/lib/accountantCopyClient';
+import { refusedToolNames } from '@/lib/accountantCopyTools';
 import { CredentialsModal, FilePasswordFields, filePasswordHeader, filePasswordProblem, type FilePasswordChoice } from '@/components/FileProtection';
 
 /** The transfer file's password choice as the request body wants it (filecrypto). */
@@ -820,14 +821,18 @@ function AccountantSide({ copy, closingDate }: { copy: CopyRow; closingDate: str
             You can enter, change and void journal entries, checks, expenses and credit card charges, transfers, deposits, invoices, sales receipts,
             credit memos, received payments, bills, bill payments, vendor credits and item receipts; add inventory adjustments; work on estimates, sales
             orders and purchase orders; apply credits and journal entry lines; reconcile (and undo the last reconciliation of) statements; and add or edit
-            accounts, classes, customers, vendors, items and other names.
+            accounts, classes, customers, vendors, items and other names. Batch Enter Transactions and Working Trial Balance adjustments work here too.
           </li>
           <li>
             Not available here, because they can&apos;t be sent back: deleting, merging or making list entries inactive, changing a list entry&apos;s type,
             accounts or place in the list, turning estimates, orders or item receipts into invoices or bills, adding billable time and costs to an
             invoice, voiding or changing an inventory adjustment (enter a new one that corrects the quantity), a quantity on hand typed on a new item
-            (save the item, then enter an inventory adjustment), refunds, bounced checks, payroll, and
+            (save the item, then enter an inventory adjustment), refunds, bounced checks, payroll, the Accountant tools {refusedToolNames()}, and
             anything dated after the dividing date.
+          </li>
+          <li>
+            Kept in this copy only: Review List Changes marks and Working Trial Balance workpaper notes. Your changes file warns about them; put what your
+            client needs to know in its note.
           </li>
           {closingDate && <li>The client&apos;s closing date ({niceDate(closingDate)}) still applies; changes on or before it need the closing date password.</li>}
           <li>When you are done, save the changes file and send it to your client. You can save it again later if you make more changes.</li>

@@ -11,8 +11,9 @@
  * route is Invoices. A value can list one activity per area (a route whose GET is Lists and whose
  * POST is Sensitive Accounting), name activities per HTTP method, or be a function of the concrete
  * path (sales forms are addressed by kind). A route with no activity of its area here is checked
- * as the WHOLE area (lib/permissions/model.ts canWholeArea) — fail closed — and
- * lib/permissions/routeActivities.test.ts fails, so new routes get mapped.
+ * as the WHOLE area (lib/permissions/model.ts canWholeArea) — fail closed — and the test "maps
+ * every route (fail closed otherwise)" in lib/permissions/activities.test.ts fails, so new routes
+ * get mapped here as well as in routes.ts.
  *
  * Pure module (no Node/DB imports): also used client-side for the menus.
  */
@@ -92,7 +93,6 @@ export const ROUTE_ACTIVITIES: Record<string, ActivityRef> = {
   '/api/import': ['banking.bank_feeds', 'file_utilities.import'],
   '/api/import/rebuild': 'file_utilities.integrity',
   '/api/export/[list]': 'file_utilities.export',
-  '/api/export/reports': 'reports_financial.company',
   '/api/export/statements': 'customers.statements',
   '/api/cleanup': 'file_utilities.cleanup',
   '/api/single-user': 'file_utilities.single_user',
@@ -310,6 +310,11 @@ export const ROUTE_ACTIVITIES: Record<string, ActivityRef> = {
 export const PAGE_ACTIVITIES: Record<string, ActivityKey | ActivityKey[]> = {
   '/invoices': 'customers.invoices',
   '/invoices/batch': 'customers.batch_invoicing',
+  // Gap audit F31-07: these screens live under /invoices or /lists but their own routes need
+  // another activity, so a role with only that activity was shown "no access" (and a role with
+  // only Invoices opened a screen whose every call was refused).
+  '/invoices/statement-charges': 'customers.statement_charges',
+  '/invoices/send-forms': ['customers.send_forms', 'customers.statements'],
   '/sales-receipts': 'customers.sales_receipts',
   '/estimates': 'customers.estimates',
   '/estimates-followup': 'customers.estimates',
@@ -336,6 +341,7 @@ export const PAGE_ACTIVITIES: Record<string, ActivityKey | ActivityKey[]> = {
   '/fixed-assets': 'lists.fixed_assets',
   '/lists': 'lists.other_lists',
   '/lists/uom': 'lists.uom',
+  '/lists/billing-rates': 'lists.billing_rates',
   '/currencies': 'lists.currencies',
   '/accounts': 'lists.chart_of_accounts',
   '/advanced-pricing': 'lists.price_levels',
@@ -371,7 +377,8 @@ export const PAGE_ACTIVITIES: Record<string, ActivityKey | ActivityKey[]> = {
   '/accountant/period-copy': 'file_utilities.accountants_copy',
   '/pay-liabilities': 'payroll.liabilities',
   '/employees': 'payroll.employees',
-  '/employees/setup': 'payroll.setup',
+  // Payroll Setup also holds the Adjust liabilities and year-to-date amounts tabs (F31-07).
+  '/employees/setup': ['payroll.setup', 'payroll.adjustments'],
   '/pay-runs': 'payroll.paychecks',
   '/pay-stubs': 'payroll.paystubs',
   '/payroll-tax': 'payroll.setup',
@@ -399,7 +406,8 @@ export const PAGE_ACTIVITIES: Record<string, ActivityKey | ActivityKey[]> = {
   '/transaction-log': 'reports_financial.audit',
   '/audit-trail': 'reports_financial.audit',
   '/integrity': 'file_utilities.integrity',
-  '/backup': 'file_utilities.backup',
+  // Back Up & Restore is also where a backup is restored and old transactions condensed (F31-07).
+  '/backup': ['file_utilities.backup', 'file_utilities.restore', 'file_utilities.condense'],
   '/qb-import': 'file_utilities.import',
   '/lists/cleanup': 'file_utilities.cleanup',
   '/sandbox': 'file_utilities.sandbox',
@@ -431,9 +439,8 @@ export const PAGE_ACTIVITIES: Record<string, ActivityKey | ActivityKey[]> = {
   '/reports/ar-aging-detail': 'reports_sales.receivables',
   '/reports/collections': 'reports_sales.receivables',
   '/reports/open-invoices': 'reports_sales.receivables',
-  '/reports/customer-statement': 'reports_sales.receivables',
-  '/reports/statements': 'reports_sales.receivables',
-  '/reports/commissions': 'reports_sales.sales',
+  // Create Statements: the statement report, or printing / emailing statements (F31-07).
+  '/reports/statements': ['reports_sales.receivables', 'customers.statements'],
   '/reports/sales-by-customer': 'reports_sales.sales',
   '/reports/sales-by-item': 'reports_sales.sales',
   '/reports/sales-by-rep': 'reports_sales.sales',

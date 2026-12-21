@@ -157,27 +157,41 @@ export function parseReportParams(input: URLSearchParams | Record<string, unknow
   return reportParamsSchema.safeParse(obj);
 }
 
-/** Saved formatting / display options stored with a memorized report. */
+/**
+ * Saved formatting / display options stored with a memorized report (config.display), as the
+ * report screen's Memorize saves them (app/reports/_components/StdReportView.tsx). The screen
+ * reopens the report with them, and every scheduled or batch run prints with them
+ * (lib/services/memorizedReports.ts runMemorizedRow), so a value of the wrong kind is refused when
+ * the report is memorized or changed, not met by each later run. Unknown keys are dropped.
+ */
 export const reportDisplaySchema = z
   .object({
     numberFormat: z.record(z.unknown()).optional(),
     collapsed: z.boolean().optional(),
     title: z.string().max(200).optional(),
     subtitle: z.string().max(300).optional(),
-    hiddenColumns: z.array(z.string().max(60)).max(64).optional(),
+    // The keys of the hidden columns. A report with a column per class, job or employee can have
+    // hundreds of them, so the limits are wide.
+    hiddenColumns: z.array(z.string().max(200)).max(2000).optional(),
   })
   .strip();
+
+/**
+ * A memorized report's saved settings: the report's own (params for a standard report, the
+ * report builder's config for a custom one), kept as sent, and its display options, checked.
+ */
+const zMemorizedConfig = z.object({ display: reportDisplaySchema.nullish() }).passthrough();
 
 export const memorizeReportSchema = z.object({
   name: z.string().trim().min(1, 'Report name is required').max(255),
   reportType: z.string().trim().min(1, 'Report type is required').max(100),
-  config: z.record(z.unknown()).default({}),
+  config: zMemorizedConfig.default({}),
   groupId: zId.nullable().optional(),
 });
 
 export const updateMemorizedReportSchema = z.object({
   name: z.string().trim().min(1, 'Report name is required').max(255).optional(),
-  config: z.record(z.unknown()).optional(),
+  config: zMemorizedConfig.optional(),
   groupId: zId.nullable().optional(),
 });
 
@@ -186,6 +200,14 @@ export const memorizedGroupSchema = z.object({
 });
 
 export const SCHEDULE_FREQUENCIES = ['daily', 'weekly', 'monthly'] as const;
+
+/** Sub-folder name inside the company's report-export folder ('' = the default, "Scheduled"). */
+const zScheduleFolder = z
+  .string()
+  .trim()
+  .max(100)
+  .regex(/^[A-Za-z0-9 _.-]*$/, 'Folder name may only contain letters, numbers, spaces, dots, dashes and underscores')
+  .refine((s) => !s.includes('..'), 'Folder name may not contain ".."');
 
 export const reportScheduleSchema = z
   .object({
@@ -197,13 +219,7 @@ export const reportScheduleSchema = z
     startDate: zDateStr.optional(),
     format: z.enum(['csv', 'xlsx']).default('csv'),
     /** Sub-folder name inside the company's report-export folder. */
-    folder: z
-      .string()
-      .trim()
-      .max(100)
-      .regex(/^[A-Za-z0-9 _.-]*$/, 'Folder name may only contain letters, numbers, spaces, dots, dashes and underscores')
-      .refine((s) => !s.includes('..'), 'Folder name may not contain ".."')
-      .optional(),
+    folder: zScheduleFolder.optional(),
     isActive: z.boolean().optional(),
     /** Also email the export to these addresses (comma separated; checked by the service). */
     emailTo: z.string().max(5000).nullable().optional(),
@@ -220,6 +236,10 @@ export const updateReportScheduleSchema = z.object({
   format: z.enum(['csv', 'xlsx']).optional(),
   /** Recipients of the emailed export; '' or null = files only. */
   emailTo: z.string().max(5000).nullable().optional(),
+  /** Sub-folder of the export folder, by the same rules as a new schedule's; '' or null = the default ("Scheduled"). */
+  folder: zScheduleFolder.nullable().optional(),
+  /** The next run (YYYY-MM-DD): it starts at local midnight of that day, and a monthly schedule then runs on that day of the month. */
+  nextRunDate: zDateStr.optional(),
 });
 
 export const PIVOT_DIMENSIONS = ['account', 'accountType', 'class', 'customer', 'vendor', 'name', 'item', 'month', 'quarter', 'year', 'txnType'] as const;
@@ -304,8 +324,35 @@ export const exportReportSchema = z.object({
     .max(200)
     .optional()
     .describe('Total rows printed after the rows, in the same cell format; leave out for none.'),
+  notes: z
+    .array(z.string().max(1000))
+    .max(50)
+    .optional()
+    .describe('Notes printed under the report, such as the one saying a long report was cut short; leave out for none.'),
   landscape: z
     .boolean()
     .optional()
     .describe('PDF only: true for landscape pages; leave out to turn landscape on when there are more than 6 columns.'),
+  report: z
+    .string()
+    .max(300)
+    .optional()
+    .describe(
+      'Which report the rows are, so the Print right of that report is the one asked for: its key in the report catalog (such as ar-aging) or the path of its page (such as /reports/ar-aging). Leave out for a Company & Financial report.',
+    ),
+});
+
+/**
+ * POST /api/export/reports/email — the same file, sent through the company's mail server
+ * (Preferences > Send Forms) instead of downloaded.
+ */
+export const emailReportSchema = exportReportSchema.extend({
+  to: z
+    .string()
+    .trim()
+    .min(1, 'Type the email address to send the report to')
+    .max(2000)
+    .describe('Who gets the email: one or more email addresses separated by commas, at most 20.'),
+  subject: z.string().max(255).optional().describe('Subject line; leave out for the report title and the company name.'),
+  message: z.string().max(5000).optional().describe('Text of the email; leave out for a short note saying what is attached.'),
 });

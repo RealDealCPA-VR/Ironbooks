@@ -170,7 +170,7 @@ export async function POST(req: NextRequest) {
         .limit(1);
       if (realUser) throw new ServiceError('FORBIDDEN', ALREADY_SET_UP);
       const existing = await tx.select({ id: users.id }).from(users).where(eq(users.email, email.trim().toLowerCase()));
-      if (existing.length) throw new ServiceError('CONFLICT', 'An account with that email already exists.');
+      if (existing.length) throw new ServiceError('CONFLICT', 'A user with that user name already exists in this company file. Choose another user name.');
 
       const [user] = await tx
         .insert(users)

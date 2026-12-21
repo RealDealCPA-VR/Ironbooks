@@ -47,7 +47,7 @@ interface Option {
 export default function BillingRatesPage() {
   const [levels, setLevels] = useState<Level[]>([]);
   const [services, setServices] = useState<Array<{ id: string; name: string; salesPrice: string | null }>>([]);
-  const [people, setPeople] = useState<{ employees: Option[]; vendors: Option[] }>({ employees: [], vendors: [] });
+  const [people, setPeople] = useState<{ employees: Option[]; vendors: Option[]; others: Option[] }>({ employees: [], vendors: [], others: [] });
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<LevelDetail | null>(null);
   const [name, setName] = useState('');
@@ -56,7 +56,7 @@ export default function BillingRatesPage() {
   const [rates, setRates] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Level | null>(null);
-  const [assignKind, setAssignKind] = useState<'employee' | 'vendor'>('employee');
+  const [assignKind, setAssignKind] = useState<'employee' | 'vendor' | 'other'>('employee');
   const [assignId, setAssignId] = useState('');
   const [assignLevel, setAssignLevel] = useState('');
 
@@ -78,10 +78,15 @@ export default function BillingRatesPage() {
     Promise.all([
       api.get<Array<{ id: string; firstName: string; lastName: string; billingRateLevelId?: string | null }>>('/api/employees').catch(() => []),
       api.get<Array<{ id: string; displayName: string; billingRateLevelId?: string | null }>>('/api/vendors').catch(() => []),
-    ]).then(([e, v]) =>
+      api
+        .get<{ entries: Array<{ id: string; name: string; billingRateLevelId?: string | null }> }>('/api/lists/other-names')
+        .then((r) => r.entries ?? [])
+        .catch(() => []),
+    ]).then(([e, v, o]) =>
       setPeople({
         employees: e.map((x) => ({ id: x.id, label: `${x.firstName} ${x.lastName}`, billingRateLevelId: x.billingRateLevelId })),
         vendors: v.map((x) => ({ id: x.id, label: x.displayName, billingRateLevelId: x.billingRateLevelId })),
+        others: o.map((x) => ({ id: x.id, label: x.name, billingRateLevelId: x.billingRateLevelId })),
       }),
     );
   }, [load]);
@@ -147,7 +152,7 @@ export default function BillingRatesPage() {
     if (!assignId) return;
     try {
       await api.post('/api/billing-rate-levels/assign', {
-        [assignKind === 'employee' ? 'employeeId' : 'vendorId']: assignId,
+        [assignKind === 'employee' ? 'employeeId' : assignKind === 'vendor' ? 'vendorId' : 'otherNameId']: assignId,
         levelId: assignLevel || null,
       });
       toast('Billing rate level assigned.', 'success');
@@ -156,7 +161,7 @@ export default function BillingRatesPage() {
     }
   }
 
-  const list = assignKind === 'employee' ? people.employees : people.vendors;
+  const list = assignKind === 'employee' ? people.employees : assignKind === 'vendor' ? people.vendors : people.others;
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -214,9 +219,10 @@ export default function BillingRatesPage() {
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <Label htmlFor="as-kind">Who</Label>
-            <Select id="as-kind" value={assignKind} onChange={(e) => { setAssignKind(e.target.value as 'employee' | 'vendor'); setAssignId(''); }}>
+            <Select id="as-kind" value={assignKind} onChange={(e) => { setAssignKind(e.target.value as 'employee' | 'vendor' | 'other'); setAssignId(''); }}>
               <option value="employee">Employee</option>
               <option value="vendor">Vendor (subcontractor)</option>
+              <option value="other">Other name</option>
             </Select>
           </div>
           <div>
@@ -245,6 +251,12 @@ export default function BillingRatesPage() {
             Assign
           </Button>
         </div>
+        {assignKind !== 'employee' && (
+          <p className="mt-3 text-xs text-navy/60" role="note">
+            Pick them as the Name when you log their time in Time Tracking: their level prices those hours when you bill
+            the customer.
+          </p>
+        )}
       </Card>
 
       <Modal

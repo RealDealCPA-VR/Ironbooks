@@ -17,6 +17,7 @@ import {
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency, Money } from '@/lib/money';
 import { lastCompletedYear } from '@/lib/formPeriods';
+import { threshold1099Label, thresholdNote1099 } from '@/lib/form1099Threshold';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -97,7 +98,7 @@ export default function Form1099EfilePage() {
       a.download = `1099-nec-${selectedYear}.xml`;
       a.click();
       URL.revokeObjectURL(url);
-      toast(`1099-NEC e-file downloaded for ${selectedYear}.`, 'success');
+      toast(`1099-NEC data file downloaded for ${selectedYear}.`, 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Download failed.';
       toast(msg, 'danger');
@@ -108,11 +109,15 @@ export default function Form1099EfilePage() {
 
   const eligibleCount = rows?.length ?? 0;
   const canDownload = !loading && rows !== null;
+  // The year's 1099 threshold (lib/form1099Threshold.ts), and a caution for a year whose amount
+  // the IRS has not published yet.
+  const thresholdLabel = threshold1099Label(Number(selectedYear));
+  const thresholdNote = thresholdNote1099(Number(selectedYear));
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <PageHeader
-        title="1099-NEC E-file Export"
+        title="1099-NEC Data File"
         icon={FileCode2}
         action={
           canDownload ? (
@@ -122,7 +127,7 @@ export default function Form1099EfilePage() {
               size="sm"
             >
               <Download className="h-4 w-4" />
-              {downloading ? 'Generating…' : `Generate 1099-NEC e-file (${selectedYear})`}
+              {downloading ? 'Generating…' : `Download 1099-NEC data file (${selectedYear})`}
             </Button>
           ) : undefined
         }
@@ -153,10 +158,15 @@ export default function Form1099EfilePage() {
         </div>
 
         <p className="mt-3 text-xs text-navy/50">
-          Lists 1099 vendors (marked as 1099 in vendor settings) with {Number(selectedYear) >= 2026 ? '$2,000' : '$600'} or more of nonemployee
+          Lists 1099 vendors (marked as 1099 in vendor settings) with {thresholdLabel} or more of nonemployee
           compensation (1099-NEC box 1, following your 1099 account mapping) in the selected calendar
           year. Sources: bill payments, checks and General Journal amounts paid in Pay Bills.
         </p>
+        {thresholdNote && (
+          <p className="mt-2 text-xs text-amber-700" data-testid="threshold-note">
+            {thresholdNote}
+          </p>
+        )}
       </Card>
 
       {/* ------------------------------------------------------------------ */}
@@ -172,14 +182,14 @@ export default function Form1099EfilePage() {
                   : `${eligibleCount} eligible vendor${eligibleCount !== 1 ? 's' : ''} found for ${selectedYear}.`}
               </p>
               <p className="mt-0.5 text-xs text-navy/60">
-                Only vendors with {Number(selectedYear) >= 2026 ? '$2,000' : '$600'} or more in NEC box 1 are included in the e-file
-                {Number(selectedYear) >= 2026 ? ' (the reporting threshold for payments made from 2026)' : ''}.
+                Only vendors with {thresholdLabel} or more in NEC box 1 are included in the file
+                {Number(selectedYear) >= 2026 && !thresholdNote ? ` (the reporting threshold for payments made in ${selectedYear})` : ''}.
               </p>
             </div>
             {eligibleCount > 0 && (
               <Button onClick={handleDownload} disabled={downloading}>
                 <Download className="h-4 w-4" />
-                {downloading ? 'Generating…' : 'Download XML e-file'}
+                {downloading ? 'Generating…' : 'Download XML data file'}
               </Button>
             )}
           </div>
@@ -187,23 +197,24 @@ export default function Form1099EfilePage() {
       )}
 
       {/* ------------------------------------------------------------------ */}
-      {/* IRS FIRE disclaimer                                                  */}
+      {/* What the file is, and is not                                         */}
       {/* ------------------------------------------------------------------ */}
       <Card className="p-4 mb-6 border border-gold/30 bg-gold/10">
         <p className="text-xs text-navy/70 leading-relaxed">
-          <strong>Disclaimer:</strong> This tool generates the 1099-NEC data file for review
-          purposes. Actual transmission to the IRS must be performed via the IRS FIRE (Filing
-          Information Returns Electronically) system at{' '}
+          <strong>This file does not file your 1099s.</strong> It holds the 1099-NEC figures for
+          checking, or for your accountant or a filing service. It is not in a format the IRS
+          accepts, so do not upload it to the IRS as it is, and nothing is sent to the IRS from
+          here. To file, enter the figures in the IRS&apos;s own online filing system (see{' '}
           <a
-            href="https://fire.irs.gov"
+            href="https://www.irs.gov/iris"
             target="_blank"
             rel="noopener noreferrer"
             className="underline hover:no-underline"
           >
-            https://fire.irs.gov
+            irs.gov/iris
           </a>
-          . You must have a valid TCC (Transmitter Control Code) issued by the IRS to use FIRE.
-          Verify all amounts and tax IDs before filing. Consult a tax professional if needed.
+          ), or have your accountant or a filing service file them. Check the IRS&apos;s current
+          instructions, and verify all amounts and tax IDs before filing.
         </p>
       </Card>
 

@@ -123,6 +123,14 @@ export function RegisterEntryRow({
     pickedRef.current = n;
     setPicked(n);
   }
+  // The amounts as the fields show them NOW. Enter records the line in the same keystroke that
+  // "Automatically place the decimal point" rewrites 1234 to 12.34 (components/
+  // PreferenceBehaviors.tsx), before React has re-rendered: the save must not read the old state.
+  const amountsRef = useRef<Record<RegisterSide, string>>({ increase: '', decrease: '' });
+  function setAmountsBoth(next: Record<RegisterSide, string>) {
+    amountsRef.current = next;
+    setAmounts(next);
+  }
   function setAccountBoth(id: string, text: string) {
     account.current = { id, text };
     setAccountId(id);
@@ -145,7 +153,7 @@ export function RegisterEntryRow({
     const known = accountChoices.some((c) => c.id === t.accountId);
     setAccountBoth(t.accountId, known ? labelForId(accountChoices, t.accountId) : t.accountLabel);
     setMemo(t.memo);
-    setAmounts(t.side === 'increase' ? { increase: t.amount, decrease: '' } : { increase: '', decrease: t.amount });
+    setAmountsBoth(t.side === 'increase' ? { increase: t.amount, decrease: '' } : { increase: '', decrease: t.amount });
     setNote('Pasted from the copied transaction. Check the date, then press Enter to record it.');
     setTimeout(() => dateRef.current?.focus(), 0);
   };
@@ -256,7 +264,7 @@ export function RegisterEntryRow({
     setPickedBoth(null);
     setAccountBoth('', '');
     setMemo('');
-    setAmounts({ increase: '', decrease: '' });
+    setAmountsBoth({ increase: '', decrease: '' });
     setNote('');
     setTimeout(() => dateRef.current?.focus(), 0);
   }
@@ -280,7 +288,7 @@ export function RegisterEntryRow({
           otherAccountId: accountId,
           memo: memo.trim() || null,
           side,
-          amount: amounts[side].trim(),
+          amount: amountsRef.current[side].trim(),
           allowDuplicateNumber,
         }),
       );
@@ -354,7 +362,7 @@ export function RegisterEntryRow({
   })();
   function openSplits() {
     if (!splitsKind) return;
-    const amountRaw = side ? amounts[side].replace(/[$,\s]/g, '') : '';
+    const amountRaw = side ? amountsRef.current[side].replace(/[$,\s]/g, '') : '';
     const amount = /^\d{1,13}(\.\d{1,4})?$/.test(amountRaw) ? amountRaw : undefined;
     const accountIdNow = account.current.id || undefined;
     const prefill: FormPrefill = {
@@ -478,7 +486,7 @@ export function RegisterEntryRow({
               onChange={(e) => {
                 const v = e.target.value;
                 // One amount per row: typing in one column clears the other.
-                setAmounts(col.key === 'increase' ? { increase: v, decrease: '' } : { increase: '', decrease: v });
+                setAmountsBoth(col.key === 'increase' ? { increase: v, decrease: '' } : { increase: '', decrease: v });
               }}
               className="w-28"
             />

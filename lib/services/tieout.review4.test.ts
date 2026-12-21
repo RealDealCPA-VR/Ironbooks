@@ -46,7 +46,8 @@ import { createExpense, voidExpense } from './expenses';
 import { createTransfer } from './transfers';
 import { adjustInventory, inventoryValuation, inventoryValuationAsOf, inventoryValuationDetail } from './inventory';
 import { createHomeCurrencyAdjustment } from './homeCurrencyAdjustment';
-import { paySalesTax, payPayrollLiabilities } from './liabilityPayments';
+import { payPayrollLiabilities } from './liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { yearEndClose } from './fiscalClose';
 import { closePeriod } from './fiscalPeriods';
 import { createBankAccount } from './bankAccounts';
@@ -467,7 +468,7 @@ async function buildCompany() {
       );
       await step('sales tax payment Q2', async () => {
         const owed = await bsLine('2200', '2025-12-31');
-        await paySalesTax(ctx, { amount: owed, date: d('2026-01-31'), paymentAccountId: A['1000'], agencyId: S.agency });
+        await paySalesTaxForAgency(ctx, { amount: owed, date: d('2026-01-31'), paymentAccountId: A['1000'], agencyId: S.agency });
       });
     }
     if (ym === '2026-02') {
@@ -554,7 +555,7 @@ async function buildCompany() {
     if (ym === '2026-07') {
       await step('sales tax payment FY end', async () => {
         const owed = await bsLine('2200', '2026-06-30');
-        await paySalesTax(ctx, { amount: owed, date: d('2026-07-31'), paymentAccountId: A['1000'], agencyId: S.agency });
+        await paySalesTaxForAgency(ctx, { amount: owed, date: d('2026-07-31'), paymentAccountId: A['1000'], agencyId: S.agency });
       });
     }
     if (ym === '2026-08') {

@@ -326,3 +326,18 @@ describe('mergePrefills (review screen pickers)', () => {
     expect(mergePrefills({}, { a: 'fuel' }, new Set())).toEqual({ a: 'fuel' });
   });
 });
+
+describe('patternNamesNoPayee', () => {
+  it('true for a line that only says how the money moved', async () => {
+    const { patternNamesNoPayee, normalizeDescription } = await import('./core');
+    for (const raw of ['CHECK 1234', 'Check #1235', 'ONLINE TRANSFER TO XXXX4455', 'ATM WITHDRAWAL', 'DEPOSIT', 'ACH DEBIT', 'WIRE TRANSFER OUT', '']) {
+      expect(patternNamesNoPayee(normalizeDescription(raw)), raw).toBe(true);
+    }
+  });
+  it('false as soon as the line names someone', async () => {
+    const { patternNamesNoPayee, normalizeDescription } = await import('./core');
+    for (const raw of ['SHELL OIL 57444 HOUSTON TX', 'ZELLE PAYMENT TO JOHN SMITH', 'CHECK CITY LOANS', 'ACH DEBIT GUSTO PAYROLL', 'TRANSFER FROM STRIPE']) {
+      expect(patternNamesNoPayee(normalizeDescription(raw)), raw).toBe(false);
+    }
+  });
+});

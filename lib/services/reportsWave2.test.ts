@@ -315,7 +315,10 @@ describe('budgets & forecasts', () => {
     await expect(setBudgetLine(ctx, { budgetId: b.id, accountId: A.sales, month: 3, amount: '1' })).rejects.toMatchObject({ code: 'VALIDATION' });
     const bva = await run('budget-vs-actual-report', { budgetId: b.id, customerId: ids.cust });
     const sales = row(bva, 'Sales')!;
-    expect(sales.cells).toMatchObject({ total_act: '300.00', total_bud: '250.00', total_over: '50.00', total_pct: '120.00' });
+    // Acme takes in its sub-customer Kitchen, like every other Customer:Job filter: 300 + 150.
+    expect(sales.cells).toMatchObject({ total_act: '450.00', total_bud: '250.00', total_over: '200.00', total_pct: '180.00' });
+    const kitchen = await run('budget-vs-actual-report', { budgetId: b.id, customerId: ids.sub });
+    expect(row(kitchen, 'Sales')!.cells).toMatchObject({ total_act: '150.00', total_bud: '0.00' });
     const ov = await run('budget-overview', { budgetId: b.id });
     expect(row(ov, 'Sales')!.cells.m2).toBe('250.00');
     expect(row(ov, 'Net Income')!.cells.total).toBe('250.00');

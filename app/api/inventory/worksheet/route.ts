@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { physicalWorksheet } from '@/lib/services/inventoryOps';
 import { ServiceError } from '@/lib/services/_base';
+import { requirePermission } from '@/lib/services/access';
 import { csvQuoted } from '@/lib/csv';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 
@@ -18,9 +19,13 @@ function csvEscape(value: string | null | undefined): string {
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     const ctx = await getServerContext();
+    const asFile = req.nextUrl.searchParams.get('format') === 'csv';
+    // The count sheet as a file is a print of Stock Status & Worksheets; the rows on screen need
+    // View, which the route map checks (gap audit F31-04).
+    if (asFile) requirePermission(ctx, 'reports_inventory.stock', 'print');
     const { rows } = await physicalWorksheet(ctx);
 
-    if (req.nextUrl.searchParams.get('format') === 'csv') {
+    if (asFile) {
       const header = ['Item', 'SKU', 'Unit', 'Qty On Hand', 'Counted Qty', 'Notes'];
       const lines = [
         csvEscape(`Physical Inventory Worksheet — ${new Date().toLocaleDateString('en-US')}`),
@@ -33,7 +38,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             csvEscape(r.unitOfMeasure),
             csvEscape(r.quantityOnHand),
             csvEscape(''), // blank count column to fill in by hand
-            csvEscape(r.fifoTracked ? 'FIFO-tracked — count via FIFO adjustments' : ''),
+            // FIFO items are counted like the rest; a difference is valued through their cost layers.
+            csvEscape(r.fifoTracked ? 'FIFO cost' : ''),
           ].join(','),
         ),
       ];

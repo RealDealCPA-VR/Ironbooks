@@ -7,6 +7,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { ServiceError } from '@/lib/services/_base';
+import { requirePermission } from '@/lib/services/access';
 import { w2Data } from '@/lib/services/payrollReports';
 import { renderW2Pdf } from '@/lib/pdf/payrollForms';
 import { maskSensitive } from '@/lib/permissions/mask';
@@ -24,6 +25,8 @@ function errorResponse(err: unknown) {
 export async function GET(req: NextRequest) {
   try {
     const ctx = await getServerContext();
+    // The W-2 is a print of Payroll Tax Forms: View (the route map) is not enough (gap audit F31-04).
+    requirePermission(ctx, 'reports_payroll.tax_forms', 'print');
     const { searchParams } = req.nextUrl;
 
     const employeeId = searchParams.get('employeeId');

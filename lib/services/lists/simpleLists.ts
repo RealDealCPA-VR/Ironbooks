@@ -280,10 +280,6 @@ const DEFS: Record<SimpleListKey, ListDef> = {
   },
 };
 
-export function listDef(key: SimpleListKey): ListDef {
-  return DEFS[key];
-}
-
 // ---------------------------------------------------------------------------
 // Seeding
 // ---------------------------------------------------------------------------
@@ -528,9 +524,4 @@ export async function removeEntry(
     await writeAudit(tx, { action: 'delete', entityType: def.entityType, entityId: id, oldValues: before });
     return { deleted: true, deactivated: false };
   });
-}
-
-/** Verify an id belongs to the company's list (any status); returns the row. */
-export async function requireEntry(ctx: ServiceContext, key: SimpleListKey, id: string): Promise<Row> {
-  return getEntry(ctx, key, id);
 }

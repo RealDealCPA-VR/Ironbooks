@@ -15,25 +15,31 @@
  *     per paycheck from the user. Without one nothing is withheld and a note says so — never a
  *     guess.
  *
- * A pay date after the last year the list was checked for uses the latest rate AND says so in
- * the paycheck's notes. This module is data plus arithmetic: updating a rate means adding a
- * dated entry to that place in localPayrollTaxData.ts.
+ * A pay date after the last year the list (or that state's places) was checked for uses the
+ * latest rate AND says so in the paycheck's notes; so does a tax figured on wages in a state whose
+ * local wage base is not confirmed from a primary source (LOCAL_UNCONFIRMED_BY_STATE). A place
+ * whose tax stops at the Social Security wage base (wageLimit) taxes only the wages under it,
+ * given the year's wages so far (ytdWagesBefore). This module is data plus arithmetic: updating a
+ * rate means adding a dated entry to that place in localPayrollTaxData.ts.
  */
 import Decimal from 'decimal.js';
-import { Money, toAmountString, type MoneyInput } from '@/lib/money';
+import { Money, formatCurrency, toAmountString, type MoneyInput } from '@/lib/money';
 import { stateInfo, type StateW4 } from './statePayrollTax';
+import { ssWageBaseFor } from './payrollTax';
 import {
   LOCAL_JURISDICTIONS,
   LOCAL_RATES_THROUGH_YEAR,
+  LOCAL_UNCONFIRMED_BY_STATE,
   LOCAL_WAGE_BASE_BY_STATE,
   NYC_RESIDENT_TABLES,
+  localRatesThroughYear,
   type LocalJurisdiction,
   type LocalRate,
   type LocalWageBase,
 } from './localPayrollTaxData';
 
 export type { LocalJurisdiction, LocalRate, LocalWageBase };
-export { LOCAL_RATES_THROUGH_YEAR };
+export { LOCAL_RATES_THROUGH_YEAR, localRatesThroughYear };
 
 /** The jurisdiction id of a place the user typed in. */
 export const OTHER_LOCAL = 'OTHER';
@@ -157,6 +163,12 @@ export interface LocalWithholdingInput {
   stateTaxPerPeriod?: MoneyInput | null;
   /** The employee's state W-4 (New York City: filing status; Indiana: exemptions and dependents). */
   stateW4?: StateW4 | null;
+  /**
+   * Wages this company already paid the employee in the pay date's calendar year, before this
+   * check (payroll.ts ytdWagesPaid). Used for a place whose tax stops at a yearly wage limit
+   * (LocalJurisdiction wageLimit); without it that limit is not applied.
+   */
+  ytdWagesBefore?: { gross: MoneyInput; fica: MoneyInput; incomeTax: MoneyInput } | null;
 }
 
 export type LocalWithholdingMethod = 'rate' | 'formula' | 'employee_percent' | 'employee_amount' | 'none' | 'not_set_up';
@@ -179,6 +191,52 @@ export const localTaxLineName = (name: string) => `Local Tax (${name})`;
 export function localityOfLine(lineName: string): string {
   const m = /^Local Tax \((.+)\)$/.exec(lineName.trim());
   return (m ? m[1] : lineName).trim();
+}
+
+/** The wages each base means, in the words of a paycheck note. */
+const BASE_WORDS: Record<LocalWageBase, string> = {
+  income: 'wages after pre-tax retirement and cafeteria-plan deductions',
+  fica: 'Social Security and Medicare wages',
+  gross: 'gross pay',
+};
+
+/**
+ * The check-the-amount note for a tax figured as a percent of wages in a state whose local wage
+ * base (and, with a built-in rate, perhaps the rate) is not confirmed from a primary source
+ * (localPayrollTaxData.ts LOCAL_UNCONFIRMED_BY_STATE); null when everything used is confirmed.
+ */
+function unconfirmedNote(name: string, setup: LocalTaxSetup, base: LocalWageBase, builtInRate: boolean): string | null {
+  const entry = LOCAL_UNCONFIRMED_BY_STATE[(setup.state ?? '').trim().toUpperCase()];
+  if (!entry || entry.confirmedPlaces?.includes(setup.jurisdiction)) return null;
+  const rates = builtInRate && entry.rates ? `; ${entry.rates}` : '';
+  return `${name} local tax: the wages it is figured on (${BASE_WORDS[base]}) follow the usual rule for this tax and are not yet confirmed against the government's own publication${rates}. Check the amount before filing.`;
+}
+
+/**
+ * A place whose tax stops at the year's Social Security wage base (Covington, Florence): the part
+ * of this check's wages still under that limit, and the note saying so, once the year's wages
+ * reach it. Null when the place has no limit, the wages paid this year are not known, or this
+ * check stays under the limit.
+ */
+function wagesUnderLimit(
+  j: LocalJurisdiction | null,
+  input: LocalWithholdingInput,
+  base: LocalWageBase,
+  wages: Decimal,
+  name: string,
+): { wages: Decimal; note: string } | null {
+  const ytd = input.ytdWagesBefore;
+  if (j?.wageLimit !== 'social_security' || !ytd) return null;
+  const year = input.payDate.getUTCFullYear();
+  const before = Money.of(base === 'gross' ? ytd.gross : base === 'fica' ? ytd.fica : ytd.incomeTax);
+  const limit = new Decimal(ssWageBaseFor(year));
+  const room = Decimal.max(0, limit.minus(before));
+  if (!wages.greaterThan(room)) return null;
+  const taxed = room.isZero() ? 'nothing on this check is taxed' : `only ${formatCurrency(room)} of this check's wages is taxed`;
+  return {
+    wages: room,
+    note: `${name} local tax stops once the year's wages pass the Social Security wage limit (${formatCurrency(limit)} for ${year}): ${taxed}.`,
+  };
 }
 
 /**
@@ -206,7 +264,14 @@ export function calculateLocalWithholding(input: LocalWithholdingInput): LocalWi
 
   // The user's own figures always win.
   if (setup.percent != null && setup.percent !== '') {
-    return done(wages.times(Money.of(setup.percent)).dividedBy(100), 'employee_percent');
+    // The percent is the user's, but the wages it applies to (and the place's yearly limit) are
+    // still the app's rule.
+    const limited = wagesUnderLimit(j, input, base, wages, name);
+    if (limited) notes.push(limited.note);
+    const amount = (limited?.wages ?? wages).times(Money.of(setup.percent)).dividedBy(100);
+    const unconfirmed = amount.greaterThan(0) ? unconfirmedNote(name, setup, base, false) : null;
+    if (unconfirmed) notes.push(unconfirmed);
+    return done(amount, 'employee_percent');
   }
   if (setup.amountPerCheck != null && setup.amountPerCheck !== '') {
     return done(Money.of(setup.amountPerCheck), 'employee_amount');
@@ -221,9 +286,11 @@ export function calculateLocalWithholding(input: LocalWithholdingInput): LocalWi
   if (!j) return notSetUp();
 
   const year = input.payDate.getUTCFullYear();
-  if (year > LOCAL_RATES_THROUGH_YEAR) {
+  // A state whose places were all checked for a later year (Indiana, New York for 2027) has no note.
+  const throughYear = localRatesThroughYear(j.state);
+  if (year > throughYear) {
     notes.push(
-      `${name} local tax rates for ${year} are not in this version; the ${LOCAL_RATES_THROUGH_YEAR} rate was used. Check the amount against the current rate.`,
+      `${name} local tax rates for ${year} are not in this version; the ${throughYear} rate was used. Check the amount against the current rate.`,
     );
   }
   const earlier = (firstYear: number) =>
@@ -267,6 +334,12 @@ export function calculateLocalWithholding(input: LocalWithholdingInput): LocalWi
   const r = setup.resident ? rate.resident : rate.nonresident;
   if (r == null) return done(new Decimal(0), 'none');
 
+  const limited = wagesUnderLimit(j, input, base, wages, name);
+  if (limited) {
+    notes.push(limited.note);
+    return done(limited.wages.times(r).dividedBy(100), 'rate');
+  }
+
   let annual = wages.times(periods);
   // Indiana counties: the same taxable wages as the state's withholding (WH-4 exemptions).
   if (j.exemptions === 'indiana') {
@@ -285,6 +358,8 @@ export function calculateLocalWithholding(input: LocalWithholdingInput): LocalWi
     }
   }
   if (!annual.greaterThan(0)) return done(new Decimal(0), 'rate');
+  const unconfirmed = unconfirmedNote(name, setup, base, true);
+  if (unconfirmed) notes.push(unconfirmed);
   return done(annual.times(r).dividedBy(100).dividedBy(periods), 'rate');
 }
 

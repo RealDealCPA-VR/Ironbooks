@@ -1,3 +1,12 @@
+> **⚠️ HISTORICAL DOCUMENT — the record of the 2026-06-06 audit fixes, NOT a list of open work.**
+> Its "Deferred" lists are as they stood on 2026-06-06 and are not kept up to date. Since then
+> #3 was built (customer payments carry their own currency and exchange rate, and a difference is
+> posted to Exchange Gain/Loss), #44 was built (a bill keeps `amountCredited` apart from
+> `amountPaid`), #32 went with Plaid, which was removed on 2026-10-17, and #25 / #46 / #47 no
+> longer apply: there is no cloud (Neon) path, every company file is PGlite on the desktop. The
+> other deferred items were not re-checked when this note was added (2026-12-20).
+> See [README.md](README.md) for the current architecture and [PARITY.md](PARITY.md) for open work.
+
 # Audit Remediation — 2026-06-06
 
 A fan-out audit (12 domain finders + per-finding adversarial verification) surfaced **54 confirmed

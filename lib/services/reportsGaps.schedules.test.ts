@@ -166,8 +166,9 @@ describe('per-activity rights (post-merge review)', () => {
     await expect(listReportSchedules(backupOnly)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(createReportSchedule(backupOnly, { name: 'x', memorizedReportId: memId, frequency: 'daily' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(runDueSchedules(backupOnly, { now: d('2026-02-01'), outDir: OUT })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    // Scheduled Reports alone (plus the report itself): allowed.
-    const schedulesOnly = { ...ctx, access: activityRole({ 'file_utilities.schedules': ['view', 'create', 'modify', 'delete'], 'reports_financial.accountant': ['view'] }) };
+    // Scheduled Reports alone (plus the report itself, which a schedule copies: View and Print,
+    // gap audit F31-04): allowed.
+    const schedulesOnly = { ...ctx, access: activityRole({ 'file_utilities.schedules': ['view', 'create', 'modify', 'delete'], 'reports_financial.accountant': ['view', 'print'] }) };
     const s = await createReportSchedule(schedulesOnly, { name: 'Mine', memorizedReportId: memId, frequency: 'daily', startDate: '2026-02-01' });
     expect((await listReportSchedules(schedulesOnly)).map((x) => x.id)).toContain(s.id);
     await expect(updateReportSchedule(backupOnly, s.id, { name: 'x' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -187,8 +188,8 @@ describe('per-activity rights (post-merge review)', () => {
     // Other changes, and taking recipients off, stay allowed.
     await expect(updateReportSchedule(editor, s.id, { name: 'TB monthly' })).resolves.toMatchObject({ name: 'TB monthly' });
     await expect(updateReportSchedule(editor, s.id, { emailTo: null })).resolves.toMatchObject({ emailTo: null });
-    // Someone who may view the report can.
-    const viewer = { ...ctx, access: activityRole({ 'file_utilities.schedules': ['view', 'modify'], 'reports_financial.accountant': ['view'] }) };
+    // Someone who may view the report, and print it (emailing it is a copy, gap audit F31-04), can.
+    const viewer = { ...ctx, access: activityRole({ 'file_utilities.schedules': ['view', 'modify'], 'reports_financial.accountant': ['view', 'print'] }) };
     await expect(updateReportSchedule(viewer, s.id, { emailTo: 'cpa@x.com' })).resolves.toMatchObject({ emailTo: 'cpa@x.com' });
   });
 });

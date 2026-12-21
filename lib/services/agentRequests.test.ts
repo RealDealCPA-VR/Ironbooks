@@ -185,6 +185,7 @@ import { ServiceError, type ServiceContext } from './_base';
 import { describeRequest } from '@/lib/agent/describe';
 import {
   BADGE_SETTLE_EVERY_MS,
+  NOTICE_NOT_SENT,
   REVEAL_KEPT_MINUTES,
   approveAgentRequest,
   badgeForPerson,
@@ -1957,10 +1958,35 @@ describe('notice by email for an unattended agent', () => {
     await makeAgent('note2', { unattended: true });
     m.policies.set(agentCtx.note2.agent!.id, { notifyEmail: true });
     try {
-      expect((await ask('note2', 'test.enter')).status).toBe('pending');
+      const asked = await ask('note2', 'test.enter');
+      expect(asked.status).toBe('pending');
       await vi.waitFor(() => expect(m.sendMail).toHaveBeenCalled());
+      // Gap audit F55-06: the notice that did not go out is recorded on the agent, with why, so the
+      // Admin who ticked it can find out (it used to vanish without a word).
+      const notSent = async () =>
+        (await db.select().from(auditLogs).where(and(eq(auditLogs.entityType, 'agent'), eq(auditLogs.entityId, agentCtx.note2.agent!.id)))).filter(
+          (r) => (r.newValues as { emailNotice?: string } | null)?.emailNotice === NOTICE_NOT_SENT,
+        );
+      await vi.waitFor(async () => expect(await notSent()).toHaveLength(1));
+      const [row] = await notSent();
+      expect(row.newValues).toMatchObject({ requestId: asked.id, notSentTo: 2, reason: 'mail server down' });
+      expect(JSON.stringify(row.newValues)).not.toContain('requests.test');
     } finally {
       m.policies.delete(agentCtx.note2.agent!.id);
+    }
+  });
+
+  it('a notice that went out records nothing', async () => {
+    await makeAgent('note4', { unattended: true });
+    m.policies.set(agentCtx.note4.agent!.id, { notifyEmail: true });
+    try {
+      expect((await ask('note4', 'test.enter')).status).toBe('pending');
+      await vi.waitFor(() => expect(m.sendMail).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 100));
+      const rows = await db.select().from(auditLogs).where(and(eq(auditLogs.entityType, 'agent'), eq(auditLogs.entityId, agentCtx.note4.agent!.id)));
+      expect(rows.filter((r) => (r.newValues as { emailNotice?: string } | null)?.emailNotice)).toEqual([]);
+    } finally {
+      m.policies.delete(agentCtx.note4.agent!.id);
     }
   });
 

@@ -54,6 +54,11 @@ async function extraKeys(): Promise<string[]> {
 }
 
 async function addTrigger(name: string, tbl: string) {
+  // Opening the file removes retest2_noop (Ironbooks does not ship it): make it again each time,
+  // so a refused trigger is refused for its name, not for a missing function.
+  await openDb(t.dir).client.exec(
+    `CREATE OR REPLACE FUNCTION retest2_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`,
+  );
   await openDb(t.dir).client.exec(
     `CREATE TRIGGER ${name} BEFORE INSERT ON ${tbl} FOR EACH ROW EXECUTE FUNCTION retest2_noop()`,
   );

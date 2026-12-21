@@ -16,6 +16,10 @@
  *     with the user's explicit approval, as a General Journal entry through journal.ts /
  *     posting.ts (closing date + password, ledger guards, audit), links the posted entry to
  *     the correction and resolves the detection — all in one transaction.
+ *   - A wrong suggestion can be rejected (rejectCorrection: 'rejected', the error stays open), and
+ *     a false finding dismissed as not a problem (dismissDetection: its pending suggestions are
+ *     rejected and the error resolved, nothing posted). 'approved' is not used on its own:
+ *     approving a correcting entry and posting it are one step (applyCorrection).
  */
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
@@ -33,7 +37,7 @@ import type { JournalEntityType, PostingLine } from './posting';
 import { Money, toAmountString } from '@/lib/money';
 import { buildRouter, type BuildRouterOptions } from './aiSettings';
 import { AiError } from '@/lib/ai/types';
-import { liveDuplicateSiblings } from './errorDetection';
+import { liveDuplicateSiblings, type DetectionRow } from './errorDetection';
 import { companyTodayIso } from './preferences';
 
 // ---------------------------------------------------------------------------
@@ -392,6 +396,117 @@ export async function applyCorrection(
     });
 
     return updated;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// rejectCorrection / dismissDetection
+// ---------------------------------------------------------------------------
+
+/**
+ * Reject one suggestion (it is wrong, or the user will fix the problem another way). It is marked
+ * 'rejected' and can no longer be applied; the possible error stays open, so a new suggestion can
+ * be asked for. Only a suggestion still pending can be rejected. `detectionId`, when given, must be
+ * the error the suggestion belongs to.
+ */
+export async function rejectCorrection(
+  ctx: ServiceContext,
+  correctionId: string,
+  opts: { detectionId?: string } = {},
+): Promise<CorrectionRow> {
+  return inTransaction(ctx, async (tx) => {
+    const [row] = await tx.db
+      .select({ correction: errorCorrections })
+      .from(errorCorrections)
+      .innerJoin(errorDetections, eq(errorCorrections.errorDetectionId, errorDetections.id))
+      .where(and(eq(errorCorrections.id, correctionId), eq(errorDetections.companyId, tx.companyId)));
+    if (!row || (opts.detectionId && row.correction.errorDetectionId !== opts.detectionId)) throw notFound('Error correction');
+    if (row.correction.status === 'applied') throw validation('This suggestion has already been applied, so it cannot be rejected.');
+    if (row.correction.status === 'rejected') throw validation('This suggestion has already been rejected.');
+
+    const [updated] = await tx.db
+      .update(errorCorrections)
+      .set({ status: 'rejected', reviewedBy: tx.userId ?? undefined })
+      .where(eq(errorCorrections.id, correctionId))
+      .returning();
+    await writeAudit(tx, {
+      action: 'llm_correction',
+      entityType: 'error_correction',
+      entityId: correctionId,
+      oldValues: { status: row.correction.status },
+      newValues: { status: 'rejected', rejectedBy: tx.userId ?? null },
+      llmReasoning: row.correction.llmReasoning ?? undefined,
+    });
+    return updated;
+  });
+}
+
+/** Longest reason kept with a dismissal. */
+const DISMISS_REASON_MAX = 500;
+
+/**
+ * Dismiss a possible error as not a problem (a false finding, such as two separate payments that
+ * only look alike). Nothing is posted: every suggestion still pending for it is rejected, the
+ * dismissal is kept as the person's own row in error_corrections (suggestedBy 'user',
+ * correctionType 'dismiss', status 'rejected', with the reason), and the error is marked resolved.
+ * An unbalanced entry cannot be dismissed: the books are out of balance until it is corrected.
+ */
+export async function dismissDetection(
+  ctx: ServiceContext,
+  detectionId: string,
+  opts: { reason?: string | null } = {},
+): Promise<{ detection: DetectionRow; dismissal: CorrectionRow; rejected: string[] }> {
+  const reason = opts.reason?.trim() || null;
+  if (reason && reason.length > DISMISS_REASON_MAX) throw validation(`Keep the reason under ${DISMISS_REASON_MAX} characters.`);
+  return inTransaction(ctx, async (tx) => {
+    const [detection] = await tx.db
+      .select()
+      .from(errorDetections)
+      .where(and(eq(errorDetections.id, detectionId), eq(errorDetections.companyId, tx.companyId)));
+    if (!detection) throw notFound('Error detection');
+    if (detection.resolvedAt) throw validation('This possible error is already resolved.');
+    if (detection.errorType === 'unbalanced') {
+      throw validation(
+        "An entry whose debits and credits differ cannot be dismissed: the books are out of balance until it is corrected. Correct the entry, or run Verify Data.",
+      );
+    }
+
+    const now = new Date();
+    const rejected = await tx.db
+      .update(errorCorrections)
+      .set({ status: 'rejected', reviewedBy: tx.userId ?? undefined })
+      .where(and(eq(errorCorrections.errorDetectionId, detectionId), eq(errorCorrections.status, 'pending')))
+      .returning({ id: errorCorrections.id });
+    const [dismissal] = await tx.db
+      .insert(errorCorrections)
+      .values({
+        errorDetectionId: detectionId,
+        suggestedBy: 'user',
+        correctionType: 'dismiss',
+        correctionData: { action: 'dismiss', changes: { reason }, reasoning: reason ?? 'Marked as not a problem.' },
+        status: 'rejected',
+        reviewedBy: tx.userId ?? undefined,
+      })
+      .returning();
+    const [resolved] = await tx.db
+      .update(errorDetections)
+      .set({ resolvedAt: now })
+      .where(eq(errorDetections.id, detectionId))
+      .returning();
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'error_detection',
+      entityId: detectionId,
+      oldValues: { resolvedAt: null },
+      newValues: {
+        resolvedAt: now.toISOString(),
+        dismissed: true,
+        reason,
+        dismissedBy: tx.userId ?? null,
+        rejectedSuggestions: rejected.map((r) => r.id),
+      },
+    });
+    return { detection: resolved, dismissal, rejected: rejected.map((r) => r.id) };
   });
 }
 

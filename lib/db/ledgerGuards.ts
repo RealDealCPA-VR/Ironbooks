@@ -21,6 +21,12 @@
  * enabled. The open path refuses a file with a damaged ledger (QuickBooks likewise refuses to
  * open a damaged file); restore refuses any problem at all and rolls back.
  *
+ * A company file from someone else is a whole database folder, so it can also carry code and
+ * settings of its own beyond the ledger tables (examined 2026-12-20, see "A company file from
+ * someone else" below): `neutralizeServerConfig` runs before the database starts,
+ * `ensureLedgerGuards` removes what Ironbooks does not ship, and `checkLedgerHealth` refuses
+ * whatever is left.
+ *
  * Dependency-free apart from the database driver, so lib/db/index.ts can use it without pulling
  * in the service layer.
  */
@@ -31,10 +37,12 @@ import type { PGlite } from '@electric-sql/pglite';
 /** A raw PGlite client (or transaction) — only query/exec are needed. */
 type Raw = Pick<PGlite, 'query' | 'exec'>;
 
+// The docnum_* function and triggers (0025) are re-installed too: they run on every sales
+// document, so a file from someone else could otherwise give them a body of its own.
 const GUARD_STATEMENT = [
-  /^CREATE\s+OR\s+REPLACE\s+FUNCTION\s+bka_\w+/i,
-  /^DROP\s+TRIGGER\s+IF\s+EXISTS\s+bka_\w+/i,
-  /^CREATE\s+(CONSTRAINT\s+)?TRIGGER\s+bka_\w+/i,
+  /^CREATE\s+OR\s+REPLACE\s+FUNCTION\s+(?:bka|docnum)_\w+/i,
+  /^DROP\s+TRIGGER\s+IF\s+EXISTS\s+(?:bka|docnum)_\w+/i,
+  /^CREATE\s+(CONSTRAINT\s+)?TRIGGER\s+(?:bka|docnum)_\w+/i,
   /^ALTER\s+TABLE\s+\S+\s+ENABLE\s+ALWAYS\s+TRIGGER\s+bka_\w+/i,
 ];
 
@@ -133,7 +141,12 @@ async function rows<T>(db: Raw, text: string): Promise<T[]> {
 export async function ensureLedgerGuards(client: PGlite, migrationsFolder: string): Promise<void> {
   const plan = ledgerGuardPlan(migrationsFolder);
   if (!plan.statements.length && !plan.foreignKeys.length) return;
+  // Settings that change what the app's SQL does are set back for this session (PGlite is one
+  // session, so they hold until the file is closed).
+  await applySafeSessionSettings(client);
   await client.transaction(async (tx) => {
+    // Event triggers first: they would otherwise run on the re-install below.
+    await removeForeignObjects(tx, migrationsFolder, ['event trigger']);
     for (const stmt of plan.statements) await tx.exec(stmt);
     // Belt and braces: a guard trigger a migration forgot to ENABLE ALWAYS (or one left in
     // origin/replica/disabled mode) is switched to ALWAYS too.
@@ -165,6 +178,10 @@ export async function ensureLedgerGuards(client: PGlite, migrationsFolder: strin
       console.error(`[db] removing unexpected trigger ${t.tgname} on ${t.tbl}`);
       await tx.exec(`DROP TRIGGER IF EXISTS ${qi(t.tgname)} ON ${qi(t.tbl)}`);
     }
+    // Code a company file from someone else brought along anywhere else (triggers on other
+    // tables, rules, functions and operators that take over from built-in ones, ...): remove it.
+    // What cannot be removed stays, and checkLedgerHealth then refuses the file.
+    await removeForeignObjects(tx, migrationsFolder);
   });
 }
 
@@ -538,6 +555,409 @@ export async function extraLedgerTriggers(
   return found.filter((t) => !known.has(triggerKey(t.tbl, t.tgname)));
 }
 
+// ---------------------------------------------------------------------------
+// A company file from someone else: code and settings beyond the ledger tables
+// ---------------------------------------------------------------------------
+//
+// Examined 2026-12-20 on PGlite 0.5.1 (PostgreSQL 18.3), which runs every statement as a superuser
+// with allow_system_table_mods on. A company file is the whole database folder, so a file made by
+// someone else can carry, besides its data (each item below was tried on a real database):
+//  - Settings in postgresql.conf and postgresql.auto.conf, and files they include, which PGlite
+//    reads at start: session_replication_role = replica switches off every foreign key, and
+//    shared/session/local_preload_libraries make it load a library from a path in the folder.
+//    PGlite pins search_path on its command line and ignores ALTER DATABASE / ROLE ... SET.
+//    -> neutralizeServerConfig keeps only the settings initdb writes, before the database starts,
+//       and SAFE_SESSION_SETTINGS are set again on every open.
+//  - Triggers on any table, rules (DO INSTEAD NOTHING on accounts silently drops the balance
+//    updates) and event triggers (they run on the guards' own re-install). -> removed.
+//  - Functions, operators and casts the app's own SQL picks instead of the built-in ones: a
+//    public.lower(varchar), or an = operator for varchar, is a closer match than the built-in text
+//    one for every varchar column, so `email = $1` and `lower(email) = ...` answered what the file
+//    wanted. Also in the pg_catalog schema itself. -> removed.
+//  - New bodies for the functions Ironbooks ships: docnum_fill_ref_number runs on every sales
+//    document. -> every shipped function and trigger is installed again (GUARD_STATEMENT).
+//  - Views, table inheritance (a child table's rows show in the parent's reads, and the parent's
+//    triggers don't fire for them), extensions, languages, operator classes, text search and
+//    foreign-data objects. -> views removed; the rest is reported, so the file is refused.
+// Not covered (needs a reference copy of the catalog to compare with): built-in catalog rows
+// edited in place (UPDATE pg_proc ... works as superuser), and column defaults, checks or index
+// expressions of shipped tables changed to other built-in expressions (set_config in a default).
+
+/**
+ * Objects with an id below this were made by initdb (FirstNormalObjectId); the rest were added.
+ * An oid literal, so `oid >= ...` is the built-in >=(oid, oid) (see the note further down).
+ */
+const FIRST_ADDED_OID = `'16384'::oid`;
+
+/**
+ * The settings PGlite's initdb writes into postgresql.conf: memory, write-ahead log, time zone and
+ * locale. None of them changes what the app's SQL means (DateStyle is set again per session).
+ */
+const INITDB_SETTINGS: ReadonlySet<string> = new Set([
+  'max_connections',
+  'shared_buffers',
+  'dynamic_shared_memory_type',
+  'max_wal_size',
+  'min_wal_size',
+  'log_file_mode',
+  'log_timezone',
+  'timezone',
+  'datestyle',
+  'lc_messages',
+  'lc_monetary',
+  'lc_numeric',
+  'lc_time',
+  'default_text_search_config',
+  'autovacuum_worker_slots',
+]);
+
+/** One setting per line as Postgres reads it: name, optional =, one value, optional comment. */
+const SETTING_LINE = /^([A-Za-z_][\w.$]*)\s*=?\s*(?:'(?:[^'\\\n]|\\.|'')*'|[^\s#']+)\s*(?:#.*)?$/;
+
+/**
+ * Run BEFORE the database starts on `dataDir`: keep only the settings initdb writes in
+ * postgresql.conf, and none in postgresql.auto.conf (only ALTER SYSTEM writes there, and Ironbooks
+ * never runs it). Every other setting and every include directive is removed; comments and blank
+ * lines stay, so a file Ironbooks made is never rewritten. Returns what was removed. Throws when a
+ * file that needs changing cannot be written: the database must not start with it.
+ */
+export function neutralizeServerConfig(dataDir: string): string[] {
+  const removed: string[] = [];
+  const files: Array<[string, ReadonlySet<string>]> = [
+    ['postgresql.conf', INITDB_SETTINGS],
+    ['postgresql.auto.conf', new Set()],
+  ];
+  for (const [name, allowed] of files) {
+    const file = path.join(dataDir, name);
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue; // not there (a new company): nothing to read
+    }
+    // Postgres reads one setting per line; split the same way, keeping each line's ending.
+    const lines = text.split(/(?<=\n)/);
+    const kept = lines.filter((line) => {
+      const body = line.trim();
+      if (!body || body.startsWith('#')) return true;
+      // Kept only as `name [=] value [# comment]`: nothing else may ride along on the line.
+      const m = SETTING_LINE.exec(body);
+      if (m && allowed.has(m[1].toLowerCase())) return true;
+      removed.push(`${(m?.[1] ?? /^[A-Za-z_][\w.$]*/.exec(body)?.[0] ?? body.slice(0, 40)).toLowerCase()} (${name})`);
+      return false;
+    });
+    if (kept.length !== lines.length) fs.writeFileSync(file, kept.join(''));
+  }
+  if (removed.length) {
+    console.error(`[db] removed database settings the company file brought along: ${removed.join(', ')}`);
+  }
+  return removed;
+}
+
+/**
+ * Session settings that change what the app's SQL does, with the value it needs. A company file's
+ * own configuration could set any of them; they are set again on every open (ensureLedgerGuards)
+ * and checkLedgerHealth refuses a session where one differs.
+ */
+export const SAFE_SESSION_SETTINGS: Readonly<Record<string, string>> = {
+  // replica switches off every foreign key and every trigger not marked ENABLE ALWAYS.
+  session_replication_role: 'origin',
+  // off makes a backslash in a string literal an escape character.
+  standard_conforming_strings: 'on',
+  // on makes every save fail.
+  default_transaction_read_only: 'off',
+  // Another schema first would put its tables and functions in place of the app's.
+  search_path: 'public',
+  // Dates, intervals and bytes are read back in these formats.
+  DateStyle: 'ISO, MDY',
+  IntervalStyle: 'postgres',
+  bytea_output: 'hex',
+};
+
+// The queries below run while added functions and operators may still be in the file, and an
+// added one that matches better than the built-in one is the one Postgres picks (a public
+// >=(oid, integer) would answer `oid >= 16384`). So every function is named with pg_catalog and
+// every comparison has the exact argument types of a built-in operator ('16384'::oid, not 16384).
+
+async function applySafeSessionSettings(db: Raw): Promise<void> {
+  for (const [name, value] of Object.entries(SAFE_SESSION_SETTINGS)) {
+    await db.query('SELECT pg_catalog.set_config($1::text, $2::text, false)', [name, value]);
+  }
+  // Ironbooks ships no event trigger: none may run for the rest of the session (PostgreSQL 17+).
+  await db.query(
+    `SELECT pg_catalog.set_config('event_triggers'::text, 'off'::text, false)
+      WHERE pg_catalog.current_setting('event_triggers'::text, true) IS NOT NULL`,
+  );
+}
+
+/** Session settings that differ from SAFE_SESSION_SETTINGS. */
+export async function unsafeSessionSettings(
+  query: RowQuery,
+): Promise<Array<{ name: string; value: string; expected: string }>> {
+  const names = Object.keys(SAFE_SESSION_SETTINGS);
+  const current = await query<{ name: string; value: string | null }>(
+    `SELECT n AS name, pg_catalog.current_setting(n, true) AS value
+       FROM pg_catalog.unnest(ARRAY[${names.map(lit).join(', ')}]::text[]) AS n`,
+  );
+  return current
+    .filter((r) => r.value !== null && r.value !== SAFE_SESSION_SETTINGS[r.name])
+    .map((r) => ({ name: r.name, value: r.value ?? '', expected: SAFE_SESSION_SETTINGS[r.name] }));
+}
+
+export type ForeignObjectKind =
+  | 'event trigger'
+  | 'rule'
+  | 'trigger'
+  | 'view'
+  | 'cast'
+  | 'operator'
+  | 'aggregate'
+  | 'function'
+  | 'other';
+
+/** A database object Ironbooks does not ship. */
+export interface ForeignObject {
+  kind: ForeignObjectKind;
+  /** Plain description, e.g. "rule keep_balances on accounts". */
+  label: string;
+  /** The statement that removes it; null when it is only reported (the file is then refused). */
+  drop: string | null;
+}
+
+/** Removal order: whatever calls a function goes before the function. */
+const REMOVAL_ORDER: ForeignObjectKind[] = ['event trigger', 'rule', 'trigger', 'view', 'cast', 'operator', 'aggregate', 'function'];
+
+const shippedFunctionCache = new Map<string, Map<string, string>>();
+
+/** The text between the parenthesis at `open` and its match. */
+function parenthesized(text: string, open: number): string {
+  let depth = 0;
+  let quoted = false;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && ch === '(') depth++;
+    else if (!quoted && ch === ')' && --depth === 0) return text.slice(open + 1, i);
+  }
+  return text.slice(open + 1);
+}
+
+/** Argument types of a CREATE FUNCTION parameter list, as a call signature names them. */
+function argTypes(params: string): string[] {
+  const out: string[] = [];
+  for (const raw of splitTopLevel(params)) {
+    let words = raw
+      .replace(/\s*(?:\bDEFAULT\b|=)[\s\S]*$/i, '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!words.length) continue;
+    const mode = words[0].toUpperCase();
+    if (mode === 'OUT') continue; // not part of the signature
+    if (mode === 'IN' || mode === 'INOUT' || mode === 'VARIADIC') words = words.slice(1);
+    // The migrations name every parameter: `p_entry uuid`.
+    out.push(words.length > 1 ? words.slice(1).join(' ') : words[0]);
+  }
+  return out;
+}
+
+/**
+ * Every function the migrations leave in place, as name -> `public."name"(type, ...)`, the
+ * signature to_regprocedure resolves. A later DROP FUNCTION takes it out again.
+ * lib/db/ledgerGuards.hostile.test.ts checks every one resolves on a freshly migrated database.
+ */
+export function shippedFunctions(migrationsFolder: string): Map<string, string> {
+  const key = path.resolve(migrationsFolder);
+  const cached = shippedFunctionCache.get(key);
+  if (cached) return cached;
+  const out = new Map<string, string>();
+  if (fs.existsSync(key)) {
+    const re =
+      /\b(?:(CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION)|DROP\s+FUNCTION(?:\s+IF\s+EXISTS)?)\s+(?:(?:"public"|public)\s*\.\s*)?("(?:[^"]|"")+"|\w+)/gi;
+    for (const file of migrationFiles(key)) {
+      const text = fs.readFileSync(file, 'utf8').replace(/--[^\n]*/g, ' ');
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text))) {
+        const name = sqlIdent(m[2]);
+        if (!m[1]) {
+          out.delete(name);
+          continue;
+        }
+        const open = text.indexOf('(', re.lastIndex);
+        if (open < 0 || text.slice(re.lastIndex, open).trim()) continue;
+        out.set(name, `public.${qi(name)}(${argTypes(parenthesized(text, open)).join(', ')})`);
+      }
+    }
+  }
+  shippedFunctionCache.set(key, out);
+  return out;
+}
+
+/** `name`, or `schema.name` outside public, for messages. */
+function shown(nsp: string, name: string): string {
+  return nsp === 'public' ? name : `${nsp}.${name}`;
+}
+
+/** Added objects of kinds Ironbooks never ships and that are only reported (not removed). */
+const OTHER_ADDED_OBJECTS_SQL = `
+  SELECT label FROM (
+    SELECT pg_catalog.pg_describe_object(o.classid, o.objid, 0) AS label FROM (
+      SELECT 'pg_extension'::regclass::oid AS classid, oid AS objid FROM pg_extension WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_language'::regclass::oid, oid FROM pg_language WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_am'::regclass::oid, oid FROM pg_am WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_opclass'::regclass::oid, oid FROM pg_opclass WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_opfamily'::regclass::oid, oid FROM pg_opfamily WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_conversion'::regclass::oid, oid FROM pg_conversion WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_collation'::regclass::oid, oid FROM pg_collation WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_ts_config'::regclass::oid, oid FROM pg_ts_config WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_ts_dict'::regclass::oid, oid FROM pg_ts_dict WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_ts_parser'::regclass::oid, oid FROM pg_ts_parser WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_ts_template'::regclass::oid, oid FROM pg_ts_template WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_foreign_data_wrapper'::regclass::oid, oid FROM pg_foreign_data_wrapper WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_foreign_server'::regclass::oid, oid FROM pg_foreign_server WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_publication'::regclass::oid, oid FROM pg_publication WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_transform'::regclass::oid, oid FROM pg_transform WHERE oid >= ${FIRST_ADDED_OID}
+      UNION ALL SELECT 'pg_class'::regclass::oid, oid FROM pg_class WHERE oid >= ${FIRST_ADDED_OID} AND relkind = 'f'
+    ) o
+    UNION ALL
+    SELECT pg_catalog.format('table %s inheriting from %s'::text, inhrelid::regclass, inhparent::regclass) FROM pg_inherits
+  ) x
+  ORDER BY label`;
+
+/**
+ * Database objects this file holds that Ironbooks does not ship: event triggers, rules, triggers
+ * on tables other than the ledger tables (those are extraLedgerTriggers), internal triggers that
+ * call an added function, views, casts, operators, functions anywhere (an extra overload of a
+ * shipped name included), and the reported-only kinds in OTHER_ADDED_OBJECTS_SQL. Read-only.
+ */
+export async function foreignDatabaseObjects(query: RowQuery, migrationsFolder: string): Promise<ForeignObject[]> {
+  const knownTriggers = migrationTriggerNames(migrationsFolder);
+  const functions = shippedFunctions(migrationsFolder);
+  if (!knownTriggers.size && !functions.size) return []; // no migrations folder: nothing to compare against
+  const found: ForeignObject[] = [];
+
+  for (const r of await query<{ evtname: string }>(`SELECT evtname FROM pg_event_trigger ORDER BY evtname`)) {
+    found.push({ kind: 'event trigger', label: `event trigger ${r.evtname}`, drop: `DROP EVENT TRIGGER IF EXISTS ${qi(r.evtname)}` });
+  }
+
+  for (const r of await query<{ nsp: string; tbl: string; rulename: string }>(
+    `SELECT n.nspname AS nsp, c.relname AS tbl, r.rulename
+       FROM pg_rewrite r
+       JOIN pg_class c ON c.oid = r.ev_class
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE r.oid >= ${FIRST_ADDED_OID} AND r.rulename <> '_RETURN'::name
+      ORDER BY 1, 2, 3`,
+  )) {
+    found.push({
+      kind: 'rule',
+      label: `rule ${r.rulename} on ${shown(r.nsp, r.tbl)}`,
+      drop: `DROP RULE IF EXISTS ${qi(r.rulename)} ON ${qi(r.nsp)}.${qi(r.tbl)}`,
+    });
+  }
+
+  for (const t of await query<{ nsp: string; tbl: string; tgname: string; internal: boolean }>(
+    `SELECT n.nspname AS nsp, c.relname AS tbl, t.tgname, t.tgisinternal AS internal
+       FROM pg_trigger t
+       JOIN pg_class c ON c.oid = t.tgrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE (NOT t.tgisinternal
+             AND NOT (n.nspname = 'public'::name AND c.relname IN (${LEDGER_TABLES.map((x) => `${lit(x)}::name`).join(', ')})))
+         OR (t.tgisinternal AND t.tgfoid >= ${FIRST_ADDED_OID})
+      ORDER BY 1, 2, 3`,
+  )) {
+    if (!t.internal && t.nsp === 'public' && knownTriggers.has(triggerKey(t.tbl, t.tgname))) continue;
+    found.push({
+      kind: 'trigger',
+      label: `trigger ${t.tgname} on ${shown(t.nsp, t.tbl)}`,
+      drop: `DROP TRIGGER IF EXISTS ${qi(t.tgname)} ON ${qi(t.nsp)}.${qi(t.tbl)}`,
+    });
+  }
+
+  for (const v of await query<{ nsp: string; relname: string; relkind: string }>(
+    `SELECT n.nspname AS nsp, c.relname, c.relkind::text AS relkind
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.oid >= ${FIRST_ADDED_OID} AND c.relkind IN ('v'::"char", 'm'::"char")
+      ORDER BY 1, 2`,
+  )) {
+    const materialized = v.relkind === 'm';
+    found.push({
+      kind: 'view',
+      label: `${materialized ? 'materialized view' : 'view'} ${shown(v.nsp, v.relname)}`,
+      drop: `DROP ${materialized ? 'MATERIALIZED VIEW' : 'VIEW'} IF EXISTS ${qi(v.nsp)}.${qi(v.relname)}`,
+    });
+  }
+
+  for (const c of await query<{ src: string; tgt: string }>(
+    `SELECT pg_catalog.format_type(castsource, NULL::integer) AS src, pg_catalog.format_type(casttarget, NULL::integer) AS tgt
+       FROM pg_cast WHERE oid >= ${FIRST_ADDED_OID} ORDER BY 1, 2`,
+  )) {
+    found.push({ kind: 'cast', label: `cast from ${c.src} to ${c.tgt}`, drop: `DROP CAST IF EXISTS (${c.src} AS ${c.tgt})` });
+  }
+
+  for (const o of await query<{ label: string; target: string }>(
+    `SELECT o.oid::regoperator::text AS label,
+            pg_catalog.format('%I.%s (%s, %s)'::text, n.nspname, o.oprname,
+                   coalesce(pg_catalog.format_type(nullif(o.oprleft, '0'::oid), NULL::integer), 'NONE'::text),
+                   coalesce(pg_catalog.format_type(nullif(o.oprright, '0'::oid), NULL::integer), 'NONE'::text)) AS target
+       FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace
+      WHERE o.oid >= ${FIRST_ADDED_OID}
+      ORDER BY 1`,
+  )) {
+    found.push({ kind: 'operator', label: `operator ${o.label}`, drop: `DROP OPERATOR IF EXISTS ${o.target}` });
+  }
+
+  // A shipped name whose signature does not resolve (its function is missing) is left alone:
+  // checkLedgerHealth reports a missing guard, and the next open installs it again.
+  const shipped = [...functions].map(([name, sig]) => `(${lit(name)}, ${lit(sig)})`);
+  for (const f of await query<{ nsp: string; proname: string; args: string; kind: string }>(
+    `WITH shipped(name, sig) AS (VALUES ${shipped.length ? shipped.join(', ') : '(NULL::text, NULL::text)'}),
+          resolved AS (SELECT name::name AS name, pg_catalog.to_regprocedure(sig::text)::oid AS fn FROM shipped)
+     SELECT n.nspname AS nsp, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid) AS args, p.prokind::text AS kind
+       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE p.oid >= ${FIRST_ADDED_OID}
+        AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.fn = p.oid)
+        AND NOT (n.nspname = 'public'::name AND EXISTS (SELECT 1 FROM resolved r WHERE r.name = p.proname AND r.fn IS NULL))
+      ORDER BY 1, 2, 3`,
+  )) {
+    const word = f.kind === 'a' ? 'aggregate' : f.kind === 'p' ? 'procedure' : 'function';
+    found.push({
+      kind: f.kind === 'a' ? 'aggregate' : 'function',
+      label: `${word} ${shown(f.nsp, f.proname)}(${f.args})`,
+      drop: `DROP ${word.toUpperCase()} IF EXISTS ${qi(f.nsp)}.${qi(f.proname)}(${f.args})`,
+    });
+  }
+
+  for (const o of await query<{ label: string }>(OTHER_ADDED_OBJECTS_SQL)) {
+    found.push({ kind: 'other', label: o.label, drop: null });
+  }
+  return found;
+}
+
+/**
+ * Remove the foreign objects that can be removed (only `kinds`, when given), each in its own
+ * savepoint: one that cannot be removed (something Ironbooks ships depends on it) stays, and
+ * checkLedgerHealth then refuses the file.
+ */
+async function removeForeignObjects(tx: Raw, migrationsFolder: string, kinds?: ForeignObjectKind[]): Promise<void> {
+  const todo = (await foreignDatabaseObjects(<T,>(q: string) => rows<T>(tx, q), migrationsFolder))
+    .filter((o) => o.drop && (!kinds || kinds.includes(o.kind)))
+    .sort((a, b) => REMOVAL_ORDER.indexOf(a.kind) - REMOVAL_ORDER.indexOf(b.kind));
+  let n = 0;
+  for (const o of todo) {
+    const sp = `bka_foreign_${++n}`;
+    await tx.exec(`SAVEPOINT ${sp}`);
+    try {
+      await tx.exec(o.drop!);
+      await tx.exec(`RELEASE SAVEPOINT ${sp}`);
+      console.error(`[db] removed ${o.label}, which Ironbooks does not ship`);
+    } catch (err) {
+      await tx.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+      await tx.exec(`RELEASE SAVEPOINT ${sp}`);
+      console.error(`[db] could not remove ${o.label}:`, err instanceof Error ? err.message : err);
+    }
+  }
+}
+
 function qi(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
@@ -636,6 +1056,28 @@ export async function checkLedgerHealth(
       detail: `${extra.length} unexpected database trigger${extra.length === 1 ? ' was' : 's were'} added to the ledger tables outside Ironbooks (${sample(
         extra.map((t) => `${t.tgname} on ${t.tbl}`),
       )}).`,
+    });
+  }
+
+  // (1e) No other code Ironbooks does not ship (a company file from someone else): triggers on
+  //      other tables, rules, event triggers, views, functions, operators, casts, inheritance, ...
+  const foreign = await foreignDatabaseObjects(<T,>(t: string) => rows<T>(db, t), migrationsFolder);
+  if (foreign.length) {
+    problems.push({
+      kind: 'guards',
+      detail: `${foreign.length} database object${
+        foreign.length === 1 ? ' that Ironbooks does not ship was' : 's that Ironbooks does not ship were'
+      } added to the company file outside Ironbooks (${sample(foreign.map((o) => o.label))}).`,
+    });
+  }
+
+  // (1f) The session runs with the settings the app's SQL needs (a file's own configuration
+  //      could have changed them: replica mode switches off every foreign key).
+  const unsafe = await unsafeSessionSettings(<T,>(t: string) => rows<T>(db, t));
+  if (unsafe.length) {
+    problems.push({
+      kind: 'guards',
+      detail: `The database runs with changed settings (${sample(unsafe.map((s) => `${s.name} is ${s.value}, not ${s.expected}`))}).`,
     });
   }
 

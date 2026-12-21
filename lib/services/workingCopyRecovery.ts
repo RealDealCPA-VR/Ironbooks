@@ -38,6 +38,7 @@ import session from '@/electron/companySession';
 import pgData from '@/electron/pgDataCheck';
 import { getDb, holdDbOpen, isDbOpen, openSettled, resolveDataDir, withSealedAccess } from '@/lib/db';
 import { overrideSealedMode, sealedMode, type SealedMode } from '@/lib/db/sealed';
+import { neutralizeServerConfig } from '@/lib/db/ledgerGuards';
 import { APP_VERSION } from '@/lib/appVersion';
 import { ServiceError } from './errors';
 import { isRestoreInProgress } from './restoreState';
@@ -190,6 +191,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function starts(dir: string): Promise<boolean> {
   let pg: PGlite | null = null;
   try {
+    // As openDb does: the folder's own settings files must not load a library or turn off the
+    // foreign keys, here either (lib/db/ledgerGuards.ts).
+    neutralizeServerConfig(dir);
     pg = new PGlite(dir);
     await pg.waitReady;
     await pg.query('select 1');

@@ -16,8 +16,10 @@
  */
 
 import { PDFDocument, PDFPage, PDFFont, StandardFonts, rgb, PageSizes } from 'pdf-lib';
-import { stampSandbox } from './sandboxStamp';
+import { stampSandbox, tagSandbox } from './sandboxStamp';
 import { pdfText } from './check';
+import { wrapText } from './payrollForms';
+import { threshold1099Label, thresholdNote1099 } from '@/lib/form1099Threshold';
 
 // ---------------------------------------------------------------------------
 // Data types
@@ -117,6 +119,18 @@ const COLOR_BLACK  = rgb(0, 0, 0);
 // ---------------------------------------------------------------------------
 // render1099NecPdf
 // ---------------------------------------------------------------------------
+
+/**
+ * The note under the form: the amount at which a 1099-NEC is required for payments made in
+ * `year` (lib/form1099Threshold.ts, the same table as the worksheet). The page said $600 for every
+ * year, then $2,000 for every year from 2026. For a year whose amount the IRS has not published
+ * yet, the note says the amount shown is the latest published one.
+ */
+export function necThresholdNote(year: number): string {
+  const note = `Note: IRS requires 1099-NEC for nonemployee compensation totalling ${threshold1099Label(year)} or more in calendar year ${year}.`;
+  const unpublished = thresholdNote1099(year);
+  return unpublished ? `${note} ${unpublished}` : note;
+}
 
 export async function render1099NecPdf(input: Form1099NecPdfData): Promise<Uint8Array> {
   // Names / addresses the standard fonts cannot encode ("Łódź", "Nguyễn") failed the whole PDF.
@@ -392,17 +406,12 @@ export async function render1099NecPdf(input: Form1099NecPdfData): Promise<Uint8
   // Threshold note
   // -------------------------------------------------------------------------
 
-  page.drawText(
-    'Note: IRS requires 1099-NEC for nonemployee compensation totalling $600 or more in a calendar year.',
-    {
-      x: ML,
-      y: cursor,
-      font: regular,
-      size: 8,
-      color: COLOR_GRAY,
-    },
-  );
-  cursor -= 14;
+  // A year whose amount is not published yet adds a sentence: wrapped, it stays on the page.
+  const noteLines = wrapText(necThresholdNote(data.year), regular, 8, MR - ML);
+  noteLines.forEach((l, i) => {
+    page.drawText(l, { x: ML, y: cursor - i * 11, font: regular, size: 8, color: COLOR_GRAY });
+  });
+  cursor -= 14 + (noteLines.length - 1) * 11;
 
   page.drawText(
     'This document is for record-keeping purposes. File Copy A with the IRS via official channels.',
@@ -461,4 +470,20 @@ export async function render1099NecPdf(input: Form1099NecPdfData): Promise<Uint8
 
   await stampSandbox(pdfDoc); // printed from a sandbox copy: stamped SANDBOX
   return pdfDoc.save();
+}
+
+/**
+ * Several recipients' 1099-NEC in one PDF, one page each, in the order given (the 1099
+ * Worksheets' "Print all 1099-NEC"). Each page is drawn by render1099NecPdf, so it matches the
+ * single-vendor PDF exactly; a sandbox copy is already stamped page by page, so the merged
+ * document is only tagged.
+ */
+export async function render1099NecPdfs(forms: Form1099NecPdfData[]): Promise<Uint8Array> {
+  const merged = await PDFDocument.create();
+  for (const form of forms) {
+    const part = await PDFDocument.load(await render1099NecPdf(form));
+    for (const page of await merged.copyPages(part, part.getPageIndices())) merged.addPage(page);
+  }
+  tagSandbox(merged);
+  return merged.save();
 }

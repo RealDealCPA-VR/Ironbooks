@@ -7,10 +7,14 @@
  *    mirroring the service-layer input interface exactly (so `parsed.data` is
  *    assignable to the service input with no casts). Import field helpers from
  *    './helpers' inside domain files (importing './index' there would cycle).
+ *    Describe each field with .describe(): agents read the body from it.
  *
- * 2. In the route handler:
+ * 2. In the route handler, import the schema from its domain file, not from this
+ *    one (the agent registry names a schema by the file it is imported from,
+ *    '@/lib/validation/<domain>#name'):
  *
- *      import { zodErrorBody, createWidgetSchema } from '@/lib/validation';
+ *      import { zodErrorBody } from '@/lib/validation/helpers';
+ *      import { createWidgetSchema } from '@/lib/validation/widgets';
  *
  *      export async function POST(req: NextRequest) {
  *        try {
@@ -51,14 +55,19 @@
  * ServiceError — routes map those exactly as before. Schemas use zod's default
  * "strip" mode so unknown keys are dropped, never forwarded to services.
  *
- * Adopted so far: accounts, customers, vendors, journal-entries, payments,
- * deposits, transfers, expenses, credit-memos, vendor-credits, estimates,
- * sales-receipts, company (+ closing-date), invoices (+ [id]), bills (+ [id]),
- * items (+ [id]), payroll (+ pay-runs), payroll-items (+ [id]), employees
- * (+ [id]), sales-orders (+ [id] actions), purchase-orders (+ [id] actions),
- * item-receipts (+ [id] actions), bill-payments, recurring (+ run),
- * time-entries (+ [id], bill), jobs (+ [id]), classes, locations, budgets
- * (+ [id]), fixed-assets (+ [id] depreciate), mileage.
+ * 6. A route that must keep reading its body by hand (its own checks and messages)
+ *    still gets a schema here, checked after those checks: it describes the body
+ *    and refuses nothing the route took (zLenient, zAsText; bankTransactions.ts
+ *    shows how).
+ *
+ * Where things stand: test/agentSchemas.described.test.ts lists every route that
+ * still reads a body with no schema (KNOWN_NO_SCHEMA for an agent's enter /
+ * change operations, which is empty, and KNOWN_HAND_READ for the rest: sign-in,
+ * files, settings, some bulk runs). Both lists may only get shorter.
+ *
+ * This file re-exports only the first domains to adopt the pattern; it is not
+ * kept complete, and no route imports from it. Every route imports from the
+ * domain file directly.
  * ─────────────────────────────────────────────────────────────────────────────
  */
 export * from './helpers';

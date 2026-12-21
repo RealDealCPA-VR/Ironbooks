@@ -7,6 +7,11 @@
  * Query params:
  *   from   ISO date string — inclusive start (optional).
  *   to     ISO date string — inclusive end (optional).
+ *
+ * No screen calls this route (gap audit F19-12): Profit & Loss by Class on screen runs the standard
+ * report pl-by-class (StdReportView). It stays for agents (agent operation reports.pl-by-class),
+ * always on accrual basis; legacyReportRoutes.gf-B072.test.ts keeps its numbers equal to that
+ * report's. For the report as the screen shows it (any basis, filters) read GET /api/reports/std/pl-by-class.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

@@ -17,6 +17,12 @@ export const conversionSchema = z.object({
    * run      the whole conversion, all of it or none
    */
   action: z.enum(['plan', 'opening', 'rehearse', 'run']),
+  /**
+   * How much history to bring (lib/services/conversion/run.ts ConversionPath): the balances on one
+   * day from the Trial Balance ('start-fresh', the default), or every transaction from the
+   * General Ledger ('full-history').
+   */
+  path: z.enum(['start-fresh', 'full-history']).optional(),
   files: z.array(zUpload).min(1, 'add at least one file').max(12),
   /**
    * Trial Balance lines the chart had no match for: { [line key]: account id }, or the `ref`

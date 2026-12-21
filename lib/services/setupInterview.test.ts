@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { getDb, closeDb, type DB } from '@/lib/db';
 import { users } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
-import { createCompany, getCompany, getPreferences } from './company';
+import { createCompany, getCompany, getPreferences, updateCompany } from './company';
 import { listAccounts, getIncomeTaxForm } from './accounts';
 import { trialBalance } from './reports';
 import {
@@ -145,4 +145,27 @@ describe('applySetupInterview', () => {
     expect((await getSetupInterview(ctx2))?.status).toBe('skipped');
     expect((await skipSetupInterview(ctx)).status).toBe('done');
   });
+
+  // Last: it changes the company's preferences.
+  it('running it again keeps the default terms and purchase order switch chosen in Preferences', async () => {
+    const settingsNow = async () => ((await getCompany(ctx))?.settings ?? {}) as Record<string, unknown>;
+    const withInventory = { ...answers, entityType: 'c_corp' as const, inventory: true };
+    await applySetupInterview(ctx, withInventory);
+    expect((await settingsNow()).purchaseOrdersEnabled).toBe(true); // a changed inventory answer still switches it
+
+    // Preferences, after the interview: other terms, and no purchase orders.
+    await updateCompany(ctx, { settings: { defaultCustomerTerms: 'net_15', defaultVendorTerms: 'net_60', purchaseOrdersEnabled: false } });
+    const again = await applySetupInterview(ctx, withInventory);
+    const s = await settingsNow();
+    expect([s.defaultCustomerTerms, s.defaultVendorTerms, s.purchaseOrdersEnabled]).toEqual(['net_15', 'net_60', false]);
+    expect(s.inventoryEnabled).toBe(true);
+    // The summary says what was saved, not what the interview would have chosen.
+    expect(again.plan.summary.find((r) => r.startsWith('Purchase orders:'))).toMatch(/off/);
+
+    // Answering "no inventory" is a changed answer: purchase orders follow it, as before.
+    await updateCompany(ctx, { settings: { purchaseOrdersEnabled: true } });
+    await applySetupInterview(ctx, { ...withInventory, inventory: false });
+    expect((await settingsNow()).purchaseOrdersEnabled).toBe(false);
+  });
 });
+

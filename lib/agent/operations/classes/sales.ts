@@ -102,7 +102,7 @@ export const SALES_CLASSES: ClassificationMap = {
   'DELETE /api/jobs/[id]': {
     class: 'remove',
     describe: 'Make job {id} inactive',
-    why: 'Only makes the job inactive (its history stays), but nothing in the app makes a job active again (not Edit, not Undo), so it is treated like a delete.',
+    why: 'Only makes the job inactive (its history stays). Make Active on the Jobs list (PATCH { isActive: true }) brings it back, but the job leaves every job picker until then, so it is still treated like a delete.',
   },
 
   // leads: the Lead Center, and turning a lead into a customer
@@ -382,7 +382,8 @@ export const SALES_CLASSES: ClassificationMap = {
     why: 'Voids the payment (reverses its ledger entry and reopens the invoices it paid); the record stays, marked void.',
     amountField: 'amount',
   },
-  'GET /api/payments/credits': { class: 'read', describe: 'List the open credits of customer {customerId}' },
+  'GET /api/payments/[id]/adjacent': { class: 'read', describe: 'Show the payments just before and after payment {id}' },
+  'GET /api/payments/credits':{ class: 'read', describe: 'List the open credits of customer {customerId}' },
   'GET /api/payments/discounts': {
     class: 'read',
     describe: 'Suggest early-payment discounts for customer {customerId}',

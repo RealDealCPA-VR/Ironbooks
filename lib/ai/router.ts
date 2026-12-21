@@ -50,6 +50,11 @@ export interface RouterConfig {
   cloudTimeoutMs?: number;
   /** Per-provider timeout overrides (StoredProviderConfig.timeoutMs). */
   providerTimeouts?: Record<string, number | null | undefined>;
+  /**
+   * The names people gave the providers (StoredProviderConfig.label), by id. A failure reason is
+   * read by a person, so it names the provider they set up ("GPU"), not its stored id.
+   */
+  providerLabels?: Record<string, string | null | undefined>;
   /** Retries per provider for transient failures (network / 5xx / 429 / timeout). */
   retries?: number;
   /** Injectable for tests. */
@@ -121,6 +126,11 @@ export class AiRouter {
     return this.candidates(task).length > 0;
   }
 
+  /** What a failure reason calls a provider: its label when it has one, else its id. */
+  private nameOf(providerId: string): string {
+    return this.cfg.providerLabels?.[providerId]?.trim() || providerId;
+  }
+
   private timeoutFor(p: AiProvider): number {
     return (
       this.cfg.providerTimeouts?.[p.id] ??
@@ -147,7 +157,7 @@ export class AiRouter {
       const timedOut = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           ac.abort();
-          reject(new AiError('TIMEOUT', `${p.id} timed out after ${this.timeoutFor(p)}ms.`));
+          reject(new AiError('TIMEOUT', `${this.nameOf(p.id)} timed out after ${this.timeoutFor(p)}ms.`));
         }, this.timeoutFor(p));
       });
       try {
@@ -158,7 +168,7 @@ export class AiRouter {
         if (isNotRunInPreview(err)) throw err;
         lastErr =
           ac.signal.aborted && !opts.signal?.aborted
-            ? new AiError('TIMEOUT', `${p.id} timed out after ${this.timeoutFor(p)}ms.`)
+            ? new AiError('TIMEOUT', `${this.nameOf(p.id)} timed out after ${this.timeoutFor(p)}ms.`)
             : err;
         if (opts.signal?.aborted) break;
         if (!isRetryable(lastErr) || attempt === retries) break;
@@ -248,7 +258,7 @@ export class AiRouter {
         if (opts.signal?.aborted) break;
       }
     }
-    throw new AiError('UNAVAILABLE', `No AI model could answer (${attempts.map((a) => `${a.providerId}: ${a.error}`).join('; ')}).`, attempts);
+    throw new AiError('UNAVAILABLE', `No AI model could answer (${attempts.map((a) => `${this.nameOf(a.providerId)}: ${a.error}`).join('; ')}).`, attempts);
   }
 
   /**
@@ -304,8 +314,17 @@ export class AiRouter {
         if (opts.signal?.aborted) break;
       }
     }
-    throw new AiError('UNAVAILABLE', `No AI model returned a valid answer (${attempts.map((a) => `${a.providerId}: ${a.error}`).join('; ')}).`, attempts);
+    throw new AiError('UNAVAILABLE', `No AI model returned a valid answer (${attempts.map((a) => `${this.nameOf(a.providerId)}: ${a.error}`).join('; ')}).`, attempts);
   }
+}
+
+/**
+ * The providers a chat / chatJson call tried before it gave up, each with what went wrong. Empty
+ * when it tried none: no AI is set up, or none is allowed for the task (the error says which). A
+ * caller tells "set up AI" from "your AI did not answer" by this.
+ */
+export function failedAttempts(err: unknown): Attempt[] {
+  return err instanceof AiError && err.code === 'UNAVAILABLE' && Array.isArray(err.details) ? (err.details as Attempt[]) : [];
 }
 
 function errMsg(err: unknown): string {

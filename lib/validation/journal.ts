@@ -3,7 +3,7 @@
  * Debit-xor-credit and balance enforcement stay in postJournalEntry.
  */
 import { z } from 'zod';
-import { zDate, zLenient, zLines, zMoney, zUuid } from './helpers';
+import { zDate, zDecimal, zLenient, zLines, zMoney, zUuid } from './helpers';
 
 export const postingLineSchema = z.object({
   accountId: zUuid.describe('Id of the account this line posts to (chart of accounts).'),
@@ -21,6 +21,18 @@ export const postingLineSchema = z.object({
     .describe('Id of the customer, vendor, employee or Other Names entry named on the line; goes with entityType.'),
 });
 
+/**
+ * A General Journal line: a posting line plus, on a bank or credit card account kept in a foreign
+ * currency, the amount in that currency (createManualEntry checks the account; fxLines.ts keeps it).
+ */
+export const journalLineSchema = postingLineSchema.extend({
+  foreignAmount: zMoney
+    .nullish()
+    .describe(
+      'Lines on a bank or credit card account kept in a foreign currency only: the amount in that currency, as decimal text such as "100.00"; leave out to convert the debit or credit at the exchange rate.',
+    ),
+});
+
 export const createJournalEntrySchema = z.object({
   date: zDate.describe('Entry date, YYYY-MM-DD.'),
   description: z.string().trim().min(1, 'description is required').describe('What the entry is for, such as "Record March depreciation".'),
@@ -31,9 +43,23 @@ export const createJournalEntrySchema = z.object({
     .max(100, 'Entry No. can be at most 100 characters.')
     .nullish()
     .describe('Entry number (at most 100 characters); on an edit, leave out to keep it or send null to clear it.'),
-  lines: zLines(postingLineSchema).describe('The entry lines; total debits must equal total credits.'),
+  lines: zLines(journalLineSchema).describe('The entry lines; total debits must equal total credits.'),
   /** QB "Adjusting Entry" checkbox. */
   isAdjusting: z.boolean().optional().describe('True marks the entry as an adjusting entry.'),
+  /** Multi-currency: the rate for lines on a foreign-currency bank / card account (fxLines.ts). */
+  currency: z
+    .string()
+    .trim()
+    .max(3)
+    .nullish()
+    .describe(
+      '3-letter code of the foreign currency the exchange rate is for, such as "EUR"; leave out when the entry has accounts in one foreign currency only.',
+    ),
+  exchangeRate: zDecimal
+    .nullish()
+    .describe(
+      "Home-currency units per 1 unit of the foreign currency, as decimal text such as \"1.10\", for lines on a bank or credit card account kept in that currency; leave out for the currency list's rate (on an edit, for the rate the entry was saved at).",
+    ),
   /** Edits: the user confirmed QB's "this transaction has been reconciled" warning (reconciledEdits.ts). */
   allowReconciledEdit: z
     .boolean()

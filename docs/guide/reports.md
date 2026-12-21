@@ -8,6 +8,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 
 - [How do I see whether I made money?](#profit-and-loss)
 - [Where is the report I need?](#find-a-report)
+- [How do I get a report saved or emailed automatically?](#schedule-reports)
 - [How do I make a report column wider or narrower?](#report-column-widths)
 - [How do I find a transaction?](#find-transaction)
 - [How do I see what I owe vendors?](#bills-i-owe)
@@ -47,6 +48,29 @@ The Report Center lists every report: profit, what you own and owe, sales, spend
 
 *In the app: Help & Glossary → "Where is the report I need?", or ask Ask AI.*
 
+## How do I get a report saved or emailed automatically?
+
+<a id="schedule-reports"></a>
+
+Scheduled Reports runs a memorized report, or a whole group, every day, week or month and saves it as a CSV or Excel file on this computer. It can also email the files.
+
+**Where:** **Reports › Report schedules** (`/reports/schedules`)
+
+1. Memorize the report first: open it, set it up and click Memorize. It is then listed under Saved reports. → **Reports › Saved reports** (`/reports/memorized`)
+2. Open Scheduled Reports and click "New schedule". → **Reports › Report schedules** (`/reports/schedules`)
+3. Name it, pick the report or group under "What to run", then choose "How often", the "First run" date and the "File type".
+4. To email the files as well, type the addresses in "Email to", separated by commas. Then click "Save schedule".
+
+> Good to know: Due schedules run while the desktop app is open. "Run due reports now" runs them at once.
+>
+> Good to know: Emails go out with your Send Forms email settings. Without addresses in "Email to", the files stay on this computer.
+>
+> Good to know: Dates saved in the memorized report are used as they are each time it runs.
+>
+> Good to know: To rename a schedule or change how often it runs, its file type, its sub-folder or its next run, click the pencil on its row. The envelope changes who it emails.
+
+*In the app: Help & Glossary → "How do I get a report saved or emailed automatically?", or ask Ask AI.*
+
 ## How do I make a report column wider or narrower?
 
 <a id="report-column-widths"></a>
@@ -83,9 +107,9 @@ Find Transactions searches by type, name, account, date, amount, number or memo.
 
 A/P Aging shows each vendor, what you owe and how overdue it is.
 
-**Where:** **A/P Aging** (`/reports/ap-aging`)
+**Where:** **Reports › Report Center › A/P Aging Summary** (`/reports/ap-aging`)
 
-1. Open A/P Aging. → **A/P Aging** (`/reports/ap-aging`)
+1. Open A/P Aging. → **Reports › Report Center › A/P Aging Summary** (`/reports/ap-aging`)
 2. Pay what is due from Pay Bills. → **Purchases › Pay Bills** (`/pay-bills`)
 
 *In the app: Help & Glossary → "How do I see what I owe vendors?", or ask Ask AI.*

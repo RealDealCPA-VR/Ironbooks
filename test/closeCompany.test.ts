@@ -7,9 +7,10 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { PRIVACY_FIRST_LINE } from '@/components/PrivacyNote';
 
 const require = createRequire(import.meta.url);
-const { ACCENT_RGB, recentEntries, startScreenHtml, openingScreenHtml } = require('../electron/startScreen.js');
+const { ACCENT_RGB, PRIVACY_LINE, recentEntries, startScreenHtml, openingScreenHtml } = require('../electron/startScreen.js');
 const ROOT = path.resolve(__dirname, '..');
 // CRLF-tolerant: Windows checkouts may convert line endings.
 const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
@@ -100,6 +101,20 @@ describe('the "No Company Open" page', () => {
 
   it('leaves room for the macOS traffic lights', () => {
     expect(startScreenHtml({ dark: false, accent: 'blue', platform: 'darwin' })).toContain('padding-left: 80px');
+  });
+
+  // Gap audit F58-04 (vetux brief, "Privacy up front"): the first screen says where the books and
+  // the AI run, in the same words as the new company setup (components/PrivacyNote.tsx).
+  it('says, before any company is open, that the books stay on this computer and how AI is kept private', () => {
+    expect(PRIVACY_LINE).toBe(PRIVACY_FIRST_LINE);
+    const escape = (s: string) => s.replace(/&/g, '&amp;');
+    for (const firstRun of [true, false]) {
+      const html = startScreenHtml({ dark: false, accent: 'blue', platform: 'win32', firstRun });
+      const line = html.match(/<p class="privacy" id="privacy">([^<]*)<\/p>/);
+      expect(line, `firstRun ${firstRun}`).not.toBeNull();
+      expect(line![1]).toContain(escape(PRIVACY_FIRST_LINE));
+      expect(line![1]).toContain(escape('Privacy & Network lists everything that could ever leave this computer.'));
+    }
   });
 });
 

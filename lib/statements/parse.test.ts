@@ -169,3 +169,84 @@ describe('when there is nothing to go on', () => {
     expect(tieOut(p.rows, p.openingBalance, p.closingBalance, 'bank')).toMatchObject({ ok: false, expected: null });
   });
 });
+
+describe('amounts printed without thousands commas', () => {
+  it('a sectioned statement: 1300.00 is 1,300.00, not 300.00 with a "1" in the description', () => {
+    const p = parseStatementText(
+      lines(`Statement Period: 01/01/2026 through 01/31/2026
+Beginning Balance 5200.00
+Deposits and Other Credits
+01/05 DEPOSIT ACME 1300.00
+Withdrawals and Other Debits
+01/07 CHECK 1042 1500.00
+01/09 POS SHELL 45.10
+Ending Balance 4954.90`),
+      { kind: 'bank' },
+    );
+    expect(p.rows.map((r) => [r.description, r.amount])).toEqual([
+      ['DEPOSIT ACME', '1300.00'],
+      ['CHECK 1042', '-1500.00'],
+      ['POS SHELL', '-45.10'],
+    ]);
+    expect([p.openingBalance, p.closingBalance]).toEqual(['5200.00', '4954.90']);
+    expect(tieOut(p.rows, p.openingBalance, p.closingBalance, 'bank')).toMatchObject({ expected: '-245.10', extracted: '-245.10', ok: true });
+  });
+
+  it('a running-balance column: the amount is not taken from the tail of the balance', () => {
+    const p = parseStatementText(
+      lines(`Statement Period: 01/01/2026 through 01/31/2026
+Beginning Balance 12345.67
+Date Description Amount Balance
+01/05 DEPOSIT ACME 500.00 12845.67
+01/08 RENT 2100.00 10745.67
+Ending Balance 10745.67`),
+      { kind: 'bank' },
+    );
+    expect(p.rows.map((r) => [r.description, r.amount])).toEqual([
+      ['DEPOSIT ACME', '500.00'],
+      ['RENT', '-2100.00'],
+    ]);
+    expect([p.openingBalance, p.closingBalance]).toEqual(['12345.67', '10745.67']);
+  });
+
+  it('a number is never read from its middle', () => {
+    // "12,34.56" is not money; it used to give 34.56.
+    const p = parseStatementText(
+      lines(`Statement Period: 01/01/2026 through 01/31/2026
+Beginning Balance 100.00
+Deposits and Other Credits
+01/05 DEPOSIT 12,34.56
+Ending Balance 100.00`),
+      { kind: 'bank' },
+    );
+    expect(p.rows.map((r) => r.amount)).not.toContain('34.56');
+  });
+});
+
+describe('a row from before the statement period', () => {
+  it('a December purchase on a January statement is last December, not the next one', () => {
+    const p = parseStatementText(
+      lines(`Statement Period 01/01/2026 through 01/31/2026
+Beginning Balance 1,000.00
+12/30 COFFEE ROASTERS 4.50 995.50
+01/02 CITY PARKING 30.00 965.50
+01/15 PAYROLL DIRECT DEPOSIT 500.00 1,465.50
+Ending Balance 1,465.50`),
+      { kind: 'bank' },
+    );
+    expect(p.rows.map((r) => r.date)).toEqual(['2025-12-30', '2026-01-02', '2026-01-15']);
+  });
+
+  it('a period inside one year still puts earlier months in that year', () => {
+    const p = parseStatementText(
+      lines(`Statement Period 03/05/2026 through 04/04/2026
+Beginning Balance 1,000.00
+02/27 LATE POSTED CHARGE 10.00 990.00
+03/06 CORNER STORE 20.00 970.00
+04/01 RENT 300.00 670.00
+Ending Balance 670.00`),
+      { kind: 'bank' },
+    );
+    expect(p.rows.map((r) => r.date)).toEqual(['2026-02-27', '2026-03-06', '2026-04-01']);
+  });
+});

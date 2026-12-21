@@ -1,6 +1,7 @@
 /**
  * GET /api/billables?customerId=…  — unbilled billable time & costs for a customer
- *                                    (reimbursable bill/expense lines + unbilled time).
+ *                                    (reimbursable bill/expense lines + unbilled time +
+ *                                    billable mileage trips that name an item).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

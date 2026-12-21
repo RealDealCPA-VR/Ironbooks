@@ -11,7 +11,13 @@
  *     (HTTPS with its own certificate, pinned by B through the lock folder).
  *  4. B reconnects as a multi-user client, signs in as Bob, sees A's invoice and adds one of its
  *     own; A sees Bob's invoice too (one set of books, one writer).
- *  5. A closes the file: everything is saved into the company file and the lock is released.
+ *  5. B closes Ironbooks, then A closes the file: everything is saved into the company file and
+ *     the lock is released.
+ *  6. Hand It Over (FIELD-TEST.md section 4): A opens the file again in single-user mode; a third
+ *     workstation (C, a fresh install) asks to come in; A chooses Hand It Over and shows No Company
+ *     Open; without anyone touching C, C opens the file at the sign-in screen, Bob signs in and
+ *     both invoices are there. Then A, opening the file again, is the one told that it is open
+ *     elsewhere (Cancel), and C closes it: saved and released.
  *
  * Windows may ask (once) whether to allow the test build of Ironbooks through the firewall when
  * A starts serving the office network; the test does not need that (both run on this computer).
@@ -22,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { appCount, clickNativeButton, connect, dumpWindows, makeAssert, onFileServer, sleep, stopApps, until } from './e2e-helpers.mjs';
+import { appCount, clickNativeButton, connect, dumpWindows, makeAssert, nativeButtonShown, onFileServer, sleep, stopApps, until } from './e2e-helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const root = process.cwd();
@@ -34,6 +40,7 @@ const { PGlite } = require('@electric-sql/pglite');
 const EXE = process.env.E2E_EXE || path.join(root, 'release', 'win-unpacked', 'Ironbooks.exe');
 const PORT_A = 9341;
 const PORT_B = 9342;
+const PORT_C = 9343;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ib-e2e-mu-'));
 const SHOTS = process.env.E2E_SHOTS || path.join(tmp, 'shots');
 fs.mkdirSync(SHOTS, { recursive: true });
@@ -74,6 +81,21 @@ async function invoicesInFile() {
 
 const postJson = (page, url, body) =>
   page.eval(`fetch(${JSON.stringify(url)}, { method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(body))} }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }))`);
+
+/** Sign in on the sign-in screen's own form, as a person does (it also tells the app who signed in). */
+const signInOnScreen = (page, user, pass) =>
+  page.eval(`(() => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    const u = document.getElementById('login-user'); set.call(u, ${JSON.stringify(user)}); u.dispatchEvent(new Event('input', { bubbles: true }));
+    const p = document.getElementById('login-password'); set.call(p, ${JSON.stringify(pass)}); p.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('form button[type="submit"]').click();
+  })()`);
+
+const invoiceTotals = (page) =>
+  page.eval(`fetch('/api/invoices').then(r => r.json()).then(d => (Array.isArray(d) ? d : d.items || d.data || []).map(i => i.total))`);
+
+/** True once nothing answers on DevTools `port`: that workstation's Ironbooks has quit. */
+const portClosed = (port) => fetch(`http://127.0.0.1:${port}/json/version`).then(() => false, () => true);
 
 async function main() {
   if (!fs.existsSync(EXE)) throw new Error(`Packaged app not found: ${EXE}`);
@@ -190,7 +212,10 @@ async function main() {
   await pageA.press('Escape');
   const stillHosting = await pageA.eval(`window.bookkeeper.hosting.status().then(s => s.hosting && s.lan)`);
   assert(stillHosting, 'A: cancelling keeps multi-user mode on');
+  // B closes Ironbooks, so only A (and, in step 6, a new workstation) runs from here on.
+  await pageB.eval('window.close()').catch(() => {});
   pageB.close();
+  assert(await until(() => portClosed(PORT_B), 60_000), 'B: closing the window quits Ironbooks there');
 
   // 5. A closes the company file: saved, lock released.
   await pageA.eval('window.close()').catch(() => {});
@@ -199,6 +224,65 @@ async function main() {
   assert(released, 'A closes the file: it is saved and the lock is released');
   const totals = await invoicesInFile();
   assert(totals.includes('1850.00') && totals.includes('240.00'), 'both invoices are in the company file on the shared folder');
+
+  // 6. Hand It Over, from the asking workstation's side: it opens the file by itself once the
+  //    holder has saved and released it (askForAccessFlow: handoff, then free, then openCompany).
+  //    A must have quit first, or the relaunch would only hand its command line to the old copy.
+  assert(await until(() => portClosed(PORT_A), 60_000), 'A: closing the window quits Ironbooks there');
+  A.launch();
+  pageA = await connect(PORT_A, (u) => /^http:\/\/localhost:\d+\//.test(u));
+  const atLoginA = await until(() => pageA.eval(`location.pathname === '/login' && !!document.getElementById('login-password')`), 90_000);
+  assert(atLoginA, 'A: opening the company file again asks for the password');
+  await signInOnScreen(pageA, 'Admin', 'secret123');
+  const inA = await until(() => pageA.eval('location.pathname').then((p) => p !== '/login'), 60_000);
+  assert(inA, 'A: the Admin signs in');
+  const singleA = await pageA.eval(`window.bookkeeper.hosting.status().then(s => !s.lan)`);
+  assert(singleA, 'A: the file is open in single-user mode');
+  const aPid = companyLock.readHolder(companyFile)?.owner?.pid;
+  assert(Boolean(aPid), 'A: the company file is locked by A');
+
+  const C = workstation('C', PORT_C);
+  C.launch();
+  const askedC = await clickNativeButton(EXE, 'Ask to Come In', 90);
+  assert(askedC, 'C: told A has the file open, and asks to come in');
+  const handed = await clickNativeButton(EXE, 'Hand It Over', 60);
+  assert(handed, 'A: the request appears on screen, and A chooses Hand It Over');
+  pageA.close();
+  pageA = await connect(PORT_A, (u) => u.startsWith('data:text/html'), 120_000);
+  const noCompanyA = await until(() => pageA.eval(`document.querySelectorAll('#list li').length`).then((n) => n > 0), 60_000);
+  assert(noCompanyA, 'A: saves, closes the company file and shows No Company Open');
+  await pageA.shot(SHOTS, 'mu-3-A-no-company-open');
+
+  // Nobody touches C from here until its sign-in screen is up.
+  const pageC = await connect(PORT_C, (u) => /^http:\/\/localhost:\d+\//.test(u), 180_000);
+  const atLoginC = await until(() => pageC.eval(`location.pathname === '/login' && !!document.getElementById('login-password')`), 90_000);
+  assert(atLoginC, 'C: without anyone touching it, opens the company file at the sign-in screen');
+  const holderC = companyLock.readHolder(companyFile);
+  assert(holderC?.owner && holderC.owner.pid !== aPid && !holderC.stale, 'C: the company file is locked by C now, not A');
+  await pageC.shot(SHOTS, 'mu-4-C-sign-in-after-hand-over');
+  await signInOnScreen(pageC, 'bob', 'bobpass123');
+  const inC = await until(() => pageC.eval('location.pathname').then((p) => p !== '/login'), 60_000);
+  assert(inC, 'C: Bob signs in');
+  const onC = await invoiceTotals(pageC);
+  assert(Array.isArray(onC) && onC.includes('1850.00') && onC.includes('240.00'), `C: both invoices are there (${JSON.stringify(onC)})`);
+  const bobHolds = await until(() => companyLock.readHolder(companyFile)?.owner?.appUser === 'bob', 15_000);
+  assert(bobHolds, 'the lock now names Bob as the one who has the file open');
+
+  // A opens it again: now A is the one told that someone else has it open.
+  await pageA.eval(`document.getElementById('open').click()`);
+  const toldA = await until(() => nativeButtonShown(EXE, 'Ask to Come In'), 60_000);
+  assert(toldA, 'A: opening the file again, A is told it is open on another computer (Ask to Come In)');
+  const cancelledA = await clickNativeButton(EXE, 'Cancel', 30);
+  assert(cancelledA, 'A: Cancel leaves the file with Bob');
+  pageA.close();
+
+  // C closes the file: saved and released, with both invoices.
+  await pageC.eval('window.close()').catch(() => {});
+  pageC.close();
+  const releasedC = await until(() => companyLock.readHolder(companyFile) === null, 120_000);
+  assert(releasedC, 'C closes the file: it is saved and the lock is released');
+  const totalsC = await invoicesInFile();
+  assert(totalsC.includes('1850.00') && totalsC.includes('240.00'), 'both invoices are in the company file after the hand-over');
 
   console.log(`\nScreenshots: ${SHOTS}`);
   console.log(state.failures === 0 ? 'E2E MULTI-USER PASSED' : `E2E MULTI-USER FAILED (${state.failures})`);

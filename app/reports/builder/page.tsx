@@ -28,6 +28,8 @@ import { api, ApiError } from '@/lib/client';
 import { useReportNumbers } from '@/app/reports/_components/NumberFormatPanel';
 import type { ReportConfig, ReportResult } from '@/lib/services/reportBuilder';
 import { csvMinimal, withCsvBom } from '@/lib/csv';
+import { useMe } from '@/lib/usePermissions';
+import { mayCopyReportInBrowser } from '@/lib/reports/exportRight';
 import { memorizedIdFrom } from '../_components/memorizedHref';
 
 // ---------------------------------------------------------------------------
@@ -108,6 +110,14 @@ export default function ReportBuilderPage() {
   const [saving, setSaving] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
+
+  // Download CSV is a copy of the report, so it takes the Print right of Custom Reports (or of
+  // Company & Financial reports), as CSV on the report toolbar does (lib/reports/exportRight.ts, gap
+  // audit F31-04). Until the rights are known it is offered.
+  const { me } = useMe();
+  const mayCsv =
+    !me?.permissions ||
+    mayCopyReportInBrowser({ permissions: me.permissions, activities: me.activities ?? undefined }, '/reports/builder');
 
   // Load saved reports. A failed load is an error (the reason), not an empty list: a server that
   // is restarting must not make a memorized report look deleted.
@@ -252,7 +262,8 @@ export default function ReportBuilderPage() {
               variant="secondary"
               size="sm"
               onClick={handleDownload}
-              disabled={!result}
+              disabled={!result || !mayCsv}
+              title={mayCsv ? undefined : 'Your role cannot print or export this report. Ask your administrator for access.'}
             >
               Download CSV
             </Button>

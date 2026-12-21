@@ -32,6 +32,7 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { localDayEndIso, localDayStartIso } from '@/lib/dates';
+import { canDoActivity, useMe } from '@/lib/usePermissions';
 import ReportToolbar, { type ExportTable } from '@/app/reports/_components/ReportToolbar';
 
 interface LogRecord {
@@ -214,6 +215,7 @@ export default function TransactionLogPage() {
   const [page, setPage] = useState(0);
   const [verify, setVerify] = useState<Verification | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const { me } = useMe();
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQ(q), 300);
@@ -305,6 +307,8 @@ export default function TransactionLogPage() {
     if (debouncedQ.trim()) qs.set('q', debouncedQ.trim());
     return qs.toString();
   })();
+  // That file needs the Print right of the Audit Trail & Transaction Log, as the server checks.
+  const mayExportAll = canDoActivity(me, 'reports_financial.audit', 'print');
 
   return (
     <div className="p-8 w-full">
@@ -454,13 +458,16 @@ export default function TransactionLogPage() {
 
       <div className="flex flex-wrap items-center gap-3">
         <ReportToolbar table={exportTable} disabled={loading} />
-        <a href={`/api/transaction-log/export?${exportQuery}`} className="mb-4 inline-flex items-center gap-1 text-sm text-electric hover:underline">
-          <Download className="h-4 w-4" aria-hidden="true" /> Export all {data ? data.total.toLocaleString() : ''} (CSV)
-        </a>
+        {mayExportAll && (
+          <a href={`/api/transaction-log/export?${exportQuery}`} className="mb-4 inline-flex items-center gap-1 text-sm text-electric hover:underline">
+            <Download className="h-4 w-4" aria-hidden="true" /> Export all {data ? data.total.toLocaleString() : ''} (CSV)
+          </a>
+        )}
       </div>
       {data && data.total > rows.length && (
         <p className="-mt-2 mb-3 text-xs text-navy/50">
-          Showing the newest {rows.length.toLocaleString()} of {data.total.toLocaleString()} matching records. &ldquo;Export all&rdquo; downloads every one.
+          Showing the newest {rows.length.toLocaleString()} of {data.total.toLocaleString()} matching records.
+          {mayExportAll && <> &ldquo;Export all&rdquo; downloads every one.</>}
         </p>
       )}
 

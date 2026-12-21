@@ -11,6 +11,8 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I record credit card charges?](#credit-card-charges)
 - [How do I print checks?](#print-checks)
 - [How do I record a credit or refund from a vendor?](#vendor-credit)
+- [How do I pay an employee back for expenses?](#expense-reports)
+- [How do I track business mileage?](#mileage)
 - [How do I order from a vendor and receive the items?](#purchase-orders)
 - [How do I turn a receipt photo into an expense?](#capture-receipts)
 - [How do I add a vendor?](#add-vendor)
@@ -28,7 +30,7 @@ Two ways, depending on when you pay. Pay later: enter the bill now and pay it fr
 
 1. Pay later: open Enter Bills, click "New Bill", pick the vendor, the amount and what it was for. → **Purchases › Enter Bills** (`/bills`)
 2. Have the bill as a PDF or photo? Drag it onto the new bill (or click "Choose a file"). It is read on this computer, and by your AI when you have one set up, and fills in the vendor, bill #, dates and lines. Check them and save: the file is attached to the bill.
-3. When you pay: open Pay Bills, tick the bills, choose the bank account and payment date, then pay. → **Purchases › Pay Bills** (`/pay-bills`)
+3. When you pay: open Pay Bills, pick the vendor (or All vendors to pay several vendors at once, one payment each), tick the bills, choose the bank account and payment date, then pay. → **Purchases › Pay Bills** (`/pay-bills`)
 4. Pay now (check, debit card or cash): use Write Checks instead. → **Purchases › Write Checks** (`/expenses?new=1`)
 
 > Good to know: A bill entered in Enter Bills must be paid in Pay Bills, not with Write Checks, or the vendor still shows as owed.
@@ -45,7 +47,7 @@ Write Checks records money you paid right away by check, debit card or cash, and
 
 1. Open Write Checks (Ctrl+W). → **Purchases › Write Checks** (`/expenses?new=1`)
 2. Pick the bank account, the payee and the expense account, and enter the amount. The payee can be a vendor or someone on the Other Names list.
-3. Save. To print it later, mark it "to be printed" and use Print Checks. → **Purchases › Print Checks** (`/print-checks`)
+3. Save. To print it later, tick "Print later" before you save, then use Print Checks. → **Purchases › Print Checks** (`/print-checks`)
 
 > Good to know: Many at once? Type them into the account’s register, or paste them into Enter many transactions.
 
@@ -72,16 +74,16 @@ Enter each charge on Enter Credit Card Charges, type them into the card’s regi
 
 <a id="print-checks"></a>
 
-Print Checks prints the checks you marked "to be printed" on your check stock: voucher, 3 per sheet or wallet.
+Print Checks prints the checks you saved with "Print later" (or "To be printed" when paying bills, sales tax or payroll liabilities) on your check stock: voucher, 3 per sheet or wallet.
 
 **Where:** **Purchases › Print Checks** (`/print-checks`)
 
 1. Open Print Checks. → **Purchases › Print Checks** (`/print-checks`)
 2. First time: open Printer Setup and choose the check paper and check style, and where the check sits on the page.
 3. Pick the Bank Account and the Next Check Number, tick the checks and print.
-4. Answer "Did checks print OK?" so the check numbers are recorded.
+4. Answer "Did check(s) print OK?" so the check numbers are recorded.
 
-> Good to know: Paychecks and customer refund checks can be added to the same queue from this screen.
+> Good to know: Paychecks run with "Print later" (on Run payroll or a single paycheck) are already in the queue. Other paychecks and customer refund checks can be added to it from this screen.
 
 *In the app: Help & Glossary → "How do I print checks?", or ask Ask AI.*
 
@@ -99,6 +101,36 @@ A vendor credit lowers what you owe a vendor, for a return or an overcharge. You
 
 *In the app: Help & Glossary → "How do I record a credit or refund from a vendor?", or ask Ask AI.*
 
+## How do I pay an employee back for expenses?
+
+<a id="expense-reports"></a>
+
+Expense Reports records what an employee spent for the business and pays them back from a bank account.
+
+**Where:** **Operations › Expense Reports** (`/expense-reports`)
+
+1. Open Expense Reports and click "New Report". Pick the employee and add a line for each expense (account, date, what it was for, amount), then click "Create Report". → **Operations › Expense Reports** (`/expense-reports`)
+2. Click Submit on the report. To pay it, click Reimburse, choose the bank account and the date, and click Reimburse in the window.
+3. A mistake before it is paid? Click Edit or Delete (Reject sends a submitted report back). After it is paid, click Void: the payment is reversed and the report stays on file.
+
+*In the app: Help & Glossary → "How do I pay an employee back for expenses?", or ask Ask AI.*
+
+## How do I track business mileage?
+
+<a id="mileage"></a>
+
+Mileage logs your business trips and adds up the deduction at the IRS business rate for each trip's date. Logging a trip does not change your books.
+
+**Where:** **Operations › Mileage** (`/mileage`)
+
+1. Open Mileage and click "Log Miles". Enter the Date and Miles, and the Vehicle, Purpose, odometer readings and customer or job if you like. → **Operations › Mileage** (`/mileage`)
+2. Leave "Rate per Mile" blank for the IRS business rate on the trip's date, or type your own rate.
+3. To charge a customer for the trip, tick "Billable to customer" and pick the Item it is billed as. It then shows under "Add billable time & costs" on that customer's next invoice.
+
+> Good to know: The rate per mile is your deduction rate, not what the customer is charged: a billable trip is billed at its item's price per mile.
+
+*In the app: Help & Glossary → "How do I track business mileage?", or ask Ask AI.*
+
 ## How do I order from a vendor and receive the items?
 
 <a id="purchase-orders"></a>
@@ -107,9 +139,11 @@ A purchase order is an order you send a vendor. It does not change your books un
 
 **Where:** **Purchases › Purchase Orders** (`/purchase-orders`)
 
-1. Open Purchase Orders and click "New Purchase Order". Pick the vendor and the items you are ordering. → **Purchases › Purchase Orders** (`/purchase-orders`)
+1. Open Purchase Orders and click "New PO". Pick the vendor and the items you are ordering. → **Purchases › Purchase Orders** (`/purchase-orders`)
 2. Items arrived before the bill: open Receive Items, pick the vendor and the purchase order, and enter what arrived. → **Purchases › Receive Items** (`/item-receipts`)
 3. When the bill comes: open Bill for received items, pick the vendor and the item receipt, check the amounts and save. → **Purchases › Bill for received items** (`/receive-bill`)
+
+> Good to know: Nothing more is coming? Click "Close" on the order's row. Closed one by mistake? Click "Reopen" on its row.
 
 *In the app: Help & Glossary → "How do I order from a vendor and receive the items?", or ask Ask AI.*
 
@@ -150,13 +184,16 @@ Vendors lists everyone you buy from, with their details, the balance you owe and
 
 The 1099 Worksheets total what you paid each vendor for the year, by box, from the expense accounts you map.
 
-**Where:** **1099 Worksheets** (`/reports/1099`)
+**Where:** **Reports › Report Center › 1099 Summary** (`/reports/1099`)
 
-1. Open the 1099 Worksheets and choose the Calendar Year. → **1099 Worksheets** (`/reports/1099`)
+1. Open the 1099 Worksheets and choose the Calendar Year. → **Reports › Report Center › 1099 Summary** (`/reports/1099`)
 2. Under "Account-to-Box Mapping", choose which expense accounts count toward each box, then "Save Mapping".
 3. Check the list. "Not on file" under Tax ID means the vendor still needs one. "Download CSV" exports the figures.
-4. 1099 E-File prepares the file for filing. → **Admin › 1099 E-File** (`/reports/1099-efile`)
+4. "Print" on a vendor opens its 1099-NEC as a PDF for your records; "Print all 1099-NEC" opens every vendor's, one page each.
+5. The 1099 Data File downloads the 1099-NEC figures as a file to check, or to give to your accountant or filing service. It is not a file the IRS accepts as it is. → **Admin › 1099 Data File** (`/reports/1099-efile`)
 
+> Good to know: Money a vendor gave back in the year comes off their total: a deposit recorded as received from the vendor, or a vendor credit refunded to the bank.
+>
 > Good to know: Check the figures against current IRS rules before filing.
 
 *In the app: Help & Glossary → "How do I prepare 1099s for contractors?", or ask Ask AI.*

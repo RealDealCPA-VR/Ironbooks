@@ -10,7 +10,6 @@ import { API_ROUTE_PERMISSIONS } from '@/lib/permissions/routes';
 import { normalizeGrant, type EffectiveAccess, type PermissionGrant } from '@/lib/permissions/model';
 import type { ServiceContext } from './_base';
 import {
-  attachmentArea,
   deleteAttachment,
   getAttachmentFile,
   listAttachments,
@@ -60,10 +59,7 @@ describe('Doc Center permissions follow the record a document is filed to', () =
   it('the API routes no longer gate Doc Center by Lists alone', () => {
     expect(API_ROUTE_PERMISSIONS['/api/attachments'].GET).toBe('member');
     expect(API_ROUTE_PERMISSIONS['/api/attachments/[id]'].GET).toBe('member');
-    expect(attachmentArea('employee', 'view')).toBe('payroll');
-    expect(attachmentArea('paycheck', 'view')).toBe('payroll');
-    expect(attachmentArea('bill', 'modify')).toBe('vendors');
-    expect(attachmentArea(null, 'view')).toBe('lists');
+    // What each document needs is checked by the service itself (the tests below).
   });
 
   it('employee documents are hidden from a Lists-only user everywhere', async () => {

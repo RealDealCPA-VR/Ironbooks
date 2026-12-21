@@ -57,6 +57,10 @@ const server = spawn(process.execPath, [path.join(root, '.next', 'standalone', '
     BKA_DATA_DIR: dataDir,
     BKA_MIGRATIONS_DIR: path.join(root, 'drizzle'),
     BKA_AUTH_SECRET: 'e2e-secret',
+    // Just after it starts, Next loads every route module in one go and answers nothing for
+    // several seconds. A kept-alive connection idle over that pause outlives Node's 5 s keep-alive
+    // timeout and is dropped as the next request arrives (ECONNRESET); a longer timeout keeps it.
+    KEEP_ALIVE_TIMEOUT: '120000',
   },
   stdio: ['ignore', 'ignore', 'inherit'],
 });

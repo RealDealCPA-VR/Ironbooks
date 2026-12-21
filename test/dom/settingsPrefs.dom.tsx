@@ -63,4 +63,29 @@ domTest('when the numbering service cannot answer, the box says N/A rather than 
   equal(invoiceListCalls(calls).length, 0, 'the invoice list is not downloaded as a fallback');
 });
 
+// Gap audit G8: the Users & Roles tab was the old four-role picker. Every user who was not the
+// owner showed as "Viewer (read-only)" with a blank login, and picking a value replaced every role
+// the user had with one built-in role. The tab now lists the real roles and sends people to the
+// Users screen; it changes nothing itself.
+domTest('Users & Roles lists the real roles, links to the Users screen and cannot change a role', async () => {
+  const calls = stubFetch({
+    ...routes({ nextNumber: 'INV-0100' }),
+    'GET /api/users': [
+      { userId: 'u1', name: 'Pat Owner', login: 'pat', isActive: true, isOwner: true, twoFactor: false, roleKeys: ['admin'], roles: [{ key: 'admin', name: 'Admin' }], isAdmin: true },
+      { userId: 'u2', name: 'Sam Clerk', login: 'sam@example.com', isActive: true, isOwner: false, twoFactor: false, roleKeys: ['ar_clerk', 'banking'], roles: [{ key: 'ar_clerk', name: 'A/R Clerk' }, { key: 'banking', name: 'Banking' }], isAdmin: false },
+    ],
+  });
+  await mount(<SettingsPage />);
+  await click(await until(() => button('Users & Roles'), 'the Preferences tabs (the page finished loading)', 4000), 'the Users & Roles tab');
+  const row = await until(() => $$('div').find((d) => d.children.length === 2 && d.textContent?.includes('Sam Clerk')), "Sam Clerk's row");
+  const rowText = row.textContent ?? '';
+  check(rowText.includes('sam@example.com'), 'the login is shown: ' + rowText);
+  check(rowText.includes('A/R Clerk') && rowText.includes('Banking'), "both of the user's roles are shown: " + rowText);
+  check(!(document.body.textContent ?? '').includes('Viewer (read-only)'), 'the old four-role list is gone');
+  equal(row.querySelectorAll('select').length, 0, 'there is no role picker on the row');
+  const link = $$<HTMLAnchorElement>('a').find((x) => (x.textContent ?? '').includes('Set Up Users and Roles'));
+  check(link && link.getAttribute('href') === '/users', 'a link opens the Users screen');
+  equal(calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/api/users')).length, 0, 'nothing was sent to change a user');
+});
+
 void runDomTests();

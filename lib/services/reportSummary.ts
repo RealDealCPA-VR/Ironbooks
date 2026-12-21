@@ -5,8 +5,8 @@
  * expenses) for its period is compared with the previous period and the same period last year,
  * with the % change, and the three biggest movers (accounts, customers, items or vendors) with
  * their amounts. All of it is computed by re-running the standard report engine on the same
- * options (basis, class, customer / item filters) for each window — never from floats, never
- * from the AI.
+ * options (basis, class, and the Filters the report honours: account, name, customer:job,
+ * customer type, item, type, memo, …) for each window — never from floats, never from the AI.
  *
  * Optionally the sentence is re-phrased by the company's AI router (lib/ai/router.ts, task
  * 'assistant'): local / tailnet models by default, a cloud model only when the company opted in,
@@ -24,7 +24,7 @@ import type { ServiceContext } from './_base';
 import { validation } from './_base';
 import { prepareStandardReport } from './reportRegistry';
 import { dayStr, fmtDay, resolveAsOf, resolveRange } from './reportEngine';
-import { balanceSheetReport, previousPeriod, profitAndLossReport, rangeLabel, shiftMonths, shiftYears } from './reportsStandard';
+import { STATEMENT_FILTER_KEYS, balanceSheetReport, previousPeriod, profitAndLossReport, rangeLabel, shiftMonths, shiftYears } from './reportsStandard';
 import { expensesByVendorSummary, salesByCustomerSummary, salesByItemSummary } from './reportsLists';
 import { buildRouter, type BuildRouterOptions } from './aiSettings';
 
@@ -81,15 +81,42 @@ interface Window {
   run: () => Promise<StdReport>;
 }
 
-/** The three report runs (current, previous period, same period last year) for a summary. */
+/**
+ * The Filters the report ran with (Account, Name, Customer:Job, Item, Transaction Type, Amount,
+ * Memo, Number, Cleared: reportsStandard.ts STATEMENT_FILTER_KEYS), as given. The statements read
+ * them themselves (statementFilters), and so does Expenses by Vendor (glFilterFromParams).
+ */
+function filtersOf(p: ReportParams): Partial<ReportParams> {
+  const out: Record<string, unknown> = {};
+  for (const k of STATEMENT_FILTER_KEYS) {
+    const v = (p as Record<string, unknown>)[k];
+    if (v !== undefined && v !== null && v !== '') out[k] = v;
+  }
+  return out as Partial<ReportParams>;
+}
+
+/**
+ * The three report runs (current, previous period, same period last year) for a summary. Each
+ * run keeps the filters its report honours, so the sentence states the same figure the report
+ * shows: on a P&L filtered to one customer it used to state the whole company's Net income.
+ */
 async function windows(ctx: ServiceContext, key: string, kind: Kind, p: ReportParams): Promise<[Window, Window, Window]> {
   const basis = p.basis === 'cash' ? 'cash' : 'accrual';
+  const filters = filtersOf(p);
   if (kind === 'bs') {
     // By-period sheets summarise their last column (the end of the range).
     const asOf = key === 'balance-sheet-by-period' ? (await resolveRange(ctx, p)).to : resolveAsOf(p);
-    const at = (d: Date): Window => ({ label: `as of ${fmtDay(d)}`, run: () => balanceSheetReport(ctx, { asOf: dayStr(d), basis }) });
+    const at = (d: Date): Window => ({
+      label: `as of ${fmtDay(d)}`,
+      run: () => balanceSheetReport(ctx, { asOf: dayStr(d), basis, classId: p.classId, ...filters }),
+    });
     return [at(asOf), at(shiftMonths(asOf, -1)), at(shiftYears(asOf, -1))];
   }
+  // What each P&L report itself honours (reportRegistry.ts REPORT_RUNNERS): P&L by Class spreads
+  // classes into columns (no filter at all); YTD Comparison and P&L by Job take the class only;
+  // the others run profitAndLossReport with every filter.
+  const plFilters: Partial<ReportParams> =
+    key === 'pl-by-class' ? {} : key === 'profit-loss-ytd' || key === 'profit-loss-by-job' ? { classId: p.classId } : { classId: p.classId, ...filters };
   const { from, to } = await resolveRange(ctx, p);
   const prev = previousPeriod(from, to);
   const yr = { from: shiftYears(from, -1), to: shiftYears(to, -1) };
@@ -98,17 +125,17 @@ async function windows(ctx: ServiceContext, key: string, kind: Kind, p: ReportPa
     let run: () => Promise<StdReport>;
     switch (kind) {
       case 'pl':
-        // P&L by Class spreads classes into columns (no class filter); the others honour it.
-        run = () => profitAndLossReport(ctx, { ...q, classId: key === 'pl-by-class' ? undefined : p.classId });
+        run = () => profitAndLossReport(ctx, { ...q, ...plFilters });
         break;
       case 'sales-customer':
-        run = () => salesByCustomerSummary(ctx, { ...q, customerId: p.customerId, itemId: p.itemId, classId: p.classId });
+        run = () =>
+          salesByCustomerSummary(ctx, { ...q, customerId: p.customerId, customerJobId: p.customerJobId, customerTypeId: p.customerTypeId, itemId: p.itemId, classId: p.classId });
         break;
       case 'sales-item':
-        run = () => salesByItemSummary(ctx, { ...q, customerId: p.customerId, itemId: p.itemId, classId: p.classId });
+        run = () => salesByItemSummary(ctx, { ...q, customerId: p.customerId, customerJobId: p.customerJobId, itemId: p.itemId, classId: p.classId });
         break;
       default:
-        run = () => expensesByVendorSummary(ctx, { ...q, classId: p.classId });
+        run = () => expensesByVendorSummary(ctx, { ...q, ...filters, classId: p.classId });
     }
     return { label: rangeLabel(w.from, w.to), run };
   };

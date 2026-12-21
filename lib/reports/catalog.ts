@@ -147,7 +147,7 @@ export const REPORT_CATALOG: CatalogEntry[] = [
   { key: 'job-profitability-detail', title: 'Job Profitability Detail', description: 'Revenue and cost by item for one job.', group: 'Jobs, Time & Mileage', area: 'reports_sales', controls: ['optionalRange', 'customer', 'job', 'jobType'] },
   { key: 'job-estimates-vs-actuals', title: 'Job Estimates vs. Actuals', description: 'Estimated revenue vs what you actually billed.', group: 'Jobs, Time & Mileage', area: 'reports_sales', controls: ['optionalRange', 'jobType'] },
   { key: 'item-estimates-vs-actuals', title: 'Item Estimates vs. Actuals', description: 'Estimated vs actual quantity and revenue per item.', group: 'Jobs, Time & Mileage', area: 'reports_sales', controls: ['optionalRange'] },
-  { key: 'unbilled-costs-by-job', title: 'Unbilled Costs by Job', description: 'Billable expenses and time not yet invoiced.', group: 'Jobs, Time & Mileage', area: 'reports_sales', controls: [] },
+  { key: 'unbilled-costs-by-job', title: 'Unbilled Costs by Job', description: 'Billable expenses, time and mileage not yet invoiced.', group: 'Jobs, Time & Mileage', area: 'reports_sales', controls: [] },
   { key: 'time-by-job', title: 'Time by Job', description: 'Hours per customer or job.', group: 'Jobs, Time & Mileage', area: 'time', controls: ['range', 'view', 'employee', 'customer', 'item'] },
   { key: 'time-by-name', title: 'Time by Name', description: 'Hours per person.', group: 'Jobs, Time & Mileage', area: 'time', controls: ['range', 'view', 'employee', 'customer', 'item'] },
   { key: 'time-by-item', title: 'Time by Item', description: 'Hours per service item.', group: 'Jobs, Time & Mileage', area: 'time', controls: ['range', 'view', 'employee', 'customer', 'item'] },

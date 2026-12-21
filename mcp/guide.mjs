@@ -242,7 +242,7 @@ When your policy says Ask, the answer's outcome is "asked": nothing has happened
 - ask_for_permission asks ahead for standing permission for one operation, within limits you propose (customers or vendors, accounts, an amount, dates, a number of uses) and for some minutes. The person may narrow the limits or shorten the time: once approved, the answer shows the limits you were given (limits_given) and when it ends, and get_my_permissions shows them too. Go by what you were given, never by what you asked for. ${STANDING_TEXT}
 - Some requests need two different people (a large amount). After the first approves, the request stays pending, and wait_for_decision says a second person must also approve. That holds for a stale request too: once one person approves the new preview, the answer still says stale, names that person (first_approved_by), and says a second person must also approve it.
 - A request can wait a long time, for example when nobody is signed in. Nothing is ever approved automatically.
-- A reveal (reveal: true) always asks a person. Once approved, the answer with the values in full can be read (wait_for_decision, or the same request_id sent again) for 15 minutes after it ran; after that it is masked for good. Read it then, and use the values only where the work needs them.
+- A reveal (reveal: true) always asks a person. Once approved, the answer with the values in full can be read (wait_for_decision, or the same request_id sent again) for 15 minutes after it ran; after that it is masked for good. Read it then, and use the values only where the work needs them. A reveal shows only the kind of value its operation names (describe_operation's reveal: ssn, payroll or account_numbers); any other kind in the same answer stays masked.
 
 ## 5. Answers that are out of date, and "slow down"
 
@@ -262,8 +262,10 @@ Some operations stop with a warning a person would have been asked about in the 
 
 - upload_file sends a file you hold (as base64) to Ironbooks and gives back a file_id. attach_local_file reads a file on this computer for you, only from the folders get_my_permissions lists. Either way, put the file_id where an operation takes a file: { "fileId": "<file_id>" }.
 - When an operation makes a PDF or a download, the answer gives a file_id. get_file returns its content.
+- A file is 50 MB at most. When an operation makes a larger one, the answer is an error and you get no file, though work that cannot be undone may already have run. For a copy of the whole company file in a folder, ask for shell.company.saveCopyAs instead: it saves the copy there directly, whatever its size. For a backup of any size, ask for backups.run (Back up now): it saves the backup straight into the backup folder. Otherwise ask for less at a time, such as a shorter date range.
 - save_file writes a file to one of your folders. It always asks a person.
 - Files are kept for 24 hours.
+- You may keep at most 500 MB and 1000 files with Ironbooks at once, and 5 unfinished uploads. When you are done with a file, remove it with remove_file (or stop an upload you will not finish, by its upload id): its room is free at once. It removes only the copy Ironbooks holds for you, never anything in the books.
 
 ## 8. What the classes mean
 

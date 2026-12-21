@@ -392,7 +392,7 @@ export async function updateAccount(
   // a hidden account, or fail. Merge refuses the same (lib/services/merge.ts).
   if (patch.isActive === false && before.isActive && (await isSystemAccount(ctx, before))) {
     throw validation(
-      `"${before.code} ${before.name}" is an account Ironbooks posts to on its own (invoices, bills, payments, inventory, sales tax or payroll), so it can't be made inactive. To use another account for it, choose that account under Company > System Accounts first.`,
+      `"${before.code} ${before.name}" is an account Ironbooks posts to on its own (invoices, bills, payments, inventory, sales tax or payroll), so it can't be made inactive. To use another account for it, choose that account under Setup > System Accounts first.`,
     );
   }
   let type: AccountType = before.type;

@@ -10,9 +10,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { guideFiles } from './render';
-import { buildCodeMap } from './codeMap';
+import { buildCodeMap, uiApiCalls, type UiApiCall } from './codeMap';
 import { KB_ARTICLES } from './index';
 
 const ROOT = process.cwd();
@@ -79,5 +80,87 @@ describe('generated docs', () => {
       }
     }
     expect(broken).toEqual([]);
+  });
+});
+
+// Gap audit F27-05: a screen that calls a route that is gone, or a method its route does not
+// export, used to pass every test (the code map simply leaves such a URL out).
+describe('UI calls to the API', () => {
+  const where = (c: UiApiCall) => `${c.file}:${c.line} ${c.method ?? ''} ${c.text}`.replace(/\s+/g, ' ');
+
+  it('every /api URL the screens use has a route, and the route exports the method the call uses', () => {
+    const calls = uiApiCalls(ROOT);
+    // About 1,250 URLs and 1,150 of them with a method the call shows (2026-12). A scan that
+    // stopped finding them would pass for the wrong reason.
+    expect(calls.length).toBeGreaterThan(1000);
+    expect(calls.filter((c) => c.method).length).toBeGreaterThan(900);
+    expect(calls.filter((c) => !c.route).map(where), 'no app/api route answers these').toEqual([]);
+    const wrongMethod = calls.filter((c) => c.route && c.method && !c.route.methods.includes(c.method));
+    expect(wrongMethod.map((c) => `${where(c)} -> ${c.route!.file} exports ${c.route!.methods.join(', ')}`), 'the route does not export the method').toEqual([]);
+  });
+
+  it('the scan finds a missing route and a method the route does not export', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gf-B077-uiapi-'));
+    const put = (rel: string, body: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), body);
+    };
+    try {
+      put('app/api/things/route.ts', 'export async function GET() {\n  return null;\n}\n');
+      put('app/api/things/[id]/route.ts', 'export async function PATCH() {\n  return null;\n}\nexport { PATCH as PUT };\n');
+      put('app/api/things/batch/route.ts', 'export async function POST() {\n  return null;\n}\n');
+      put('app/api/first/bulk/route.ts', 'export async function POST() {\n  return null;\n}\n');
+      put('app/api/second/bulk/route.ts', 'export async function GET() {\n  return null;\n}\n');
+      put(
+        'app/things/page.tsx',
+        [
+          "'use client';",
+          "import { api } from '@/lib/client';",
+          'export default function Page({ id, qs, list }: { id: string; qs: string; list: string }) {',
+          "  void api.get('/api/things');",
+          "  void api.post('/api/things', {});",
+          '  void api.put(`/api/things/${id}?x=1`, {});',
+          "  void api.post('/api/things/batch', {});",
+          '  void fetch(`/api/things/${encodeURIComponent(id)}`, { method: \'DELETE\' });',
+          "  void fetch('/api/thingz');",
+          '  void fetch(`/api/things${qs}`);',
+          '  void api.get(`/api/${list}/bulk`);',
+          "  // api.get('/api/in-a-comment')",
+          "  const url = '/api/things/' + id;",
+          "  if (url.startsWith('/api/nothing/')) return null;",
+          '  return <a href="/api/things">{url}</a>;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      put('lib/thingsClient.ts', "export const load = () => fetch('/api/gone', { method: 'POST' });\n");
+      put('lib/helpers.ts', "import { api } from './client';\nexport const drop = () => api.del('/api/things/1');\n");
+      put('lib/permissions/map.ts', "export const PREFIXES = ['/api/server-only-prefix'];\n");
+
+      const calls = uiApiCalls(root);
+      const short = (c: UiApiCall) => `${c.file}:${c.line} ${c.method ?? '-'} ${c.path} -> ${c.route?.url ?? 'none'}`;
+      expect(calls.map(short)).toEqual([
+        'app/things/page.tsx:4 GET /api/things -> /api/things',
+        'app/things/page.tsx:5 POST /api/things -> /api/things',
+        'app/things/page.tsx:6 PUT /api/things/{*} -> /api/things/[id]',
+        'app/things/page.tsx:7 POST /api/things/batch -> /api/things/batch',
+        'app/things/page.tsx:8 DELETE /api/things/{*} -> /api/things/[id]',
+        'app/things/page.tsx:9 GET /api/thingz -> none',
+        // `${qs}` glued to the end is read as the query string.
+        'app/things/page.tsx:10 GET /api/things -> /api/things',
+        // The run-time part picks one of the two bulk routes: the one that answers GET.
+        'app/things/page.tsx:11 GET /api/{*}/bulk -> /api/second/bulk',
+        'app/things/page.tsx:13 - /api/things/{*} -> /api/things/[id]',
+        'app/things/page.tsx:15 GET /api/things -> /api/things',
+        'lib/helpers.ts:2 DELETE /api/things/1 -> /api/things/[id]',
+        'lib/thingsClient.ts:1 POST /api/gone -> none',
+      ]);
+      expect(calls.find((c) => c.path === '/api/things/batch')?.route?.file).toBe('app/api/things/batch/route.ts');
+      expect(calls.find((c) => c.line === 6)?.route?.methods).toEqual(['PUT', 'PATCH']);
+      const wrong = calls.filter((c) => c.route && c.method && !c.route.methods.includes(c.method)).map((c) => `${c.file}:${c.line}`);
+      expect(wrong).toEqual(['app/things/page.tsx:5', 'app/things/page.tsx:8', 'lib/helpers.ts:2']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

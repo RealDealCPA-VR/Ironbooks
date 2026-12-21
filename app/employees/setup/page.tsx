@@ -120,22 +120,26 @@ export default function PayrollSetupPage() {
   const [codes, setCodes] = useState<WcCode[]>([]);
 
   const reload = useCallback(async () => {
-    try {
-      const [emps, accts, adjs, st, wc] = await Promise.all([
-        api.get<Employee[]>('/api/employees?includeInactive=true'),
-        api.get<Account[]>('/api/accounts'),
-        api.get<Adjustment[]>('/api/payroll/adjustments'),
-        api.get<StateSetting[]>('/api/payroll/state-settings'),
-        api.get<WcCode[]>('/api/payroll/workers-comp'),
-      ]);
-      setEmployees(emps);
-      setAccounts(accts);
-      setAdjustments(adjs);
-      setSettings(st);
-      setCodes(wc);
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not load payroll setup.', 'danger');
-    }
+    // Each list loads on its own (gap audit F31-07): the two adjustment tabs need Adjust Payroll
+    // Liabilities and the state and workers' comp tabs need Payroll Set-up, so a role with one of
+    // them still gets its tabs instead of an empty page. A list the role may not see is left empty
+    // without a message; any other failure is shown.
+    const [emps, accts, adjs, st, wc] = await Promise.allSettled([
+      api.get<Employee[]>('/api/employees?includeInactive=true'),
+      api.get<Account[]>('/api/accounts'),
+      api.get<Adjustment[]>('/api/payroll/adjustments'),
+      api.get<StateSetting[]>('/api/payroll/state-settings'),
+      api.get<WcCode[]>('/api/payroll/workers-comp'),
+    ]);
+    if (emps.status === 'fulfilled') setEmployees(emps.value);
+    if (accts.status === 'fulfilled') setAccounts(accts.value);
+    if (adjs.status === 'fulfilled') setAdjustments(adjs.value);
+    if (st.status === 'fulfilled') setSettings(st.value);
+    if (wc.status === 'fulfilled') setCodes(wc.value);
+    const failed = [emps, accts, adjs, st, wc]
+      .map((r) => (r.status === 'rejected' ? (r.reason as unknown) : null))
+      .find((err) => err != null && !(err instanceof ApiError && err.status === 403));
+    if (failed) toast(failed instanceof ApiError ? failed.message : 'Could not load payroll setup.', 'danger');
   }, []);
 
   useEffect(() => {

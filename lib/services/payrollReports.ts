@@ -13,6 +13,8 @@
  * Also home to the sick/vacation accrual reads (employees.accruals jsonb) and
  * the per-item liability balances powering the QB-style Pay Liabilities screen.
  */
+import { stripLineDetail } from '@/lib/payrollLineNames';
+import { earningLineHours, leaveKindOfLine } from '@/lib/payrollLeave';
 import { and, asc, eq, gte, inArray, isNull, lt, lte, notLike, or } from 'drizzle-orm';
 import {
   accounts,
@@ -33,6 +35,8 @@ import { FUTA_NET_RATE, FUTA_WAGE_BASE, futaCreditReductionFor, ssWageBaseFor } 
 import {
   inferEmployeeTaxTracking,
   inferEmployerTracking,
+  itemNameKey,
+  nonTaxItemNames,
   lineTracking,
   paycheckWageBases,
   type TaxTracking,
@@ -602,6 +606,8 @@ export async function form941Data(
   interface Acc { ficaBefore: Dec; ficaQ: Dec }
   const perEmployee = new Map<string, Acc>();
   const line1Employees = new Set<string>();
+  /** Paychecks dated in the quarter: how much rounding line 7 can hold. */
+  let quarterChecks = 0;
   let wages = Money.zero();
   let gross = Money.zero();
   let medicareWages = Money.zero();
@@ -621,6 +627,7 @@ export async function form941Data(
       acc.ficaBefore = acc.ficaBefore.plus(b.ficaWages);
     } else {
       acc.ficaQ = acc.ficaQ.plus(b.ficaWages);
+      quarterChecks += 1;
       wages = wages.plus(b.incomeTaxWages);
       gross = gross.plus(b.gross);
       medicareWages = medicareWages.plus(b.ficaWages);
@@ -714,7 +721,34 @@ export async function form941Data(
   if (!overridden && deposits.length === 0 && l12.greaterThan(0)) {
     notes.push('No 941 tax payments were found for this quarter. Enter your deposits if you paid them outside the app.');
   }
+  if (!overridden) {
+    // Payments with no payroll item that could have paid this quarter's tax: the monthly window,
+    // or for semiweekly depositors from the quarter's first day on (a deposit there can pay a
+    // payday of the quarter, form941Deposits).
+    const from = input.depositSchedule === 'semiweekly' ? start : new Date(start.getTime() + DEPOSIT_LAG_DAYS * DAY_MS);
+    const to = new Date(end.getTime() + DEPOSIT_LAG_DAYS * DAY_MS);
+    const note = uncountedPaymentsNote(
+      await unitemizedLiabilityPayments(ctx, from, to),
+      from,
+      to,
+      'federal income tax, Social Security or Medicare',
+      "quarter's total deposits",
+    );
+    if (note) notes.push(note);
+  }
   notes.push('Lines 5f, 8, 9 and 11 are zero: tips, third-party sick pay and payroll tax credits are not tracked.');
+  // Line 7 is for fractions of cents. It is worked out as "tax on the paychecks minus tax on the
+  // wages", so ANY difference lands there and the return still adds up: a Social Security or
+  // Medicare amount typed over on a paycheck, or pay taxed differently from how its item is set
+  // up, would be filed as rounding with nothing said. A few cents a paycheck is rounding.
+  const roundingRoom = Money.of('0.05').times(Math.max(quarterChecks, 1));
+  if (Money.abs(l7).greaterThan(roundingRoom)) {
+    notes.unshift(
+      `CHECK BEFORE FILING: line 7 is ${toAmountString(l7)}, more than rounding explains for ${quarterChecks} paycheck${quarterChecks === 1 ? '' : 's'}. ` +
+        'The Social Security and Medicare tax on the paychecks differs from the tax worked out on the wages (lines 5a to 5d): ' +
+        'usually a tax amount typed over on a paycheck, or a pay or deduction item whose tax setup changed. Line 7 is for fractions of cents only.',
+    );
+  }
 
   const s = (d: Dec) => toAmountString(d);
   return {
@@ -850,7 +884,8 @@ function is941Item(memo: string): boolean {
 /**
  * Pay Liabilities payments in [from, to): debits to a payroll liability account (other than
  * paycheck postings) whose line memo (the payroll item name) passes `isItem`. Lump-sum payments
- * without an item can't be attributed and are not counted (the forms' notes say so).
+ * without an item can't be attributed and are not counted; unitemizedLiabilityPayments finds
+ * them so the forms can say so (uncountedPaymentsNote).
  */
 async function payrollTaxPayments(
   ctx: ServiceContext,
@@ -858,6 +893,73 @@ async function payrollTaxPayments(
   to: Date,
   isItem: (memo: string) => boolean,
 ): Promise<Form941Deposit[]> {
+  const rows = await liabilityDebitRows(ctx, from, to);
+  if (!rows.length) return [];
+  // A line that pays one of the company's own non-tax items (a deduction, a health contribution)
+  // is never a tax deposit, whatever its name looks like.
+  const notTax = nonTaxItemNames(
+    await ctx.db
+      .select({ name: payrollItems.name, kind: payrollItems.kind, taxTracking: payrollItems.taxTracking })
+      .from(payrollItems)
+      .where(eq(payrollItems.companyId, ctx.companyId)),
+  );
+  const out: Form941Deposit[] = [];
+  for (const r of rows) {
+    const memo = r.memo?.trim() ?? '';
+    if (!memo) continue;
+    if (notTax.has(itemNameKey(memo))) continue;
+    if (!isItem(memo)) continue;
+    out.push({ date: r.date.toISOString().slice(0, 10), item: memo, amount: toAmountString(Money.of(r.debit)), entryId: r.entryId });
+  }
+  return out;
+}
+
+/**
+ * Payments to payroll liabilities in [from, to) that name no payroll item: the lump-sum Pay
+ * Liabilities payment (its liability line has no memo) or a journal entry line without a memo.
+ * Line 13 cannot tell which tax they paid, so it leaves them out; the forms say how many and
+ * how much instead of understating the deposits with nothing said.
+ */
+async function unitemizedLiabilityPayments(ctx: ServiceContext, from: Date, to: Date): Promise<{ count: number; total: Dec }> {
+  let count = 0;
+  let total = Money.zero();
+  for (const r of await liabilityDebitRows(ctx, from, to)) {
+    if (r.memo?.trim()) continue;
+    count += 1;
+    total = total.plus(Money.of(r.debit));
+  }
+  return { count, total };
+}
+
+/** The plain-language note for unitemizedLiabilityPayments, or null when there are none. */
+function uncountedPaymentsNote(
+  found: { count: number; total: Dec },
+  from: Date,
+  to: Date,
+  paid: string,
+  deposits: string,
+): string | null {
+  if (found.count === 0) return null;
+  const day = (t: Date) => t.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  const last = new Date(to.getTime() - DAY_MS);
+  const one = found.count === 1;
+  return (
+    `Line 13 leaves out ${found.count} payroll liability payment${one ? '' : 's'} totalling ${toAmountString(found.total)}, ` +
+    `dated ${day(from)} to ${day(last)}: ${one ? 'it names' : 'they name'} no payroll item (a lump-sum payment on Pay Liabilities, ` +
+    `or a journal entry line with no memo), so the app cannot tell which tax ${one ? 'it' : 'they'} paid. ` +
+    `If any of it paid ${paid}, type the ${deposits} into the deposits box on Payroll Tax Forms; that amount replaces line 13.`
+  );
+}
+
+/**
+ * Debits to a payroll liability account in [from, to) on posted entries other than paycheck
+ * postings, in date order (ties keep their posting order).
+ */
+async function liabilityDebitRows(
+  ctx: ServiceContext,
+  from: Date,
+  to: Date,
+): Promise<Array<{ entryId: string; date: Date; debit: string; memo: string | null }>> {
   // Payroll liability accounts: 2300, the Preferences payroll liabilities account and every
   // account a payroll item posts its liability to.
   const liabAccounts = (await payrollLiabilityAccountIds(ctx)).map((id) => ({ id }));
@@ -882,13 +984,10 @@ async function payrollTaxPayments(
       ),
     )
     .orderBy(asc(journalEntries.date));
-  const out: Form941Deposit[] = [];
+  const out: Array<{ entryId: string; date: Date; debit: string; memo: string | null }> = [];
   for (const r of rows) {
     if (!r.debit || !Money.gt(r.debit, 0)) continue;
-    const memo = r.memo?.trim() ?? '';
-    if (!memo) continue;
-    if (!isItem(memo)) continue;
-    out.push({ date: r.date.toISOString().slice(0, 10), item: memo, amount: toAmountString(Money.of(r.debit)), entryId: r.entryId });
+    out.push({ entryId: r.entryId, date: r.date, debit: r.debit, memo: r.memo });
   }
   return out;
 }
@@ -969,8 +1068,13 @@ export interface Form940DataResult {
   /** FUTA payments counted on line 13. */
   deposits: Array<{ date: string; item: string; amount: string; entryId: string }>;
   depositsOverridden: boolean;
-  /** Plain-language warnings (unknown credit reduction year, employees without a work state). */
+  /**
+   * Plain-language warnings (unknown credit reduction year, employees without a work state,
+   * payments line 13 could not count).
+   */
   warnings: string[];
+  /** Standing notes about lines the app cannot fill in (shown on the PDF). */
+  notes: string[];
 }
 
 const CREDIT_REDUCTION_SOURCE =
@@ -1099,6 +1203,8 @@ export async function form940Data(
     const to = new Date(Date.UTC(input.year + 1, 1, 1));
     deposits.push(...(await payrollTaxPayments(ctx, from, to, (memo) => inferEmployerTracking(memo) === 'futa')));
     line13 = deposits.reduce((sum, d) => sum.plus(Money.of(d.amount)), Money.zero());
+    const note = uncountedPaymentsNote(await unitemizedLiabilityPayments(ctx, from, to), from, to, 'FUTA tax', "year's total FUTA deposits");
+    if (note) warnings.push(note);
   }
   const line14 = line12.greaterThan(line13) ? line12.minus(line13) : Money.zero();
   const line15 = line13.greaterThan(line12) ? line13.minus(line12) : Money.zero();
@@ -1148,6 +1254,11 @@ export async function form940Data(
     deposits,
     depositsOverridden: overridden,
     warnings,
+    // Like the 941's lines 5f, 8, 9 and 11: nothing in the books says which wages are exempt from
+    // state unemployment tax or when the state tax was paid, so lines 9 and 10 cannot be filled in.
+    notes: [
+      'Lines 9 and 10 are zero: wages excluded from state unemployment tax and state unemployment tax paid late are not tracked. If either applies, work out those lines on the IRS form.',
+    ],
   };
 }
 
@@ -1283,7 +1394,7 @@ export async function w3Data(ctx: ServiceContext, input: W3DataInput): Promise<W
 
 /** Strip the "(... hrs @ ...)" detail suffix so report columns group across checks. */
 function baseName(name: string): string {
-  return name.replace(/\s*\(.*\)\s*$/, '');
+  return stripLineDetail(name);
 }
 
 /** Shared loader: posted, non-void paychecks in [from, to] (inclusive, UTC dates). */
@@ -1730,16 +1841,13 @@ export async function payrollLiabilityBalances(
 //     asOf?: 'YYYY-MM-DD',          // paychecks AFTER this date accrue on top
 //   }
 //
-// Balances are DERIVED at read time: starting balance + accrual over posted,
-// non-void paychecks dated after `asOf`. Hourly accrual reads the hours embedded
-// in earning line names ("Regular (80.00 hrs @ 25.00)"); salaried employees
-// accrue a flat amount per paycheck. Used hours are not yet tracked (no
-// sick/vacation pay items exist), so balances only ever grow until the policy's
-// asOf/starting balance is re-baselined.
+// Balances are DERIVED at read time: starting balance + accrual − leave taken over
+// posted, non-void paychecks dated after `asOf`. Hourly accrual reads the hours
+// embedded in earning line names ("Regular (80.00 hrs @ 25.00)"); salaried
+// employees accrue a flat amount per paycheck. Leave taken is the hours of the
+// Sick Pay / Vacation Pay earning lines ("Sick Pay (8.00 hrs @ 25.00)",
+// lib/payrollLeave.ts); those hours are not hours worked, so they earn no leave.
 // ---------------------------------------------------------------------------
-
-/** Hours embedded in an earning line name by runPaycheck: "Regular (80.00 hrs @ 25.00)". */
-const EARNING_HOURS_RE = /\((\d+(?:\.\d+)?)\s*hrs?\s*@/i;
 
 export interface EmployeeAccrualPolicyInput {
   sickRateHrsPerHour?: number | null;
@@ -1757,7 +1865,9 @@ export interface AccrualBucket {
   starting: string;
   /** Hours accrued by paychecks after asOf. */
   accrued: string;
-  /** starting + accrued. */
+  /** Hours taken (Sick Pay / Vacation Pay lines) on paychecks after asOf. */
+  used: string;
+  /** starting + accrued − used (below zero when more was taken than was available). */
   balance: string;
 }
 
@@ -1827,21 +1937,25 @@ export async function sickVacationBalances(
     return c.payDate.getTime() < opts.through.getTime() || c.id === ref.id || c.createdAt.getTime() <= ref.createdAt.getTime();
   });
 
-  // Hours per paycheck from earning line names (hourly accrual basis).
+  // Hours per paycheck from earning line names: hours worked (hourly accrual basis) and leave
+  // taken (Sick Pay / Vacation Pay lines, which come off the balance instead).
   const ids = checks.map((c) => c.id);
   const hoursByCheck = new Map<string, Dec>();
+  const sickTakenByCheck = new Map<string, Dec>();
+  const vacTakenByCheck = new Map<string, Dec>();
+  const addTo = (map: Map<string, Dec>, id: string, h: Dec) => map.set(id, (map.get(id) ?? Money.zero()).plus(h));
   if (ids.length > 0) {
     const earningLines = await ctx.db
       .select({ paycheckId: paycheckLines.paycheckId, name: paycheckLines.name })
       .from(paycheckLines)
       .where(and(eq(paycheckLines.kind, 'earning'), inArray(paycheckLines.paycheckId, ids)));
     for (const l of earningLines) {
-      const m = l.name.match(EARNING_HOURS_RE);
-      if (!m) continue;
-      hoursByCheck.set(
-        l.paycheckId,
-        (hoursByCheck.get(l.paycheckId) ?? Money.zero()).plus(Money.of(m[1])),
-      );
+      const h = earningLineHours(l.name);
+      if (h === null) continue;
+      const leave = leaveKindOfLine(l.name);
+      if (leave === 'sick') addTo(sickTakenByCheck, l.paycheckId, Money.of(h));
+      else if (leave === 'vacation') addTo(vacTakenByCheck, l.paycheckId, Money.of(h));
+      else addTo(hoursByCheck, l.paycheckId, Money.of(h));
     }
   }
 
@@ -1886,6 +2000,14 @@ export async function sickVacationBalances(
       }
     }
 
+    // Leave taken on the same paychecks comes off, whether or not a rate is set.
+    let sickUsed = Money.zero();
+    let vacUsed = Money.zero();
+    for (const c of counted) {
+      sickUsed = sickUsed.plus(sickTakenByCheck.get(c.id) ?? Money.zero());
+      vacUsed = vacUsed.plus(vacTakenByCheck.get(c.id) ?? Money.zero());
+    }
+
     return {
       employeeId: emp.id,
       employeeName: `${emp.firstName} ${emp.lastName}`,
@@ -1898,13 +2020,15 @@ export async function sickVacationBalances(
         rate: sickRate !== null ? fmtHours(Money.of(sickRate)) : null,
         starting: fmtHours(sickStart),
         accrued: fmtHours(sickAccrued),
-        balance: fmtHours(sickStart.plus(sickAccrued)),
+        used: fmtHours(sickUsed),
+        balance: fmtHours(sickStart.plus(sickAccrued).minus(sickUsed)),
       },
       vacation: {
         rate: vacRate !== null ? fmtHours(Money.of(vacRate)) : null,
         starting: fmtHours(vacStart),
         accrued: fmtHours(vacAccrued),
-        balance: fmtHours(vacStart.plus(vacAccrued)),
+        used: fmtHours(vacUsed),
+        balance: fmtHours(vacStart.plus(vacAccrued).minus(vacUsed)),
       },
     };
   });

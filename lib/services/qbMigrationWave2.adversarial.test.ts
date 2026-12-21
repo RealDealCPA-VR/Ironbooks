@@ -21,7 +21,7 @@ import { postJournalEntry, voidJournalEntry } from './posting';
 import { receivePayment } from './payments';
 import { payBills } from './billPayments';
 import { createEmployee, updateEmployee } from './payroll';
-import { importIIF, mapIifItemType, isAssemblyType } from './qbImport';
+import { importIIF, mapIifItemType } from './qbImport';
 import { exportJournalIif, exportListsIif } from './iifExport';
 import { arApReconciliation, importOpenItems, QB_CONVERSION_CLEARING } from './openItemsImport';
 
@@ -89,9 +89,7 @@ describe('wave-2 QB migration — adversarial QA', { timeout: 180_000 }, () => {
     expect(mapIifItemType('PART')).toBe('non_inventory');
     expect(mapIifItemType('PART', { assetAccount: 'Inventory Asset' })).toBe('inventory');
     expect(mapIifItemType('INVENTORY')).toBe('inventory');
-    expect(mapIifItemType('ASSEMBLY')).toBe('inventory');
-    expect(isAssemblyType('ASSEMBLY')).toBe(true);
-    expect(isAssemblyType('PART')).toBe(false);
+    expect(mapIifItemType('ASSEMBLY')).toBe('inventory'); // its bill of materials comes from the component rows
     expect(mapIifItemType('NONINV')).toBe('non_inventory');
     expect(mapIifItemType('OTHC')).toBe('other_charge');
     expect(mapIifItemType('DISC')).toBe('discount');

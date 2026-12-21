@@ -58,6 +58,7 @@ import { formatDate } from '@/lib/dates';
 import { mergePrefills, patternOf } from '@/lib/bankRules/core';
 import { AccountSelect } from '@/components/AccountSelect';
 import { BankRuleDialog, draftFromRule, emptyDraft, type Draft as RuleDraft, type Rule as BankRule } from '@/components/BankRuleEditor';
+import { SampleBankLines } from '@/components/SampleBankLines';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -220,6 +221,9 @@ export default function BankReviewPage() {
   const touchedAccount = useRef<Set<string>>(new Set());
   const touchedClass = useRef<Set<string>>(new Set());
   const [rowMode, setRowMode] = useState<Record<string, RowMode>>({});
+  // Rows where the user clicked "Add" themself although a match was offered: only those may be
+  // added by "Accept selected" when they look like a transaction already in the books.
+  const choseAdd = useRef<Set<string>>(new Set());
   const [rowCandidates, setRowCandidates] = useState<Record<string, MatchCandidate[]>>({});
   const [rowCandidateId, setRowCandidateId] = useState<Record<string, string>>({});
 
@@ -257,6 +261,13 @@ export default function BankReviewPage() {
   // Data fetching
   // ------------------------------------------------------------------
 
+  // The account whose lines are (or are about to be) on the screen. Each load below is made of
+  // several requests: an answer that arrives after the person switched to another account is for
+  // the account they left, and is dropped. It used to land on top of the new account's rows.
+  const shownAccount = useRef('');
+  shownAccount.current = selectedBankAccountId;
+  const leftBehind = (bankAccountId: string) => bankAccountId !== shownAccount.current;
+
   const fetchBankAccounts = useCallback(async () => {
     setLoadingBankAccounts(true);
     try {
@@ -285,6 +296,7 @@ export default function BankReviewPage() {
       const res = await api.get<{ suggestions: LineSuggestion[]; highConfidence: number }>(
         `/api/bank-transactions/suggestions?bankAccountId=${bankAccountId}${ai ? '&ai=1' : ''}`,
       );
+      if (leftBehind(bankAccountId)) return;
       const map: Record<string, LineSuggestion> = {};
       // null = the server has nothing for this row (any older pre-fill on an untouched row goes).
       const accts: Record<string, string | null> = {};
@@ -313,6 +325,7 @@ export default function BankReviewPage() {
       const data = await api.get<BankTransaction[]>(
         `/api/bank-transactions?bankAccountId=${bankAccountId}&filter=all`,
       );
+      if (leftBehind(bankAccountId)) return;
       setTransactions(data);
 
       // No pre-fill from txn.suggestedAccountId: it was written at import time and may come from a
@@ -321,12 +334,14 @@ export default function BankReviewPage() {
 
       // bankrules: merged rule / history / AI suggestion with confidence for every row.
       await fetchSuggestions(bankAccountId);
+      if (leftBehind(bankAccountId)) return;
 
       // Learned-categorizer suggestions (best-effort — the page works without them).
       try {
         const ai = await api.get<AiSuggestionsResponse>(
           `/api/ai/bank-suggestions?bankAccountId=${bankAccountId}`,
         );
+        if (leftBehind(bankAccountId)) return;
         const map: Record<string, AiSuggestion> = {};
         const aiAccounts: Record<string, string> = {};
         for (const sg of ai.suggestions) {
@@ -349,6 +364,7 @@ export default function BankReviewPage() {
         .get<{ matches: Record<string, MatchCandidate[]> }>(`/api/bank-transactions/matches?bankAccountId=${bankAccountId}`)
         .then((r) => r.matches)
         .catch(() => ({}) as Record<string, MatchCandidate[]>);
+      if (leftBehind(bankAccountId)) return;
       const results = unreviewed.map((t) => [t.id, all[t.id] ?? []] as const);
 
       const candMap: Record<string, MatchCandidate[]> = {};
@@ -367,12 +383,14 @@ export default function BankReviewPage() {
         }
       }
       setRowCandidates(candMap);
+      choseAdd.current = new Set();
       setRowMode(modeMap);
       setRowCandidateId(candSel);
     } catch {
-      toast('Failed to load transactions.', 'danger');
+      if (!leftBehind(bankAccountId)) toast('Failed to load transactions.', 'danger');
     } finally {
-      setLoadingTxns(false);
+      // The newer load (for the account now shown) turns its own spinner off.
+      if (!leftBehind(bankAccountId)) setLoadingTxns(false);
     }
   }, [fetchSuggestions]);
 
@@ -638,21 +656,46 @@ export default function BankReviewPage() {
   // bankrules: bulk accept + learning offers
   // ------------------------------------------------------------------
 
-  async function runBulkAccept(body: Record<string, unknown>, what: string) {
+  async function runBulkAccept(
+    body: Record<string, unknown> | null,
+    what: string,
+    matches: { bankTransactionId: string; journalEntryId: string }[] = [],
+    skipped: BulkResult['failed'] = [],
+  ) {
     setBulkRunning(true);
     setBulkFailures([]);
+    // Outside the try: if the add request itself fails, what was already matched, skipped or
+    // refused must still be listed (it used to vanish with the error).
+    const failed: BulkResult['failed'] = [...skipped];
+    let matched = 0;
     try {
-      const r = await api.post<BulkResult>('/api/bank-transactions/bulk-accept', {
-        ...body,
-        ...(feedCurrency && fxRate.trim() ? { exchangeRate: fxRate.trim() } : {}),
-      });
+      // Lines set to Match are matched to the transaction already in the books: nothing is posted.
+      for (const m of matches) {
+        try {
+          await api.post('/api/bank-transactions/match', m);
+          matched += 1;
+        } catch (err) {
+          failed.push({
+            bankTransactionId: m.bankTransactionId,
+            reason: err instanceof ApiError ? err.message : 'Could not be matched.',
+          });
+        }
+      }
+      const r: Pick<BulkResult, 'accepted' | 'failed'> & Partial<BulkResult> = body
+        ? await api.post<BulkResult>('/api/bank-transactions/bulk-accept', {
+            ...body,
+            ...(feedCurrency && fxRate.trim() ? { exchangeRate: fxRate.trim() } : {}),
+          })
+        : { accepted: [], failed: [] };
+      failed.push(...r.failed);
       toast(
         `${what}: added ${r.accepted.length} transaction(s)` +
-          (r.failed.length ? `, ${r.failed.length} could not be added (listed above the table)` : '') +
+          (matched ? `, matched ${matched} to transactions already entered` : '') +
+          (failed.length ? `, ${failed.length} could not be done (listed above the table)` : '') +
           '.',
-        r.failed.length && !r.accepted.length ? 'danger' : 'success',
+        failed.length && !r.accepted.length && !matched ? 'danger' : 'success',
       );
-      setBulkFailures(r.failed);
+      setBulkFailures(failed);
       if (r.learnedRules?.length) {
         toast(
           r.learnedRules.length === 1
@@ -664,24 +707,51 @@ export default function BankReviewPage() {
       if (r.offers) setOffers(r.offers);
       await fetchTransactions(selectedBankAccountId);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Bulk accept failed.', 'danger');
+      toast(
+        (err instanceof ApiError ? err.message : 'Bulk accept failed.') +
+          (matched ? ` ${matched} line(s) were matched to transactions already entered before this.` : ''),
+        'danger',
+      );
+      setBulkFailures(failed);
+      // Matches made before the failure are in the books: show the list as it now is.
+      if (matches.length) await fetchTransactions(selectedBankAccountId);
     } finally {
       setBulkRunning(false);
     }
   }
 
+  /**
+   * Each ticked line gets the action its own row shows: a line set to Match is matched to the
+   * chosen transaction (nothing new is posted), a line set to Add is added to its account. A line
+   * that was never looked at is not added over a likely match: the server refuses it unless the
+   * user clicked Add on that line themself.
+   */
   function handleAcceptSelected() {
     const ids = [...selected].filter((id) => unreviewedIds.has(id));
     if (ids.length === 0) {
       toast('Tick the transactions to accept first.', 'danger');
       return;
     }
-    const missing = ids.filter((id) => !rowAccountId[id]);
+    const matchIds = ids.filter((id) => (rowMode[id] ?? 'add') === 'match');
+    const addIds = ids.filter((id) => (rowMode[id] ?? 'add') !== 'match');
+    const missing = addIds.filter((id) => !rowAccountId[id]);
     if (missing.length) {
       toast(`${missing.length} selected transaction(s) have no account yet — choose one or untick them.`, 'danger');
       return;
     }
-    const items = ids.map((id) => {
+    const matches: { bankTransactionId: string; journalEntryId: string }[] = [];
+    const skipped: BulkResult['failed'] = [];
+    for (const id of matchIds) {
+      const journalEntryId = rowCandidateId[id] ?? rowCandidates[id]?.[0]?.entryId;
+      if (journalEntryId) matches.push({ bankTransactionId: id, journalEntryId });
+      else {
+        skipped.push({
+          bankTransactionId: id,
+          reason: 'Set to Match, but no matching transaction was found. Switch the line to Add, or exclude it.',
+        });
+      }
+    }
+    const items = addIds.map((id) => {
       const sg = sugg[id];
       const accountId = rowAccountId[id];
       const classId = rowClassId[id] || null;
@@ -693,14 +763,35 @@ export default function BankReviewPage() {
         payee: keeps ? sg.payee : null,
         memo: keeps ? sg.memo : null,
         splits: keeps && sg.splits ? sg.splits : null,
+        ...(choseAdd.current.has(id) ? { addAnyway: true } : {}),
       };
     });
-    runBulkAccept({ items }, 'Accept selected');
+    runBulkAccept(items.length ? { items } : null, 'Accept selected', matches, skipped);
   }
 
   function handleAcceptHighConfidence() {
     if (!selectedBankAccountId) return;
-    runBulkAccept({ bankAccountId: selectedBankAccountId, allHighConfidence: true }, 'Accept all high-confidence');
+    // The server accepts its OWN suggestion for every high-confidence line. A line whose account
+    // or class was changed here would be posted to the suggested account, not the one showing:
+    // such lines are left out (and said so), and the rest are sent one by one, still taking the
+    // server's suggestion.
+    const high = unreviewedRows.filter((t) => !!sugg[t.id]?.accountId && (sugg[t.id]?.confidence ?? 0) >= highConfidence);
+    const changedHere = (id: string) => {
+      const sg = sugg[id];
+      const account = rowAccountId[id];
+      return (!!account && account !== sg.accountId) || (id in rowClassId && (rowClassId[id] || null) !== (sg.classId ?? null));
+    };
+    const changed = high.filter((t) => changedHere(t.id));
+    if (changed.length === 0) {
+      runBulkAccept({ bankAccountId: selectedBankAccountId, allHighConfidence: true }, 'Accept all high-confidence');
+      return;
+    }
+    const items = high.filter((t) => !changedHere(t.id)).map((t) => ({ bankTransactionId: t.id }));
+    const skipped: BulkResult['failed'] = changed.map((t) => ({
+      bankTransactionId: t.id,
+      reason: 'You changed the account or class on this line, so it was left out. Use Add on the line, or tick it and use Accept selected.',
+    }));
+    runBulkAccept(items.length ? { items } : null, 'Accept all high-confidence', [], skipped);
   }
 
   async function handleAskAiAll() {
@@ -742,6 +833,8 @@ export default function BankReviewPage() {
       const result = await api.post<{ count: number }>('/api/bank-transactions/bulk', {
         bankAccountId: selectedBankAccountId,
         action,
+        // The rate typed above the list applies to every line added, as it does for a single Add.
+        ...(action === 'categorizeSuggested' && feedCurrency && fxRate.trim() ? { exchangeRate: fxRate.trim() } : {}),
       });
       if (action === 'applyRules') {
         toast(`Rules applied: ${result.count} transaction(s) have a suggestion.`, 'success');
@@ -832,7 +925,10 @@ export default function BankReviewPage() {
             className={`px-3 py-1 font-semibold ${
               mode === 'add' ? 'bg-navy text-white' : 'bg-white text-navy/70 hover:bg-navy/5'
             }`}
-            onClick={() => setRowMode((p) => ({ ...p, [txn.id]: 'add' }))}
+            onClick={() => {
+              choseAdd.current.add(txn.id);
+              setRowMode((p) => ({ ...p, [txn.id]: 'add' }));
+            }}
           >
             Add
           </button>
@@ -841,7 +937,10 @@ export default function BankReviewPage() {
             className={`px-3 py-1 font-semibold border-l border-navy/20 ${
               mode === 'match' ? 'bg-navy text-white' : 'bg-white text-navy/70 hover:bg-navy/5'
             }`}
-            onClick={() => setRowMode((p) => ({ ...p, [txn.id]: 'match' }))}
+            onClick={() => {
+              choseAdd.current.delete(txn.id);
+              setRowMode((p) => ({ ...p, [txn.id]: 'match' }));
+            }}
           >
             Match{candidates.length > 0 ? ` (${candidates.length})` : ''}
           </button>
@@ -1268,12 +1367,21 @@ export default function BankReviewPage() {
             }
             action={
               tab === 'unreviewed' ? (
-                <Link
-                  href="/banking"
-                  className="inline-flex items-center justify-center gap-2 rounded-lg font-semibold bg-electric text-white hover:bg-electric/90 shadow-sm px-4 py-2 text-sm"
-                >
-                  Import Transactions
-                </Link>
+                <div className="flex flex-col items-center">
+                  <Link
+                    href="/banking"
+                    className="inline-flex items-center justify-center gap-2 rounded-lg font-semibold bg-electric text-white hover:bg-electric/90 shadow-sm px-4 py-2 text-sm"
+                  >
+                    Import Transactions
+                  </Link>
+                  {/* Made-up lines to practice on: offered in a practice copy only. */}
+                  <SampleBankLines
+                    key={selectedBankAccountId}
+                    bankAccountId={selectedBankAccountId}
+                    feedEmpty={transactions.length === 0}
+                    onLoaded={() => fetchTransactions(selectedBankAccountId)}
+                  />
+                </div>
               ) : undefined
             }
           />
@@ -1281,7 +1389,7 @@ export default function BankReviewPage() {
           <>
           {bulkFailures.length > 0 && tab === 'unreviewed' && (
             <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-              <div className="font-semibold mb-1">These lines could not be added — fix them one by one:</div>
+              <div className="font-semibold mb-1">These lines were left as they are — handle them one by one:</div>
               <ul className="list-disc pl-5">
                 {bulkFailures.map((f) => {
                   const t = transactions.find((x) => x.id === f.bankTransactionId);

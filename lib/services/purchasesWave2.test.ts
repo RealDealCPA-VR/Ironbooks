@@ -54,7 +54,6 @@ import {
   getCheckPrintSettings,
 } from './printQueue';
 import { createVendor, updateVendor } from './vendors';
-import { vendorPrefillAccounts } from './vendorPurchaseFields';
 import {
   createLoan,
   getLoan,
@@ -436,7 +435,9 @@ describe('wave2 purchases', () => {
       accountNumber: 'CUST-42',
       prefillAccountIds: [acct['6300'], acct['6400']],
     });
-    expect(await vendorPrefillAccounts(ctx, v.id)).toEqual([acct['6300'], acct['6400']]);
+    // Saved in order; the bill / check forms pre-fill from them (lib/purchasesClient.ts).
+    const [saved] = await db.select({ ids: vendors.prefillAccountIds }).from(vendors).where(eq(vendors.id, v.id));
+    expect(saved.ids).toEqual([acct['6300'], acct['6400']]);
     await expect(
       updateVendor(ctx, v.id, { prefillAccountIds: [acct['6300'], acct['6400'], acct['6100'], acct['6800']] }),
     ).rejects.toThrow(/at most 3/);
@@ -701,4 +702,33 @@ describe('wave2 purchases', () => {
     expect(Money.of(aging.totals.total).toFixed(2)).toBe(await bal('2000'));
     await tbOk();
   });
+
+  // (Runs after the J10 tests: EUR is set up and 1020 is a EUR bank account.)
+  it('a foreign check edited without a rate keeps the rate it was booked at', async () => {
+    const eurVendor = await createVendor(ctx, { displayName: 'Nice Freight', currency: 'EUR' });
+    const input = {
+      vendorId: eurVendor.id,
+      date: d('2026-06-22'),
+      method: 'check' as const,
+      paymentAccountId: acct['1020'],
+      lines: [{ accountId: acct['6300'], amount: '100.00' }],
+    };
+    const chk = await createExpense(ctx, { ...input, exchangeRate: '1.25' });
+    // The currency list moves on after the check was written.
+    await upsertCurrency(ctx, { code: 'EUR', name: 'Euro', rateToBase: '1.40' });
+    try {
+      // The form sends no rate. The amount changes, so the entry is posted again.
+      await updateExpense(ctx, chk.id, { ...input, lines: [{ accountId: acct['6300'], amount: '200.00' }] });
+      const after = await getExpense(ctx, chk.id);
+      // Booked at 1.25 (250.00), not repriced at today's 1.40 (280.00).
+      expect(Money.of(after.exchangeRate!).toFixed(2)).toBe('1.25');
+      // A rate typed on the form is still taken.
+      await updateExpense(ctx, chk.id, { ...input, exchangeRate: '1.30', lines: [{ accountId: acct['6300'], amount: '200.00' }] });
+      expect(Money.of((await getExpense(ctx, chk.id)).exchangeRate!).toFixed(2)).toBe('1.30');
+      await tbOk();
+    } finally {
+      await upsertCurrency(ctx, { code: 'EUR', name: 'Euro', rateToBase: '1.10' });
+    }
+  });
 });
+

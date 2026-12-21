@@ -6,11 +6,13 @@
  * Used by Ask AI (server), the Help page (client) and the docs generator (scripts/gen-docs.ts).
  * Pure functions over static data: no database, no network, no AI model.
  */
-import { EXTRA_DESTINATIONS, navGroups, searchPages, simpleNavGroups } from '@/lib/nav';
-import { PAGE_HELP } from '@/lib/pageHelp';
+import { EXTRA_DESTINATIONS, QB_NOT_A_MENU_NAME, navGroups, searchPages, simpleNavGroups } from '@/lib/nav';
+import { PAGE_HELP, TAB_HELP, type PageHelpEntry } from '@/lib/pageHelp';
 import { GLOSSARY, GLOSSARY_KEYS, glossaryAnchor, type GlossaryEntry, type GlossaryKey } from '@/lib/glossary';
 import { KB_ARTICLES } from './articles';
 import type { KbArticle, KbLink } from './types';
+// The Report Center's card list (plain data: names, descriptions, icons), as the command bar uses it.
+import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
 
 export { KB_ARTICLES } from './articles';
 export * from './types';
@@ -34,6 +36,65 @@ export interface KbScreen {
   first?: string;
   /** Also in the Simple menu, under this name. */
   simpleLabel?: string;
+  /** Off-menu screen opened from a menu page (a hub): that page's path ('/reports'). */
+  via?: string;
+  /** A few more points about the screen, beyond what and first (lib/pageHelp.ts `more`). */
+  more?: string[];
+  /** Tabs of the screen with help of their own (lib/pageHelp.ts TAB_HELP), such as Users & Roles > Agents. */
+  tabs?: KbScreenTab[];
+}
+
+/** A tab's own help. The tab has no address: it is listed with its screen. */
+export interface KbScreenTab {
+  /** Its help key, '<page>/<tab>' ('/users/agents'): not an address. */
+  key: string;
+  title: string;
+  what: string;
+  first: string;
+  more?: string[];
+}
+
+/** The extra points of a page's help, when it has any (no empty key otherwise). */
+const morePoints = (help: PageHelpEntry | undefined): { more?: string[] } => (help?.more?.length ? { more: help.more } : {});
+
+/**
+ * Screens no menu lists that a menu page links to: the tools on the Accountant Center, the Lists
+ * page and Invoices, with the words those pages show for them. (The Report Center's reports come
+ * from its own card list, REPORT_CENTER_SECTIONS.) Without them Ask AI dropped every link to
+ * Reclassify Transactions, Retainage or Billing Rate Levels as unknown. lib/kb/hubScreens.gap.test.ts
+ * checks that each hub page still links to every entry, and every tool on it is known here.
+ */
+export const HUB_SCREENS: readonly { path: string; label: string; what: string; via: string }[] = [
+  // app/accountant/page.tsx TOOLS
+  { via: '/accountant', path: '/accountant/client-data-review', label: 'Client Data Review', what: 'Step through clean-up tasks: unapplied payments, undeposited funds, item setup, changed balances.' },
+  { via: '/accountant', path: '/accountant/reclassify', label: 'Reclassify Transactions', what: 'Move lines to the right account or class in bulk. Totals never change.' },
+  { via: '/accountant', path: '/accountant/working-trial-balance', label: 'Working Trial Balance', what: 'Beginning, activity, adjustments and ending balances with your workpaper notes.' },
+  { via: '/accountant', path: '/accountant/batch-enter', label: 'Batch Enter Transactions', what: 'Type or paste many checks, deposits, bills, invoices or journal entries at once.' },
+  { via: '/accountant', path: '/accountant/batch-void', label: 'Batch Delete/Void', what: 'Void many transactions in one go; linked transactions are protected.' },
+  { via: '/accountant', path: '/accountant/write-off', label: 'Write Off Invoices', what: 'Clear uncollectible invoice balances to a bad debt account.' },
+  { via: '/accountant', path: '/accountant/list-changes', label: 'Review List Changes', what: 'See what changed in accounts, items, customers, vendors and payroll items.' },
+  { via: '/accountant', path: '/accountant/fix-sales-tax', label: 'Fix Incorrectly Recorded Sales Tax', what: 'Find sales tax paid by check or journal entry and tie it to the right agency.' },
+  { via: '/accountant', path: '/accountant/sales-tax-adjustment', label: 'Adjust Sales Tax Due', what: 'Record a discount, rounding, penalty or interest against an agency.' },
+  { via: '/accountant', path: '/accountant/accountants-copy', label: "Accountant's Copy", what: 'Send the books to your accountant with a dividing date, then review and import their changes.' },
+  { via: '/accountant', path: '/accountant/period-copy', label: 'Period Copy', what: 'A company file with only one period (opening balances, nothing after) for an auditor.' },
+  // app/lists/page.tsx TOOLS
+  { via: '/lists', path: '/lists/billing-rates', label: 'Billing Rate Levels', what: 'Hourly rates used when billing time.' },
+  { via: '/lists', path: '/lists/uom', label: 'Units of Measure', what: 'Each, case of 12, box of 100: the units items are bought and sold in.' },
+  { via: '/lists', path: '/lists/item-prices', label: 'Change Item Prices', what: 'Raise or lower many prices at once.' },
+  // app/invoices/page.tsx, beside the invoice list
+  { via: '/invoices', path: '/invoices/statement-charges', label: 'Statement Charges', what: 'Add an amount to what a customer owes without sending an invoice; it shows on their next statement.' },
+  { via: '/invoices', path: '/invoices/retainage', label: 'Retainage', what: 'What customers still owe as held-back retainage, and Bill retainage when the work is accepted.' },
+];
+
+/**
+ * The Report Center's report cards as hub screens. A card for a catalog report
+ * (/reports/std/<key>) is left out: that address is one page for the whole catalog, not a screen
+ * of its own.
+ */
+function reportCenterScreens(): { path: string; label: string; what: string; via: string }[] {
+  return REPORT_CENTER_SECTIONS.flatMap((s) => s.cards)
+    .filter((c) => !c.href.startsWith('/reports/std/'))
+    .map((c) => ({ path: c.href, label: c.name, what: c.description, via: '/reports' }));
 }
 
 function buildScreens(): KbScreen[] {
@@ -42,7 +103,7 @@ function buildScreens(): KbScreen[] {
     for (const l of g.links) {
       if (byPath.has(l.path)) continue;
       const help = PAGE_HELP[l.path];
-      byPath.set(l.path, { path: l.path, label: l.label, group: g.heading || 'Home', qb: l.qb ?? help?.qb, what: help?.what, first: help?.first });
+      byPath.set(l.path, { path: l.path, label: l.label, group: g.heading || 'Home', qb: l.qb ?? help?.qb, what: help?.what, first: help?.first, ...morePoints(help) });
     }
   }
   for (const g of simpleNavGroups) {
@@ -51,18 +112,26 @@ function buildScreens(): KbScreen[] {
       if (s) s.simpleLabel = l.label;
       else {
         const help = PAGE_HELP[l.path];
-        byPath.set(l.path, { path: l.path, label: l.label, group: g.heading || 'Home', qb: l.qb ?? help?.qb, what: help?.what, first: help?.first, simpleLabel: l.label });
+        byPath.set(l.path, { path: l.path, label: l.label, group: g.heading || 'Home', qb: l.qb ?? help?.qb, what: help?.what, first: help?.first, ...morePoints(help), simpleLabel: l.label });
       }
     }
   }
   for (const [path, help] of Object.entries(PAGE_HELP)) {
-    if (!byPath.has(path)) byPath.set(path, { path, label: help.title, group: 'Other', qb: help.qb, what: help.what, first: help.first });
+    if (!byPath.has(path)) byPath.set(path, { path, label: help.title, group: 'Other', qb: help.qb, what: help.what, first: help.first, ...morePoints(help) });
   }
   for (const d of EXTRA_DESTINATIONS) {
     if (!byPath.has(d.href)) byPath.set(d.href, { path: d.href, label: d.label, group: 'Other' });
   }
+  for (const h of [...HUB_SCREENS, ...reportCenterScreens()]) {
+    if (!byPath.has(h.path)) byPath.set(h.path, { path: h.path, label: h.label, group: 'Other', what: h.what, via: h.via });
+  }
   if (!byPath.has('/help')) {
     byPath.set('/help', { path: '/help', label: 'Help & Glossary', group: 'Other', what: 'Plain-language guides for common tasks and a glossary of accounting terms.', first: 'Type what you want to do in the search box.' });
+  }
+  // A tab's own help ('<page>/<tab>') goes with its page's screen: the tab has no address to list.
+  for (const [key, help] of Object.entries(TAB_HELP)) {
+    const s = byPath.get(key.slice(0, key.lastIndexOf('/')));
+    if (s) s.tabs = [...(s.tabs ?? []), { key, title: help.title, what: help.what, first: help.first, ...morePoints(help) }];
   }
   return [...byPath.values()];
 }
@@ -81,11 +150,31 @@ export function screenFor(href: string): KbScreen | undefined {
   return SCREEN_BY_PATH.get(basePath(href));
 }
 
-/** "Sales › Invoices": where a screen sits in the Advanced menu. Null for off-menu pages. */
+/**
+ * "Sales › Invoices": where a screen sits in the Advanced menu. A screen opened from a menu page
+ * gets that page's place and its own name ("Reports › Report Center › Trial Balance"). Null for
+ * other off-menu pages.
+ */
 export function menuPath(href: string): string | null {
   const s = screenFor(href);
+  if (s?.via) {
+    const hub = menuPath(s.via);
+    return hub ? `${hub} › ${s.label}` : null;
+  }
   if (!s || s.group === 'Other') return null;
   return s.group === 'Home' ? s.label : `${s.group} › ${s.label}`;
+}
+
+/**
+ * The QuickBooks names list: each menu screen whose QuickBooks Desktop name is a real QuickBooks
+ * screen name (some `qb` notes only describe an Ironbooks-only screen), A to Z by that name. The
+ * Help page shows it (components/QuickBooksNames.tsx) and docs/guide/quickbooks-names.md prints it
+ * (render.ts), so the two lists are the same.
+ */
+export function quickBooksNameScreens(): KbScreen[] {
+  return KB_SCREENS.filter((s) => s.qb && s.group !== 'Other' && !QB_NOT_A_MENU_NAME.has(s.qb) && !/Ironbooks/.test(s.qb)).sort((a, b) =>
+    a.qb!.localeCompare(b.qb!, 'en'),
+  );
 }
 
 function articleLinks(a: KbArticle): KbLink[] {
@@ -267,11 +356,30 @@ export interface KbSearchResult {
 export function searchKb(query: string, opts: { canOpen?: (path: string) => boolean; articleLimit?: number; screenLimit?: number } = {}): KbSearchResult {
   const canOpen = opts.canOpen ?? (() => true);
   const articles = searchArticles(query, opts.articleLimit ?? 3);
-  const screens = searchPages(query, { limit: 8 })
-    .filter((p) => isKnownRoute(p.href) && canOpen(basePath(p.href)))
+  // Screens opened from a menu page (Trial Balance, Reclassify Transactions…) are not in the menu
+  // search: one is offered when every word of its name is in the question, before the menu pages.
+  const hub = hubScreenMatches(query).filter((s) => canOpen(s.path));
+  const menu = searchPages(query, { limit: 8 }).filter((p) => isKnownRoute(p.href) && canOpen(basePath(p.href)));
+  const seen = new Set<string>();
+  const screens = [...hub.map((s) => ({ label: s.label, href: s.path })), ...menu.map((p) => ({ label: p.label, href: p.href }))]
+    .filter((s) => !seen.has(basePath(s.href)) && seen.add(basePath(s.href)))
     .slice(0, opts.screenLimit ?? 4)
-    .map((p) => ({ label: p.label, href: p.href, what: screenFor(p.href)?.what, menu: menuPath(p.href) }));
+    .map((s) => ({ label: s.label, href: s.href, what: screenFor(s.href)?.what, menu: menuPath(s.href) }));
   return { articles, screens, terms: searchTerms(query) };
+}
+
+/** Words of a hub screen's name that do not tell one report from another. */
+const HUB_FILLER = new Set(['report', 'summary']);
+
+/** Hub screens (KbScreen.via) every word of whose name is in the question, longest name first. */
+function hubScreenMatches(query: string): KbScreen[] {
+  const q = new Set(kbTokens(query));
+  if (q.size === 0) return [];
+  return KB_SCREENS.filter((s) => s.via)
+    .map((s) => ({ s, words: kbTokens(s.label).filter((w) => !HUB_FILLER.has(w)) }))
+    .filter(({ words }) => words.length > 0 && words.every((w) => q.has(w)))
+    .sort((a, b) => b.words.length - a.words.length)
+    .map(({ s }) => s);
 }
 
 /**

@@ -9,8 +9,8 @@
  * }
  *
  * Applies a whole physical count sheet at once. Each entry posts its own
- * shrinkage/overage adjustment via physicalCount; FIFO-tracked items (and any
- * other guard rejections) are returned in `skipped` with the reason rather
+ * shrinkage/overage adjustment via physicalCount (FIFO-tracked items through their cost
+ * layers); guard rejections are returned in `skipped` with the reason rather
  * than failing the batch.
  */
 import { NextRequest, NextResponse } from 'next/server';
@@ -19,6 +19,8 @@ import { batchPhysicalCount } from '@/lib/services/inventoryOps';
 import { inventoryDate } from '@/lib/services/inventory';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
+import { bodyValidationError } from '@/lib/validation/helpers';
+import { batchCountSchema } from '@/lib/validation/inventory';
 
 function serviceErrorToResponse(err: ServiceError): NextResponse {
   const status = serviceErrorStatus(err.code, { PERIOD_CLOSED: 409 });
@@ -46,6 +48,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         { status: 400 },
       );
     }
+    // The body as agents read it described (lib/validation/inventory.ts). The checks above answer
+    // first, so this refuses only a value the service could not have used (a date or an item id
+    // that is not text, a row that is not a count).
+    const checked = batchCountSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
 
     const result = await batchPhysicalCount(ctx, {
       date: inventoryDate(body.date),

@@ -1,5 +1,5 @@
 /**
- * Alias of /api/todos/:id kept for older callers.
+ * Alias of /api/todos/:id kept for older callers (now only agents: see ../route.ts).
  * PATCH  /api/calendar/todos/:id — edit / mark done
  * DELETE /api/calendar/todos/:id → 204
  */

@@ -12,6 +12,7 @@
  * Every item can be snoozed (tomorrow / next week) or dismissed, per person.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MAIL_LINK_PROPS } from '@/lib/mailLink';
 import Link from 'next/link';
 import {
   CheckCircle2,
@@ -397,7 +398,13 @@ function InboxItem({
       )}
       {open && it.action.type === 'email_reminder' && (
         <div id={`${titleId}-panel`} className="border-t border-slate-100 bg-slate-50/60 px-5 py-4">
-          <ReminderPanel item={it} emailConfigured={data.emailConfigured} onDone={onDone} onCancel={() => setOpen(false)} />
+          <ReminderPanel
+            item={it}
+            emailConfigured={data.emailConfigured}
+            emailPasswordNotHere={data.emailPasswordNotHere === true}
+            onDone={onDone}
+            onCancel={() => setOpen(false)}
+          />
         </div>
       )}
     </Card>
@@ -594,11 +601,14 @@ function CategorizePanel({
 function ReminderPanel({
   item: it,
   emailConfigured,
+  emailPasswordNotHere = false,
   onDone,
   onCancel,
 }: {
   item: AttentionItem;
   emailConfigured: boolean;
+  /** Set up in the file, but the mail password was typed on another computer (F55-05). */
+  emailPasswordNotHere?: boolean;
   onDone: (key: string, message?: string) => void;
   onCancel: () => void;
 }) {
@@ -636,7 +646,18 @@ function ReminderPanel({
 
   return (
     <div className="space-y-3">
-      {!emailConfigured && (
+      {!emailConfigured && emailPasswordNotHere && (
+        <div className="rounded-lg border border-gold/40 bg-gold/10 p-3 text-sm text-navy/80" role="note">
+          <strong className="font-semibold">Type the mail password on this computer.</strong> Email is set up, but
+          its password is kept on the computer where it was typed. You can still send this reminder from your own
+          email program, or copy it. To send straight from Ironbooks, type the password once under{' '}
+          <Link href="/settings?tab=sendForms" className="font-semibold text-electric hover:underline">
+            Preferences &gt; Send Forms
+          </Link>{' '}
+          and save.
+        </div>
+      )}
+      {!emailConfigured && !emailPasswordNotHere && (
         <div className="rounded-lg border border-gold/40 bg-gold/10 p-3 text-sm text-navy/80" role="note">
           <strong className="font-semibold">Email isn&apos;t set up yet.</strong> You can still send this reminder
           from your own email program, or copy it. To send straight from Ironbooks, add your mail server under{' '}
@@ -672,6 +693,7 @@ function ReminderPanel({
           mailto && (
             <a
               href={mailto}
+              {...MAIL_LINK_PROPS}
               className="inline-flex items-center gap-2 rounded-lg bg-electric px-3 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-electric/90 outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
             >
               <Mail className="h-4 w-4" aria-hidden="true" /> Open in my email program

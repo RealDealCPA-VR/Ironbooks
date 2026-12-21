@@ -18,11 +18,11 @@ import {
   exitSingleUserMode,
   getSingleUserMode,
   listActiveSessions,
-  listSessionsForAdmin,
   signOutOtherSessions,
   signOutSession,
   startSession,
   touchSession,
+  whoIsLoggedIn,
 } from './sessions';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-sessions-round2');
@@ -166,7 +166,7 @@ describe('sessions — re-test round 1', () => {
     const a = await startSession(db, { userId: adminA, companyId: coA });
     await startSession(db, { userId: clerkB, companyId: coB, remoteAddr: '100.90.1.2', userAgent: 'B-agent', viaHost: true });
     const d = await startSession(db, { userId: both, companyId: coB });
-    const admin = await listSessionsForAdmin(ctx(coA, adminA, a.id, 'owner'));
+    const admin = (await whoIsLoggedIn(ctx(coA, adminA, a.id, 'owner'))).sessions;
     const raw = await listActiveSessions(db, { companyId: coA });
     for (const list of [admin, raw]) {
       expect(list.map((s) => s.userEmail)).not.toContain('clerk-b@r2.local');

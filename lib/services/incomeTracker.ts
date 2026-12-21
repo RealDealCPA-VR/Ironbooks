@@ -40,6 +40,7 @@ import { convertToInvoice as convertEstimate } from './estimates';
 import { convertToInvoice as convertSalesOrder } from './salesOrders';
 import { type SalesFormKind, sendQueuedEmails, setSendFlags } from './salesForms';
 import { docRef } from './docNumbers';
+import { withVersionCheck } from './concurrency';
 import { arAgingDetail } from './reportsExtra';
 import { companyToday } from './salesDates';
 
@@ -79,6 +80,18 @@ export interface TrackerRow {
   /** Cost rows: the bill or check (expense) the cost is on. */
   source?: 'bill' | 'expense';
   docId?: string | null;
+  /**
+   * Estimate and sales order rows: the record's version (updatedAt) when the list was read. A batch
+   * convert sends it back, so a record someone changed since is not turned into an invoice unseen.
+   */
+  version?: string;
+}
+
+/** A row picked for a batch action; `version` is the TrackerRow's, when the screen sends it. */
+export interface TrackerActionItem {
+  type: string;
+  id: string;
+  version?: string | null;
 }
 
 export interface IncomeTracker {
@@ -121,7 +134,7 @@ export async function incomeTracker(
   ];
   if (custFilter) estConds.push(eq(estimates.customerId, custFilter));
   const ests = await ctx.db
-    .select({ id: estimates.id, customerId: estimates.customerId, num: estimates.estimateNumber, ref: estimates.refNumber, date: estimates.date, exp: estimates.expirationDate, total: estimates.total, invoiced: estimates.amountInvoiced, status: estimates.status, convertedInvoiceId: estimates.convertedInvoiceId })
+    .select({ id: estimates.id, customerId: estimates.customerId, num: estimates.estimateNumber, ref: estimates.refNumber, date: estimates.date, exp: estimates.expirationDate, total: estimates.total, invoiced: estimates.amountInvoiced, status: estimates.status, convertedInvoiceId: estimates.convertedInvoiceId, updatedAt: estimates.updatedAt })
     .from(estimates)
     .where(and(...estConds));
   // Amounts billed from each estimate by invoices dated AFTER the day (not yet billed on it), in
@@ -174,7 +187,7 @@ export async function incomeTracker(
     rows.push({
       bucket: 'unbilled', type: 'estimate', id: e.id, customerId: e.customerId, customerName: '',
       number: docRef(e.ref, e.num), date: iso(e.date)!, dueDate: iso(e.exp), amount: toAmountString(e.total),
-      openBalance: toAmountString(open), status, daysOverdue: null,
+      openBalance: toAmountString(open), status, daysOverdue: null, version: e.updatedAt.toISOString(),
     });
   }
 
@@ -186,7 +199,7 @@ export async function incomeTracker(
   ];
   if (custFilter) soConds.push(eq(salesOrders.customerId, custFilter));
   const sos = await ctx.db
-    .select({ id: salesOrders.id, customerId: salesOrders.customerId, num: salesOrders.orderNumber, ref: salesOrders.refNumber, date: salesOrders.date, total: salesOrders.total, status: salesOrders.status })
+    .select({ id: salesOrders.id, customerId: salesOrders.customerId, num: salesOrders.orderNumber, ref: salesOrders.refNumber, date: salesOrders.date, total: salesOrders.total, status: salesOrders.status, updatedAt: salesOrders.updatedAt })
     .from(salesOrders)
     .where(and(...soConds));
   if (sos.length > 0) {
@@ -216,6 +229,7 @@ export async function incomeTracker(
         bucket: 'unbilled', type: 'sales_order', id: s.id, customerId: s.customerId, customerName: '',
         number: docRef(s.ref, s.num), date: iso(s.date)!, dueDate: null, amount: toAmountString(s.total),
         openBalance: toAmountString(Money.round2(open)), status: s.status === 'closed' ? 'partial' : s.status, daysOverdue: null,
+        version: s.updatedAt.toISOString(),
       });
     }
   }
@@ -482,32 +496,36 @@ async function invoiceBillables(
 
 /**
  * Run a batch action on Income Tracker rows. Each row is handled on its own (one failure is
- * reported, the rest still run). 'convert' turns estimates / sales orders into invoices.
+ * reported, the rest still run). 'convert' turns estimates / sales orders into invoices; a row
+ * sent with its `version` is converted only if the record is still as the list showed it (the
+ * same record-lock check as Turn into invoice on the form), else that row fails and says who
+ * changed it.
  */
 export async function runTrackerAction(
   ctx: ServiceContext,
   action: TrackerAction,
-  items: Array<{ type: string; id: string }>,
+  items: TrackerActionItem[],
   opts?: { overrideCreditLimit?: boolean },
 ): Promise<TrackerActionResult> {
   if (items.length === 0) throw validation('Select at least one row.');
   const result: TrackerActionResult = { done: [], failed: [] };
   if (action === 'convert' && items.some((i) => BILLABLE_TYPES.has(i.type))) {
     // Unbilled time & costs: one invoice per customer with the picked rows (C9).
-    await invoiceBillables(ctx, items.filter((i) => BILLABLE_TYPES.has(i.type)), result, opts);
+    const billables = items.filter((i) => BILLABLE_TYPES.has(i.type)).map(({ type, id }) => ({ type, id }));
+    await invoiceBillables(ctx, billables, result, opts);
     items = items.filter((i) => !BILLABLE_TYPES.has(i.type));
     if (items.length === 0) return result;
   }
   if (action === 'email') {
     const forms = items.filter((i) => FORM_OF[i.type]).map((i) => ({ kind: FORM_OF[i.type]!, id: i.id }));
-    for (const i of items) if (!FORM_OF[i.type]) result.failed.push({ ...i, error: 'This kind of row cannot be emailed.' });
+    for (const i of items) if (!FORM_OF[i.type]) result.failed.push({ type: i.type, id: i.id, error: 'This kind of row cannot be emailed.' });
     // Picked here, not from the Send Forms queue: no "waiting to be emailed" claim.
     const r = await sendQueuedEmails(ctx, forms, { queued: false });
     for (const s of r.sent) result.done.push({ type: s.kind, id: s.id, detail: `Emailed to ${s.to}` });
     for (const f of r.failed) result.failed.push({ type: f.kind, id: f.id, error: f.error });
     return result;
   }
-  for (const it of items) {
+  for (const { version, ...it } of items) {
     try {
       if (action === 'queue_print' || action === 'queue_email') {
         const kind = FORM_OF[it.type];
@@ -515,11 +533,16 @@ export async function runTrackerAction(
         await setSendFlags(ctx, kind, it.id, action === 'queue_print' ? { toBePrinted: true } : { toBeEmailed: true });
         result.done.push({ ...it });
       } else if (action === 'convert') {
+        // A stale list must not convert an estimate / sales order another user just changed.
         if (it.type === 'estimate') {
-          const inv = await convertEstimate(ctx, it.id, { overrideCreditLimit: opts?.overrideCreditLimit });
+          const inv = await withVersionCheck(ctx, 'estimate', it.id, version, (c) =>
+            convertEstimate(c, it.id, { overrideCreditLimit: opts?.overrideCreditLimit }),
+          );
           result.done.push({ ...it, detail: `Invoice #${docRef(inv.refNumber, inv.invoiceNumber)}` });
         } else if (it.type === 'sales_order') {
-          const inv = await convertSalesOrder(ctx, it.id, { overrideCreditLimit: opts?.overrideCreditLimit });
+          const inv = await withVersionCheck(ctx, 'sales_order', it.id, version, (c) =>
+            convertSalesOrder(c, it.id, { overrideCreditLimit: opts?.overrideCreditLimit }),
+          );
           result.done.push({ ...it, detail: `Invoice #${docRef(inv.refNumber, inv.invoiceNumber)}` });
         } else {
           throw validation('Only estimates, sales orders and unbilled time & costs can be turned into invoices.');

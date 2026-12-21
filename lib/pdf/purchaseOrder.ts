@@ -26,6 +26,10 @@ export interface PurchaseOrderPdfData {
     total: string | number;
     status: string;
     memo?: string | null;
+    /** How the vendor ships (the template's Ship Via field). */
+    shipVia?: string | null;
+    /** The F.O.B. point (the template's F.O.B. field). */
+    fob?: string | null;
   };
   vendorLines?: string[];
   /** Ship To typed on the P.O. or a drop-ship customer's (none = the company's address). */
@@ -54,6 +58,8 @@ export async function renderPurchaseOrderPdf(
         date: po.date,
         expectedDate: po.expectedDate,
         status: po.status ? titleCase(po.status) : null,
+        shipVia: po.shipVia ?? null,
+        fob: po.fob ?? null,
       },
       parties: {
         vendor: [data.vendorName, ...(data.vendorLines ?? [])],

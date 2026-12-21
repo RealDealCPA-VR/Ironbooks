@@ -13,9 +13,14 @@
  * asking the disk, or refuses in its own words). A raise is said under the field (and Save holds
  * it, on the detail page); a folder outside the ones it has is not added for them, and turning the
  * notice on is not offered, and the reason is shown instead.
+ *
+ * Beside the email notice: whether this company can send email from here (GET /api/email/status,
+ * any member may ask), so a notice that could never go out is not ticked unawares (F55-06).
  */
+import { useEffect, useState } from 'react';
 import { FolderPlus, X } from 'lucide-react';
 import { AmountInput, Button, Input, Label, toast } from '@/components/ui';
+import { api } from '@/lib/client';
 import { RISK_CLASS_LABELS } from '@/lib/agent/operations/types';
 import { DEFAULT_BULK_CAP } from '@/lib/agent/policy';
 import {
@@ -31,7 +36,43 @@ import {
   twoPersonLoosened,
   type PolicyDraft,
 } from './policyDraft';
-import { ADMIN_TO_ADD_FIRST_FOLDER, ADMIN_TO_ADD_FOLDER, ADMIN_TO_NOTIFY, ADMIN_TO_RAISE_CAP, ADMIN_TO_RAISE_DAYS, ADMIN_TO_RAISE_TWO_PERSON, adminToRaiseUsualCap } from './words';
+import {
+  ADMIN_TO_ADD_FIRST_FOLDER,
+  ADMIN_TO_ADD_FOLDER,
+  ADMIN_TO_NOTIFY,
+  ADMIN_TO_RAISE_CAP,
+  ADMIN_TO_RAISE_DAYS,
+  ADMIN_TO_RAISE_TWO_PERSON,
+  NOTICE_EMAIL_NOT_READY,
+  NOTICE_NOT_SENT_NOTE,
+  adminToRaiseUsualCap,
+} from './words';
+
+/** What GET /api/email/status says (lib/services/emailSettings.ts EmailStatus), the part used here. */
+interface MailStatus {
+  configured: boolean;
+  message: string;
+}
+
+/** Whether email can be sent from here; null until known (or when it can't be asked). */
+function useMailStatus(): MailStatus | null {
+  const [status, setStatus] = useState<MailStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    api
+      .get<MailStatus>('/api/email/status')
+      .then((s) => {
+        if (live && s && typeof s.configured === 'boolean') setStatus(s);
+      })
+      .catch(() => {
+        // Not known: nothing is said rather than something wrong.
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return status;
+}
 
 export default function LimitsForm({
   draft,
@@ -55,6 +96,7 @@ export default function LimitsForm({
   /** This person is an Admin and may let the agent do more (plan 4.4). */
   mayLoosen?: boolean;
 }) {
+  const mail = useMailStatus();
   /** For a person who is not an Admin: the typed folder sits inside one the agent had when it was opened. */
   const typedInside = (typed: string) => (saved?.folders ?? []).some((had) => insideFolder(typed.trim(), had));
 
@@ -176,6 +218,16 @@ export default function LimitsForm({
             {notifyLocked && <span className="block text-xs text-amber-800">{ADMIN_TO_NOTIFY}</span>}
           </span>
         </label>
+        {mail && !mail.configured && (
+          <p className="mt-1 text-xs text-amber-800" data-email-notice-status="not-ready">
+            {NOTICE_EMAIL_NOT_READY} {mail.message}
+          </p>
+        )}
+        {draft.notifyEmail && (
+          <p className="mt-1 text-xs text-navy/50" data-email-notice-status="note">
+            {NOTICE_NOT_SENT_NOTE}
+          </p>
+        )}
       </div>
       <div className="sm:col-span-2">
         <Label htmlFor="ag-folder">Folders it may read from or save to</Label>

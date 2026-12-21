@@ -93,7 +93,8 @@ function stub(): FetchCall[] {
   });
 }
 
-const sent = (calls: FetchCall[]) => calls.filter((c) => c.path === '/api/qb-import/gl').map((c) => c.body as GlBody);
+// POSTs only: the wizard also reads the list of past imports (GET) whenever it is at the start.
+const sent = (calls: FetchCall[]) => calls.filter((c) => c.method === 'POST' && c.path === '/api/qb-import/gl').map((c) => c.body as GlBody);
 const previews = (calls: FetchCall[]) => sent(calls).filter((b) => b.action === 'preview');
 const last = (calls: FetchCall[]) => sent(calls)[sent(calls).length - 1];
 

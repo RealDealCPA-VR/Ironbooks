@@ -26,6 +26,7 @@ import {
   useGridKeys,
 } from '@/components/ui';
 import { api } from '@/lib/client';
+import { bundlePartDescription, bundlePartQuantity, expandBundleRow, isBundle } from '@/lib/bundleLines';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
 import { useOpenParam } from '@/lib/useOpenParam';
 import { todayISO } from '@/lib/dates';
@@ -57,6 +58,7 @@ import {
   useDuplicateNumberConfirm,
 } from '@/components/sales/DocNumberField';
 import { usePreferences } from '@/lib/usePreferences';
+import { confirmClassAssigned } from '@/lib/formPrefs';
 import { usePriceQuotes, samePrice } from '@/lib/usePriceQuotes';
 import { PriceSourceBadge } from '@/components/PriceSourceBadge';
 import { previewSalesTotals } from '@/lib/salesLineMath';
@@ -127,6 +129,8 @@ interface CreditMemoDetail extends CreditMemo {
   toBeEmailed?: boolean;
   /** Customer Message list entry printed at the foot of the memo. */
   customerMessageId?: string | null;
+  /** The customer's P.O. number (printed as P.O. Number). */
+  poNumber?: string | null;
   lines: Array<{
     itemId: string | null;
     description: string | null;
@@ -203,6 +207,8 @@ interface LineRow {
   jobId?: string | null;
   /** Advanced pricing (B12): the user typed the rate, so automatic prices leave it alone. */
   rateManual?: boolean;
+  /** Set while this row's bundle is loading its parts (lib/bundleLines.ts). */
+  expandingBundle?: string;
   /** Advanced Inventory: site / bin / serials / lot the returned goods go back to. */
   inv?: InvDetail;
 }
@@ -317,6 +323,8 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
   }, [custDefaults]);
   // salesar: Customer Message (B8) and the per-line Sales Tax Code column (B9).
   const [customerMessageId, setCustomerMessageId] = useState('');
+  // The customer's P.O. number (the template's P.O. Number field).
+  const [poNumber, setPoNumber] = useState('');
   const customerMessages = useCustomerMessages(open);
   const taxCodes = useSalesTaxCodes(open);
   const customerTax = customerTaxStatus(custDefaults);
@@ -331,6 +339,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
       setTaxRateId(editing.taxRateId ?? '');
       // The saved message shows even if it was made inactive since.
       setCustomerMessageId(editing.customerMessageId ?? '');
+      setPoNumber(editing.poNumber ?? '');
       setFlags(shippingFromDoc(editing));
       setApplications(editing.applications ?? []);
       setLines(
@@ -365,6 +374,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
       setMemoNote('');
       setTaxRateId('');
       setCustomerMessageId('');
+      setPoNumber('');
       setLines([{ ...EMPTY_LINE }]);
     }
   }, [open, editing]);
@@ -414,6 +424,26 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
       ...itemLineTaxCode(item, taxCodes),
       restock: true,
     });
+    // A bundle becomes its parts, one line each (lib/bundleLines.ts): a return puts stock back
+    // per inventory line, and a bundle left as one line returns none.
+    if (isBundle(item)) {
+      void expandBundleRow<LineRow>({
+        bundle: item,
+        idx,
+        update: (fn) => setLines(fn),
+        toLine: (c) => ({
+          ...EMPTY_LINE,
+          itemId: c.componentItemId,
+          description: bundlePartDescription(item.name, c),
+          quantity: bundlePartQuantity(c),
+          rate: c.salesPrice ?? '0',
+          ...itemLineTaxCode(itemMap.get(c.componentItemId) ?? { type: c.type, taxable: c.taxable }, taxCodes),
+          rateManual: false,
+          restock: true,
+        }),
+        notify: toast,
+      });
+    }
   }
 
   // Advanced pricing (B12): price rules / the customer's price level / customer prices per line,
@@ -523,6 +553,11 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
         toast(`Line ${row + 1}: enter a rate (it cannot be negative).`, 'danger'); return;
       }
     }
+    // Class tracking "Warn me when a transaction has no class": the memo's class covers every line
+    // left blank (the server gives them the memo's class); without one, each line needs its own.
+    // The form has no line Class column (a line's own class comes from the API or an import), so
+    // the lines are counted only when one carries a class; otherwise the question names the memo.
+    if (!confirmClassAssigned(classId || null, prefs, validLines.some((l) => l.classId) ? validLines : undefined)) return;
 
     setSaving(true);
     try {
@@ -538,6 +573,8 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
         jobId: headerJobId || null,
         // B8: the Customer Message (null clears a saved one).
         customerMessageId: customerMessagePayload(customerMessageId),
+        // The customer's P.O. number (null clears a saved one).
+        poNumber: poNumber.trim() || null,
         lines: validLines.map((l) => ({
           itemId: l.itemId || null,
           description: l.description || null,
@@ -695,6 +732,12 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
           </div>
         </div>
 
+        {/* The customer's P.O. number, as on the invoice (printed in the P.O. Number field). */}
+        <div>
+          <Label htmlFor="cm-po">P.O. Number (optional)</Label>
+          <Input id="cm-po" value={poNumber} maxLength={100} onChange={(e) => setPoNumber(e.target.value)} />
+        </div>
+
         {/* Line items */}
         <div>
           <div className="flex items-center justify-between mb-2">
@@ -759,6 +802,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
                     onChange={(e) => updateLine(idx, { description: e.target.value })}
                   />
                   <AmountInput
+                    aria-label={`Line ${idx + 1} quantity`}
                     placeholder="1"
                     value={line.quantity}
                     onChange={(e) => updateLine(idx, { quantity: e.target.value })}

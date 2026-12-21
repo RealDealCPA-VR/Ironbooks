@@ -9,6 +9,14 @@
  * linked journal entry's reference is updated for traceability.
  *
  * → 200 { expense: Expense }
+ *
+ * No screen calls this. Print Checks handles every queued check (Write Checks, Pay Bills,
+ * paychecks, sales tax, liability and refund checks) as one run: /api/print-queue/run checks the
+ * numbers before printing, and /api/print-queue/confirm records them only after the user says the
+ * checks printed (lib/services/printQueue.ts confirmPrintRun, which reaches the same
+ * markExpensePrinted for a check written with "Print later"). The route stays
+ * for agents and the API, who can record one check as printed (agent operation expenses.print,
+ * lib/agent/operations/classes/banking.ts).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

@@ -14,7 +14,7 @@ import {
   type AnthropicLike,
   type FetchLike,
 } from './providers';
-import { AiRouter } from './router';
+import { AiRouter, failedAttempts } from './router';
 import { recordTailnetVerification } from '@/lib/net/cidr';
 import { Redactor } from './redact';
 import { extractJson } from './json';
@@ -329,6 +329,35 @@ describe('AiRouter policies', () => {
     };
     const r = new AiRouter({ providers: [hung], cloudEnabled: false, localTimeoutMs: 20, retries: 0 });
     await expect(r.chat('categorize', [{ role: 'user', content: 'x' }])).rejects.toThrow(/timed out/);
+  });
+
+  it('a failure names each provider by its label, and says what it tried (gap audit F44-06)', async () => {
+    const hung: AiProvider = {
+      id: '6f1c2d3e-0000-4000-8000-000000000001', kind: 'ollama', locality: 'local',
+      chat: () => new Promise(() => {}),
+      listModels: async () => [],
+      health: async () => ({ ok: true, latencyMs: 0 }),
+    };
+    const down = fakeProvider('6f1c2d3e-0000-4000-8000-000000000002', 'local', [new AiError('NETWORK', 'Could not reach Ollama at 127.0.0.1:11434: fetch failed')]);
+    const r = new AiRouter({
+      providers: [hung, down],
+      cloudEnabled: false,
+      localTimeoutMs: 20,
+      retries: 0,
+      providerLabels: { [hung.id]: 'Office GPU', [down.id]: '  ' }, // a blank label falls back to the id
+    });
+    const err = await r.chatJson('categorize', [{ role: 'user', content: 'x' }], z.object({ a: z.string() })).catch((e) => e);
+    expect(err).toBeInstanceOf(AiError);
+    expect(err.message).toBe(
+      `No AI model returned a valid answer (Office GPU: Office GPU timed out after 20ms.; ${down.id}: Could not reach Ollama at 127.0.0.1:11434: fetch failed).`,
+    );
+    expect(failedAttempts(err).map((a) => [a.providerId, a.ok])).toEqual([[hung.id, false], [down.id, false]]);
+
+    // Nothing to try: no attempts, and the reason says why.
+    const none = await new AiRouter({ providers: [], cloudEnabled: false }).chat('assistant', [{ role: 'user', content: 'x' }]).catch((e) => e);
+    expect(none.message).toMatch(/^No AI is connected/);
+    expect(failedAttempts(none)).toEqual([]);
+    expect(failedAttempts(new Error('other'))).toEqual([]);
   });
 });
 

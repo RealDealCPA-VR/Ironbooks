@@ -1,7 +1,16 @@
 /** Accountant's Copy route gate: which saves an accountant may make in the working copy. */
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { accountantCopyAllowsApi } from './routeGate';
 import { accountantMayPost } from './guard';
+import {
+  TOOLS_KEPT_IN_ACCOUNTANT_COPY,
+  TOOLS_REFUSED_IN_ACCOUNTANT_COPY,
+  refusedToolNames,
+  toolKeptInAccountantCopy,
+  toolRefusedInAccountantCopy,
+} from '@/lib/accountantCopyTools';
 
 describe("Accountant's Copy route gate", () => {
   it('allows the saves the changes file carries back, plus housekeeping', () => {
@@ -92,6 +101,46 @@ describe("Accountant's Copy route gate", () => {
     ]) {
       expect(accountantCopyAllowsApi(p), p).toBe(false);
     }
+  });
+
+  it('Batch Enter Transactions saves in the copy (it saves only forms the changes file carries)', () => {
+    expect(accountantCopyAllowsApi('/api/accountant/batch-enter')).toBe(true);
+    // Exact only: nothing under it saves (its lookups are a GET).
+    expect(accountantCopyAllowsApi('/api/accountant/batch-enter/other')).toBe(false);
+  });
+
+  it("gap F53-03: the copy's banner names exactly the Accountant tools whose saves the gate refuses", () => {
+    const root = process.cwd();
+    // Every Accountant tool page and the API paths it saves through.
+    const SAVE_RE = /(?:api\.(?:post|put|patch|del|delete)\b[\s\S]{0,200}?|postAndSave)\(\s*['`](\/api\/[^'`$?]+)/g;
+    const toolDir = path.join(root, 'app', 'accountant');
+    const pages = fs
+      .readdirSync(toolDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && fs.existsSync(path.join(toolDir, e.name, 'page.tsx')))
+      .map((e) => {
+        const src = fs.readFileSync(path.join(toolDir, e.name, 'page.tsx'), 'utf8');
+        return { href: `/accountant/${e.name}`, saves: [...src.matchAll(SAVE_RE)].map((m) => m[1].replace(/\/$/, '')) };
+      });
+    expect(pages.length).toBeGreaterThan(8);
+    const listed = new Set(TOOLS_REFUSED_IN_ACCOUNTANT_COPY.map((t) => t.href));
+    for (const p of pages) {
+      const refused = p.saves.filter((s) => !accountantCopyAllowsApi(s));
+      // A tool page whose saves the copy refuses is named for the banner, and only those.
+      expect({ href: p.href, named: listed.has(p.href) }).toEqual({ href: p.href, named: refused.length > 0 });
+    }
+    for (const t of TOOLS_REFUSED_IN_ACCOUNTANT_COPY) {
+      expect(accountantCopyAllowsApi(t.saveApi), t.saveApi).toBe(false);
+      expect(fs.existsSync(path.join(root, 'app', ...t.saveApi.split('/').filter(Boolean), 'route.ts')), t.saveApi).toBe(true);
+    }
+    // Review List Changes saves in the copy, but its marks stay there (warned about on export).
+    for (const t of TOOLS_KEPT_IN_ACCOUNTANT_COPY) expect(accountantCopyAllowsApi(t.saveApi), t.saveApi).toBe(true);
+
+    expect(toolRefusedInAccountantCopy('/accountant/reclassify')?.title).toBe('Reclassify Transactions');
+    expect(toolRefusedInAccountantCopy('/accountant/batch-enter')).toBeNull();
+    expect(toolRefusedInAccountantCopy('/accountant/working-trial-balance')).toBeNull();
+    expect(toolRefusedInAccountantCopy('/accountant/reclassifyX')).toBeNull();
+    expect(toolKeptInAccountantCopy('/accountant/list-changes')?.title).toBe('Review List Changes');
+    expect(refusedToolNames()).toMatch(/^Client Data Review fixes, Reclassify Transactions, .* and Period Copy$/);
   });
 
   it('only sources the changes file carries may post in the copy', () => {

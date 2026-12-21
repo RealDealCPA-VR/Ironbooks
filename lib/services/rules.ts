@@ -39,6 +39,12 @@ export interface CreateRuleInput {
 export interface BankTxnForRules {
   description?: string | null;
   payee?: string | null;
+  /**
+   * The payee as the bank gave it (bank_transactions.bank_payee, migration 0111). A payee
+   * condition is checked against it too, so a rule written for the bank's text still finds a line
+   * another rule has renamed.
+   */
+  bankPayee?: string | null;
   amount: string; // decimal string
   /** bankrules: the feed's bank account (rules limited to one account need it). */
   bankAccountId?: string | null;
@@ -64,16 +70,6 @@ export async function listRules(ctx: ServiceContext) {
       ),
     )
     .orderBy(desc(transactionRules.priority), asc(transactionRules.name));
-}
-
-/** Fetch a single rule, scoped to the company. */
-export async function getRule(ctx: ServiceContext, id: string) {
-  const [row] = await ctx.db
-    .select()
-    .from(transactionRules)
-    .where(and(eq(transactionRules.id, id), eq(transactionRules.companyId, ctx.companyId)));
-  if (!row) throw notFound('Categorization rule');
-  return row;
 }
 
 // ---------------------------------------------------------------------------
@@ -130,25 +126,8 @@ export async function createRule(ctx: ServiceContext, input: CreateRuleInput) {
   return row;
 }
 
-/** Soft-delete a rule (sets isActive = false). */
-export async function deactivateRule(ctx: ServiceContext, id: string) {
-  const before = await getRule(ctx, id);
-  const [row] = await ctx.db
-    .update(transactionRules)
-    .set({ isActive: false })
-    .where(eq(transactionRules.id, id))
-    .returning();
-
-  await writeAudit(ctx, {
-    action: 'delete',
-    entityType: 'transaction_rule',
-    entityId: id,
-    oldValues: before,
-    newValues: { isActive: false },
-  });
-
-  return row;
-}
+// Deleting a rule is bankRules.ts deleteBankRule (DELETE /api/bank-rules/[id]): it also switches
+// the rule off and re-checks the suggestions it made.
 
 // ---------------------------------------------------------------------------
 // Rule evaluation
@@ -223,7 +202,7 @@ export async function applyRulesToAccount(
   for (const txn of txns) {
     const match = await matchRule(
       ctx,
-      { description: txn.description, payee: txn.payee, amount: txn.amount, bankAccountId: txn.bankAccountId },
+      { description: txn.description, payee: txn.payee, bankPayee: txn.bankPayee, amount: txn.amount, bankAccountId: txn.bankAccountId },
       rules,
     );
     if (!match) continue;

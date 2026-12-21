@@ -389,7 +389,10 @@ export async function updateCustomer(
         shipTos !== undefined
           ? ((shipTos as Array<Record<string, string | boolean>> | null) ?? null)
           : before.shipToAddresses,
-      terms: termsRes ? termsRes.terms ?? before.terms : before.terms,
+      // Both sent as null = "no payment terms": the customer's terms are removed. Any other
+      // patch keeps the older terms text when no list entry is chosen (there was no way to
+      // remove terms from a customer at all).
+      terms: termsRes ? (patch.termsId === null && patch.terms === null ? null : termsRes.terms ?? before.terms) : before.terms,
       termsId: termsRes ? termsRes.termsId : before.termsId,
       creditLimit:
         patch.creditLimit !== undefined

@@ -16,6 +16,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import {
+  AmountInput,
   Button,
   Card,
   ConfirmDialog,
@@ -50,6 +51,7 @@ import {
 } from '@/components/inventory/AdvancedInventory';
 import { formatCurrency } from '@/lib/money';
 import { billItemLineAmount, sumLineAmounts } from '@/lib/purchaseLineMath';
+import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
 import { formatDate } from '@/lib/utils';
 
 // ---------------------------------------------------------------------------
@@ -345,7 +347,8 @@ function NewReceiptModal({ open, onClose, vendors, items, onCreated, editId }: N
       if (!l.quantity || parseFloat(l.quantity) <= 0) {
         toast(`Line ${i + 1}: quantity must be a positive number.`, 'danger'); return;
       }
-      if (l.unitCost === '' || parseFloat(l.unitCost) < 0) {
+      // The cost field takes QuickMath and text, so anything that is not a number is refused too.
+      if (l.unitCost.trim() === '' || !(Number(l.unitCost) >= 0)) {
         toast(`Line ${i + 1}: enter a unit cost (0 or more).`, 'danger'); return;
       }
     }
@@ -548,11 +551,9 @@ function NewReceiptModal({ open, onClose, vendors, items, onCreated, editId }: N
                       value={line.quantity}
                       onChange={(e) => updateLine(idx, 'quantity', e.target.value)}
                     />
-                    <Input
+                    <AmountInput
                       placeholder="0.00"
-                      type="number"
-                      min="0"
-                      step="any"
+                      aria-label={`Line ${idx + 1} cost each`}
                       className="text-right"
                       value={line.unitCost}
                       onChange={(e) => updateLine(idx, 'unitCost', e.target.value)}
@@ -611,6 +612,8 @@ function NewReceiptModal({ open, onClose, vendors, items, onCreated, editId }: N
           </span>
         </div>
       </div>
+      {/* J9 Doc Center (gap audit F14-03): the packing slip and other files that came with the goods. */}
+      <AttachmentPanel className="mt-4" entityType="item_receipt" entityId={editId} />
     </Modal>
   );
 }

@@ -6,11 +6,12 @@ Coming from QuickBooks Desktop? Find the screen you know on the left. In Ironboo
 
 | In QuickBooks Desktop | In Ironbooks | Menu | Path |
 |---|---|---|---|
-| 1099 Wizard | 1099 E-File | Admin › 1099 E-File | `/reports/1099-efile` |
+| 1099 Wizard | 1099 Data File | Admin › 1099 Data File | `/reports/1099-efile` |
 | Accountant Center | Accountant Center | Admin › Accountant Center | `/accountant` |
 | Accountant's Copy | Accountant's Copy | Admin › Accountant's Copy | `/accountant/accountants-copy` |
 | Add/Edit Multiple List Entries | Add/Edit Multiple | Operations › Add/Edit Multiple | `/lists/multiple` |
 | Adjust Quantity/Value on Hand | Adjust inventory | Operations › Adjust inventory | `/inventory-ops` |
+| Adjust Sales Tax Due | Adjust sales tax due | Admin › Adjust sales tax due | `/accountant/sales-tax-adjustment` |
 | Advanced Pricing | Pricing rules | Sales › Pricing rules | `/advanced-pricing` |
 | Advanced Reporting | Advanced Reporting | Reports › Advanced Reporting | `/reports/pivot` |
 | Assess Finance Charges | Late-payment charges | Sales › Late-payment charges | `/finance-charges` |
@@ -22,6 +23,7 @@ Coming from QuickBooks Desktop? Find the screen you know on the left. In Ironboo
 | Bank Feeds | Bank Feeds | Banking › Bank Feeds | `/bank-feeds` |
 | Bank Feeds Center (review) | Review bank transactions | Banking › Review bank transactions | `/bank-review` |
 | Bank Feeds Rules | Bank rules | Banking › Bank rules | `/bank-rules` |
+| Batch Delete/Void Transactions | Void or delete many | Admin › Void or delete many | `/accountant/batch-void` |
 | Batch Enter Transactions | Enter many transactions | Banking › Enter many transactions | `/accountant/batch-enter` |
 | Batch Invoicing | Invoice many customers | Sales › Invoice many customers | `/invoices/batch` |
 | Build Assemblies | Build products | Operations › Build products | `/assemblies` |
@@ -30,7 +32,7 @@ Coming from QuickBooks Desktop? Find the screen you know on the left. In Ironboo
 | Chart of Accounts | Chart of Accounts | Accounting › Chart of Accounts | `/accounts` |
 | Class List / Tracking | Classes & locations | Accounting › Classes & locations | `/tracking` |
 | Clean Up Company Data | Clean Up Lists | Admin › Clean Up Lists | `/lists/cleanup` |
-| Client Data Review | Error Review | Reports › Error Review | `/errors` |
+| Client Data Review | Client Data Review | Admin › Client Data Review | `/accountant/client-data-review` |
 | Collections Center | Collect overdue payments | Sales › Collect overdue payments | `/collections-center` |
 | Combine Reports from Multiple Companies | Combined company reports | Reports › Combined company reports | `/reports/consolidated` |
 | Commented Reports | Commented reports | Reports › Commented reports | `/reports/commented` |
@@ -59,6 +61,7 @@ Coming from QuickBooks Desktop? Find the screen you know on the left. In Ironboo
 | Expense Reports | Expense Reports | Operations › Expense Reports | `/expense-reports` |
 | Find | Find Transactions | Reports › Find Transactions | `/find` |
 | Fiscal Periods | Fiscal Periods | Accounting › Fiscal Periods | `/fiscal-periods` |
+| Fix Incorrectly Recorded Sales Tax | Fix recorded sales tax | Admin › Fix recorded sales tax | `/accountant/fix-sales-tax` |
 | Fixed Asset Item List | Fixed Assets | Operations › Fixed Assets | `/fixed-assets` |
 | Graphs | Graphs | Reports › Graphs | `/reports/graphs` |
 | Import IIF / Convert | Migrate from QuickBooks | Setup › Migrate from QuickBooks | `/qb-import` |
@@ -100,9 +103,11 @@ Coming from QuickBooks Desktop? Find the screen you know on the left. In Ironboo
 | Profit & Loss Standard | Profit & Loss | Reports › Profit & Loss | `/reports/profit-loss` |
 | Receive Items | Receive Items | Purchases › Receive Items | `/item-receipts` |
 | Receive Payments | Receive Payments | Sales › Receive Payments | `/payments` |
+| Reclassify Transactions | Reclassify transactions | Admin › Reclassify transactions | `/accountant/reclassify` |
 | Reconcile | Reconcile | Banking › Reconcile | `/reconcile` |
 | Reminders | Reminders | Admin › Reminders | `/reminders` |
 | Report Center | Report Center | Reports › Report Center | `/reports` |
+| Review List Changes | Review list changes | Admin › Review list changes | `/accountant/list-changes` |
 | Sales Order Fulfillment Worksheet (SO Fulfillment) | Sales order fulfillment | Sales › Sales order fulfillment | `/so-fulfillment` |
 | Sales Rep List | Sales Reps | Sales › Sales Reps | `/sales-reps` |
 | Sales Tax Items / Components | Sales tax items | Accounting › Sales tax items | `/sales-tax-components` |
@@ -119,6 +124,8 @@ Coming from QuickBooks Desktop? Find the screen you know on the left. In Ironboo
 | Users and Roles > View Permissions | View Permissions | Setup › View Permissions | `/users/permissions` |
 | Vendor Center | Vendors | Purchases › Vendors | `/vendors` |
 | Verify Data | Data Integrity | Admin › Data Integrity | `/integrity` |
+| Working Trial Balance | Working Trial Balance | Admin › Working Trial Balance | `/accountant/working-trial-balance` |
 | Write Checks | Write Checks | Purchases › Write Checks | `/expenses` |
+| Write Off Invoices | Write off unpaid invoices | Admin › Write off unpaid invoices | `/accountant/write-off` |
 
 [← All guides](./README.md)

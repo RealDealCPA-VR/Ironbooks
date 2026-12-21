@@ -50,6 +50,7 @@ const TYPES: Array<[string, string]> = [
   ['transfer', 'Transfers'],
   ['item_receipt', 'Item receipts'],
   ['inventory_adjustment', 'Inventory adjustments'],
+  ['expense_report', 'Expense reports'],
   ['estimate', 'Estimates'],
   ['sales_order', 'Sales orders'],
   ['purchase_order', 'Purchase orders'],

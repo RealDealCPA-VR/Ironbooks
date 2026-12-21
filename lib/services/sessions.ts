@@ -227,10 +227,23 @@ async function isMemberOf(db: DB, userId: string, companyId: string): Promise<bo
   return Boolean(m);
 }
 
-/** "Who is logged in" for the caller's company — owner/admin only. */
-export async function listSessionsForAdmin(ctx: ServiceContext): Promise<ActiveSession[]> {
-  assertAdmin(ctx, 'Viewing who is logged in');
-  return listActiveSessions(ctx.db, { currentSessionId: ctx.sessionId, companyId: ctx.companyId });
+export interface WhoIsLoggedIn {
+  isAdmin: boolean;
+  /** Owner/admin: every active session of the company's members. Anyone else: only their own. */
+  sessions: ActiveSession[];
+  /** How many sessions of the company's members are active (everyone may see the count). */
+  connectedCount: number;
+}
+
+/**
+ * "Who is logged in" for the caller's company (GET /api/sessions). Only an owner or admin sees
+ * the other people's sessions (names, addresses, devices); others get their own session and a
+ * head count. Users of other companies in the same file are never listed.
+ */
+export async function whoIsLoggedIn(ctx: ServiceContext): Promise<WhoIsLoggedIn> {
+  const isAdmin = isAdminRole(ctx.role);
+  const all = await listActiveSessions(ctx.db, { currentSessionId: ctx.sessionId, companyId: ctx.companyId });
+  return { isAdmin, sessions: isAdmin ? all : all.filter((s) => s.isCurrent), connectedCount: all.length };
 }
 
 /**

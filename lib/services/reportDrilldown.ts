@@ -32,8 +32,7 @@ import type { ReportParams } from '@/lib/validation/reports';
 import type { ServiceContext } from './_base';
 import { notFound, validation } from './_base';
 import { executePreparedReport, prepareStandardReport, recentReportRun, rememberReportRun } from './reportRegistry';
-import { eq } from 'drizzle-orm';
-import { classes } from '@/lib/db/schema';
+import { classColumnPlan, loadClassTree, type ClassColumn } from './classTree';
 import {
   BS_SECTIONS,
   PL_SECTIONS,
@@ -64,6 +63,7 @@ import { jobBucketOf, previousPeriod, retainedEarningsAccount, shiftMonths, shif
 import { fiscalYearStartFor } from './reports';
 import { openItems, type OpenItem } from './reportsAging';
 import { salesLinesOnBasis } from './reportsLists';
+import { customersOfType } from './reportTypeFilters';
 
 // ---------------------------------------------------------------------------
 // Shared shapes
@@ -243,25 +243,35 @@ async function plWindows(i: ResolveInput, filterLines: GlLine[] | null, jobOf?: 
     if (column === 'total') return [whole];
     const m = /^c(\d+)$/.exec(column);
     if (m) {
-      const bucket = jobOf ?? ((l: GlLine) => (l.nameType === 'customer' && l.nameId ? l.nameId : ''));
-      const keys = key === 'pl-by-class' ? await classColumnKeys(i) : await jobColumnKeys(i.ctx, filterLines ?? [], bucket);
-      const k = keys[Number(m[1])];
-      if (k !== undefined) {
-        const keep =
-          key === 'pl-by-class'
-            ? (l: GlLine) => (l.classId ?? '') === k
-            : (l: GlLine) => bucket(l) === k;
-        return [{ ...whole, keep }];
+      if (key === 'pl-by-class') {
+        // The column's classes: one class, a parent's own lines, or a parent and its subclasses.
+        const col = (await classColumns(i))[Number(m[1])];
+        if (col) {
+          const inCol = new Set(col.buckets);
+          return [{ ...whole, keep: (l: GlLine) => inCol.has(l.classId ?? '') }];
+        }
+      } else {
+        const bucket = jobOf ?? ((l: GlLine) => (l.nameType === 'customer' && l.nameId ? l.nameId : ''));
+        const k = (await jobColumnKeys(i.ctx, filterLines ?? [], bucket))[Number(m[1])];
+        if (k !== undefined) return [{ ...whole, keep: (l: GlLine) => bucket(l) === k }];
       }
     }
   } else {
     const periodKind = p.columns && p.columns !== 'total' ? p.columns : null;
-    const compare = !periodKind && p.compare && p.compare !== 'none' ? p.compare : null;
+    const compare = p.compare && p.compare !== 'none' ? p.compare : null;
     if (periodKind) {
-      if (column === 'total') return [whole];
       const periods = splitPeriods(from, to, periodKind, await companyFiscalYearEnd(ctx));
-      const per = periods.find((x) => x.key === column);
-      if (per) return [{ from: per.from, to: per.to, mult: 1 }];
+      // With Compare on, each column has "<key>_prev" and "<key>_chg" beside it (as
+      // profitAndLossReport lays them out): the same span a period or a year earlier.
+      const sub = compare ? /^(.+)_(prev|chg)$/.exec(column) : null;
+      const key = sub ? sub[1] : column;
+      const per = key === 'total' ? whole : periods.find((x) => x.key === key);
+      if (per) {
+        const span: Window = { from: per.from, to: per.to, mult: 1 };
+        if (!sub) return [span];
+        const prev = compare === 'prev_year' ? { from: shiftYears(per.from, -1), to: shiftYears(per.to, -1) } : previousPeriod(per.from, per.to);
+        return sub[2] === 'prev' ? [{ ...prev, mult: 1 }] : [span, { ...prev, mult: -1 }];
+      }
     } else if (compare) {
       const prev = compare === 'prev_year' ? { from: shiftYears(from, -1), to: shiftYears(to, -1) } : previousPeriod(from, to);
       if (column === 'cur') return [whole];
@@ -272,16 +282,13 @@ async function plWindows(i: ResolveInput, filterLines: GlLine[] | null, jobOf?: 
   throw validation('That column has no amounts to explain.');
 }
 
-/** pl-by-class column order — the same read profitAndLossByClassReport makes. */
-async function classColumnKeys(i: ResolveInput): Promise<string[]> {
+/** pl-by-class columns — the same read and layout profitAndLossByClassReport makes. */
+async function classColumns(i: ResolveInput): Promise<ClassColumn[]> {
   const { ctx, meta } = i;
   const { from, to } = await resolveRange(ctx, i.p);
   const act = await activityByAccount(ctx, { from, to, excludeClose: true, basis: i.p.basis === 'cash' ? 'cash' : undefined }, 'class');
   const used = new Set(act.filter((r) => isPLSection(meta.get(r.accountId)?.section ?? 'equity')).map((r) => r.bucket ?? ''));
-  const classRows = await ctx.db.select({ id: classes.id, name: classes.name }).from(classes).where(eq(classes.companyId, ctx.companyId));
-  const keys = classRows.filter((c) => used.has(c.id)).sort((a, b) => a.name.localeCompare(b.name)).map((c) => c.id);
-  if (used.has('')) keys.push('');
-  return keys;
+  return classColumnPlan(await loadClassTree(ctx), used);
 }
 
 /** profit-loss-by-job column order (as profitAndLossByJobReport): customers:jobs by name, then "No customer:job". */
@@ -302,6 +309,9 @@ async function jobColumnKeys(ctx: ServiceContext, all: GlLine[], bucket: (l: GlL
 const plFamily: Family = {
   formulas: (column) => {
     if (column === 'pctchg') return { formula: 'Percent change: the $ change divided by the earlier period’s amount', base: 'chg' };
+    // Columns by period with Compare: each column's own "<key>_pctchg".
+    const pc = /^(.+)_pctchg$/.exec(column);
+    if (pc) return { formula: 'Percent change: the $ change divided by the earlier period’s amount', base: `${pc[1]}_chg` };
     if (column === 'pctytd') return { formula: 'This period’s amount divided by the fiscal-year-to-date amount', base: 'cur' };
     const m = /^(.+)_pct$/.exec(column);
     if (m) return { formula: 'Share of income: this amount divided by Total Income for the same column', base: m[1] };
@@ -685,7 +695,14 @@ function salesFamily(by: 'customer' | 'item'): Family {
       if (column !== 'amount') throw validation('That column has no amounts to explain.');
       const { from, to } = await resolveRange(ctx, p);
       const basis = p.basis === 'cash' ? 'cash' : undefined;
-      const all = await salesLinesOnBasis(ctx, { from, to }, { customerId: p.customerId, itemId: p.itemId, classId: p.classId }, basis);
+      // The lines the report itself adds up (reportsLists.ts salesByCustomerSummary /
+      // salesByItemSummary): its Customer:Job filter and, on Sales by Customer, its Customer Type.
+      // Without them the TOTAL listed every customer's sales and did not tie to the report.
+      let all = await salesLinesOnBasis(ctx, { from, to }, { customerId: p.customerId, customerJobId: p.customerJobId, itemId: p.itemId, classId: p.classId }, basis);
+      if (by === 'customer' && p.customerTypeId) {
+        const keep = await customersOfType(ctx, p.customerTypeId);
+        all = all.filter((l) => !!l.customerId && keep.has(l.customerId));
+      }
       let pick: (l: (typeof all)[number]) => boolean;
       if (by === 'customer') {
         if (row.id === 'sbc:grand') pick = () => true;

@@ -6,7 +6,8 @@
  * deposits, invoices, sales receipts, credit memos, received payments, bills, bill payments,
  * vendor credits, item receipts, inventory quantity adjustments, estimates, sales orders, purchase
  * orders, credits and General Journal lines applied, bank reconciliations, the chart of accounts,
- * classes, customers, vendors, items and other names —
+ * classes, customers, vendors, items and other names (Batch Enter Transactions too: it saves only
+ * these) —
  * plus housekeeping that never changes the books (signing in/out, your own preferences, saved
  * reports, notes, to-dos, backups, the Accountant's Copy screens themselves). Any other save is
  * refused BEFORE it runs, with a plain message, so nothing is done in the copy that would be
@@ -87,6 +88,11 @@ export const ACCOUNTANT_COPY_ALLOWED_EXACT = [
   // Adjust Quantity on Hand (action 'adjust' / 'cogs'): carried as an inventory adjustment. Physical
   // counts, value adjustments and batch counts (its sub-paths) are not.
   '/api/inventory',
+  // Batch Enter Transactions saves checks, credit card charges / credits, deposits, invoices, credit
+  // memos, bills, bill credits and General Journal entries through those forms' own services, all of
+  // which the changes file carries (its lookups are a GET). The other Accountant tools stay refused:
+  // lib/accountantCopyTools.ts names them for the copy's banner.
+  '/api/accountant/batch-enter',
   // Housekeeping / read-only POSTs that never change the books:
   '/api/company-file/save', // File > Save Company File (writes what is already in the books)
   '/api/pricing/quote', // the price lookup sales forms make while lines are typed

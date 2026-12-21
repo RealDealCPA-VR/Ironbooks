@@ -43,7 +43,7 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatDate } from '@/lib/dates';
-import { AI_PRESETS, presetOf, type AiPreset } from '@/lib/ai/presets';
+import { AI_PRESETS, presetNote, presetOf, type AiPreset } from '@/lib/ai/presets';
 
 // ---------------------------------------------------------------------------
 // Types (mirror lib/services/aiSettings.ts views)
@@ -108,6 +108,8 @@ interface Draft {
   apiKey: string;
   clearApiKey: boolean;
   account?: string | null;
+  /** How long one answer may take, in seconds as typed ('' = the default). */
+  timeoutSec: string;
 }
 
 interface TestResult {
@@ -142,6 +144,8 @@ interface CategorizerInfo {
     updatedAt: string | null;
   };
   autoApplied: { id: string; confidence: string; createdAt: string; entryStatus: string }[];
+  /** Every line the AI has auto-posted in this company (autoApplied is only the latest few). */
+  autoAppliedCount: number;
 }
 
 const TASK_LABELS: Record<Task, string> = {
@@ -199,6 +203,7 @@ function newDraft(partial: Partial<Draft>): Draft {
     hasApiKey: false,
     apiKey: '',
     clearApiKey: false,
+    timeoutSec: '',
     ...partial,
   };
 }
@@ -214,7 +219,21 @@ function toDraft(p: PublicProvider): Draft {
     hasApiKey: p.hasApiKey,
     apiKeyUnreadable: p.apiKeyUnreadable,
     account: p.account,
+    timeoutSec: p.timeoutMs ? String(p.timeoutMs / 1000) : '',
   });
+}
+
+/** What the router waits for one answer when a model has no time limit of its own (lib/ai/router.ts). */
+const DEFAULT_TIMEOUT_SEC = { cloud: 60, local: 90 } as const;
+
+/**
+ * The typed time limit in milliseconds, inside what the server accepts (1 to 600 seconds), or
+ * null for the default (left empty, zero or not a number).
+ */
+function timeoutMsOf(sec: string): number | null {
+  const n = Number(sec.trim());
+  if (!sec.trim() || !Number.isFinite(n) || n <= 0) return null;
+  return Math.min(600_000, Math.max(1000, Math.round(n * 1000)));
 }
 
 function draftBody(d: Draft) {
@@ -225,6 +244,7 @@ function draftBody(d: Draft) {
     baseUrl: d.baseUrl.trim() || null,
     model: d.model.trim(),
     enabled: d.enabled,
+    timeoutMs: timeoutMsOf(d.timeoutSec),
     ...(d.apiKey.trim() ? { apiKey: d.apiKey.trim() } : {}),
     ...(d.clearApiKey ? { clearApiKey: true } : {}),
   };
@@ -469,7 +489,7 @@ export default function AiSettingsPage() {
           ? { ...b, enabled: true, model: p.model && !isNonChatModel(p.model) ? p.model : model }
           : b;
       });
-      if (!existing) body.push({ kind: 'ollama', label: 'Ollama (this computer)', baseUrl: OLLAMA, model, enabled: true });
+      if (!existing) body.push({ kind: 'ollama', label: 'Ollama (this computer)', baseUrl: OLLAMA, model, enabled: true, timeoutMs: null });
       const saved = await api.put<Settings>('/api/ai/settings', { providers: body });
       const row = saved.providers.find((p) => p.kind === 'ollama' && /\/\/(localhost|127\.0\.0\.1):11434\/?$/.test(p.baseUrl ?? ''));
       mergeServerRows(saved, (p) => p.id === row?.id);
@@ -594,7 +614,9 @@ export default function AiSettingsPage() {
     setTests((t) => ({ ...t, [d.key]: 'running' }));
     try {
       // With "Allow cloud AI" ticked, testing a cloud AI also allows it under Privacy & Network.
-      const r = await api.post<TestResult>('/api/ai/test', { ...draftBody(d), allowCloud: cloudEnabled });
+      // The test only asks the server whether it answers and which models it has: it keeps its
+      // own short wait, not the model's time limit for a full answer.
+      const r = await api.post<TestResult>('/api/ai/test', { ...draftBody(d), timeoutMs: undefined, allowCloud: cloudEnabled });
       if (r.ok && r.locality === 'cloud') loadCloudVerdict();
       setTests((t) => ({ ...t, [d.key]: r }));
       const chatModel = r.models.find((m) => !/embed|whisper|tts|dall-e|moderation|rerank|audio|image/i.test(m.id)) ?? r.models[0];
@@ -780,7 +802,7 @@ export default function AiSettingsPage() {
               <span className="mt-1 block text-[11px] text-navy/40">Cloud · names and numbers are hidden before sending</span>
             </span>
           </button>
-          <div className="mb-2 text-xs font-bold uppercase tracking-wider text-navy/40">Free, on this computer</div>
+          <div className="mb-2 text-xs font-bold uppercase tracking-wider text-navy/40">Free, on this computer or your network</div>
           <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
             {localPresets.map((pr) => (
               <button
@@ -793,8 +815,8 @@ export default function AiSettingsPage() {
                 <span>
                   <span className="block text-sm font-semibold text-navy">{pr.name}</span>
                   <span className="block text-xs text-navy/55">{pr.blurb}</span>
-                  <span className="mt-1 block text-[11px] text-navy/40">
-                    {pr.where === 'cloud' ? 'Cloud · needs an API key · names and numbers are hidden before sending' : 'Runs on this computer · free · nothing leaves your PC'}
+                  <span className="mt-1 block text-[11px] text-navy/40" data-preset-note={pr.id}>
+                    {presetNote(pr)}
                   </span>
                   {pr.id === 'ollama' &&
                     localStatus.ollama &&
@@ -928,7 +950,7 @@ export default function AiSettingsPage() {
                 return (
                   <div key={d.key} className="rounded-xl border border-electric/30 bg-electric/[0.03] p-4">
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                      <div className="md:col-span-4">
+                      <div className="md:col-span-3">
                         <Label>ChatGPT plan</Label>
                         <div className="text-sm text-navy">
                           {d.apiKeyUnreadable || !d.hasApiKey ? (
@@ -942,7 +964,7 @@ export default function AiSettingsPage() {
                           )}
                         </div>
                       </div>
-                      <div className="md:col-span-4">
+                      <div className="md:col-span-3">
                         <Label>Model</Label>
                         {t && t !== 'running' && t.models.length > 0 ? (
                           <Select value={d.model} onChange={(e) => patchDraft(d.key, { model: e.target.value })}>
@@ -963,6 +985,9 @@ export default function AiSettingsPage() {
                             )}
                           </div>
                         )}
+                      </div>
+                      <div className="md:col-span-2">
+                        <TimeLimitField draft={d} cloud onChange={(timeoutSec) => patchDraft(d.key, { timeoutSec })} />
                       </div>
                       <div className="md:col-span-4 flex items-center gap-2 justify-end">
                         <label className="flex items-center gap-2 text-sm text-navy/70 mr-auto">
@@ -1031,7 +1056,7 @@ export default function AiSettingsPage() {
                         onChange={(e) => patchDraft(d.key, { baseUrl: e.target.value })}
                       />
                     </div>
-                    <div className="md:col-span-4">
+                    <div className="md:col-span-3">
                       <Label>Model</Label>
                       {t && t !== 'running' && t.models.length > 0 ? (
                         <Select value={d.model} onChange={(e) => patchDraft(d.key, { model: e.target.value })}>
@@ -1051,7 +1076,7 @@ export default function AiSettingsPage() {
                         />
                       )}
                     </div>
-                    <div className="md:col-span-4">
+                    <div className="md:col-span-3">
                       <Label>API key {d.kind === 'anthropic' || presetOf(d)?.needsKey ? '' : '(optional)'}</Label>
                       <Input
                         type="password"
@@ -1080,6 +1105,9 @@ export default function AiSettingsPage() {
                           </a>
                         );
                       })()}
+                    </div>
+                    <div className="md:col-span-2">
+                      <TimeLimitField draft={d} cloud={!!isCloud} onChange={(timeoutSec) => patchDraft(d.key, { timeoutSec })} />
                     </div>
                     <div className="md:col-span-4 flex items-center gap-2 justify-end">
                       <label className="flex items-center gap-2 text-sm text-navy/70 mr-auto">
@@ -1272,13 +1300,40 @@ export default function AiSettingsPage() {
                   : `${Math.round(cat.status.onlineAccuracy * 100)}% (${cat.status.onlinePredictions})`
               }
             />
-            <Stat label="AI auto-posted" value={String(cat.autoApplied.length)} sub={cat.status.updatedAt ? `updated ${formatDate(cat.status.updatedAt)}` : undefined} />
+            <Stat label="AI auto-posted" value={cat.autoAppliedCount.toLocaleString()} sub={cat.status.updatedAt ? `updated ${formatDate(cat.status.updatedAt)}` : undefined} />
           </div>
         ) : (
           <p className="text-sm text-navy/40">Loading…</p>
         )}
       </Card>
     </main>
+  );
+}
+
+/**
+ * A model's time limit: how long the router waits for one answer before it gives up on that
+ * model. Empty means the default (60 seconds for a cloud AI, 90 for one on this computer or your
+ * network); a slow model on a laptop, or reading a long bank statement, can need more.
+ */
+function TimeLimitField({ draft, cloud, onChange }: { draft: Draft; cloud: boolean; onChange: (sec: string) => void }) {
+  const id = `ai-timeout-${draft.key}`;
+  const fallback = cloud ? DEFAULT_TIMEOUT_SEC.cloud : DEFAULT_TIMEOUT_SEC.local;
+  return (
+    <>
+      <Label htmlFor={id}>Time limit (seconds)</Label>
+      <Input
+        id={id}
+        type="number"
+        min={1}
+        max={600}
+        step={1}
+        inputMode="numeric"
+        value={draft.timeoutSec}
+        placeholder={`Default ${fallback}`}
+        title={`How long to wait for one answer from this AI before giving up (1 to 600 seconds). Leave empty for the default of ${fallback}. Raise it for a slow model or for reading long statements.`}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </>
   );
 }
 

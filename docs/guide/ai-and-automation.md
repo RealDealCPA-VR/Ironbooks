@@ -26,7 +26,7 @@ Open AI & Automation and pick one of two choices: a free model on this computer 
 
 1. Open AI & Automation (Company > AI & Automation). → **Setup › AI & Automation** (`/ai-settings`)
 2. Free, on this computer: click "Set up free AI on this computer". On Windows Ironbooks installs Ollama, downloads a starter model and connects it.
-3. Your subscription: click "Continue with ChatGPT" and sign in in your browser. Then turn on "Allow cloud AI for this company".
+3. Your subscription: click "Continue with ChatGPT" and sign in in your browser. Signing in turns on "Allow cloud AI for this company" for you, and lets AI through Privacy & Network (unless the company is set to Offline).
 4. Click "Test connection". Ask AI and the automatic suggestions now use your model.
 
 > Good to know: With both set up, the local model answers first and ChatGPT takes over when it cannot.
@@ -129,13 +129,14 @@ Ironbooks learns how you categorize. It can add the bank lines it is confident a
 
 <a id="error-review"></a>
 
-Error Review looks for unbalanced, duplicate and miscategorized entries and other common problems, and explains how to fix each one.
+Error Review looks for unbalanced entries, possible duplicates, entries with no description or with zero-amount lines, and amounts far larger than usual for their account, and explains how to fix each one.
 
 **Where:** **Reports › Error Review** (`/errors`)
 
 1. Open Error Review. → **Reports › Error Review** (`/errors`)
 2. Open an issue to read the Analysis, the "Steps to resolve" and the "Impact if unresolved".
 3. Fix it where it says, or apply the suggested correction when one is offered.
+4. If a suggestion is wrong, click "Reject suggestion", then "Re-analyze" for a new one. If the issue is not a mistake (two real payments that only look alike), click "Not a problem": nothing is posted and Run Checks does not raise it again. An unbalanced entry cannot be dismissed.
 
 > Good to know: Data Integrity proves the ledger itself balances: see "How do I check that my data is sound?".
 

@@ -12,6 +12,7 @@ import { accounts, budgetLines, budgets, classes, customers } from '@/lib/db/sch
 import { Money, toAmountString } from '@/lib/money';
 import { profitAndLoss } from '@/lib/services/reports';
 import { jobBucketOf } from './reportsStandard';
+import { classFilterSet } from './classTree';
 import { fiscalYearWindow } from './fiscalClose';
 import type { ServiceContext } from './_base';
 import { inTransaction, notFound, validation, writeAudit } from './_base';
@@ -27,6 +28,7 @@ import {
   companyFiscalYearEnd,
   buildAccountTree,
   buildPLRows,
+  customerWithJobs,
   fetchGlLines,
   isPLSection,
   loadAccountMeta,
@@ -174,6 +176,74 @@ export async function createBudget(
     });
 
     return row;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// renameBudget / deleteBudget
+// ---------------------------------------------------------------------------
+
+async function loadBudget(ctx: ServiceContext, id: string) {
+  const [row] = await ctx.db
+    .select()
+    .from(budgets)
+    .where(and(eq(budgets.id, id), eq(budgets.companyId, ctx.companyId)));
+  if (!row) throw notFound('Budget');
+  return row;
+}
+
+/** Rename a budget or forecast; its amounts, year and type stay as they are. */
+export async function renameBudget(ctx: ServiceContext, id: string, name: string): Promise<Budget> {
+  const trimmed = (name ?? '').trim();
+  if (!trimmed) throw validation('Budget name is required');
+  if (trimmed.length > 255) throw validation('Budget name is too long (255 characters at most).');
+  return inTransaction(ctx, async (tx) => {
+    const before = await loadBudget(tx, id);
+    if (before.name === trimmed) return before;
+    const [row] = await tx.db
+      .update(budgets)
+      .set({ name: trimmed })
+      .where(and(eq(budgets.id, before.id), eq(budgets.companyId, tx.companyId)))
+      .returning();
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: before.isForecast ? 'forecast' : 'budget',
+      entityId: before.id,
+      oldValues: { name: before.name },
+      newValues: { name: row.name },
+    });
+    return row;
+  });
+}
+
+/**
+ * Delete a budget or forecast with every amount in it (QB Edit > Delete Budget). Budgets are never
+ * posted, so no ledger figure changes; the budget reports simply no longer offer it.
+ */
+export async function deleteBudget(
+  ctx: ServiceContext,
+  id: string,
+): Promise<{ deleted: true; id: string; lines: number }> {
+  return inTransaction(ctx, async (tx) => {
+    const before = await loadBudget(tx, id);
+    const removed = await tx.db
+      .delete(budgetLines)
+      .where(eq(budgetLines.budgetId, before.id))
+      .returning({ id: budgetLines.id });
+    await tx.db.delete(budgets).where(and(eq(budgets.id, before.id), eq(budgets.companyId, tx.companyId)));
+    await writeAudit(tx, {
+      action: 'delete',
+      entityType: before.isForecast ? 'forecast' : 'budget',
+      entityId: before.id,
+      oldValues: {
+        name: before.name,
+        fiscalYear: before.fiscalYear,
+        kind: before.kind,
+        isForecast: before.isForecast,
+        lines: removed.length,
+      },
+    });
+    return { deleted: true, id: before.id, lines: removed.length };
   });
 }
 
@@ -655,6 +725,16 @@ async function loadBudgetForReport(ctx: ServiceContext, budgetId: string | undef
   return { budget, lines };
 }
 
+/**
+ * The Customer:Job filter of a budget report: the customer and its jobs (any depth), as on every
+ * other report (QB: "Smith" takes in "Smith:Kitchen"); a job is that job and its own sub-jobs.
+ * Budget amounts are entered per Customer:Job (and Fill from Actuals fills each one with its own
+ * actuals), so the budget side adds up the same names as the actual side. null = no filter.
+ */
+async function customerFilterIds(ctx: ServiceContext, customerId: string | undefined): Promise<Set<string> | null> {
+  return customerId ? new Set(await customerWithJobs(ctx, customerId)) : null;
+}
+
 /** Rows for balance-sheet accounts grouped by section (used by balance-sheet budgets). */
 function bsSectionRows(
   meta: Map<string, AccountMeta>,
@@ -687,9 +767,12 @@ export async function budgetOverviewReport(ctx: ServiceContext, p: ReportParams)
   const isBs = budget.kind === 'balance_sheet';
   const ncols = isBs ? 12 : 13;
   const amounts = new Map<string, Amounts>();
+  const custIds = await customerFilterIds(ctx, p.customerId);
+  // A class takes in its subclasses' amounts, as a customer takes in its jobs.
+  const classIds = await classFilterSet(ctx, p.classId);
   for (const l of lines) {
-    if (p.customerId && l.customerId !== p.customerId) continue;
-    if (p.classId && l.classId !== p.classId) continue;
+    if (custIds && !(l.customerId && custIds.has(l.customerId))) continue;
+    if (classIds && !(l.classId && classIds.has(l.classId))) continue;
     const v = amounts.get(l.accountId) ?? zeros(ncols);
     v[l.month - 1] = v[l.month - 1].plus(Money.of(l.amount));
     if (!isBs) v[12] = v[12].plus(Money.of(l.amount));
@@ -773,9 +856,12 @@ export async function budgetVsActualReport(ctx: ServiceContext, p: ReportParams)
     });
   };
   // Budget amounts (odd slots).
+  const custIds = await customerFilterIds(ctx, p.customerId);
+  // A class takes in its subclasses' budget amounts, as its actuals below take in their lines.
+  const classIds = await classFilterSet(ctx, p.classId);
   for (const l of lines) {
-    if (p.customerId && l.customerId !== p.customerId) continue;
-    if (p.classId && l.classId !== p.classId) continue;
+    if (custIds && !(l.customerId && custIds.has(l.customerId))) continue;
+    if (classIds && !(l.classId && classIds.has(l.classId))) continue;
     addForMonth(l.accountId, l.month, 1, Money.of(l.amount));
   }
   // Actual amounts (even slots).
@@ -792,24 +878,26 @@ export async function budgetVsActualReport(ctx: ServiceContext, p: ReportParams)
         add(r.accountId, i * 2, naturalAmount(a.section, r.debit, r.credit));
       }
     }
-  } else if (p.customerId) {
+  } else if (custIds) {
     // The Customer:Job's income AND its job costs: an expense on a bill / check / vendor credit
     // is costed to the job on its document line (the posted line is named after the vendor), so
-    // the lines are read unfiltered and given their job column like Profit & Loss by Job.
+    // the lines are read unfiltered and given their job column like Profit & Loss by Job. A
+    // customer takes in its jobs, as its budget amounts above do.
     const { lines: gl, truncated: cut } = await fetchGlLines(ctx, meta, {
       from: yearFrom,
       to: yearTo,
       sections: [...PL_SECTIONS],
       excludeClose: true,
       classId: p.classId,
-      // Narrowed to the job in SQL (as Fill from Actuals does): every P&L line of the year was
-      // read, and a big company hit the line cap for every customer.
+      // Narrowed to the customer and its jobs in SQL (as Fill from Actuals does for one): every
+      // P&L line of the year was read, and a big company hit the line cap for every customer.
       jobCustomerId: p.customerId,
+      jobWithJobs: true,
       limit: 50000,
     });
     truncated = cut;
     const jobOf = await jobBucketOf(ctx, gl);
-    for (const l of gl) if (jobOf(l) === p.customerId) addForMonth(l.accountId, l.date.getUTCMonth() + 1, 0, l.natural);
+    for (const l of gl) if (custIds.has(jobOf(l))) addForMonth(l.accountId, l.date.getUTCMonth() + 1, 0, l.natural);
   } else {
     const act = await activityByAccount(ctx, { from: yearFrom, to: yearTo, classId: p.classId, excludeClose: true }, 'month');
     for (const r of act) {

@@ -268,11 +268,6 @@ export function qbTabStop(from: HTMLElement, dir: 1 | -1): HTMLElement | null | 
   return dialog ? (order[(j + order.length) % order.length] ?? null) : null;
 }
 
-/** An attribute of the selected row, or null. */
-export function selectedRowAttr(target: HTMLElement | null, dialog: HTMLElement | null, attr: string): string | null {
-  return selectedRow(target, dialog)?.getAttribute(attr) || null;
-}
-
 // ---------------------------------------------------------------------------
 // Ctrl+U on a list row: QuickBooks' "Use" — a new form for that customer, vendor or item
 // ---------------------------------------------------------------------------

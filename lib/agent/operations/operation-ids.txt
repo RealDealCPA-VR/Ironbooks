@@ -134,6 +134,8 @@ POST /api/backups/run -> backups.run
 GET /api/backups/status -> backups.status
 GET /api/bank-accounts -> bank-accounts.list
 POST /api/bank-accounts -> bank-accounts.create
+PATCH /api/bank-accounts/[id] -> bank-accounts.update
+DELETE /api/bank-accounts/[id] -> bank-accounts.delete
 GET /api/bank-rules -> bank-rules.list
 POST /api/bank-rules -> bank-rules.create
 GET /api/bank-rules/[id] -> bank-rules.get
@@ -188,7 +190,9 @@ GET /api/bills/to-pay -> bills.to-pay
 GET /api/budgets -> budgets.list
 POST /api/budgets -> budgets.create
 GET /api/budgets/[id] -> budgets.get
+PUT /api/budgets/[id] -> budgets.rename
 PATCH /api/budgets/[id] -> budgets.update
+DELETE /api/budgets/[id] -> budgets.delete
 POST /api/budgets/[id]/adjust -> budgets.adjust
 POST /api/budgets/[id]/copy -> budgets.copy
 POST /api/budgets/[id]/fill-from-actuals -> budgets.fill-from-actuals
@@ -205,6 +209,7 @@ GET /api/checks/settings -> checks.settings
 PUT /api/checks/settings -> checks.settings.update
 GET /api/classes -> classes.list
 POST /api/classes -> classes.create
+PUT /api/classes/[id] -> classes.edit
 PATCH /api/classes/[id] -> classes.update
 GET /api/cleanup -> cleanup
 POST /api/cleanup -> cleanup.run
@@ -302,6 +307,8 @@ GET /api/errors -> errors.list
 POST /api/errors -> errors.scan
 POST /api/errors/[id]/analyze -> errors.analyze
 POST /api/errors/[id]/apply -> errors.apply
+POST /api/errors/[id]/dismiss -> errors.dismiss
+POST /api/errors/[id]/reject -> errors.reject
 GET /api/estimates -> estimates.list
 POST /api/estimates -> estimates.create
 GET /api/estimates/[id] -> estimates.get
@@ -314,6 +321,8 @@ GET /api/expense-reports -> expense-reports.list
 POST /api/expense-reports -> expense-reports.create
 GET /api/expense-reports/[id] -> expense-reports.get
 POST /api/expense-reports/[id] -> expense-reports.action
+PATCH /api/expense-reports/[id] -> expense-reports.update
+DELETE /api/expense-reports/[id] -> expense-reports.delete
 GET /api/expenses -> expenses.list
 POST /api/expenses -> expenses.create
 GET /api/expenses/[id] -> expenses.get
@@ -322,6 +331,7 @@ DELETE /api/expenses/[id] -> expenses.delete
 POST /api/expenses/[id]/print -> expenses.print
 GET /api/export/[list] -> export.get
 POST /api/export/reports -> export.reports
+POST /api/export/reports/email -> export.reports.email
 GET /api/export/statements/batch -> export.statements.batch
 GET /api/export/statements/open-item -> export.statements.open-item
 GET /api/export/statements/open-item/pdf -> export.statements.open-item.pdf
@@ -342,10 +352,13 @@ GET /api/find -> find
 GET /api/fiscal-periods -> fiscal-periods.list
 POST /api/fiscal-periods -> fiscal-periods.create
 PATCH /api/fiscal-periods/[id] -> fiscal-periods.update
+DELETE /api/fiscal-periods/[id] -> fiscal-periods.delete
 GET /api/fixed-assets -> fixed-assets.list
 POST /api/fixed-assets -> fixed-assets.create
 GET /api/fixed-assets/[id] -> fixed-assets.get
 POST /api/fixed-assets/[id] -> fixed-assets.action
+PATCH /api/fixed-assets/[id] -> fixed-assets.update
+DELETE /api/fixed-assets/[id] -> fixed-assets.delete
 GET /api/form-templates -> form-templates.list
 POST /api/form-templates -> form-templates.create
 GET /api/form-templates/[id] -> form-templates.get
@@ -362,6 +375,7 @@ GET /api/handshake -> handshake
 POST /api/import -> import
 POST /api/import/csv-preview -> import.csv-preview
 POST /api/import/extract -> import.extract
+GET /api/import/history -> import.history
 POST /api/import/qb -> import.qb
 GET /api/import/rebuild -> import.rebuild
 POST /api/import/rebuild -> import.rebuild.run
@@ -476,10 +490,12 @@ PATCH /api/loans/[id] -> loans.update
 DELETE /api/loans/[id] -> loans.delete
 POST /api/loans/[id]/payments -> loans.payments
 DELETE /api/loans/[id]/payments -> loans.payments.delete
+POST /api/loans/[id]/restore -> loans.restore
 POST /api/loans/[id]/what-if -> loans.by-id.what-if
 POST /api/loans/what-if -> loans.what-if
 GET /api/locations -> locations.list
 POST /api/locations -> locations.create
+PUT /api/locations/[id] -> locations.edit
 PATCH /api/locations/[id] -> locations.update
 GET /api/memorized-reports -> memorized-reports.list
 POST /api/memorized-reports -> memorized-reports.create
@@ -494,6 +510,7 @@ POST /api/memorized-reports/process -> memorized-reports.process
 POST /api/merge -> merge
 GET /api/mileage -> mileage.list
 POST /api/mileage -> mileage.create
+PATCH /api/mileage/[id] -> mileage.update
 DELETE /api/mileage/[id] -> mileage.delete
 GET /api/month-end-close -> month-end-close
 POST /api/month-end-close/close -> month-end-close.close
@@ -522,6 +539,7 @@ POST /api/payments/[id] -> payments.action
 PUT /api/payments/[id] -> payments.replace
 PATCH /api/payments/[id] -> payments.update
 DELETE /api/payments/[id] -> payments.delete
+GET /api/payments/[id]/adjacent -> payments.adjacent
 GET /api/payments/credits -> payments.credits
 GET /api/payments/discounts -> payments.discounts
 GET /api/payments/journal-items -> payments.journal-items
@@ -754,6 +772,8 @@ GET /api/smart-defaults/expenses -> smart-defaults.expenses
 GET /api/smart-defaults/sales -> smart-defaults.sales
 GET /api/tax-agencies -> tax-agencies.list
 POST /api/tax-agencies -> tax-agencies.create
+PATCH /api/tax-agencies/[id] -> tax-agencies.update
+DELETE /api/tax-agencies/[id] -> tax-agencies.delete
 GET /api/tax-rates -> tax-rates.list
 POST /api/tax-rates -> tax-rates.create
 PATCH /api/tax-rates/[id] -> tax-rates.update
@@ -817,6 +837,7 @@ DELETE /api/vendors/[id] -> vendors.delete
 GET /api/vendors/bulk -> vendors.bulk
 POST /api/vendors/bulk -> vendors.bulk.save
 GET /api/why-changed -> why-changed
+GET /api/year-end-close -> year-end-close.status
 POST /api/year-end-close -> year-end-close
 SHELL createCompanyFlow -> shell.company.new
 SHELL openCompanyFlow -> shell.company.open

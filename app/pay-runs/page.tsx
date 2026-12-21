@@ -1,12 +1,22 @@
 'use client';
 
 /**
- * Pay Runs — batch payroll (QB "Scheduled Payroll" parity).
+ * Pay Runs — batch payroll (QB "Pay Employees").
+ *
+ * The pay schedule is the pay frequency (Preferences > Payroll & Employees, or the Frequency box)
+ * carried on from the last run: the screen shows the next pay date and period and whether that
+ * payroll is due (lib/paySchedule.ts), and "Use these dates" fills them in. There are no named
+ * schedules for groups of employees, as QB "Scheduled Payroll" has, and the due payroll is said
+ * on this screen only.
  *
  * Pick a pay date + period, check off employees (hours/amounts editable per row,
  * defaults from the employee's pay rate), optionally pull unpaid time entries for
- * the period into hourly checks, run the batch, and review the per-employee
- * result summary. Past runs list below with their paychecks expanded on click.
+ * the period into hourly checks, give each check its deductions (401(k), health insurance,
+ * garnishments: typed, or copied from the employee's last paycheck), run the batch, and review
+ * the per-employee result summary. Past runs list below with their paychecks expanded on click.
+ * "Preview taxes" works out each selected check on the server first (taxes, deductions, net pay),
+ * saving nothing (lib/payRunPreview.ts).
+ * "Print paychecks later" puts every check that posts in the Print Checks queue.
  */
 import { Fragment, useEffect, useState } from 'react';
 // wave2 prefs: Payroll & Employees > pay period + standard hours drive the defaults.
@@ -44,6 +54,20 @@ import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatDate, todayISO } from '@/lib/dates';
 import Decimal from 'decimal.js';
+import { PaycheckDeductions } from '@/components/PaycheckDeductions';
+import {
+  deductionRowsBlank,
+  lastPaycheckCandidates,
+  deductionLinesForRequest,
+  deductionRowsProblem,
+  deductionsFromPaycheckLines,
+  refreshPercentDeductions,
+  deductionsTotal,
+  type DeductionItem,
+  type DeductionRow,
+} from '@/lib/paycheckDeductions';
+import { nextPayRun } from '@/lib/paySchedule';
+import { payRunPreviewBody, type PayRunPaycheckPreview } from '@/lib/payRunPreview';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -65,6 +89,20 @@ interface RowState {
   timeEntryIds: string[];
   pulledHours: string | null;
   pulling: boolean;
+  /** This check's deductions (lib/paycheckDeductions.ts). */
+  deductions: DeductionRow[];
+  /** Earning payroll item of the wages: they post to its expense account ('' = the default account). */
+  payrollItemId: string;
+  /** The deductions editor under the row is open. */
+  showDeductions: boolean;
+  /** The last paycheck's deductions are being fetched. */
+  copying: boolean;
+  /**
+   * The pay date of the paycheck this screen just posted for the employee. Such a row comes back
+   * unticked: it used to come back ticked with default hours, so running again for the one
+   * employee who had failed paid everyone else a second time.
+   */
+  paidOn: string | null;
 }
 
 interface PayRunPaycheck {
@@ -99,6 +137,16 @@ interface RunResult {
   warning?: string;
   /** Calculation notes (state withholding not set up, nearest-year tables, local taxes). */
   notes?: string[];
+  /** The check is waiting in Print Checks (the run was made with Print later). */
+  toPrint?: boolean;
+}
+
+/** One employee's line of "Preview taxes": the server's figures, or why the check cannot be worked out. */
+interface PreviewRow {
+  employeeId: string;
+  name: string;
+  figures?: PayRunPaycheckPreview;
+  error?: string;
 }
 
 interface UnpaidTime {
@@ -138,6 +186,11 @@ function emptyRow(emp: Employee): RowState {
     timeEntryIds: [],
     pulledHours: null,
     pulling: false,
+    deductions: [],
+    payrollItemId: '',
+    showDeductions: false,
+    copying: false,
+    paidOn: null,
   };
 }
 
@@ -148,12 +201,15 @@ function emptyRow(emp: Employee): RowState {
 export default function PayRunsPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [runs, setRuns] = useState<PayRunSummary[]>([]);
+  const [payrollItems, setPayrollItems] = useState<DeductionItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [payDate, setPayDate] = useState(todayISO());
   const [periodStart, setPeriodStart] = useState('');
   const [periodEnd, setPeriodEnd] = useState('');
   const [memo, setMemo] = useState('');
+  // Print later: the checks wait in Print Checks, which assigns their numbers (QB "To be printed").
+  const [toPrint, setToPrint] = useState(false);
   const [periodsPerYear, setPeriodsPerYear] = useState('26');
   const prefs = usePreferences();
   useEffect(() => {
@@ -177,19 +233,26 @@ export default function PayRunsPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<RunResult[] | null>(null);
+  // "Preview taxes": each selected check worked out by the server, nothing saved. `key` is what
+  // was previewed; once the run is changed the old figures are no longer shown as its own.
+  const [preview, setPreview] = useState<{ key: string; rows: PreviewRow[] } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
 
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
 
   async function fetchAll() {
     setLoading(true);
     try {
-      const [empData, runData] = await Promise.all([
+      const [empData, runData, itemData] = await Promise.all([
         api.get<Employee[]>('/api/employees'),
         api.get<PayRunSummary[]>('/api/payroll/pay-runs'),
+        // Without the items a deduction can still be typed as a custom (after-tax) line.
+        api.get<DeductionItem[]>('/api/payroll-items').catch(() => [] as DeductionItem[]),
       ]);
       const active = empData.filter((e) => e.isActive);
       setEmployees(active);
       setRuns(runData);
+      setPayrollItems(itemData);
       setRows((prev) => {
         const next: Record<string, RowState> = {};
         for (const e of active) next[e.id] = prev[e.id] ?? emptyRow(e);
@@ -211,6 +274,21 @@ export default function PayRunsPage() {
     setRows((prev) => ({ ...prev, [empId]: { ...prev[empId], ...patch } }));
   }
 
+  /** A change to what the employee is paid (hours, amount, pulled time): percent deductions follow the new gross. */
+  function updatePay(emp: Employee, patch: Partial<RowState>) {
+    setRows((prev) => {
+      const before = prev[emp.id];
+      const after = { ...before, ...patch };
+      return {
+        ...prev,
+        [emp.id]: {
+          ...after,
+          deductions: refreshPercentDeductions(after.deductions, payrollItems, estimatedGross(emp, before), estimatedGross(emp, after)),
+        },
+      };
+    });
+  }
+
   // ---- Pull unpaid time entries for the period into a row ----
 
   async function pullTime(emp: Employee) {
@@ -228,7 +306,7 @@ export default function PayRunsPage() {
         updateRow(emp.id, { pulling: false });
         return;
       }
-      updateRow(emp.id, {
+      updatePay(emp, {
         pulling: false,
         selected: true,
         hours: data.totalHours,
@@ -254,6 +332,80 @@ export default function PayRunsPage() {
     });
   }
 
+  // ---- Deductions: the same ones as the employee's last paycheck ----
+
+  /** The deduction rows of the employee's newest paycheck (null when there is none). */
+  async function lastDeductions(emp: Employee): Promise<{ rows: DeductionRow[]; dropped: string[] } | null> {
+    const checks = await api.get<Array<{ id: string; payDate?: string | null; entryType?: string | null; isVoid?: boolean | null }>>(
+      `/api/payroll?employeeId=${emp.id}`,
+    );
+    // The newest real paycheck on or before this run's pay date; one written without deductions
+    // (a bonus check) gives way to the one before it (lib/paycheckDeductions.ts).
+    let first: { rows: DeductionRow[]; dropped: string[] } | null = null;
+    for (const id of lastPaycheckCandidates(checks, payDate)) {
+      const pc = await api.get<{ lines: Array<{ kind: string; name: string; amount: string; payrollItemId: string | null }> }>(`/api/payroll/${id}`);
+      const got = deductionsFromPaycheckLines(pc.lines, payrollItems, rows[emp.id] ? estimatedGross(emp, rows[emp.id]) : null);
+      first ??= got;
+      if (pc.lines.some((l) => l.kind === 'deduction')) return got;
+    }
+    return first;
+  }
+
+  async function copyLastDeductions(emp: Employee) {
+    updateRow(emp.id, { copying: true });
+    try {
+      const got = await lastDeductions(emp);
+      if (!got) {
+        toast(`${emp.firstName} ${emp.lastName} has no earlier paycheck to copy from.`, 'info');
+      } else {
+        updateRow(emp.id, { deductions: got.rows, showDeductions: true });
+        toast(
+          got.rows.length === 0
+            ? `The last paycheck of ${emp.firstName} ${emp.lastName} had no deductions.`
+            : `Copied ${got.rows.length} deduction${got.rows.length === 1 ? '' : 's'} from the last paycheck.` +
+                (got.dropped.length ? ` Left out (payroll item no longer in use): ${got.dropped.join(', ')}.` : ''),
+          got.dropped.length ? 'danger' : 'success',
+        );
+      }
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Could not read the last paycheck's deductions.", 'danger');
+    } finally {
+      updateRow(emp.id, { copying: false });
+    }
+  }
+
+  const [copyingAll, setCopyingAll] = useState(false);
+  /** Every selected employee who has no deductions typed yet gets the last paycheck's. */
+  async function copyLastDeductionsForAll() {
+    setCopyingAll(true);
+    let filled = 0;
+    const dropped: string[] = [];
+    try {
+      for (const emp of employees) {
+        const row = rows[emp.id];
+        // A line added and left blank is still "no deductions typed yet".
+        if (!row?.selected || !deductionRowsBlank(row.deductions)) continue;
+        const got = await lastDeductions(emp).catch(() => null);
+        if (!got || got.rows.length === 0) {
+          if (got?.dropped.length) dropped.push(...got.dropped.map((n) => `${n} (${emp.firstName} ${emp.lastName})`));
+          continue;
+        }
+        updateRow(emp.id, { deductions: got.rows });
+        dropped.push(...got.dropped.map((n) => `${n} (${emp.firstName} ${emp.lastName})`));
+        filled += 1;
+      }
+      toast(
+        (filled === 0
+          ? 'No deductions to copy: no selected employee has an earlier paycheck with deductions.'
+          : `Deductions copied from the last paycheck for ${filled} employee${filled === 1 ? '' : 's'}. Check them before you run payroll.`) +
+          (dropped.length ? ` Left out (payroll item no longer in use): ${dropped.join(', ')}.` : ''),
+        dropped.length ? 'danger' : filled === 0 ? 'info' : 'success',
+      );
+    } finally {
+      setCopyingAll(false);
+    }
+  }
+
   // ---- Per-row gross estimate ----
 
   function estimatedGross(emp: Employee, row: RowState): Decimal | null {
@@ -272,10 +424,82 @@ export default function PayRunsPage() {
   }
 
   const selectedEmployees = employees.filter((e) => rows[e.id]?.selected);
+  /** Paid by this screen for the pay date now shown. */
+  const paidAlready = (id: string) => !!rows[id]?.paidOn && rows[id].paidOn === payDate;
+  const unpaidEmployees = employees.filter((e) => !paidAlready(e.id));
+  const paidAgain = selectedEmployees.filter((e) => paidAlready(e.id));
   const totalEstimate = selectedEmployees.reduce((sum, e) => {
     const est = estimatedGross(e, rows[e.id]);
     return est ? sum.plus(est) : sum;
   }, new Decimal(0));
+  const totalDeductions = selectedEmployees.reduce((sum, e) => sum.plus(deductionsTotal(rows[e.id].deductions)), new Decimal(0));
+  /** Earning payroll items a line's wages can post through (Salary, Hourly, Officer wages...). */
+  const earningItems = payrollItems.filter((i) => i.kind === 'earning' && i.isActive !== false);
+  /** The schedule's next pay run: the frequency shown, carried on from the last run that paid someone. */
+  const next = nextPayRun(runs, Number(periodsPerYear) || 26, todayISO());
+  const nextShown =
+    !!next && payDate === next.payDate && periodStart === (next.periodStart ?? '') && periodEnd === (next.periodEnd ?? '');
+  const dayCount = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+
+  /** Checks the deductions before the confirmation opens, so a half-typed line is not lost in the run. */
+  function askToRun() {
+    for (const e of selectedEmployees) {
+      const problem = deductionRowsProblem(rows[e.id].deductions);
+      if (problem) {
+        updateRow(e.id, { showDeductions: true });
+        toast(`${e.firstName} ${e.lastName}: ${problem}`, 'danger');
+        return;
+      }
+    }
+    setConfirmOpen(true);
+  }
+
+  // ---- Preview taxes ----
+
+  /**
+   * Each selected employee's check as the run will post it (lib/payRunPreview.ts builds the
+   * earning line the way the run does), or the reason the run would refuse it.
+   */
+  function previewRequests() {
+    const run = { payDate, periodStart, periodEnd, periodsPerYear: Number(periodsPerYear) || 26 };
+    return selectedEmployees.map((e) => {
+      const row = rows[e.id];
+      const problem = deductionRowsProblem(row.deductions);
+      return {
+        emp: e,
+        built: problem ? { problem } : payRunPreviewBody(e.id, e, row, deductionLinesForRequest(row.deductions), run),
+      };
+    });
+  }
+  const previewKey = JSON.stringify(previewRequests().map((p) => [p.emp.id, p.built]));
+
+  /** Asks the server to work out every selected check (POST /api/payroll?preview=true); nothing is saved. */
+  async function handlePreview() {
+    const requests = previewRequests();
+    const key = JSON.stringify(requests.map((p) => [p.emp.id, p.built]));
+    setPreviewing(true);
+    try {
+      const out = await Promise.all(
+        requests.map(async ({ emp, built }): Promise<PreviewRow> => {
+          const name = `${emp.firstName} ${emp.lastName}`;
+          if (!('body' in built)) return { employeeId: emp.id, name, error: built.problem };
+          try {
+            const figures = await api.post<PayRunPaycheckPreview>('/api/payroll?preview=true', built.body);
+            return { employeeId: emp.id, name, figures };
+          } catch (err) {
+            return { employeeId: emp.id, name, error: err instanceof ApiError ? err.message : 'Could not work out this paycheck.' };
+          }
+        }),
+      );
+      setPreview({ key, rows: out });
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  const previewShown = preview && preview.key === previewKey ? preview.rows : null;
+  const previewTotal = (field: 'grossPay' | 'totalTaxes' | 'totalDeductions' | 'netPay' | 'totalEmployerTaxes') =>
+    (previewShown ?? []).reduce((sum, p) => (p.figures ? sum.plus(toDec(p.figures[field])) : sum), new Decimal(0)).toFixed(2);
 
   // ---- Run ----
 
@@ -288,6 +512,7 @@ export default function PayRunsPage() {
         periodEnd: periodEnd || undefined,
         memo: memo.trim() || undefined,
         periodsPerYear: Number(periodsPerYear) || 26,
+        toPrint: toPrint || undefined,
         employees: selectedEmployees.map((e) => {
           const row = rows[e.id];
           return {
@@ -295,15 +520,21 @@ export default function PayRunsPage() {
             hours: row.timeEntryIds.length === 0 && row.hours ? row.hours : undefined,
             amount: row.amount || undefined,
             timeEntryIds: row.timeEntryIds.length > 0 ? row.timeEntryIds : undefined,
+            deductions: deductionLinesForRequest(row.deductions),
+            payrollItemId: row.payrollItemId || undefined,
           };
         }),
       };
       const data = await api.post<{ results: RunResult[] }>('/api/payroll/pay-runs', body);
       setResults(data.results);
+      setPreview(null); // the previewed checks are posted now (or refused, with the reason in the results)
       const failed = data.results.filter((r) => !r.ok).length;
+      const queued = data.results.filter((r) => r.ok && r.toPrint).length;
       toast(
         failed === 0
-          ? `Pay run complete — ${data.results.length} paycheck${data.results.length === 1 ? '' : 's'} posted`
+          ? `Pay run complete — ${data.results.length} paycheck${data.results.length === 1 ? '' : 's'} posted${
+              queued ? `; ${queued} waiting in Print Checks` : ''
+            }`
           : `Pay run finished with ${failed} failure${failed === 1 ? '' : 's'}`,
         failed === 0 ? 'success' : 'danger',
       );
@@ -314,7 +545,8 @@ export default function PayRunsPage() {
         for (const r of data.results) {
           if (r.ok && next[r.employeeId]) {
             const emp = employees.find((e) => e.id === r.employeeId);
-            next[r.employeeId] = emp ? emptyRow(emp) : next[r.employeeId];
+            // Paid: cleared and UNTICKED, so the next Run Payroll does not pay them again.
+            next[r.employeeId] = emp ? { ...emptyRow(emp), selected: false, paidOn: payDate } : next[r.employeeId];
           }
         }
         return next;
@@ -372,6 +604,7 @@ export default function PayRunsPage() {
                     <XCircle className="h-4 w-4 text-red-500" />
                   )}
                   <span className="text-sm font-medium text-navy">{r.employeeName}</span>
+                  {r.ok && r.toPrint && <Badge tone="neutral">To print</Badge>}
                   {r.warning && <Badge tone="warning">{r.warning}</Badge>}
                   {(r.notes ?? []).map((n) => (
                     <span key={n} className="text-[11px] text-amber-700">{n}</span>
@@ -387,6 +620,15 @@ export default function PayRunsPage() {
               </div>
             ))}
           </div>
+          {results.some((r) => r.ok && r.toPrint) && (
+            <p className="mt-3 text-sm text-navy/70">
+              The paychecks marked To print are waiting in{' '}
+              <Link href="/print-checks" className="text-electric hover:underline">
+                Print Checks
+              </Link>
+              , which assigns their check numbers when they print.
+            </p>
+          )}
         </Card>
       )}
 
@@ -397,6 +639,43 @@ export default function PayRunsPage() {
             New Pay Run
           </h2>
         </div>
+        {next && (
+          <div className="px-5 pb-3" aria-label="Next pay run">
+            <p className="flex flex-wrap items-center gap-2 text-sm text-navy">
+              <span>
+                Next pay date: <strong>{formatDate(next.payDate)}</strong>
+                {next.periodStart && next.periodEnd && (
+                  <> for the period {formatDate(next.periodStart)} to {formatDate(next.periodEnd)}</>
+                )}
+              </span>
+              <Badge tone={next.daysUntil < 0 ? 'danger' : next.daysUntil === 0 ? 'warning' : 'neutral'}>
+                {next.daysUntil < 0
+                  ? `Overdue by ${dayCount(-next.daysUntil)}`
+                  : next.daysUntil === 0
+                    ? 'Due today'
+                    : `Due in ${dayCount(next.daysUntil)}`}
+              </Badge>
+              {!nextShown && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setPayDate(next.payDate);
+                    setPeriodStart(next.periodStart ?? '');
+                    setPeriodEnd(next.periodEnd ?? '');
+                  }}
+                >
+                  Use these dates
+                </Button>
+              )}
+            </p>
+            <p className="text-xs text-navy/50 mt-0.5">
+              {(FREQUENCIES.find((f) => f.value === periodsPerYear)?.label ?? 'Pay frequency').replace(/ \(\d+\)$/, '')} after
+              the pay run of {formatDate(next.after)}. The frequency comes from Preferences (Payroll &amp; Employees) or the
+              Frequency box below.
+            </p>
+          </div>
+        )}
         <div className="px-5 pb-4">
           <div className="grid grid-cols-5 gap-3 mb-4">
             <div>
@@ -448,6 +727,15 @@ export default function PayRunsPage() {
               />
             </div>
           </div>
+          <label className="-mt-2 mb-4 flex items-center gap-2 text-sm text-navy/70">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-electric"
+              checked={toPrint}
+              onChange={(e) => setToPrint(e.target.checked)}
+            />
+            Print paychecks later (check numbers are assigned in Print Checks)
+          </label>
 
           {loading ? (
             <div className="p-8 flex justify-center text-electric">
@@ -473,11 +761,14 @@ export default function PayRunsPage() {
                       <input
                         type="checkbox"
                         className="accent-electric"
-                        checked={selectedEmployees.length === employees.length}
+                        aria-label="Select all employees not yet paid for this pay date"
+                        checked={unpaidEmployees.length > 0 && unpaidEmployees.every((e) => rows[e.id]?.selected)}
                         onChange={(e) =>
                           setRows((prev) => {
                             const next = { ...prev };
-                            for (const emp of employees) {
+                            // "All" is everyone not yet paid for this pay date; someone just paid
+                            // is ticked again only by their own box.
+                            for (const emp of unpaidEmployees) {
                               next[emp.id] = { ...next[emp.id], selected: e.target.checked };
                             }
                             return next;
@@ -490,6 +781,7 @@ export default function PayRunsPage() {
                     <Th numeric>Hours</Th>
                     <Th numeric>Amount Override</Th>
                     <Th>Time</Th>
+                    <Th>Deductions</Th>
                     <Th numeric>Est. Gross</Th>
                   </tr>
                 </thead>
@@ -499,8 +791,11 @@ export default function PayRunsPage() {
                     if (!row) return null;
                     const est = estimatedGross(emp, row);
                     const hoursEditable = emp.payType === 'hourly' && !row.amount;
+                    const dedTotal = deductionsTotal(row.deductions);
+                    const who = `${emp.firstName} ${emp.lastName}`;
                     return (
-                      <Tr key={emp.id} className={row.selected ? undefined : 'opacity-50'}>
+                      <Fragment key={emp.id}>
+                      <Tr className={row.selected ? undefined : 'opacity-50'}>
                         <Td>
                           <input
                             type="checkbox"
@@ -511,11 +806,31 @@ export default function PayRunsPage() {
                         </Td>
                         <Td className="font-semibold text-navy">
                           {emp.firstName} {emp.lastName}
+                          {row.paidOn === payDate && (
+                            <span className="ml-2">
+                              <Badge tone="success">Paid {formatDate(row.paidOn)}</Badge>
+                            </span>
+                          )}
                         </Td>
                         <Td className="text-navy/70 text-sm">
                           {PAY_TYPE_LABELS[emp.payType]} — {formatCurrency(emp.payRate)}
                           {emp.payType === 'hourly' && <span className="text-navy/40 text-xs">/hr</span>}
                           {emp.payType === 'salary' && <span className="text-navy/40 text-xs">/yr</span>}
+                          {earningItems.length > 0 && (
+                            // The earning payroll item decides which expense account the wages post to.
+                            <Select
+                              aria-label={`Wage item, ${who}`}
+                              title="Payroll item: the wages post to its expense account"
+                              className="mt-1 w-44 text-xs"
+                              value={row.payrollItemId}
+                              onChange={(e) => updateRow(emp.id, { payrollItemId: e.target.value })}
+                            >
+                              <option value="">Default wage account</option>
+                              {earningItems.map((i) => (
+                                <option key={i.id} value={i.id}>{i.name}</option>
+                              ))}
+                            </Select>
+                          )}
                         </Td>
                         <Td numeric>
                           <Input
@@ -526,7 +841,7 @@ export default function PayRunsPage() {
                             value={row.hours}
                             disabled={!hoursEditable || row.timeEntryIds.length > 0}
                             placeholder={emp.payType === 'hourly' ? '80' : '—'}
-                            onChange={(e) => updateRow(emp.id, { hours: e.target.value })}
+                            onChange={(e) => updatePay(emp, { hours: e.target.value })}
                           />
                         </Td>
                         <Td numeric>
@@ -537,7 +852,7 @@ export default function PayRunsPage() {
                             className="w-28 text-right ml-auto"
                             value={row.amount}
                             placeholder={emp.payType === 'commission' ? 'required' : 'optional'}
-                            onChange={(e) => updateRow(emp.id, { amount: e.target.value })}
+                            onChange={(e) => updatePay(emp, { amount: e.target.value })}
                           />
                         </Td>
                         <Td>
@@ -571,10 +886,44 @@ export default function PayRunsPage() {
                             </Button>
                           )}
                         </Td>
+                        <Td>
+                          <button
+                            type="button"
+                            className="text-xs text-electric hover:underline whitespace-nowrap"
+                            aria-expanded={row.showDeductions}
+                            aria-label={`Deductions, ${who}`}
+                            onClick={() => updateRow(emp.id, { showDeductions: !row.showDeductions })}
+                          >
+                            {row.deductions.length === 0
+                              ? 'Add'
+                              : `${row.deductions.length} · ${formatCurrency(dedTotal.toFixed(2))}`}
+                          </button>
+                        </Td>
                         <Td numeric className="font-mono text-navy">
                           {est ? formatCurrency(est.toFixed(2)) : <span className="text-red-500 text-xs">needs amount</span>}
                         </Td>
                       </Tr>
+                      {row.showDeductions && (
+                        <Tr className="bg-slate-50/60">
+                          <Td />
+                          <Td colSpan={7}>
+                            <div className="max-w-3xl py-1">
+                              <PaycheckDeductions
+                                rows={row.deductions}
+                                onChange={(deductions) => updateRow(emp.id, { deductions })}
+                                items={payrollItems}
+                                gross={est}
+                                label={`Deductions from this paycheck: ${who}`}
+                                who={who}
+                              />
+                              <Button variant="ghost" size="sm" loading={row.copying} onClick={() => copyLastDeductions(emp)}>
+                                Same as last paycheck
+                              </Button>
+                            </div>
+                          </Td>
+                        </Tr>
+                      )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
@@ -586,18 +935,101 @@ export default function PayRunsPage() {
                   <span className="font-mono font-semibold text-navy">
                     {formatCurrency(totalEstimate.toFixed(2))}
                   </span>
+                  {totalDeductions.greaterThan(0) && (
+                    <>
+                      , deductions{' '}
+                      <span className="font-mono font-semibold text-navy">{formatCurrency(totalDeductions.toFixed(2))}</span>
+                    </>
+                  )}
                   <span className="text-xs text-navy/40 ml-2">
                     (taxes auto-withheld per W-4; failures are reported per employee)
                   </span>
                 </p>
-                <Button
-                  onClick={() => setConfirmOpen(true)}
-                  disabled={selectedEmployees.length === 0 || !payDate}
-                >
-                  <Play className="h-4 w-4" />
-                  Run Payroll
-                </Button>
+                <span className="inline-flex gap-2">
+                  <Button
+                    variant="secondary"
+                    loading={copyingAll}
+                    disabled={selectedEmployees.length === 0}
+                    title="Fill in each selected employee's deductions from their last paycheck (employees who already have deductions typed here are left alone)"
+                    onClick={copyLastDeductionsForAll}
+                  >
+                    Deductions as last time
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    loading={previewing}
+                    disabled={selectedEmployees.length === 0 || !payDate}
+                    title="Work out each selected paycheck (taxes, deductions and net pay) without saving anything"
+                    onClick={handlePreview}
+                  >
+                    Preview taxes
+                  </Button>
+                  <Button onClick={askToRun} disabled={selectedEmployees.length === 0 || !payDate}>
+                    <Play className="h-4 w-4" />
+                    Run Payroll
+                  </Button>
+                </span>
               </div>
+              {preview && (
+                <section className="mt-4" aria-label="Paycheck preview">
+                  <h3 className="text-sm font-semibold text-navy/60 uppercase tracking-wide mb-2">Paycheck Preview</h3>
+                  {!previewShown ? (
+                    <p className="text-sm text-navy/60">
+                      The pay run was changed after the preview. Click Preview taxes again to see the new figures.
+                    </p>
+                  ) : (
+                    <>
+                      <Table>
+                        <thead>
+                          <tr>
+                            <Th>Employee</Th>
+                            <Th numeric>Gross</Th>
+                            <Th numeric>Employee Taxes</Th>
+                            <Th numeric>Deductions</Th>
+                            <Th numeric>Net Pay</Th>
+                            <Th numeric>Employer Taxes</Th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {previewShown.map((p) => (
+                            <Tr key={p.employeeId}>
+                              <Td className="font-semibold text-navy">
+                                {p.name}
+                                {(p.figures?.notes ?? []).map((n) => (
+                                  <div key={n} className="text-[11px] font-normal text-amber-700">{n}</div>
+                                ))}
+                              </Td>
+                              {p.figures ? (
+                                <>
+                                  <Td numeric className="font-mono text-navy">{formatCurrency(p.figures.grossPay)}</Td>
+                                  <Td numeric className="font-mono text-navy">{formatCurrency(p.figures.totalTaxes)}</Td>
+                                  <Td numeric className="font-mono text-navy">{formatCurrency(p.figures.totalDeductions)}</Td>
+                                  <Td numeric className="font-mono font-semibold text-navy">{formatCurrency(p.figures.netPay)}</Td>
+                                  <Td numeric className="font-mono text-navy/70">{formatCurrency(p.figures.totalEmployerTaxes)}</Td>
+                                </>
+                              ) : (
+                                <Td colSpan={5} className="text-xs text-red-600">{p.error}</Td>
+                              )}
+                            </Tr>
+                          ))}
+                          <Tr className="font-semibold">
+                            <Td className="text-navy">Total</Td>
+                            <Td numeric className="font-mono text-navy">{formatCurrency(previewTotal('grossPay'))}</Td>
+                            <Td numeric className="font-mono text-navy">{formatCurrency(previewTotal('totalTaxes'))}</Td>
+                            <Td numeric className="font-mono text-navy">{formatCurrency(previewTotal('totalDeductions'))}</Td>
+                            <Td numeric className="font-mono text-navy">{formatCurrency(previewTotal('netPay'))}</Td>
+                            <Td numeric className="font-mono text-navy/70">{formatCurrency(previewTotal('totalEmployerTaxes'))}</Td>
+                          </Tr>
+                        </tbody>
+                      </Table>
+                      <p className="text-xs text-navy/50 mt-1">
+                        Nothing was saved. Each check is worked out again when the run posts.
+                        {previewShown.some((p) => p.error) && ' The total leaves out the checks that could not be worked out.'}
+                      </p>
+                    </>
+                  )}
+                </section>
+              )}
             </>
           )}
         </div>
@@ -678,7 +1110,15 @@ export default function PayRunsPage() {
       <ConfirmDialog
         open={confirmOpen}
         title="Run payroll?"
-        message={`Post ${selectedEmployees.length} paycheck${selectedEmployees.length === 1 ? '' : 's'} dated ${payDate} (estimated gross ${formatCurrency(totalEstimate.toFixed(2))})? Taxes are withheld automatically; each check posts to the GL.`}
+        message={`Post ${selectedEmployees.length} paycheck${selectedEmployees.length === 1 ? '' : 's'} dated ${payDate} (estimated gross ${formatCurrency(totalEstimate.toFixed(2))}${
+          totalDeductions.greaterThan(0) ? `, deductions ${formatCurrency(totalDeductions.toFixed(2))}` : ', no deductions'
+        })? Taxes are withheld automatically; each check posts to the GL.${
+          toPrint ? ' The checks wait in Print Checks to be printed, where their numbers are assigned.' : ''
+        }${
+          paidAgain.length
+            ? ` ${paidAgain.map((e) => `${e.firstName} ${e.lastName}`).join(', ')} already ${paidAgain.length === 1 ? 'has' : 'have'} a paycheck dated ${payDate} from this screen: this posts a second one.`
+            : ''
+        }`}
         confirmLabel="Run Payroll"
         loading={running}
         onConfirm={handleRun}

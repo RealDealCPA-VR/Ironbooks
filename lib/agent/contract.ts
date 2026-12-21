@@ -65,7 +65,7 @@ export interface OperationPreview {
   ledger: ChangePreview | null;
   /** Field-level changes from the audit rows, sensitive values masked. */
   records: RecordDiff[];
-  /** What would leave the database: emails, saved files, print jobs, calls to other computers. */
+  /** What would leave the database: emails, saved files, calls to other computers. */
   effects: EffectPreview[];
   /** Warnings the route raised (each names the flag that would accept it). */
   warnings: WarningPreview[];
@@ -599,6 +599,13 @@ export interface AgentVerbs {
   get_file: { args: { fileId: string }; answer: { file: StagedFile; base64: string } };
   /** Class 'file': asks. Runs the built-in operation "files.save". */
   save_file: { args: { fileId: string; folder: string; name?: string; requestId: string; reason?: string }; answer: AgentOperationAnswer };
+  /**
+   * Removes one of the agent's own staged files, or stops one of its unfinished uploads, by its file
+   * id or upload id (lib/agent/files.ts removeStagedFile), so its room is free at once instead of a
+   * day later. Only the agent's own staging folder is ever touched: nothing in the books, and never
+   * another agent's file. Asks nobody. An id it does not hold answers NOT_FOUND.
+   */
+  remove_file: { args: { fileId: string }; answer: { fileId: string; removed: true } };
 }
 export type AgentVerb = keyof AgentVerbs;
 export const AGENT_VERBS: readonly AgentVerb[] = [
@@ -612,6 +619,7 @@ export const AGENT_VERBS: readonly AgentVerb[] = [
   'upload_file',
   'get_file',
   'save_file',
+  'remove_file',
 ];
 export type HandleVerb = (ctx: ServiceContext, verb: AgentVerb, args: unknown) => Promise<unknown>;
 

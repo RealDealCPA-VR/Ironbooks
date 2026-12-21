@@ -223,9 +223,3 @@ export function describeError(err: unknown, fallback = 'That didn’t work.'): F
       };
   }
 }
-
-/** One-line form ("message — next step") for places that can only show a string. */
-export function friendlyErrorText(err: unknown, fallback?: string): string {
-  const f = describeError(err, fallback);
-  return `${f.message} ${f.nextStep}`;
-}

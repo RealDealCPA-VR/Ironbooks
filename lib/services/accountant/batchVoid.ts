@@ -61,13 +61,15 @@ import { voidVendorCredit } from '../vendorCredits';
 import { voidPaycheck } from '../payroll';
 import { voidTransfer } from '../transfers';
 import { voidItemReceipt } from '../itemReceipts';
+import { voidReport } from '../expenseReports';
 import { createEstimate, deleteEstimate, updateEstimateStatus, voidEstimate } from '../estimates';
 import { createSalesOrder, deleteSalesOrder, updateStatus as updateSalesOrderStatus, voidSalesOrder } from '../salesOrders';
 import { createPurchaseOrder, deletePurchaseOrder, updateStatus as updatePurchaseOrderStatus, voidPurchaseOrder } from '../purchaseOrders';
 import { voidJournalEntry } from '../posting';
 import { createManualEntry, paymentCheckOfEntry, voidEntry } from '../journal';
 import { voidPaymentCheck } from '../liabilityPayments';
-import { assertNotFifoTracked } from '../inventory';
+import { assertNotFifoTracked, valueRemainderAfter } from '../inventory';
+import { layerRoundingTolerance } from '../fifo';
 import { reverseSourceMovements, assertDefaultSiteQuantities } from '../inventorySites';
 import { refuseInAccountantCopy } from '../nonPostingDocs';
 import { type VersionedEntity, assertCurrentVersion } from '../concurrency';
@@ -91,6 +93,7 @@ export const BATCH_TXN_TYPES = [
   'transfer',
   'item_receipt',
   'inventory_adjustment',
+  'expense_report',
   'estimate',
   'sales_order',
   'purchase_order',
@@ -116,6 +119,7 @@ const VOID_AREA: Record<BatchTxnType, AccessRef> = {
   // Receive Items / Adjust Quantity have no Delete activity: the whole Inventory area (fail closed).
   item_receipt: 'inventory',
   inventory_adjustment: 'inventory',
+  expense_report: 'vendors.expense_reports',
   estimate: 'customers.estimates',
   sales_order: 'customers.sales_orders',
   purchase_order: 'vendors.purchase_orders',
@@ -136,6 +140,7 @@ export const BATCH_TXN_LABELS: Record<BatchTxnType, string> = {
   transfer: 'Transfer',
   item_receipt: 'Item Receipt',
   inventory_adjustment: 'Inventory Adjustment',
+  expense_report: 'Expense Report',
   estimate: 'Estimate',
   sales_order: 'Sales Order',
   purchase_order: 'Purchase Order',
@@ -157,6 +162,7 @@ const VERSION_ENTITY: Record<BatchTxnType, VersionedEntity | null> = {
   transfer: 'transfer',
   item_receipt: 'item_receipt',
   inventory_adjustment: 'journal_entry',
+  expense_report: 'expense_report',
   estimate: 'estimate',
   sales_order: 'sales_order',
   purchase_order: 'purchase_order',
@@ -199,6 +205,7 @@ const PREFIX_TYPE: Record<string, BatchTxnType> = {
   transfer: 'transfer',
   item_receipt: 'item_receipt',
   item: 'inventory_adjustment',
+  expense_report: 'expense_report',
 };
 
 /** sourceRef kinds of General Journal entries a user entered (deletable when posted). */
@@ -224,6 +231,7 @@ async function versionsFor(ctx: ServiceContext, rows: BatchTxnRow[]): Promise<vo
     transfer: schema.transfers,
     item_receipt: schema.itemReceipts,
     inventory_adjustment: schema.journalEntries,
+    expense_report: schema.expenseReports,
     estimate: schema.estimates,
     sales_order: schema.salesOrders,
     purchase_order: schema.purchaseOrders,
@@ -512,14 +520,34 @@ export async function voidInventoryAdjustment(ctx: ServiceContext, entryId: stri
       throw new ServiceError('CONFLICT', `The ${toAmountString(qtyChange)} units this adjustment added to ${item.name} have since been sold or used, so it can't be voided.`);
     }
     const newValue = qoh.times(avg).minus(valueChange);
-    const newAvg = newQty.isZero() ? Money.zero() : newValue.div(newQty);
+    // The void takes `valueChange` off the inventory account. When the stock left is worth less
+    // than that (units of this adjustment were removed at a lower average since), the item would
+    // end with a value the average cost cannot express: it used to be set to 0 and the account
+    // left negative with nothing on hand. Refuse, as a credit memo's restock reversal does.
+    if (newValue.lessThan(layerRoundingTolerance(qoh).negated())) {
+      throw new ServiceError(
+        'CONFLICT',
+        `${item.name} on hand is valued at ${toAmountString(Money.round2(qoh.times(avg)))}, less than the ${toAmountString(valueChange)} this adjustment added, so it can't be voided: units it added were sold or used at a lower cost since. Adjust the item's value instead (Adjust Quantity/Value on Hand).`,
+      );
+    }
+    // Nothing left on hand: the average stays (there is no quantity to derive one from) and the
+    // value the account still carries is kept on record as the item's value remainder, not
+    // dropped (it was: average 0, the account left with an amount no item explained).
+    const newAvg = newQty.isZero() ? avg : newValue.isNegative() ? Money.zero() : newValue.div(newQty);
+    const remainder = valueRemainderAfter(
+      { averageCost: item.averageCost ?? null, valueRemainder: item.valueRemainder ?? null, valueRemainderAvg: item.valueRemainderAvg ?? null },
+      qoh,
+      newQty,
+      newAvg,
+      valueChange.negated(),
+    );
     await voidJournalEntry(tx, entryId);
     // The new on-hand quantity first, then the site movements are reversed and the default site
     // re-checked against it (as invoices and receipts do): checked against the OLD quantity, a void
     // whose units were sold from the default site left that site negative.
     await tx.db
       .update(items)
-      .set({ quantityOnHand: newQty.toFixed(4), averageCost: (newAvg.isNegative() ? Money.zero() : newAvg).toFixed(4), updatedAt: new Date() })
+      .set({ quantityOnHand: newQty.toFixed(4), averageCost: newAvg.toFixed(4), ...remainder, updatedAt: new Date() })
       .where(eq(items.id, itemId));
     await reverseSourceMovements(tx, 'adjustment', entryId);
     await assertDefaultSiteQuantities(tx, [itemId]);
@@ -605,6 +633,9 @@ async function snapshotFor(ctx: ServiceContext, type: DeletedSnapshot['type'], i
         taxRateId: h.taxRateId ?? null,
         shipTo: h.shipTo ?? null,
         customerMessageId: h.customerMessageId ?? null,
+        // Its Rep and Project (0104), so a restored estimate still carries them to its invoice.
+        salesRepId: h.salesRepId ?? null,
+        jobId: h.jobId ?? null,
         toBePrinted: h.toBePrinted ?? false,
         toBeEmailed: h.toBeEmailed ?? false,
         status: String(h.status),
@@ -662,6 +693,9 @@ async function snapshotFor(ctx: ServiceContext, type: DeletedSnapshot['type'], i
       memo: h.memo,
       shipTo: h.shipTo ?? null,
       shipToCustomerId: h.shipToCustomerId ?? null,
+      // 0106: Ship Via and F.O.B. come back with the order.
+      shipVia: h.shipVia ?? null,
+      fob: h.fob ?? null,
       status: String(h.status),
       lines: lines.map((l) => ({ itemId: l.itemId, accountId: l.accountId, description: l.description, quantity: l.quantity, rate: l.rate, customerId: l.customerId, jobId: l.jobId, classId: l.classId })),
     },
@@ -801,6 +835,9 @@ async function voidOne(ctx: ServiceContext, type: BatchTxnType, id: string): Pro
       return 'void';
     case 'inventory_adjustment':
       await voidInventoryAdjustment(ctx, id);
+      return 'void';
+    case 'expense_report':
+      await voidReport(ctx, id);
       return 'void';
     case 'estimate':
       await voidEstimate(ctx, id);

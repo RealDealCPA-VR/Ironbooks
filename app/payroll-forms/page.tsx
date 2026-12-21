@@ -24,6 +24,10 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { lastCompletedQuarter, lastCompletedYear } from '@/lib/formPeriods';
+import { canDoActivity, useMe } from '@/lib/usePermissions';
+
+/** Why the Download buttons are greyed out for a role without Payroll Tax Forms: Print. */
+const NO_PRINT_REASON = 'Your role cannot print payroll tax forms. Ask your administrator for access.';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -71,6 +75,13 @@ export default function PayrollFormsPage() {
 
   // W-3 form state (annual — defaults to the last completed year)
   const [w3Year, setW3Year] = useState(String(lastCompletedYear()));
+
+  // The form PDFs need the Print right of Payroll Tax Forms (the server checks it, gap audit
+  // F31-04). Until the rights arrive, or when they cannot be read, the buttons stay offered and
+  // the server decides.
+  const { me } = useMe();
+  const mayPrintForms = canDoActivity(me, 'reports_payroll.tax_forms', 'print');
+  const printTitle = mayPrintForms ? undefined : NO_PRINT_REASON;
 
   // ---------------------------------------------------------------------------
   // Load employees on mount
@@ -142,6 +153,12 @@ export default function PayrollFormsPage() {
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <PageHeader title="Payroll Tax Forms" icon={ClipboardList} />
 
+      {!mayPrintForms && (
+        <p data-payroll-forms-print-locked className="mt-4 max-w-3xl text-sm text-navy/70">
+          {NO_PRINT_REASON}
+        </p>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6 max-w-3xl">
 
         {/* ---- W-2 Section ---- */}
@@ -189,7 +206,8 @@ export default function PayrollFormsPage() {
 
           <Button
             onClick={handleDownloadW2}
-            disabled={loadingEmployees || employees.length === 0}
+            disabled={loadingEmployees || employees.length === 0 || !mayPrintForms}
+            title={printTitle}
             className="mt-auto"
           >
             <FileText className="h-4 w-4" />
@@ -205,6 +223,12 @@ export default function PayrollFormsPage() {
               Form 941 for a calendar quarter, covering all employees: every line, the monthly
               liability (line 16) and Schedule B for semiweekly depositors. Deposits come from
               your Pay Liabilities payments of federal withholding, Social Security and Medicare.
+            </p>
+            <p className="text-xs text-navy/50 mt-1">
+              Not filled in: lines 5f, 8, 9 and 11 are always zero, because tips, third-party sick
+              pay and payroll tax credits are not tracked; correct them on the IRS form if they
+              apply. A lump-sum payment on Pay Liabilities names no tax, so it is not counted as a
+              deposit: the form lists any it left out.
             </p>
           </div>
 
@@ -258,7 +282,7 @@ export default function PayrollFormsPage() {
             />
           </div>
 
-          <Button onClick={handleDownload941} className="mt-auto">
+          <Button onClick={handleDownload941} disabled={!mayPrintForms} title={printTitle} className="mt-auto">
             <FileText className="h-4 w-4" />
             Download 941
           </Button>
@@ -272,6 +296,12 @@ export default function PayrollFormsPage() {
               Annual FUTA return: total and exempt payments, wages over the $7,000 base, FUTA
               tax, credit reduction states (Schedule A), deposits, balance due and the quarterly
               liability.
+            </p>
+            <p className="text-xs text-navy/50 mt-1">
+              Not filled in: lines 9 and 10 are always zero, because wages excluded from state
+              unemployment tax and state unemployment tax paid late are not tracked; work them out
+              on the IRS form if they apply. Lump-sum liability payments are not counted as FUTA
+              deposits.
             </p>
           </div>
 
@@ -299,7 +329,7 @@ export default function PayrollFormsPage() {
             />
           </div>
 
-          <Button onClick={handleDownload940} className="mt-auto">
+          <Button onClick={handleDownload940} disabled={!mayPrintForms} title={printTitle} className="mt-auto">
             <FileText className="h-4 w-4" />
             Download 940
           </Button>
@@ -328,7 +358,7 @@ export default function PayrollFormsPage() {
             </Select>
           </div>
 
-          <Button onClick={handleDownloadW3} className="mt-auto">
+          <Button onClick={handleDownloadW3} disabled={!mayPrintForms} title={printTitle} className="mt-auto">
             <FileText className="h-4 w-4" />
             Download W-3
           </Button>

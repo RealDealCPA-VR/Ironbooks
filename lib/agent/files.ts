@@ -41,7 +41,7 @@
  *  - One agent keeps at most AGENT_MAX_BYTES and AGENT_MAX_FILES here at once, and at most
  *    UPLOADS_PER_AGENT unfinished uploads, so it cannot fill the disk the books are on. A refusal
  *    says how much room is left and how to make more: remove what it no longer needs
- *    (removeStagedFile, through the remove_file verb once the door has it), or wait (it says when
+ *    (removeStagedFile, through the door's remove_file verb and the connector's tool), or wait (it says when
  *    the oldest goes), or ask a person. What counts is judged as a read judges it (usage): what has
  *    expired, or what no read would ever return, stops counting at once and is removed when the
  *    agent next adds one.
@@ -54,6 +54,11 @@
  *    PERSON_ONLY_FILE_OPERATIONS, looksLikeWholeCopy) is staged for a person only, marked so in its
  *    .json: the agent may have it saved to a folder an Admin allowed (readStagedFileForSave), but
  *    readStagedFile refuses it (get_file, a file reference in a request, printing).
+ *  - No staged file is larger than UPLOAD_MAX_BYTES, whichever way it came. A file an operation
+ *    made that is larger is refused in an answer's words (answerTooLarge): for a whole copy of the
+ *    company file it names shell.company.saveCopyAs, which writes the copy straight into a folder
+ *    agents may use, at any size, and for a backup also backups.run (Back up now), which writes the
+ *    backup straight into the backup folder, so no larger file is ever kept here.
  *  - Nothing here logs, and no error passes on a path or a file's content: a disk failure becomes
  *    one plain message (diskTrouble).
  *  - Files and unfinished uploads go after STAGED_FILE_HOURS (clearStagedFiles, also run lazily at
@@ -107,8 +112,8 @@ const MARKER_TEXT = 'Ironbooks keeps files for its agents in this folder, each f
 
 const HOUR_MS = 60 * 60 * 1000;
 const STAGED_MS = STAGED_FILE_HOURS * HOUR_MS;
-/** Unfinished uploads one agent may have at once. */
-const UPLOADS_PER_AGENT = 5;
+/** Unfinished uploads one agent may have at once (the connector says it: mcp/files-tools.mjs UPLOADS_AT_ONCE). */
+export const UPLOADS_PER_AGENT = 5;
 /** Most one agent may keep here at once, staged files and unfinished uploads together (500 MB). */
 export const AGENT_MAX_BYTES = 10 * UPLOAD_MAX_BYTES;
 /** Most files one agent may keep here at once; also keeps the look through its folder short. */
@@ -132,8 +137,9 @@ const FILE_MODE = 0o600;
 
 /**
  * The verb (and connector tool) by which an agent removes one of its staged files or stops an
- * unfinished upload (removeStagedFile). The refusals that tell it how to make room name it, but
- * only once it is one of the door's verbs (contract AGENT_VERBS): never a verb it cannot use.
+ * unfinished upload (removeStagedFile; lib/agent/operate.ts handleVerb, mcp/files-tools.mjs). The
+ * refusals that tell it how to make room name it only while it is one of the door's verbs
+ * (contract AGENT_VERBS): never a verb it cannot use.
  */
 export const REMOVE_FILE_VERB = 'remove_file';
 
@@ -650,6 +656,51 @@ function tooLarge(): ServiceError {
   return new ServiceError('VALIDATION', `A file can be at most ${UPLOAD_MAX_BYTES / MB} MB here. Send a smaller file, or split it into several.`);
 }
 
+/**
+ * Operations whose file answer is a whole copy of the company file, readable by the agent or not
+ * (PERSON_ONLY_FILE_OPERATIONS and the protected portable copy). Past UPLOAD_MAX_BYTES such a copy
+ * cannot be staged, and shell.company.saveCopyAs is the way to the same copy: File > Save Copy As
+ * writes it straight into a folder agents may use, whatever its size. The approval card says so
+ * before anyone approves one (app/agent-requests/words.ts largeCopyNote, held to this list by
+ * test/agentRequestLargeCopy.dom.test.ts).
+ */
+export const WHOLE_COPY_OPERATIONS: ReadonlySet<string> = new Set([...PERSON_ONLY_FILE_OPERATIONS, 'portable.post']);
+
+/** Of those, the ones whose copy is a backup (.bka), as the backup history lists it. */
+const BACKUP_OPERATIONS: ReadonlySet<string> = new Set(['backup.download', 'dashboard.auto-backup']);
+
+/** The operation that saves a whole copy of the company file into a folder, at any size (lib/agent/operations/shell.ts). */
+export const SAVE_COPY_OPERATION = 'shell.company.saveCopyAs';
+
+/**
+ * Back up now (POST /api/backups/run): writes a backup (.bka) of any size straight into the backup
+ * folder set on the Back Up & Restore page, and lists it in the backup history, with no staged file
+ * in between. The way to a backup that is too large to hand to an agent.
+ */
+export const BACKUP_NOW_OPERATION = 'backups.run';
+
+/**
+ * The refusal of a file an operation made that is larger than a staged file may be. Worded for
+ * what the agent did (it asked for work, it sent no file: tooLarge's "send a smaller file" would
+ * not fit) and for what it can do instead.
+ */
+export function answerTooLarge(bytes: number, operationId: string): ServiceError {
+  const size = Math.ceil(bytes / MB);
+  const copy = `To have a copy of the whole company file in a folder, ask for ${SAVE_COPY_OPERATION} instead: it saves the copy there directly, whatever its size.`;
+  // A backup has a way of its own to a file of any size: Back up now, into the backup folder.
+  const backup = BACKUP_OPERATIONS.has(operationId)
+    ? ` To have the backup itself, ask for ${BACKUP_NOW_OPERATION} (Back up now): it saves the backup straight into the backup folder, whatever its size, and lists it in the backup history.`
+    : '';
+  const instead = WHOLE_COPY_OPERATIONS.has(operationId)
+    ? `${copy}${backup}`
+    : 'Ask for less at a time (a shorter date range, or fewer records), or ask a person to make it in Ironbooks.';
+  return new ServiceError(
+    'VALIDATION',
+    `The file this made is ${size} MB, more than the ${UPLOAD_MAX_BYTES / MB} MB Ironbooks can keep for an agent, so it was not kept and the agent cannot have it. ${instead}`,
+    { size: bytes, limit: UPLOAD_MAX_BYTES },
+  );
+}
+
 function unknownUpload(): ServiceError {
   return new ServiceError(
     'VALIDATION',
@@ -658,8 +709,8 @@ function unknownUpload(): ServiceError {
 }
 
 /**
- * Whether an agent can remove its own staged files yet: only once the verb is one of the door's
- * (contract AGENT_VERBS). Until then no refusal tells it to, since it could not.
+ * Whether an agent can remove its own staged files: only while the verb is one of the door's
+ * (contract AGENT_VERBS). Without it no refusal tells it to, since it could not.
  */
 function agentCanRemove(): boolean {
   return (AGENT_VERBS as readonly string[]).includes(REMOVE_FILE_VERB);
@@ -1215,6 +1266,10 @@ export const stageFile: StageFile = (owner, file) => stageAs(owner, file, false)
  * file that looks like a whole copy of the company file (stageFile).
  */
 export function stageAnswerFile(owner: FileOwner, file: Parameters<StageFile>[1], operationId: string): Promise<StagedFile> {
+  // Too large to keep: said in the words of an answer (answerTooLarge), not of an upload.
+  if (file && file.bytes instanceof Uint8Array && file.bytes.byteLength > UPLOAD_MAX_BYTES) {
+    return Promise.reject(answerTooLarge(file.bytes.byteLength, operationId));
+  }
   return stageAs(owner, file, PERSON_ONLY_FILE_OPERATIONS.has(operationId));
 }
 
@@ -1288,7 +1343,8 @@ export const stagedFileInfo: StagedFileInfo = async (owner, fileId) => {
  * looked at, and for another owner's id (only the owner's own folder is ever looked in). Only
  * this module's own names there are touched; a link at one is removed, never what it leads to.
  * Old files are cleared now and then from here too (clearNowAndThen), as from every call that
- * takes an id. A write (asWrite). Not in the contract: added for the limits (wave 4).
+ * takes an id. A write (asWrite). The door's remove_file verb calls it (contract AgentVerbs), and
+ * so does the end of a reveal (lib/services/agentRequests.ts letGoRevealFile).
  */
 export async function removeStagedFile(owner: FileOwner, id: string): Promise<boolean> {
   if (!worthLooking(owner, id)) return false;

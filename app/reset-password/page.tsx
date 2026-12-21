@@ -12,6 +12,9 @@
  * A company file protected with its own passwords (filecrypto) can also be opened with its
  * RECOVERY KEY (?recovery=1, or "Use the recovery key"): the key, an Admin's user name and a new
  * password for that Admin — the way back in when every password is lost (/api/auth/recover).
+ *
+ * Both work only on the computer that has the company file open (the server refuses anyone else):
+ * a teammate connected over the network is told to ask an Admin instead of being given the forms.
  */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -34,6 +37,9 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState('');
   const [recoveryKey, setRecoveryKey] = useState('');
   const [clearFilePassword, setClearFilePassword] = useState(false);
+  // A teammate connected over the network: both ways back in (challenge question, recovery key)
+  // work only on the computer that has the company file open, so the forms are not offered.
+  const [remote, setRemote] = useState(false);
   const policy = usePasswordPolicy();
 
   useEffect(() => {
@@ -41,6 +47,16 @@ export default function ResetPasswordPage() {
     if (q.get('recovery') === '1') setStep('recovery');
     // From the unlock screen's "Forgot the file password?": remove it along with the reset.
     if (q.get('file') === '1') setClearFilePassword(true);
+    let alive = true;
+    fetch('/api/company-file/info', { cache: 'no-store' })
+      .then((r) => (r.ok ? (r.json() as Promise<{ remote?: boolean }>) : null))
+      .then((i) => alive && setRemote(i?.remote === true))
+      .catch(() => {
+        /* unknown: the forms stay, and the server still refuses a remote reset */
+      });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   async function recover() {
@@ -125,16 +141,25 @@ export default function ResetPasswordPage() {
           <div>
             <h1 className="text-xl font-bold text-navy">Reset a forgotten password</h1>
             <p className="text-sm text-navy/60 mt-0.5">
-              {step === 'user' && 'Enter your user name for this company file.'}
-              {step === 'question' && 'Answer the challenge question you chose when the password was set.'}
-              {step === 'password' && 'Choose a new password.'}
-              {step === 'recovery' &&
+              {remote && 'Passwords are reset on the computer that has the company file open.'}
+              {!remote && step === 'user' && 'Enter your user name for this company file.'}
+              {!remote && step === 'question' && 'Answer the challenge question you chose when the password was set.'}
+              {!remote && step === 'password' && 'Choose a new password.'}
+              {!remote && step === 'recovery' &&
                 "Every password lost? The company file's recovery key (printed or saved when the file was protected) sets a new password for one of its Admins."}
             </p>
           </div>
         </div>
 
-        {step === 'user' && (
+        {remote && (
+          <p className="text-sm text-navy/70" data-reset-remote>
+            You are connected to this company file over the network. Ask an Admin of the company file to reset your password in
+            Company &gt; Users and Roles. A forgotten company file password or the recovery key is also handled on the computer
+            that has the file open.
+          </p>
+        )}
+
+        {!remote && step === 'user' && (
           <form
             className="space-y-4"
             onSubmit={(e) => {
@@ -162,7 +187,7 @@ export default function ResetPasswordPage() {
           </form>
         )}
 
-        {step === 'recovery' && (
+        {!remote && step === 'recovery' && (
           <form
             className="space-y-4"
             onSubmit={(e) => {
@@ -217,7 +242,7 @@ export default function ResetPasswordPage() {
           </form>
         )}
 
-        {step === 'question' && (
+        {!remote && step === 'question' && (
           <form
             className="space-y-4"
             onSubmit={(e) => {
@@ -236,7 +261,7 @@ export default function ResetPasswordPage() {
           </form>
         )}
 
-        {step === 'password' && (
+        {!remote && step === 'password' && (
           <form
             className="space-y-4"
             onSubmit={(e) => {

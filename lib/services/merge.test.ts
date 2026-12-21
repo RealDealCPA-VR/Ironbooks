@@ -22,6 +22,7 @@ import {
   vendors as vendorsTable,
   invoices,
   bills,
+  journalEntries,
 } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
 import { createAccount } from './accounts';
@@ -247,6 +248,54 @@ describe('merge service (integration)', () => {
     await expect(
       mergeVendors(ctx, { fromId: foreign.id, toId: local.id }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  // -------------------------------------------------------------------------
+  // Payment entries name the customer / vendor in their source
+  // -------------------------------------------------------------------------
+
+  it("the merged-away customer's and vendor's payment entries follow the merge", async () => {
+    const fromC = await createCustomer(ctx, { displayName: 'Paid Dupe Customer' });
+    const toC = await createCustomer(ctx, { displayName: 'Paid Master Customer' });
+    const fromV = await createVendor(ctx, { displayName: 'Paid Dupe Vendor' });
+    const toV = await createVendor(ctx, { displayName: 'Paid Master Vendor' });
+    // What Receive Payments and Pay Bills post (payments.ts, billPayments.ts).
+    const received = await postJournalEntry(ctx, {
+      date: new Date('2025-03-01'),
+      description: 'Payment received',
+      sourceRef: `customer:${fromC.id}`,
+      lines: [
+        { accountId: acct['5000'], debit: '75.00' },
+        { accountId: acct['1200'], credit: '75.00', entityType: 'customer', entityId: fromC.id, controlLine: true },
+      ],
+    });
+    const paid = await postJournalEntry(ctx, {
+      date: new Date('2025-03-02'),
+      description: 'Bill payment',
+      sourceRef: `vendor:${fromV.id}`,
+      lines: [
+        { accountId: acct['2000'], debit: '40.00', entityType: 'vendor', entityId: fromV.id, controlLine: true },
+        { accountId: acct['4000'], credit: '40.00' },
+      ],
+    });
+    // The survivor's own entry must stay as it is.
+    const own = await postJournalEntry(ctx, {
+      date: new Date('2025-03-03'),
+      description: 'Payment received',
+      sourceRef: `customer:${toC.id}`,
+      lines: [
+        { accountId: acct['5000'], debit: '10.00' },
+        { accountId: acct['1200'], credit: '10.00', entityType: 'customer', entityId: toC.id, controlLine: true },
+      ],
+    });
+
+    await mergeCustomers(ctx, { fromId: fromC.id, toId: toC.id });
+    await mergeVendors(ctx, { fromId: fromV.id, toId: toV.id });
+
+    const sourceOf = async (id: string) => (await db.select({ s: journalEntries.sourceRef }).from(journalEntries).where(eq(journalEntries.id, id)))[0].s;
+    expect(await sourceOf(received.id)).toBe(`customer:${toC.id}`);
+    expect(await sourceOf(paid.id)).toBe(`vendor:${toV.id}`);
+    expect(await sourceOf(own.id)).toBe(`customer:${toC.id}`);
   });
 
   // -------------------------------------------------------------------------

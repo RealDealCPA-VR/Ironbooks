@@ -627,10 +627,18 @@ describe('review5 purchases (second pass)', { timeout: 180_000 }, () => {
   });
 
   it('Z: sanity — the helpers see the seeded accounts', async () => {
-    expect(acct['1000']).toBeTruthy();
-    expect(acct['5000']).toBeTruthy();
-    const [row] = await db.select().from(items).limit(1);
-    expect(row).toBeTruthy();
-    expect(ServiceError).toBeTruthy();
+    // The tests above pay from 1000 and cost sales to 5000: both must be this company's seeded
+    // Checking and Cost of Goods Sold accounts, not merely some id.
+    const seeded = await db
+      .select({ id: accounts.id, companyId: accounts.companyId, type: accounts.type, subtype: accounts.subtype })
+      .from(accounts)
+      .where(eq(accounts.companyId, ctx.companyId));
+    const byId = new Map(seeded.map((r) => [r.id, r]));
+    expect(byId.get(acct['1000'])).toMatchObject({ companyId: ctx.companyId, type: 'asset', subtype: 'checking' });
+    expect(byId.get(acct['5000'])).toMatchObject({ companyId: ctx.companyId, type: 'expense', subtype: 'cost_of_goods_sold' });
+    // Every item the helpers made belongs to this company.
+    const made = await db.select({ companyId: items.companyId }).from(items);
+    expect(made.length).toBeGreaterThan(0);
+    expect(made.every((r) => r.companyId === ctx.companyId)).toBe(true);
   });
 });

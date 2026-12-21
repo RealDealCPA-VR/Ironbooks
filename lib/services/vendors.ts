@@ -37,7 +37,7 @@ export interface CreateVendorInput extends VendorPurchaseFieldsInput {
   address?: Record<string, string> | null;
   /** Net-30, net-60, etc. Stored as a short string; defaults to 'net_30'. */
   terms?: string | null;
-  /** Mark as a 1099-MISC contractor — used in year-end 1099 reports. */
+  /** A 1099 vendor — included in the year-end 1099 reports (1099-NEC Box 1 while no account is mapped; once accounts are mapped, only mapped accounts count, in their box). */
   is1099?: boolean;
   /** Federal EIN or SSN — stored encrypted at rest by the DB layer. */
   taxId?: string | null;
@@ -309,7 +309,8 @@ export async function deactivateVendor(ctx: ServiceContext, id: string) {
 
 
 /**
- * Make an inactive vendor active again (the inverse of deactivateVendor; used by Undo).
+ * Make an inactive vendor active again (the inverse of deactivateVendor; used by Undo and by
+ * Make Active on the Vendor Center's "Show inactive" list, through PATCH { isActive: true }).
  * Audited as an update of isActive.
  */
 export async function reactivateVendor(ctx: ServiceContext, id: string) {

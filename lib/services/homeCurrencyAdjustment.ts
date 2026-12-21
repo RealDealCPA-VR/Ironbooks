@@ -99,10 +99,13 @@ async function defaultArAp(ctx: ServiceContext) {
     .from(accounts)
     .where(and(eq(accounts.companyId, ctx.companyId), inArray(accounts.subtype, ['accounts_receivable', 'accounts_payable'])))
     .orderBy(asc(accounts.code));
-  // A/P by role (Company > System Accounts): the account bills really post to, not code 2000.
+  // A/R and A/P by role (Company > System Accounts): the accounts invoices and bills really post
+  // to, not codes 1200 and 2000. Revaluing another account would leave the receivables or
+  // payables split, the adjustment in one account and the documents in the other.
+  const arId = await systemAccountIdOrNull(ctx, 'accounts_receivable');
   const apId = await systemAccountIdOrNull(ctx, 'accounts_payable');
   const ap = rows.find((r) => r.id === apId) ?? rows.find((r) => r.code === '2000') ?? rows.find((r) => r.subtype === 'accounts_payable');
-  const ar = rows.find((r) => r.code === '1200') ?? rows.find((r) => r.subtype === 'accounts_receivable');
+  const ar = rows.find((r) => r.id === arId) ?? rows.find((r) => r.code === '1200') ?? rows.find((r) => r.subtype === 'accounts_receivable');
   return { ar, ap };
 }
 

@@ -43,7 +43,10 @@
  * nobody still allowed in is locked out, while an old password, a removed user or an OLD COPY of
  * the file (whose slots still open the old key) opens nothing saved after the change. The change
  * is requested where the secret changes (often inside a transaction) and made by the next save,
- * before its snapshot (applyPendingKeyRotation). Copies handed to someone else (portable files,
+ * before its snapshot (applyPendingKeyRotation); the request is noted in the working copy's marker
+ * too, so a crash before that save does not lose it — and when another computer saved the file
+ * meanwhile, the "(unsaved changes)" copy of that working copy gets a key of its own instead
+ * (unsavedCopyProtection). Copies handed to someone else (portable files,
  * Accountant's Copy, Period Copy) never carry this file's key: they get their own (copyKeyFor).
  *
  * Opening a protected file (one sign-in, the QuickBooks way): the desktop shell locks the file and
@@ -55,11 +58,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
 import { and, eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/pglite';
 import fileCrypto from '@/electron/fileCrypto';
 import format from '@/electron/companyFileFormat';
 import session from '@/electron/companySession';
+import pgData from '@/electron/pgDataCheck';
 import { getDb, resolveDataDir, shippedSchemaStamp, withDamagedFileAccess, type DB } from '@/lib/db';
+import { neutralizeServerConfig } from '@/lib/db/ledgerGuards';
 import { markUnsealed, sealedDataDir, sealedMode } from '@/lib/db/sealed';
 import { companies, fileKeySlots, fileProtection, fileSecrets, userCompanies, users } from '@/lib/db/schema';
 import { deviceKey } from '@/lib/ai/keyVault';
@@ -167,12 +174,46 @@ export function forgetFileKeys(): void {
   g.__ironbooksFileKeys = { keys: new Map(), cache: new Map(), unseal: null, conflictCopy: null, rotate: new Set(), byCheck: new Map(), challengeSets: new Map() };
 }
 
-function writeMarker(dataDir: string, keyCheck: string): void {
+/**
+ * The folder's marker: `{ keyCheck }`, plus `rotate: true` while a file key change waits for the
+ * next save (requestFileKeyRotation). The flag is kept in the marker, beside the working copy, so a
+ * change asked for just before the app stopped is still made by the first save after the working
+ * copy is opened again. The marker is never part of a save or a backup (electron/companyFileFormat.js
+ * EXCLUDED_ROOT_FILES, lib/services/backup.ts), and it holds no secret. Null: no marker.
+ */
+function readMarker(dataDir: string): { keyCheck?: unknown; rotate?: unknown } | null {
+  let text: string;
   try {
-    fs.writeFileSync(path.join(dataDir, PROTECTED_MARKER), JSON.stringify({ keyCheck }) + '\n');
+    text = fs.readFileSync(path.join(dataDir, PROTECTED_MARKER), 'utf8');
+  } catch {
+    return null;
+  }
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeMarker(dataDir: string, keyCheck: string, opts: { rotate?: boolean } = {}): void {
+  // A waiting key change stays asked for while the key is the same one (a sign-in, a reopened
+  // working copy); a new key (the change itself, another file's) ends it.
+  const was = opts.rotate === undefined ? readMarker(dataDir) : null;
+  const rotate = opts.rotate ?? (was?.rotate === true && was.keyCheck === keyCheck);
+  try {
+    fs.writeFileSync(path.join(dataDir, PROTECTED_MARKER), JSON.stringify(rotate ? { keyCheck, rotate: true } : { keyCheck }) + '\n');
   } catch {
     /* the database row is what counts; the marker only helps synchronous checks */
   }
+}
+
+/** Set or clear the marker's "key change waiting" flag; a folder without a marker is left alone. */
+function markRotation(dataDir: string, rotate: boolean): void {
+  const was = readMarker(dataDir);
+  if (!was || (was.rotate === true) === rotate) return;
+  if (typeof was.keyCheck !== 'string') return; // an unreadable marker: the next key change rewrites it
+  writeMarker(dataDir, was.keyCheck, { rotate });
 }
 
 /** True when the folder says it belongs to a protected company file (no database needed). */
@@ -839,14 +880,26 @@ export async function regenerateRecoveryKey(
 // Changing the file key
 // ---------------------------------------------------------------------------
 
-/** Ask for a new file key at the next save of `dataDir` (a secret was replaced or a user removed). */
+/**
+ * Ask for a new file key at the next save of `dataDir` (a secret was replaced or a user removed).
+ * Noted in memory and in the folder's marker (writeMarker), so the request outlives the app
+ * stopping before that save: the working copy holds the replaced secret, and its next save must
+ * not still be sealed with a key an old password or an old copy of the file opens.
+ */
 export function requestFileKeyRotation(dataDir: string = resolveDataDir()): void {
   keyState().rotate.add(dirKey(dataDir));
+  markRotation(dataDir, true);
 }
 
-/** True when a key change waits for the next save of `dataDir`. */
+/** True when a key change waits for the next save of `dataDir` (asked for in this run or an earlier one). */
 export function fileKeyRotationPending(dataDir: string = resolveDataDir()): boolean {
-  return keyState().rotate.has(dirKey(dataDir));
+  return keyState().rotate.has(dirKey(dataDir)) || readMarker(dataDir)?.rotate === true;
+}
+
+/** The key change asked for is made, or can't be made here: no longer waiting. */
+function rotationDone(dataDir: string): void {
+  keyState().rotate.delete(dirKey(dataDir));
+  markRotation(dataDir, false);
 }
 
 export interface KeyRotationResult {
@@ -936,7 +989,7 @@ export async function rotateFileKey(
     return { ...none, ...(deferred ? { deferredForOldSlots: deferred } : {}) };
   }
   rememberFileKey(dataDir, next);
-  writeMarker(dataDir, nextCheck);
+  writeMarker(dataDir, nextCheck, { rotate: false });
   keyState().rotate.delete(dirKey(dataDir));
   await sealProtectionFor(db, dataDir).catch(() => null);
   return { rotated: true, kept, dropped, recoveryKept };
@@ -949,7 +1002,7 @@ export async function rotateFileKey(
 export async function applyPendingKeyRotation(db: DB, dataDir: string = resolveDataDir()): Promise<KeyRotationResult | null> {
   if (!fileKeyRotationPending(dataDir)) return null;
   const res = await rotateFileKey(db, { dataDir, reason: 'a password, challenge answer or user changed' });
-  if (!res.deferredForOldSlots) keyState().rotate.delete(dirKey(dataDir));
+  if (!res.deferredForOldSlots) rotationDone(dataDir);
   return res;
 }
 
@@ -1222,6 +1275,166 @@ function statePathOf(): string | null {
   return process.env.BKA_COMPANY_STATE ? path.resolve(process.env.BKA_COMPANY_STATE) : null;
 }
 
+/** What unsavedCopyProtection reads from a working copy's own books. */
+interface WorkingCopySlots {
+  active: Set<string>;
+  rows: SlotRow[];
+  challengeKey: Buffer | null;
+}
+
+/**
+ * Read the users and key slots of a CLOSED working copy (the sealed conflict plan: nothing has it
+ * open, and it is never opened through lib/db before a sign-in). Opened on its own and closed again
+ * (a clean shutdown), as workingCopyRecovery does to see whether a working copy starts; no
+ * migration runs (the tables read here are there in every protected file). Null when its books
+ * would not start or can't be read.
+ */
+async function readWorkingCopySlots(dataDir: string): Promise<WorkingCopySlots | null> {
+  if (!fs.existsSync(path.join(dataDir, 'PG_VERSION')) || pgData.checkDataDir(dataDir).ok === false) return null;
+  let pg: PGlite | null = null;
+  try {
+    // As openDb does: the folder's own settings files must not load a library (lib/db/ledgerGuards.ts).
+    neutralizeServerConfig(dataDir);
+    pg = new PGlite(dataDir);
+    await pg.waitReady;
+    const db = drizzle(pg) as unknown as DB;
+    const active = await activeUserIds(db);
+    const rows = await slotRows(db);
+    const challengeKey = await readChallengeKey(db).catch(() => null);
+    return { active, rows, challengeKey };
+  } catch {
+    return null;
+  } finally {
+    await pg?.close().catch(() => undefined);
+  }
+}
+
+/**
+ * The password and challenge answer hashes of every user of the company file's own books, by the
+ * lookup tag of their user name: decrypted with `fileKey` into a scratch folder beside the working
+ * copy (`near`), read, and removed again. Null when they can't be read.
+ */
+async function companyFileSecrets(
+  file: string,
+  fileKey: Buffer,
+  lookupSalt: string,
+  near: string,
+): Promise<Map<string, { hash: string | null; answer: string | null }> | null> {
+  const tmp = `${near}.unsaved-read-${Date.now()}`;
+  let pg: PGlite | null = null;
+  try {
+    await format.extractCompanyFile(file, tmp, { fileKey });
+    neutralizeServerConfig(tmp);
+    pg = new PGlite(tmp);
+    await pg.waitReady;
+    const db = drizzle(pg) as unknown as DB;
+    const people = await db.select({ email: users.email, hash: users.passwordHash, answer: users.challengeAnswerHash }).from(users);
+    return new Map(people.map((p) => [fileCrypto.lookupTag(lookupSalt, p.email), { hash: p.hash ?? null, answer: p.answer ?? null }]));
+  } catch {
+    return null;
+  } finally {
+    await pg?.close().catch(() => undefined);
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* a plain-text scratch copy left in this computer's working folder, like the working copy itself */
+    }
+  }
+}
+
+/**
+ * The protection of the "(unsaved changes)" copy the sealed conflict plan keeps (doUnseal) when its
+ * working copy was still waiting for a file key change: a password was replaced, a challenge answer
+ * changed, a user deactivated or a recovery key replaced there, and the app stopped before the save
+ * that makes the change (the marker says so: requestFileKeyRotation). Sealed with the company file's
+ * key and slots, as other copies are, that copy would still open for the replaced secret: its slot
+ * is in the company file another computer saved, and the copy would share that file's key.
+ *
+ * So the copy gets a NEW key of its own, wrapped (fileCrypto.rewrapSlot, no secret needed) only for
+ * the slots the working copy's own books say still open it — what its next save would have kept
+ * after the change. A slot is re-wrapped only when the company file's key vouches for it:
+ *   - it was made for that key (nobody changed the key elsewhere since), or
+ *   - the company file has the same slot (the same public key, so the same secret), re-wrapped
+ *     there when another computer changed the key, or
+ *   - the company file has a slot for that person and both books hold the same password (or answer)
+ *     hash for them: a slot re-made there for the same secret (Change the File Key re-makes the
+ *     Admin's own); that slot is taken.
+ * Anything else — a secret set here after another computer changed the key — can't be vouched for
+ * and is left out: someone else opens the copy (another password or the recovery key), and that
+ * person's sign-in while it is open re-makes their slot. With a device secret here the challenge
+ * slots go into a challenge set under the books' own challenge key, never in plain text (none when
+ * the books have no challenge key yet).
+ *
+ * Null (the caller uses the company file's protection, as before) when no change was waiting, when
+ * the working copy's books can't be read (books that would not start are then kept for support, see
+ * doUnseal), or when no password or recovery key would open the copy (it must never be written so
+ * that nobody can open it).
+ */
+async function unsavedCopyProtection(dataDir: string, file: string, fileKey: Buffer, enc: Record<string, any>): Promise<SealProtection | null> {
+  if (!fileKeyRotationPending(dataDir)) return null;
+  const read = await readWorkingCopySlots(dataDir);
+  if (!read) return null;
+  const lookupSalt = String(enc.lookupSalt ?? '');
+  // The company file's slots as this computer can read them (its challenge set opened, if any).
+  const fileSlots: Array<Record<string, any>> = [
+    ...(Array.isArray(enc.slots) ? enc.slots : []).filter((s: Record<string, any>) => s && s.kind !== 'challenge' && !fileCrypto.isChallengeSet(s)),
+    ...(readableChallengeSlots(enc) ?? []),
+  ];
+  const next = fileCrypto.generateFileKey();
+  const slots: Array<Record<string, unknown>> = [];
+  const keep = (r: SlotRow, re: Record<string, unknown>) => {
+    const base = { ...re, kind: r.kind } as Record<string, unknown>;
+    delete base.tag;
+    delete base.question;
+    if (r.kind === 'recovery') slots.push(base);
+    else if (r.kind === 'password') slots.push({ ...base, tag: fileCrypto.lookupTag(lookupSalt, r.email ?? '') });
+    else slots.push({ ...base, tag: fileCrypto.lookupTag(lookupSalt, r.email ?? ''), question: r.question });
+  };
+  const unvouched: SlotRow[] = [];
+  for (const r of read.rows) {
+    if (healthOf(r, read.active) !== 'ok' || !fileCrypto.wellFormedSlot(r.slot)) continue;
+    const pub = (r.slot as { pub?: unknown }).pub;
+    const same = typeof pub === 'string' ? fileSlots.find((s) => s.kind === r.kind && s.pub === pub) : undefined;
+    const re = fileCrypto.rewrapSlot(r.slot, fileKey, next) ?? (same ? fileCrypto.rewrapSlot(same, fileKey, next) : null);
+    if (re) keep(r, re);
+    else unvouched.push(r);
+  }
+  // Only then are the company file's own books needed (they are decrypted once more to be read).
+  const people = unvouched.some((r) => r.kind !== 'recovery') ? await companyFileSecrets(file, fileKey, lookupSalt, dataDir) : null;
+  for (const r of unvouched) {
+    if (!people || r.kind === 'recovery') continue;
+    const tag = fileCrypto.lookupTag(lookupSalt, r.email ?? '');
+    const here = r.kind === 'password' ? r.passwordHash : r.answerHash;
+    const there = people.get(tag);
+    if (!here || !there || here !== (r.kind === 'password' ? there.hash : there.answer)) continue;
+    const theirs = fileSlots.find((s) => s.kind === r.kind && s.tag === tag);
+    const re = theirs ? fileCrypto.rewrapSlot(theirs, fileKey, next) : null;
+    if (re) keep(r, re);
+  }
+  if (!slots.some((s) => s.kind === 'password' || s.kind === 'recovery')) return null;
+  let out = slots;
+  const dk = deviceKey();
+  if (dk) {
+    out = slots.filter((s) => s.kind !== 'challenge');
+    if (read.challengeKey) {
+      try {
+        // Every other computer's entry of the company file's set is kept (the same challenge key).
+        out.push(
+          fileCrypto.sealChallengeSet({
+            challengeKey: read.challengeKey,
+            slots: slots.filter((s) => s.kind === 'challenge'),
+            device: dk,
+            keep: fileCrypto.challengeSetOf(enc),
+          }) as Record<string, unknown>,
+        );
+      } catch {
+        /* this copy just has no challenge route: the password and the recovery key open it */
+      }
+    }
+  }
+  return { fileKey: next, keyCheck: fileCrypto.keyCheckOf(next), lookupSalt, slots: out };
+}
+
 /**
  * Make the working copy of the sealed company file with its key, then let the database open:
  *   'conflict'  first keep the working copy's unsaved changes as a separate, protected company file
@@ -1260,10 +1473,13 @@ async function doUnseal(fileKey: Buffer): Promise<void> {
   if (mode === 'conflict' && session.hasData(workDir)) {
     const target = session.conflictCopyPath(file, os.hostname());
     try {
+      // A file key change the working copy was still waiting for: the copy of its unsaved changes
+      // gets a key of its own, so the secret replaced there does not open it.
+      const copyProtection = (await unsavedCopyProtection(dataDir, file, fileKey, m.encryption)) ?? protection;
       await session.writeWorkingCopyAs(workDir, target, {
         companyName: `${m.companyName || format.companyFileBaseName(file)} (unsaved changes)`,
         appVersion: APP_VERSION,
-        protection,
+        protection: copyProtection,
         dbSchema: shippedSchemaStamp(),
       });
       keyState().conflictCopy = target;

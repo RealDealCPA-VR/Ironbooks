@@ -5,7 +5,8 @@
  * A forgotten company-file password must never lock the file's own Admin out of their books
  * (QuickBooks Desktop has no separate "open file" password: the Admin's password is the gate).
  * An Admin of every company in the file signs in here with their own user name and password
- * (and authenticator code when two-step sign-in is on); the file password is removed, the file
+ * (and, when two-step sign-in is on, an authenticator code or one of their one-time recovery
+ * codes, as at sign-in); the file password is removed, the file
  * is unlocked for this launch, and the Admin can set a new file password in Company File.
  *
  * Only for files NOT protected with passwords (encrypted files use the recovery key,
@@ -19,6 +20,7 @@ import { users } from '@/lib/db/schema';
 import { UNLOCK_COOKIE, createUnlockToken, verifyPasswordTimed } from '@/lib/auth';
 import { requireFileAdmin } from '@/lib/services/access';
 import { acceptTotpCode } from '@/lib/services/totpCodes';
+import { consumeRecoveryCode, looksLikeRecoveryCode } from '@/lib/services/recoveryCodes';
 import { getFileLockStatus, removeFilePasswordAsFileAdmin } from '@/lib/services/fileLock';
 import { readProtection } from '@/lib/services/fileProtection';
 import { logTransaction } from '@/lib/services/transactionLog';
@@ -78,7 +80,14 @@ async function handlePost(req: NextRequest) {
       if (!totp) return NextResponse.json({ requires2fa: true });
       // Each code is accepted once (lib/services/totpCodes.ts), as at sign-in: a code seen over
       // someone's shoulder or read from a request can't be used again within its 90 seconds.
-      if (!(await acceptTotpCode(db, user.id, user.totpSecret, totp))) return fail('Invalid authentication code.');
+      // One of the Admin's one-time recovery codes works instead, as at sign-in: an Admin who lost
+      // the authenticator app and forgot the file password is otherwise locked out of the books.
+      if (
+        !(await acceptTotpCode(db, user.id, user.totpSecret, totp)) &&
+        !(looksLikeRecoveryCode(totp) && (await consumeRecoveryCode(db, user.id, totp)))
+      ) {
+        return fail('Invalid authentication code.');
+      }
     }
     try {
       await requireFileAdmin({ db, userId: user.id });

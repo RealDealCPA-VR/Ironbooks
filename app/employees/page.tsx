@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
 import Link from 'next/link';
 import {
@@ -27,7 +27,10 @@ import {
 } from '@/components/ui';
 import { quickReportHref } from '@/lib/shortcuts';
 import { usePreferences } from '@/lib/usePreferences';
-import { PAY_PERIODS_PER_YEAR } from '@/lib/preferences';
+import { useFocusParam } from '@/lib/useFocusParam';
+import { PAY_PERIODS_PER_YEAR, integratedAppAllowed } from '@/lib/preferences';
+import { LEAVE_LINE_LABELS } from '@/lib/payrollLeave';
+import { currentPortalAddresses, type PortalAddresses } from '@/lib/portalAddress';
 import { api, ApiError } from '@/lib/client';
 import { MIN_PASSWORD_LENGTH } from '@/lib/passwordPolicy';
 import { formatCurrency } from '@/lib/money';
@@ -170,6 +173,7 @@ interface EmployeeFormState {
   stExempt: string; // 'true' | ''
   stRate: string;
   stCoAllow: string;
+  stCoCredit: string;
   stNjTable: string;
   stPct: string;
   stAmt: string;
@@ -186,13 +190,15 @@ interface EmployeeFormState {
   isActive: boolean;
 }
 
-type EarningKind = 'regular' | 'overtime' | 'bonus' | 'commission';
+type EarningKind = 'regular' | 'overtime' | 'bonus' | 'commission' | 'sick' | 'vacation';
 
 interface EarningRow {
   kind: EarningKind;
   hours: string;
   rate: string;
   amount: string;
+  /** Earning payroll item: the wages post to its expense account ('' = the default account). */
+  payrollItemId?: string;
 }
 
 interface PayrollLineInput {
@@ -279,6 +285,8 @@ interface AccrualBucket {
   rate: string | null;
   starting: string;
   accrued: string;
+  /** Hours taken on Sick Pay / Vacation Pay lines. */
+  used: string;
   balance: string;
 }
 
@@ -327,6 +335,7 @@ const EMPTY_EMPLOYEE_FORM: EmployeeFormState = {
   stExempt: '',
   stRate: '',
   stCoAllow: '',
+  stCoCredit: '',
   stNjTable: '',
   stPct: '',
   stAmt: '',
@@ -381,6 +390,8 @@ const EARNING_LABELS: Record<EarningKind, string> = {
   overtime: 'Overtime',
   bonus: 'Bonus',
   commission: 'Commission',
+  sick: LEAVE_LINE_LABELS.sick,
+  vacation: LEAVE_LINE_LABELS.vacation,
 };
 
 const ITEM_KIND_LABELS: Record<PayrollItemKind, string> = {
@@ -476,6 +487,7 @@ function employeeToForm(emp: Employee): EmployeeFormState {
     stExempt: emp.w4?.stateW4?.exempt ? 'true' : '',
     stRate: emp.w4?.stateW4?.rate != null ? String(emp.w4.stateW4.rate) : '',
     stCoAllow: emp.w4?.stateW4?.annualAllowance != null ? String(emp.w4.stateW4.annualAllowance) : '',
+    stCoCredit: emp.w4?.stateW4?.taxCreditAllowance != null ? String(emp.w4.stateW4.taxCreditAllowance) : '',
     stNjTable: emp.w4?.stateW4?.njTable ?? '',
     stPct: emp.w4?.stateW4?.fallbackPercent != null ? String(emp.w4.stateW4.fallbackPercent) : '',
     stAmt: emp.w4?.stateW4?.fallbackAmount != null ? String(emp.w4.stateW4.fallbackAmount) : '',
@@ -518,6 +530,7 @@ function stateW4FromForm(form: EmployeeFormState): StateW4 | null {
   put('extraWithholding', form.stExtra);
   put('rate', form.stRate);
   put('annualAllowance', form.stCoAllow);
+  put('taxCreditAllowance', form.stCoCredit);
   put('njTable', form.stNjTable);
   put('fallbackPercent', form.stPct);
   put('fallbackAmount', form.stAmt);
@@ -614,6 +627,14 @@ function StateTaxFields({
           <div>
             <Label htmlFor="stCoAllow">DR 0004 annual allowance ($)</Label>
             <Input id="stCoAllow" inputMode="decimal" placeholder="0.00" value={form.stCoAllow} onChange={(e) => onChange('stCoAllow', e.target.value)} />
+            <p className="text-[11px] text-navy/50 mt-1">Line 2. Left blank, the amount for the federal W-4 filing status is used.</p>
+          </div>
+        )}
+        {has('taxCreditAllowance') && (
+          <div>
+            <Label htmlFor="stCoCredit">DR 0004 Line 3 tax credit allowance ($)</Label>
+            <Input id="stCoCredit" inputMode="decimal" placeholder="0.00" value={form.stCoCredit} onChange={(e) => onChange('stCoCredit', e.target.value)} />
+            <p className="text-[11px] text-navy/50 mt-1">A yearly amount, on the DR 0004 from 2027.</p>
           </div>
         )}
         {has('njTable') && (
@@ -1277,6 +1298,15 @@ function TaxPreviewSection({
 // ---------------------------------------------------------------------------
 
 export default function EmployeesPage() {
+  // useFocusParam reads the URL (useSearchParams), which needs a Suspense boundary.
+  return (
+    <Suspense fallback={null}>
+      <EmployeesPageContent />
+    </Suspense>
+  );
+}
+
+function EmployeesPageContent() {
   // Preferences > Payroll & Employees: the company pay period is the paycheck's default frequency
   // (the same default a pay run uses), not always "every two weeks".
   const prefs = usePreferences();
@@ -1314,10 +1344,15 @@ export default function EmployeesPage() {
   const [payrollOpen, setPayrollOpen] = useState(false);
   const [payrollForm, setPayrollForm] = useState<PayrollFormState>(EMPTY_PAYROLL_FORM);
   const [payrollSaving, setPayrollSaving] = useState(false);
+  // Print later: kept out of payrollForm, so ticking it does not recalculate the check (the
+  // preview never uses it); sent with the post only.
+  const [payrollToPrint, setPayrollToPrint] = useState(false);
   // Server-side calculation of the check (same engine as pay runs).
   const [payrollPreview, setPayrollPreview] = useState<PaycheckPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  // The paid employee's sick / vacation balances, shown beside Sick Pay and Vacation Pay lines.
+  const [payrollLeave, setPayrollLeave] = useState<AccrualRow | null>(null);
 
   // Voiding state (paycheck pending confirmation + id being voided)
   const [pendingVoid, setPendingVoid] = useState<(Paycheck & { employeeName: string }) | null>(null);
@@ -1334,6 +1369,8 @@ export default function EmployeesPage() {
   const [portalTarget, setPortalTarget] = useState<Employee | null>(null);
   const [portalPassword, setPortalPassword] = useState('');
   const [portalSaving, setPortalSaving] = useState(false);
+  // Where employees sign in to the portal (lib/portalAddress.ts), worked out when the window opens.
+  const [portalAddrs, setPortalAddrs] = useState<PortalAddresses | null>(null);
 
   // ---------------------------------------------------------------------------
   // Data fetching
@@ -1453,6 +1490,14 @@ export default function EmployeesPage() {
         /* accruals are optional — the rest of the modal still works */
       });
   }
+
+  // Search (Ctrl+K) links an employee as /employees?focus=<id>: open them in Edit Employee, as the
+  // Customer and Vendor lists open theirs. Search finds inactive employees too, so show those rows
+  // as well rather than leave the one being edited missing from the list behind the window.
+  useFocusParam(employees, loading, (emp) => {
+    if (!emp.isActive) setShowInactive(true);
+    openEditModal(emp);
+  });
 
   function updateAccrualForm(field: keyof AccrualFormState, value: string) {
     setAccrualForm((prev) => ({ ...prev, [field]: value }));
@@ -1602,6 +1647,19 @@ export default function EmployeesPage() {
   function openPortalModal(emp: Employee) {
     setPortalPassword('');
     setPortalTarget(emp);
+    setPortalAddrs(null);
+    currentPortalAddresses()
+      .then(setPortalAddrs)
+      .catch(() => setPortalAddrs(null));
+  }
+
+  async function copyPortalAddress(address: string) {
+    try {
+      await navigator.clipboard.writeText(address);
+      toast('Portal address copied', 'success');
+    } catch {
+      toast('Could not copy. Select the address and copy it by hand.', 'danger');
+    }
   }
 
   async function handleSetPortalPassword() {
@@ -1665,6 +1723,7 @@ export default function EmployeesPage() {
       periodsPerYear: defaultPeriodsPerYear,
       earnings: defaultEarningsFor(target),
     });
+    setPayrollToPrint(false);
     setPayrollOpen(true);
   }
 
@@ -1741,6 +1800,7 @@ export default function EmployeesPage() {
           hours: e.hours || undefined,
           rate: e.rate || undefined,
           amount: e.amount,
+          payrollItemId: e.payrollItemId || undefined,
         })),
       deductions: form.deductions
         .filter((d) => d.name.trim() && Number(d.amount) > 0)
@@ -1801,6 +1861,18 @@ export default function EmployeesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payrollOpen, payrollForm]);
 
+  // The paid employee's leave balances, for the Sick Pay / Vacation Pay lines.
+  useEffect(() => {
+    setPayrollLeave(null);
+    if (!payrollOpen || !payrollForm.employeeId) return;
+    let cancelled = false;
+    api
+      .get<AccrualRow[]>(`/api/payroll/accruals?employeeId=${encodeURIComponent(payrollForm.employeeId)}`)
+      .then((rows) => { if (!cancelled) setPayrollLeave(rows[0] ?? null); })
+      .catch(() => { /* the balances are a hint; the check can still be run */ });
+    return () => { cancelled = true; };
+  }, [payrollOpen, payrollForm.employeeId]);
+
   function updateDeductionLine(idx: number, field: 'name' | 'amount', value: string) {
     setPayrollForm((prev) => {
       const deductions = [...prev.deductions];
@@ -1836,10 +1908,16 @@ export default function EmployeesPage() {
     try {
       // No tax lines are sent: the server calculates withholding and employer taxes exactly
       // like a pay run; changes ride along as overrides keyed by tax payroll item.
-      await api.post('/api/payroll', paycheckBody(payrollForm));
-      toast('Paycheck posted to GL', 'success');
+      const posted = await api.post<{ warning?: string; toPrint?: boolean } | null>('/api/payroll', {
+        ...paycheckBody(payrollForm),
+        ...(payrollToPrint ? { toPrint: true } : {}),
+      });
+      toast(posted?.toPrint ? 'Paycheck posted to GL; print it from Print Checks' : 'Paycheck posted to GL', 'success');
       setPayrollOpen(false);
       await fetchAll();
+      // The employee already had a check for this pay date (lib/services/payroll.ts
+      // samePayDateWarning): said in a box, a toast is gone in four seconds.
+      if (posted?.warning) window.alert(posted.warning);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Failed to run payroll', 'danger');
     } finally {
@@ -1856,10 +1934,12 @@ export default function EmployeesPage() {
     if (!pc) return;
     setVoidingId(pc.id);
     try {
-      await api.del(`/api/payroll/${pc.id}`);
+      const voided = await api.del<{ liabilityNotice?: string } | null>(`/api/payroll/${pc.id}`);
       toast('Paycheck voided', 'success');
       setPendingVoid(null);
       await fetchAll();
+      // Its taxes may already have been paid: said in a box, a toast is gone in four seconds.
+      if (voided?.liabilityNotice) window.alert(voided.liabilityNotice);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Failed to void paycheck', 'danger');
     } finally {
@@ -2520,8 +2600,12 @@ export default function EmployeesPage() {
               Leave Accruals
             </p>
             {accrualRow?.hasPolicy && (
-              <span className="text-[11px] text-navy/40">
-                Current: sick {accrualRow.sick.balance} hrs · vacation {accrualRow.vacation.balance} hrs
+              <span
+                className="text-[11px] text-navy/40"
+                title="Starting balance, plus hours accrued on paychecks after the as-of date, less Sick Pay and Vacation Pay hours taken on them"
+              >
+                Current: sick {accrualRow.sick.balance} hrs ({accrualRow.sick.used} taken) · vacation{' '}
+                {accrualRow.vacation.balance} hrs ({accrualRow.vacation.used} taken)
               </span>
             )}
           </div>
@@ -2590,8 +2674,9 @@ export default function EmployeesPage() {
           </div>
           <div className="flex items-center justify-between mt-3">
             <p className="text-[11px] text-navy/40 pr-3">
-              Paychecks after the as-of date accrue on top of the starting balances.
-              Leave every field blank and save to clear the policy.
+              Paychecks after the as-of date accrue on top of the starting balances; Sick Pay and
+              Vacation Pay hours on those paychecks come off them. Leave every field blank and save
+              to clear the policy.
             </p>
             <Button variant="secondary" size="sm" onClick={handleSaveAccruals} loading={accrualSaving}>
               Save Accruals
@@ -2710,16 +2795,18 @@ export default function EmployeesPage() {
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-[1fr_5rem_6rem_7rem_1rem] gap-2 mb-1 text-[11px] text-navy/40 font-medium px-1">
+            <div className="grid grid-cols-[1fr_1fr_4.5rem_5.5rem_6.5rem_1rem] gap-2 mb-1 text-[11px] text-navy/40 font-medium px-1">
               <span>Type</span>
+              <span title="The payroll item decides which expense account the wages post to">Wage item</span>
               <span>Hours</span>
               <span>Rate</span>
               <span className="text-right">Amount</span>
               <span />
             </div>
             {payrollForm.earnings.map((row, idx) => (
-              <div key={idx} className="grid grid-cols-[1fr_5rem_6rem_7rem_1rem] gap-2 mb-2 items-center">
+              <div key={idx} className="grid grid-cols-[1fr_1fr_4.5rem_5.5rem_6.5rem_1rem] gap-2 mb-2 items-center">
                 <Select
+                  aria-label="Earning type"
                   value={row.kind}
                   onChange={(e) => updateEarningRow(idx, 'kind', e.target.value)}
                 >
@@ -2727,7 +2814,21 @@ export default function EmployeesPage() {
                     <option key={k} value={k}>{EARNING_LABELS[k]}</option>
                   ))}
                 </Select>
+                <Select
+                  aria-label="Wage item"
+                  value={row.payrollItemId ?? ''}
+                  onChange={(e) => updateEarningRow(idx, 'payrollItemId', e.target.value)}
+                  title="Payroll item: the wages post to its expense account"
+                >
+                  <option value="">Default account</option>
+                  {payrollItems
+                    .filter((i) => i.kind === 'earning' && (i.isActive || i.id === row.payrollItemId))
+                    .map((i) => (
+                      <option key={i.id} value={i.id}>{i.name}</option>
+                    ))}
+                </Select>
                 <Input
+                  aria-label="Hours"
                   type="number"
                   min="0"
                   step="0.25"
@@ -2736,6 +2837,7 @@ export default function EmployeesPage() {
                   onChange={(e) => updateEarningRow(idx, 'hours', e.target.value)}
                 />
                 <Input
+                  aria-label="Rate"
                   type="number"
                   min="0"
                   step="0.01"
@@ -2744,6 +2846,7 @@ export default function EmployeesPage() {
                   onChange={(e) => updateEarningRow(idx, 'rate', e.target.value)}
                 />
                 <Input
+                  aria-label="Amount"
                   type="number"
                   min="0"
                   step="0.01"
@@ -2762,6 +2865,14 @@ export default function EmployeesPage() {
                 </button>
               </div>
             ))}
+            {payrollForm.earnings.some((e) => e.kind === 'sick' || e.kind === 'vacation') && (
+              <p className="text-xs text-navy/60 mb-1" data-leave-hint>
+                Sick Pay and Vacation Pay need the hours taken: they come off the employee&apos;s balance.{' '}
+                {payrollLeave?.hasPolicy
+                  ? `Balance now: sick ${payrollLeave.sick.balance} hrs, vacation ${payrollLeave.vacation.balance} hrs.`
+                  : 'No leave accrual is set up for this employee (Edit > Leave Accruals).'}
+              </p>
+            )}
             <p className="text-xs text-navy/50 text-right font-medium">
               Gross: <span className="font-mono">{formatCurrency(grossPreview)}</span>
             </p>
@@ -2870,6 +2981,16 @@ export default function EmployeesPage() {
               </p>
             )}
           </div>
+
+          <label className="flex items-center gap-2 text-sm text-navy/70">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-electric"
+              checked={payrollToPrint}
+              onChange={(e) => setPayrollToPrint(e.target.checked)}
+            />
+            Print paycheck later (the check number is assigned in Print Checks)
+          </label>
         </div>
       </Modal>
 
@@ -2908,6 +3029,40 @@ export default function EmployeesPage() {
           Set a password for this employee&apos;s self-service portal. They sign in with their
           email to view pay stubs.
         </p>
+        {/* Where they sign in: nothing else in the app tells the owner or the employee (gap F29-05). */}
+        <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm" data-portal-address>
+          <p className="text-xs font-semibold text-navy/60 mb-1">Give the employee this sign-in address</p>
+          {!portalAddrs ? (
+            <p className="text-xs text-navy/40">Working out the address…</p>
+          ) : (
+            portalAddrs.addresses.map((address) => (
+              <div key={address} className="flex items-center gap-2 mb-1">
+                <code className="flex-1 break-all text-xs text-navy select-all">{address}</code>
+                <Button variant="ghost" size="sm" onClick={() => void copyPortalAddress(address)} aria-label={`Copy ${address}`}>
+                  Copy
+                </Button>
+              </div>
+            ))
+          )}
+          {portalAddrs?.reach === 'this-computer' && (
+            <p className="text-xs text-amber-700 mt-1">
+              This address only works on this computer. For employees to sign in from their own phone or
+              computer, turn on <Link href="/multi-user" className="underline">multi-user hosting</Link>{' '}
+              (File &gt; Host multi-user access), then open this window again for the address to give them.
+            </p>
+          )}
+          {portalTarget && !portalTarget.email && (
+            <p className="text-xs text-amber-700 mt-1">
+              This employee has no email address: add one with Edit, as it is their sign-in name.
+            </p>
+          )}
+          {!integratedAppAllowed(prefs.company, 'employeePortal') && (
+            <p className="text-xs text-amber-700 mt-1">
+              The employee portal is turned off in Preferences &gt; Integrated Applications, so no
+              employee can sign in until it is turned on.
+            </p>
+          )}
+        </div>
         <div>
           <Label htmlFor="portalPassword">Portal Password</Label>
           <Input

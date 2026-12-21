@@ -1,8 +1,8 @@
 /**
- * Conversion Assistant: what is still to do after a "Start fresh" conversion
- * (_vr_tmp/CONVERSION-ASSISTANT-PLAN.md). The conversion brings lists, balances and open
- * documents; sales tax, payroll, the inventory check, bank activity, the closing date and a backup
- * are the person's to do, and until now only MIGRATION.md said so.
+ * Conversion Assistant: what is still to do after a conversion, "Start fresh" or "Full history"
+ * (_vr_tmp/CONVERSION-ASSISTANT-PLAN.md). The conversion brings lists, balances (or the whole
+ * history) and open documents; sales tax, payroll, the inventory check, bank activity, the closing
+ * date and a backup are the person's to do, and until now only MIGRATION.md said so.
  *
  * One list per conversion (conversion_runs), shown after Convert and on Migrate from QuickBooks:
  *
@@ -12,16 +12,23 @@
  *     kept in companies.settings.conversionChecklist[runId], so they travel with the company file
  *     and need no table of their own.
  *   - A step that does not apply is left out (payroll with no employees, inventory with no
- *     inventory items).
+ *     inventory items, the 1099 totals with no 1099 vendor or a cut-over on Dec 31).
+ *
+ * Two things the conversion cannot bring are said in the steps (gap audit F03-03). A check or
+ * deposit dated on or before the cut-over day that clears the bank later is already in the
+ * balances (or the history): added again from the bank it would count twice. And the 1099 Summary
+ * counts only bills and checks paid in Ironbooks (lib/services/statements.ts vendor1099Report:
+ * bill payments and expenses), not the balances of a fresh start nor the journal entries a full
+ * history brings, so after a cut-over during the year the earlier payments are in QuickBooks.
  */
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { companies, items } from '@/lib/db/schema';
+import { companies, items, vendors } from '@/lib/db/schema';
 import { dataDirOf } from '@/lib/db/txHooks';
 import { type ServiceContext, inTransaction, notFound, validation } from '../_base';
 import { lastFullBackup, readBackupHistory } from '../backupHistory';
 import { getConversionRun, listConversionRuns } from './reportCard';
 
-export type AfterStepKey = 'sign' | 'sales-tax' | 'payroll' | 'inventory' | 'bank' | 'closing-date' | 'backup';
+export type AfterStepKey = 'sign' | 'sales-tax' | 'payroll' | 'inventory' | '1099' | 'bank' | 'closing-date' | 'backup';
 
 export interface AfterStep {
   key: AfterStepKey;
@@ -48,7 +55,7 @@ export interface AfterConversionChecklist {
 }
 
 /** The steps the person ticks: the only keys tickConversionChecklist accepts. */
-export const MANUAL_STEPS: readonly AfterStepKey[] = ['sales-tax', 'payroll', 'inventory', 'bank'];
+export const MANUAL_STEPS: readonly AfterStepKey[] = ['sales-tax', 'payroll', 'inventory', '1099', 'bank'];
 
 const SETTINGS_KEY = 'conversionChecklist';
 
@@ -97,7 +104,14 @@ export async function afterConversionChecklist(ctx: ServiceContext, runId?: stri
     .select({ n: sql<number>`count(*)::int` })
     .from(items)
     .where(and(eq(items.companyId, ctx.companyId), inArray(items.type, ['inventory', 'bundle'])));
+  const [ten99] = await ctx.db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(vendors)
+    .where(and(eq(vendors.companyId, ctx.companyId), eq(vendors.is1099, true)));
   const employees = run.card.counts.employees;
+  const fullHistory = run.path === 'full-history';
+  // The year Ironbooks starts in, when the cut-over falls inside it (not on Dec 31).
+  const midYear = asOf.slice(5) !== '12-31' ? startsOn.slice(0, 4) : null;
 
   const manual = (key: AfterStepKey) => ({ done: Boolean(ticked[key]), how: 'manual' as const });
   const steps: AfterStep[] = [
@@ -113,7 +127,8 @@ export async function afterConversionChecklist(ctx: ServiceContext, runId?: stri
     {
       key: 'sales-tax',
       title: 'Check sales tax',
-      detail: 'Make sure each sales tax item and rate from QuickBooks is here, then try a test sale. Tick this too if you do not charge sales tax.',
+      detail:
+        'Make sure each sales tax item and rate from QuickBooks is here, with the tax agency it is paid to. Each comes over with its name, rate and the agency QuickBooks names for it: set the agency of any that has none (for a combined rate, on each of its parts). Then try a test sale. Tick this too if you do not charge sales tax.',
       href: '/sales-tax-components',
       linkLabel: 'Sales tax items',
       ...manual('sales-tax'),
@@ -142,10 +157,28 @@ export async function afterConversionChecklist(ctx: ServiceContext, runId?: stri
           },
         ]
       : []),
+    ...((ten99?.n ?? 0) > 0 && midYear
+      ? [
+          {
+            key: '1099' as const,
+            title: `Keep QuickBooks' 1099 totals for ${midYear}`,
+            detail: `Ironbooks' 1099 Summary counts the bills and checks you pay here, from ${longDay(startsOn)}${
+              fullHistory ? '; the history from QuickBooks came over as journal entries, which it does not count' : ''
+            }. What you paid your 1099 vendors from Jan 1 to ${longDay(asOf)} is in QuickBooks: save its 1099 Summary for those dates and use it with Ironbooks' for the ${midYear} 1099s.`,
+            href: '/reports/1099',
+            linkLabel: '1099 Summary',
+            ...manual('1099'),
+          },
+        ]
+      : []),
     {
       key: 'bank',
       title: `Bring in bank activity from ${longDay(startsOn)}`,
-      detail: `Import what your bank and cards show from ${longDay(startsOn)} on. Leave out anything dated ${longDay(asOf)} or earlier: it is already in the opening balances.`,
+      detail: `Import what your bank and cards show from ${longDay(startsOn)} on. Leave out anything dated ${longDay(asOf)} or earlier: it is already in ${
+        fullHistory ? 'the history from QuickBooks' : 'the opening balances'
+      }. So is a check or deposit dated ${longDay(asOf)} or earlier that clears the bank later: when it comes in, ${
+        fullHistory ? 'match it to the one from QuickBooks' : 'exclude it'
+      } instead of adding it again.`,
       href: '/bank-feeds',
       linkLabel: 'Bank Feeds',
       ...manual('bank'),

@@ -99,14 +99,14 @@ import { effects, pinFile, runWithEffects } from '@/lib/effects';
 import { REQUEST_ID_MESSAGE, agentInputHash, type ChangePreview } from '@/lib/agent/actions';
 import { EXPECTED_VERSION_MESSAGE, REVEAL_FILE_ENDED, revealFileEnded as stagedRevealEnded, runOperation, type CommitCheck } from '@/lib/agent/bridge';
 import { guardInput, plainIsoTime, runnableNameProblem } from '@/lib/agent/guards';
-import { TEMPLATE_AMOUNT, factsOf, withLedgerAccounts } from '@/lib/agent/facts';
+import { TEMPLATE_AMOUNT, dryRunForInput, factsOf, withLedgerAccounts } from '@/lib/agent/facts';
 import { describeRequest, type DescribeNames } from '@/lib/agent/describe';
-import { allowedFolder, overlapsAppData, readStagedFile, readStagedFileForSave, stagedFileInfo, uploadChunk } from '@/lib/agent/files';
+import { allowedFolder, overlapsAppData, readStagedFile, readStagedFileForSave, removeStagedFile, stagedFileInfo, uploadChunk } from '@/lib/agent/files';
 import { AGENT_OUTBOX_NAME, defaultAgentFolders, runShellOperation } from '@/lib/agent/shell';
 import { findOperations, operationById, operationForRoute } from '@/lib/agent/operations/registry';
 import { describeSchemas, examplesOf, type OperationExample } from '@/lib/agent/operations/schemas';
 import { SHELL_OPERATIONS } from '@/lib/agent/operations/shell';
-import { SHORT_GRANT_MINUTES, approvalNeeds, baseClass, decide, flagsNeeded, isPaused, needsTwoPerson, roleProblem } from '@/lib/agent/policy';
+import { SHORT_GRANT_MINUTES, approvalNeeds, baseClass, classRank, decide, flagsNeeded, isPaused, needsTwoPerson, requestBaseClass, roleProblem } from '@/lib/agent/policy';
 import {
   GRANTABLE,
   REQUEST_STATUSES,
@@ -162,6 +162,9 @@ const APPROVER_ONLY =
 const NOTHING_KEPT = 'Nothing was kept.';
 const NOT_TRIED = 'This cannot be tried without really doing it, so nothing was run.';
 const FILE_GONE = 'There is no file with that id. Staged files are kept for 24 hours; upload it again with upload_file.';
+/** remove_file with an id this agent does not hold: never says whether another agent holds it. */
+const NOTHING_TO_REMOVE =
+  'This agent holds no file or unfinished upload with that id. It may have been removed already, or cleared after 24 hours. Nothing was removed.';
 const RESTARTING_NOTE = 'Ironbooks is restarting or changing company file. Connect again in a minute.';
 /** Added to a refusal for want of a View flag, on an operation whose values can be revealed. */
 const REVEAL_HINT =
@@ -880,12 +883,35 @@ function unchecked(facts: RequestFacts): RequestFacts {
 }
 
 /**
- * Whether the door can see what a request of this operation would really do before it runs it: a
- * route it can roll back, needing nothing only the approver types. For any other operation a
- * real request's amount always counts as unknown (change: `known` is never true for it).
+ * Whether the door can see what EVERY request of this operation would really do before it runs it:
+ * a route it can roll back, needing nothing only the approver types. For any other operation a
+ * real request's amount counts as unknown (change: `known` is never true for it), unless that one
+ * request's input names a kind it can roll back (Operation.classByInput.dryRuns; the bank feed's
+ * AI auto-apply, where asking the AI cannot be). This is what standing permission and the general
+ * words about the operation go by (one grant covers every request of it); one request is tried by
+ * its own kind (bridgePreviewable, dryRunFirst), and only its try's figures count.
  */
 function figuresSeenAhead(operation: Operation): boolean {
   return operation.kind === 'route' && operation.dryRun === 'transaction' && (operation.needsSecret ?? []).length === 0;
+}
+
+/**
+ * The input values of an operation that are tried ahead in a rolled-back run where the operation
+ * itself is not (its classByInput.dryRuns names 'transaction' for them, as dryRunForInput reads
+ * it), for its notes: 'With body field "action" "auto-apply" or "auto-apply-preview"'. Null for an
+ * operation every request of which is tried alike.
+ */
+function triedAheadWords(operation: Operation): string | null {
+  if (operation.kind !== 'route' || operation.dryRun === 'transaction' || (operation.needsSecret ?? []).length > 0) return null;
+  const t = operation.classByInput;
+  if (!t?.dryRuns) return null;
+  const values = Object.keys(t.dryRuns)
+    .filter((v) => dryRunForInput(operation, t.from === 'body' ? { body: { [t.field]: v } } : { query: { [t.field]: v } }) === 'transaction')
+    .map((v) => `"${v}"`);
+  if (!values.length) return null;
+  const where = t.from === 'body' ? `body field "${t.field}"` : `query parameter "${t.field}"`;
+  const which = values.length === 1 ? values[0] : `${values.slice(0, -1).join(', ')} or ${values[values.length - 1]}`;
+  return `With ${where} ${which}`;
 }
 
 /**
@@ -1019,21 +1045,22 @@ function dryRunFacts(operation: Operation, dry: BridgeResult, before: RequestFac
 const READ_CLASSES: readonly RiskClass[] = ['read', 'read_sensitive'];
 
 /**
- * Whether the bridge can show what a request would do. A route with a rolled-back run or its own
- * preview, that changes something, and that needs nothing only the approver can type (a request
- * that needs the closing-date password cannot run without it, so its preview could only fail).
+ * Whether the bridge can show what this request would do. A route with a rolled-back run or its
+ * own preview (by the request's own input, dryRunForInput, as the bridge goes by), that changes
+ * something, and that needs nothing only the approver can type (a request that needs the
+ * closing-date password cannot run without it, so its preview could only fail).
  */
-function bridgePreviewable(operation: Operation, decision: PolicyDecision): boolean {
-  if (operation.kind !== 'route' || operation.dryRun === 'none') return false;
+function bridgePreviewable(operation: Operation, decision: PolicyDecision, input: OperationInput): boolean {
+  if (operation.kind !== 'route' || dryRunForInput(operation, input) === 'none') return false;
   if (READ_CLASSES.includes(baseClass(operation))) return false;
   if (decision.outcome === 'ask' && (decision.needs.secrets ?? []).length > 0) return false;
   return true;
 }
 
 /** Whether a change is tried in a rolled-back run before the real one (plan §5.2 and step 7 above). */
-function dryRunFirst(operation: Operation, decision: PolicyDecision): boolean {
-  if (decision.outcome === 'run') return operation.kind === 'route' && operation.dryRun === 'transaction';
-  if (decision.outcome === 'ask') return bridgePreviewable(operation, decision);
+function dryRunFirst(operation: Operation, decision: PolicyDecision, input: OperationInput): boolean {
+  if (decision.outcome === 'run') return operation.kind === 'route' && dryRunForInput(operation, input) === 'transaction';
+  if (decision.outcome === 'ask') return bridgePreviewable(operation, decision, input);
   return false;
 }
 
@@ -1413,14 +1440,15 @@ const REFUSED_BEFORE_THE_RUN: readonly string[] = [
 
 /**
  * Whether a failed commit certainly kept nothing, so that its request id may be used again. The
- * bridge commits every operation in one transaction except those whose dryRun is 'none' (their
- * service opens its own database handle): a failure there may have kept part of the work, so
- * only a refusal before the handler ran counts. Anything reported as sent or tried outside the
- * books (a call to another computer) happened either way.
+ * bridge commits every request in one transaction except those whose dryRun is 'none' (their
+ * service opens its own database handle; by the request's own input, dryRunForInput, as the
+ * bridge goes by): a failure there may have kept part of the work, so only a refusal before the
+ * handler ran counts. Anything reported as sent or tried outside the books (a call to another
+ * computer) happened either way.
  */
-function nothingKept(operation: Operation, r: BridgeResult): boolean {
+function nothingKept(operation: Operation, input: OperationInput, r: BridgeResult): boolean {
   if ((r.effects ?? []).length > 0) return false;
-  if (operation.dryRun !== 'none') return true;
+  if (dryRunForInput(operation, input) !== 'none') return true;
   return r.httpStatus === 0 && REFUSED_BEFORE_THE_RUN.includes(r.error?.code ?? '');
 }
 
@@ -1528,6 +1556,7 @@ const verbArgs = {
       reason: z.string().max(REASON_MAX, `can be at most ${REASON_MAX} characters`).optional(),
     })
     .strict(),
+  remove_file: z.object({ fileId: z.string().trim().min(1).max(64) }).strict(),
 } as const;
 
 export function isAgentVerb(v: unknown): v is AgentVerb {
@@ -2007,7 +2036,7 @@ async function tryOnly(
   decision: PolicyDecision,
 ): Promise<AgentOperationAnswer> {
   const summary = summaryOf(door, operation, input);
-  if (!bridgePreviewable(operation, decision)) {
+  if (!bridgePreviewable(operation, decision, input)) {
     let preview: OperationPreview | null = null;
     if (operation.id === SAVE_FILE_OPERATION) {
       const p = await savePreview(ctx, door, input);
@@ -2073,7 +2102,7 @@ const SILENCED_TRIES = 5;
  */
 async function silencedWarnings(base: ServiceContext, operation: Operation, input: OperationInput, actor: BridgeActor): Promise<WarningPreview[]> {
   const sent = [...new Set((input.confirm ?? []).filter((f): f is string => typeof f === 'string'))];
-  if (!sent.length || operation.kind !== 'route' || operation.dryRun === 'none') return [];
+  if (!sent.length || operation.kind !== 'route' || dryRunForInput(operation, input) === 'none') return [];
   const without: OperationInput = { ...input };
   delete without.confirm;
   const accepted: string[] = [];
@@ -2130,7 +2159,7 @@ async function change(
   // The bridge tried it and it went through: the preview is that run's.
   let tried = false;
 
-  if (dryRunFirst(operation, firstDecision)) {
+  if (dryRunFirst(operation, firstDecision, input)) {
     const dry = await runOperation(ctx, operation, input, 'dry_run', ownActor(door, null, await doorFolders(door)));
     if (dry.outcome === 'needs_confirmation') return needsConfirmationAnswer(operation, dry, summaryOf(door, operation, input));
     if (dry.outcome === 'error') {
@@ -2158,7 +2187,7 @@ async function change(
     const p = await savePreview(ctx, door, input);
     if ('refused' in p) return refused(operation.id, p.refused);
     preview = p.preview;
-  } else if (firstDecision.outcome === 'ask' && facts.closedPeriod && operation.kind === 'route' && operation.dryRun !== 'none') {
+  } else if (firstDecision.outcome === 'ask' && facts.closedPeriod && operation.kind === 'route' && dryRunForInput(operation, input) !== 'none') {
     // Dated in a closed period by the body itself: it cannot be tried without the closing-date
     // password, which only the approver types.
     untried = UNTRIED_CLOSING;
@@ -2249,7 +2278,7 @@ async function commit(
   try {
     r = check ? await runOperation(ctx, operation, input, 'commit', actor, { commitCheck: check }) : await runOperation(ctx, operation, input, 'commit', actor);
   } catch (err) {
-    if (operation.dryRun !== 'none') {
+    if (dryRunForInput(operation, input) !== 'none') {
       await releaseClaim(claimId);
       throw err;
     }
@@ -2258,7 +2287,7 @@ async function commit(
   }
   if (r.outcome === 'needs_confirmation') {
     const summary = summaryOf(door, operation, input, r.result);
-    if (nothingKept(operation, r)) {
+    if (nothingKept(operation, input, r)) {
       // A warning the agent may accept comes before anything is done (plan §5.6): the same request
       // id may be sent again with the flag.
       await releaseClaim(claimId);
@@ -2276,7 +2305,7 @@ async function commit(
     return kept;
   }
   if (r.outcome !== 'ok') {
-    if (nothingKept(operation, r)) {
+    if (nothingKept(operation, input, r)) {
       await releaseClaim(claimId);
       throw appError(r);
     }
@@ -2464,10 +2493,10 @@ function exceedsShown(real: RequestFacts, shown: RequestFacts | null): boolean {
  * A route that can be tried with the approver's rights before it runs: rolled back or previewed
  * by the route itself, and needing nothing typed on the card as part of the request itself. (A dry
  * run gets none of those; the closing-date password it may get, dryRunSecrets, is the period's,
- * not the request's.)
+ * not the request's.) By the request's own input (dryRunForInput), as the bridge goes by.
  */
-function canTryAhead(operation: Operation): boolean {
-  return operation.kind === 'route' && operation.dryRun !== 'none' && (operation.needsSecret ?? []).length === 0;
+function canTryAhead(operation: Operation, input: OperationInput): boolean {
+  return operation.kind === 'route' && dryRunForInput(operation, input) !== 'none' && (operation.needsSecret ?? []).length === 0;
 }
 
 /**
@@ -2525,6 +2554,35 @@ async function figuresWithReveal(approver: ServiceContext, operation: Operation,
 function refuseOverPolicy(ceiling: EffectiveAccess, policy: AgentPolicy, operation: Operation, facts: RequestFacts): void {
   const d = decide({ access: ceiling, policy, operation, facts, grants: [], now: new Date().toISOString() });
   if (d.outcome === 'refuse') throw new ServiceError('FORBIDDEN', `Nothing was done. ${d.message}`);
+}
+
+/** Why an approved commit keeps nothing when what it really did is more than the try it was approved on (stillAsApproved). */
+export const CHANGED_SINCE_APPROVED =
+  'The books changed while this approved request was being carried out, and what it would do now is more than what was approved. Nothing was done. Have the agent send it again, so the person approving is shown what it would do now.';
+
+/**
+ * The check an approved run makes inside its own commit (bridge.ts RunOptions.commitCheck), as a
+ * run under a grant or under Allow does (stillRuns). The approval is given on a try that is rolled
+ * back, and the commit is a second transaction: a teammate's save that waited behind the try lands
+ * between the two, so the commit can do more than the person was shown (a larger total, more
+ * records, a date now on or before the closing date). What the commit really did is judged by
+ * the rules the try was judged by: against the figures of that try, the two-person limit and the
+ * agent's policy as it is now. A message here rolls everything back. `judged` is the try's facts.
+ */
+function stillAsApproved(
+  ceiling: EffectiveAccess,
+  policy: AgentPolicy,
+  operation: Operation,
+  judged: RequestFacts,
+  twoPerson: boolean,
+): CommitCheck {
+  return (committed) => {
+    const seen = dryRunFacts(operation, { ...committed, mode: 'dry_run' }, judged);
+    if (exceedsShown(seen, judged)) return CHANGED_SINCE_APPROVED;
+    if (!twoPerson && needsTwoPerson(policy, seen, operation)) return CHANGED_SINCE_APPROVED;
+    const d = decide({ access: ceiling, policy, operation, facts: seen, grants: [], now: new Date().toISOString() });
+    return d.outcome === 'refuse' ? CHANGED_SINCE_APPROVED : null;
+  };
 }
 
 /** Run an approved request (called by approveAgentRequest), as the approver, within the agent's role. */
@@ -2601,7 +2659,7 @@ export const runApproved: RunApproved = async (approver, request, approve, opts)
   // figures before it commits, and a wrong password stops here, before anything is done. A right
   // one is checked again by the commit, which is harmless; every other secret only the real run gets.
   let real: RequestFacts | null = null;
-  if (canTryAhead(operation)) {
+  if (canTryAhead(operation, guarded.input)) {
     const dryActor: BridgeActor = { ...actor, reveal: false, secrets: dryRunSecrets(actor.secrets) };
     const dry = await runOperation(approver, operation, guarded.input, 'dry_run', dryActor);
     // The password itself was refused (wrong, or too many wrong ones): the request ends with the
@@ -2662,7 +2720,15 @@ export const runApproved: RunApproved = async (approver, request, approve, opts)
   // person, saying why, and a second person approves too.
   if (!real && !ask.twoPerson && needsTwoPerson(policy, unchecked(shownFacts), operation)) return notTriedRound(shownFacts);
   refuseOverPolicy(ceiling.access, policy, operation, real ?? shownFacts);
-  return runOperation(approver, operation, guarded.input, 'commit', actor);
+  // With the real figures known from a try, the commit is held to them inside its own
+  // transaction. Without them (it could not be tried) there is nothing to compare with: the
+  // amount already counted as unknown above.
+  const judged = real;
+  return judged
+    ? runOperation(approver, operation, guarded.input, 'commit', actor, {
+        commitCheck: stillAsApproved(ceiling.access, policy, operation, judged, Boolean(ask.twoPerson)),
+      })
+    : runOperation(approver, operation, guarded.input, 'commit', actor);
 };
 
 /**
@@ -2764,8 +2830,14 @@ function limitWords(policy: AgentPolicy, operation: Operation, d: PolicyDecision
   const twoAlready = d.outcome === 'ask' && d.needs.twoPerson;
   const limitSet = policy.twoPersonOver !== null && policy.twoPersonOver !== undefined;
   if (limitSet && twoAlready && !figuresSeenAhead(operation)) {
-    // Judged as every real request of it is: its amount unknown (typicalFacts).
-    out.push('It cannot be tried ahead of time, so its amount counts as unknown: above the two-person limit, and outside the amount of standing permission.');
+    // Judged as every real request of it is: its amount unknown (typicalFacts). A value whose own
+    // request is tried ahead is named, so the words do not say it of that one.
+    const tried = triedAheadWords(operation);
+    out.push(
+      tried
+        ? `${tried}, it is tried ahead of time and judged on its real amount. Any other request of it cannot be tried ahead of time, so its amount counts as unknown: above the two-person limit, and outside the amount of standing permission.`
+        : 'It cannot be tried ahead of time, so its amount counts as unknown: above the two-person limit, and outside the amount of standing permission.',
+    );
   } else if (limitSet && !twoAlready && needsTwoPerson(policy, unchecked(typicalFacts(operation)), operation)) {
     out.push(`Above ${policy.twoPersonOver}, or when its amount cannot be told ahead of time, two different people must approve it.`);
   }
@@ -2832,11 +2904,21 @@ function notesFor(operation: Operation): string[] {
   } else if (operation.dryRun === 'transaction') notes.push('Send it with dry_run: true first to see exactly what it would do; nothing is kept.');
   else if (operation.dryRun === 'preview') notes.push("A dry run uses the app's own preview of this request.");
   else notes.push('This cannot be tried without really doing it: a dry run only describes it.');
+  // Some values of its input are tried where the operation is not (classByInput.dryRuns): said,
+  // so the general words above are not read as true of those requests.
+  const tried = read ? null : triedAheadWords(operation);
+  if (tried) {
+    notes.push(
+      `${tried}, it can be tried: send it with dry_run: true first to see exactly what it would do; nothing is kept. Before such a request runs or asks, it is tried and the policy decides again on what it would really do: the true amount, number of records and date.`,
+    );
+  }
   if (!read) {
     notes.push(
       figuresSeenAhead(operation)
         ? 'Before it runs or asks, it is tried and the policy decides again on what it would really do: the true amount, number of records and date.'
-        : 'Because it cannot be tried ahead of time, its amount counts as unknown: above any two-person limit, and outside the amount of standing permission.',
+        : tried
+          ? 'Any other request of it cannot be tried ahead of time, so its amount counts as unknown: above any two-person limit, and outside the amount of standing permission.'
+          : 'Because it cannot be tried ahead of time, its amount counts as unknown: above any two-person limit, and outside the amount of standing permission.',
     );
   }
   if (AMOUNT_NEVER_KNOWN.has(operation.id)) {
@@ -2857,7 +2939,32 @@ function notesFor(operation: Operation): string[] {
   if (operation.hostOnly) notes.push('It can only be approved at the computer that holds the company file.');
   if (operation.output === 'pdf' || operation.output === 'file') notes.push('The answer is a file: fetch it with get_file, or save it with save_file.');
   if (operation.body === 'bytes' || operation.body === 'multipart') notes.push('Upload the file first with upload_file and put { "fileId": ... } where the file goes.');
+  const lesser = lesserWorkNote(operation);
+  if (lesser) notes.push(lesser);
   return notes;
+}
+
+/**
+ * For an operation whose request is judged by its input (Operation.classByInput): how the policy
+ * judges each value, where any of them makes it lesser work than its class says (lib/agent/policy.ts
+ * requestBaseClass: never stricter than its own class). The values judged as the table's
+ * `otherwise` go without saying ("anything else"). Null when no value is lesser work.
+ */
+function lesserWorkNote(operation: Operation): string | null {
+  const t = operation.classByInput;
+  const own = baseClass(operation);
+  if (!t || !operation.classified) return null;
+  const otherwise = requestBaseClass(operation, t.otherwise);
+  const byClass = new Map<RiskClass, string[]>();
+  for (const [value, given] of Object.entries(t.classes)) {
+    const cls = requestBaseClass(operation, given);
+    if (cls === otherwise) continue;
+    byClass.set(cls, [...(byClass.get(cls) ?? []), `"${value}"`]);
+  }
+  if (otherwise === own && ![...byClass.keys()].some((cls) => classRank(cls) < classRank(own))) return null;
+  const where = t.from === 'body' ? `body field "${t.field}"` : `query parameter "${t.field}"`;
+  const parts = [...byClass].map(([cls, values]) => `${joinWords(values)} as ${cls}`);
+  return `Its class depends on the request's ${where}: the policy judges ${joinWords(parts)}, and anything else as ${otherwise}. A request put to a person is approved as ${own}.`;
 }
 
 function grantFacts(c: GrantConstraints): RequestFacts {
@@ -3273,6 +3380,14 @@ export const handleVerb: HandleVerb = async (ctx, verb, args) => {
           ...(a.reason !== undefined ? { reason: a.reason } : {}),
         }),
       );
+    }
+    case 'remove_file': {
+      // Frees the agent's own room at once (lib/agent/files.ts AGENT_MAX_BYTES, AGENT_MAX_FILES),
+      // instead of a day later. Only its own folder is looked in, so another agent's id, a reveal's
+      // file whose time is up (already gone) and an id of any other shape all answer the same.
+      const a = parseArgs(verbArgs.remove_file, args);
+      if (!(await removeStagedFile(owner, a.fileId))) throw new ServiceError('NOT_FOUND', NOTHING_TO_REMOVE);
+      return { fileId: a.fileId, removed: true };
     }
     default:
       throw unknownVerb(verb);

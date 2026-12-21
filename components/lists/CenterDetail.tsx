@@ -10,6 +10,7 @@
  * highlighted row.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MAIL_LINK_PROPS } from '@/lib/mailLink';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { FileText, Pencil, Plus } from 'lucide-react';
@@ -247,7 +248,7 @@ export default function CenterDetail({
                 <>
                   <dt className="text-navy/50">Email</dt>
                   <dd className="truncate">
-                    <a href={`mailto:${record.email}`} className="text-electric hover:underline">
+                    <a href={`mailto:${record.email}`} {...MAIL_LINK_PROPS} className="text-electric hover:underline">
                       {record.email}
                     </a>
                   </dd>

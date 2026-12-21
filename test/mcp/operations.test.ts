@@ -7,9 +7,9 @@
  * The app is a recording stand-in, as in tools.test.ts: the verbs are still stubs on the server
  * side, so these tests hold the connector to the contract (lib/agent/contract.ts AgentVerbs).
  *
- * The JSON Schema checks use ajv, which is not a dependency of Ironbooks: today it is installed only
- * because electron-builder brings it. It is loaded when it can be found, and those cases are
- * skipped, saying why, when it cannot.
+ * The JSON Schema checks use ajv, which package.json does not name: today it is installed because
+ * electron-builder brings it. It is loaded when those cases run (test/helpers/ajv.ts), so without it
+ * they fail, saying why, while the rest of the file still runs; they are never skipped.
  */
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
@@ -18,7 +18,7 @@ import { IronbooksError, WAITS_BUSY_CODE, WAITS_BUSY_MESSAGE } from '../../mcp/c
 import { createIronbooksServer } from '../../mcp/ironbooks-mcp.mjs';
 import { TOOLS } from '../../mcp/tools.mjs';
 import { AREAS, MAX_RESULT_CHARS, OPERATION_TOOLS, REQUEST_STATUSES, RISK_CLASSES, WAIT_MAX_SECONDS, cutToFit, holdToLimit, shapeRequest } from '../../mcp/operations-tools.mjs';
-import { FILE_TOOLS, STAGED_FILE_HOURS, UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES } from '../../mcp/files-tools.mjs';
+import { AGENT_MAX_FILES, AGENT_MAX_MB, FILE_TOOLS, STAGED_FILE_HOURS, UPLOADS_AT_ONCE, UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES } from '../../mcp/files-tools.mjs';
 import { ENTRY_TOOLS } from '../../mcp/entry-tools.mjs';
 import {
   ADMIN_GIVES_STANDING,
@@ -36,41 +36,23 @@ import {
   STANDING_TEXT,
 } from '../../mcp/guide.mjs';
 import * as contract from '@/lib/agent/contract';
+import * as stagedFiles from '@/lib/agent/files';
 import * as registry from '@/lib/agent/operations/registry';
 import * as policy from '@/lib/agent/policy';
 import * as types from '@/lib/agent/operations/types';
 import { AREA_KEYS } from '@/lib/permissions/model';
+import { AJV_MISSING, ajv2020, loadRequired, type AjvInstance } from '@/test/helpers/ajv';
 
 type Any = Record<string, any>;
 
-/** The little of ajv these tests use (no types from the package: it may not be installed). */
-interface Validator {
-  (data: unknown): boolean;
-  errors?: unknown;
+/** ajv for JSON Schema 2020-12, strict, with the two words the tools add for their own messages. */
+function strictAjv(): AjvInstance {
+  const Ajv2020 = ajv2020();
+  const ajv = new Ajv2020({ strict: true, allErrors: true });
+  ajv.addKeyword({ keyword: 'patternHint', schemaType: 'string' });
+  ajv.addKeyword({ keyword: 'anyOfHint', schemaType: 'string' });
+  return ajv;
 }
-interface AjvLike {
-  addKeyword(def: { keyword: string; schemaType: string }): unknown;
-  compile(schema: unknown): Validator;
-}
-type AjvClass = new (opts: { strict: boolean; allErrors: boolean }) => AjvLike;
-
-/**
- * A package's default export, or null when it cannot be found here. Loaded at run time, so a
- * package that is not installed never breaks the whole file at import.
- */
-function loadOptional<T>(id: string): T | null {
-  try {
-    const m = createRequire(import.meta.url)(id);
-    return (m?.default ?? m) as T;
-  } catch {
-    return null;
-  }
-}
-/** ajv's JSON Schema 2020-12 validator (not a declared dependency). */
-const Ajv2020 = loadOptional<AjvClass>('ajv/dist/2020');
-const AJV_MISSING =
-  'skipped: ajv is not installed here. It is not a dependency of Ironbooks (it arrives only through electron-builder), so the JSON Schema checks run only where it can be found.';
-if (!Ajv2020) console.warn(`test/mcp/operations.test.ts: JSON Schema checks ${AJV_MISSING}`);
 
 const ID = '11111111-2222-4333-8444-555555555555';
 const ID2 = '99999999-2222-4333-8444-555555555555';
@@ -153,6 +135,24 @@ describe('the connector and the app agree', () => {
     expect(UPLOAD_CHUNK_BYTES).toBe(contract.UPLOAD_CHUNK_BYTES);
     expect(UPLOAD_MAX_BYTES).toBe(contract.UPLOAD_MAX_BYTES);
     expect(STAGED_FILE_HOURS).toBe(contract.STAGED_FILE_HOURS);
+    // What one agent may keep at once, which remove_file's description tells it.
+    expect(AGENT_MAX_MB * 1024 * 1024).toBe(stagedFiles.AGENT_MAX_BYTES);
+    expect(AGENT_MAX_FILES).toBe(stagedFiles.AGENT_MAX_FILES);
+    expect(UPLOADS_AT_ONCE).toBe(stagedFiles.UPLOADS_PER_AGENT);
+    expect(GUIDE_TEXT).toContain(`at most ${AGENT_MAX_MB} MB and ${AGENT_MAX_FILES} files with Ironbooks at once, and ${UPLOADS_AT_ONCE} unfinished uploads`);
+    expect(GUIDE_TEXT).toMatch(/remove it with remove_file/);
+    // A file an operation makes over the staged-file limit is refused (lib/agent/files.ts
+    // answerTooLarge): the guide says the limit and the way to a larger whole copy (gap audit F54-08).
+    expect(GUIDE_TEXT).toContain(`A file is ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB at most. When an operation makes a larger one, the answer is an error`);
+    expect(GUIDE_TEXT).toContain(`ask for ${stagedFiles.SAVE_COPY_OPERATION} instead`);
+    // And to a backup of any size, the operation the refusal of a backup names (gap fix B229).
+    expect(GUIDE_TEXT).toContain(`For a backup of any size, ask for ${stagedFiles.BACKUP_NOW_OPERATION} (Back up now)`);
+    // A reveal shows the one kind of value its operation names, as the guide (and AGENT_ACCESS.md,
+    // "One kind of value per reveal") says: no operation names more than one.
+    expect(GUIDE_TEXT).toMatch(/A reveal shows only the kind of value its operation names \(describe_operation's reveal: ssn, payroll or account_numbers\); any other kind in the same answer stays masked\./);
+    const revealing = registry.allOperations().filter((o) => o.reveal !== null);
+    expect(revealing.length).toBeGreaterThan(20);
+    for (const o of revealing) expect(['ssn', 'payroll', 'account_numbers'], o.id).toContain(o.reveal);
     // Which classes can be given standing permission, for how long, and by whom.
     expect(STANDING).toEqual({ ...types.GRANTABLE });
     expect(SHORT_GRANT_MINUTES).toBe(policy.SHORT_GRANT_MINUTES);
@@ -189,7 +189,9 @@ describe('the connector and the app agree', () => {
               ? { id: 'x.y', describe: 'x', class: 'read', params: [], treatment: 'run' }
               : r.verb === 'cancel_request'
                 ? { request: { ...REQUEST, status: 'cancelled' } }
-                : { outcome: 'read', operation: 'x.y' },
+                : r.verb === 'remove_file'
+                  ? { fileId: FILE, removed: true }
+                  : { outcome: 'read', operation: 'x.y' },
       get: () => ({ request: REQUEST }),
     });
     const samples: Record<string, Any> = {
@@ -205,6 +207,7 @@ describe('the connector and the app agree', () => {
       upload_file: { name: 'a.txt', type: 'text/plain', base64: 'YWJj' },
       get_file: { file_id: FILE },
       save_file: { file_id: FILE, folder: 'C:\\Books', request_id: 'save-1' },
+      remove_file: { file_id: FILE },
     };
     for (const t of [...OPERATION_TOOLS, ...FILE_TOOLS]) {
       if (t.name === 'attach_local_file') continue; // test/mcp/files.test.ts
@@ -1140,27 +1143,23 @@ describe('the guide', () => {
 });
 
 describe('a package that is not installed', () => {
-  it('is found missing at run time, so its cases are skipped instead of the whole file failing at import', () => {
-    expect(loadOptional('ironbooks-no-such-package/dist/2020')).toBeNull();
-    // ajv itself is found wherever electron-builder brought it; either way the describe below says what it does.
-    expect(Ajv2020 === null || typeof Ajv2020 === 'function').toBe(true);
+  it('is found missing when a case asks for it, so that case fails, saying why, instead of being skipped or failing the whole file at import', () => {
+    expect(() => loadRequired(() => createRequire(import.meta.url)('ironbooks-no-such-package/dist/2020'), AJV_MISSING)).toThrow(AJV_MISSING);
+    // ajv itself is installed here (electron-builder brings it), so the JSON Schema checks below run.
+    expect(ajv2020()).toBeTypeOf('function');
   });
 });
 
-describe.skipIf(!Ajv2020)(`every input schema is real JSON Schema, and says what the tool itself accepts${Ajv2020 ? '' : ` (${AJV_MISSING})`}`, () => {
-  // Only built when ajv was found (the describe is skipped otherwise, and its body still runs to collect the cases).
-  const ajv = Ajv2020 ? new Ajv2020({ strict: true, allErrors: true }) : (null as unknown as AjvLike);
-  // The two words the tools add for their own messages.
-  ajv?.addKeyword({ keyword: 'patternHint', schemaType: 'string' });
-  ajv?.addKeyword({ keyword: 'anyOfHint', schemaType: 'string' });
-
+describe('every input schema is real JSON Schema, and says what the tool itself accepts', () => {
   it('every tool\'s schema compiles under JSON Schema 2020-12, strictly', () => {
+    const ajv = strictAjv();
     for (const t of TOOLS as Any[]) {
       expect(() => ajv.compile(t.inputSchema), t.name).not.toThrow();
     }
   });
 
   it('the new tools: a JSON Schema validator and the tool\'s own check agree, argument by argument', () => {
+    const ajv = strictAjv();
     const cases: Record<string, { good: Any[]; bad: Any[] }> = {
       find_operations: { good: [{}, { query: 'email invoice', area: 'customers', class: 'outside', limit: 30 }], bad: [{ limit: 0 }, { class: 'x' }, { other: 1 }] },
       describe_operation: { good: [{ operation: 'invoices.email' }, { operation: 'shell.company.saveCopyAs' }, { operation: 'action:enter_bill' }], bad: [{}, { operation: 'a/b' }, { operation: 5 }] },
@@ -1204,6 +1203,7 @@ describe.skipIf(!Ajv2020)(`every input schema is real JSON Schema, and says what
         good: [{ file_id: FILE, folder: 'C:\\Books', request_id: 's-1' }, { file_id: FILE, folder: '/x', name: 'b.pdf', request_id: 's-1', reason: 'r' }],
         bad: [{ file_id: FILE, folder: 'C:\\Books' }, { file_id: FILE, request_id: 's-1' }, { file_id: FILE, folder: `C:\\${'a'.repeat(1_000)}`, request_id: 's-1' }],
       },
+      remove_file: { good: [{ file_id: FILE }, { file_id: 'a'.repeat(64) }], bad: [{}, { file_id: '../x' }, { file_id: 'a'.repeat(65) }, { file_id: FILE, folder: 'C:\\Books' }] },
     };
     const byName = new Map((TOOLS as Any[]).map((t) => [t.name, t]));
     expect(Object.keys(cases).sort()).toEqual([...OPERATION_TOOLS, ...FILE_TOOLS].map((t: Any) => t.name).sort());

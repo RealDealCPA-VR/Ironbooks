@@ -46,16 +46,17 @@
  * agent's ceiling for the policy (Admin included, D1); it takes it from the policy store
  * (agentCeiling), never from this context's access.
  */
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { getDb, resolveDataDir, sealedMode, type DB } from '@/lib/db';
 import { readOnlyDb } from '@/lib/db/readOnly';
-import { agents, companies } from '@/lib/db/schema';
+import { agentPolicies, agents, companies } from '@/lib/db/schema';
 import { isArchivedSettings } from '@/lib/auth';
 import { bearerAgentToken } from '@/lib/net/agentToken';
 import { ROUTE_METHOD_HEADER, ROUTE_PATH_HEADER } from '@/lib/permissions/headers';
 import {
   agentDirectAccess,
   agentHardFloorRoute,
+  agentOwnRoute,
   agentRouteAllowed,
   plainApiPath,
   type AgentRouteOperation,
@@ -65,8 +66,8 @@ import { enforceFeatureGate } from '@/lib/featureGate';
 import { enforceAccountantCopyGate } from '@/lib/services/accountantCopy/routeGate';
 import { personSignedIn } from '@/lib/agent/endpointFile';
 import { operationForPath } from '@/lib/agent/operations/registry';
-import { DEFAULT_PRESET, isAgentPreset, isPaused } from '@/lib/agent/policy';
-import type { AgentPreset } from '@/lib/agent/operations/types';
+import { DEFAULT_PRESET, isAgentPreset, isPaused, resolvePolicy, settingFor } from '@/lib/agent/policy';
+import type { AgentPreset, PolicyOverride } from '@/lib/agent/operations/types';
 import { AGENTS_BLOCKED_MESSAGE, agentAccess, findAgentByToken, touchAgent } from '@/lib/services/agents';
 import { assertSessionAllowed } from '@/lib/services/sessions';
 import { getFileLockStatus } from '@/lib/services/fileLock';
@@ -85,6 +86,10 @@ export const AGENT_SANDBOX_MESSAGE = 'Agents do not work in a practice copy. Go 
 /** A person paused the agent (one agent, in the Agents tab). */
 export const AGENT_PAUSED_MESSAGE =
   'This agent is paused, so it cannot do anything right now. A person can resume it in Ironbooks under Users & Roles > Agents.';
+
+/** An Admin set this agent's reading (everywhere, or of this part of the books) to Never. */
+export const AGENT_READ_NEVER_MESSAGE =
+  "This agent's settings say Never for reading this part of the books. A person can change that in Ironbooks under Users & Roles > Agents.";
 
 /**
  * An operation open to agents that its own request may not make directly (a change, or a GET that
@@ -159,6 +164,40 @@ async function presetAndPause(db: DB, agent: { id: string }): Promise<{ preset: 
   return { preset: isAgentPreset(preset) ? preset : DEFAULT_PRESET, paused: isPaused(pausedAt) };
 }
 
+/**
+ * The agent's own settings for reading, on a direct read. Every preset allows reading, so only an
+ * override an Admin saved is ever in the way. It used to stop a read asked through the door and
+ * nothing else: a direct GET never looked at the settings, so an agent set to "Read: Never" (or
+ * Never for one area) went on reading everything its role shows. Never refuses; Ask sends the
+ * agent to the door, where a person is asked. The agent's own reads (who it is, its requests) and
+ * the door itself are not reads of the books and always pass.
+ */
+async function enforceReadSetting(
+  db: DB,
+  agent: { id: string; companyId: string },
+  preset: AgentPreset,
+  path: string,
+  method: string,
+): Promise<void> {
+  if (method.toUpperCase() !== 'GET' || agentOwnRoute(path)) return;
+  const saved = await db
+    .select({ class: agentPolicies.class, area: agentPolicies.area, setting: agentPolicies.setting })
+    .from(agentPolicies)
+    .where(and(eq(agentPolicies.agentId, agent.id), eq(agentPolicies.companyId, agent.companyId)));
+  if (saved.length === 0) return;
+  let operation: ReturnType<typeof operationForPath> = null;
+  try {
+    operation = operationForPath('GET', path);
+  } catch {
+    refuse(AGENT_NOT_AVAILABLE_MESSAGE);
+  }
+  const op = operation?.operation;
+  if (!op) refuse(AGENT_NOT_AVAILABLE_MESSAGE);
+  const setting = settingFor(resolvePolicy(preset, saved as PolicyOverride[]), op.area ?? null, 'read');
+  if (setting === 'never') refuse(AGENT_READ_NEVER_MESSAGE);
+  if (setting === 'ask') refuse(agentUseDoorMessage(op.id));
+}
+
 /** Build the context for an agent request, or throw FORBIDDEN. */
 export async function getAgentContext(h: HeaderSource): Promise<ServiceContext> {
   const token = bearerAgentToken(h);
@@ -208,6 +247,8 @@ export async function getAgentContext(h: HeaderSource): Promise<ServiceContext> 
   // the role holds. A reveal, or anything an Admin must approve, is asked for through the door.
   const access = agentDirectAccess(await agentAccess(db, agent));
   authorizeRequest({ path, method: method.toUpperCase() }, access);
+  // (8) The agent's own settings for reading (an Admin's Never or Ask).
+  await enforceReadSetting(db, agent, preset, path, method);
   await enforceFeatureGate(db, agent.companyId);
   await enforceAccountantCopyGate(db, agent.companyId);
 

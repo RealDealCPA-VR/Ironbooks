@@ -12,14 +12,16 @@
  *   3. performUndo — applies the inverse THROUGH THE EXISTING SERVICES, so every ledger guard,
  *      closing-date / fiscal-period rule, reconciliation guard and audit-trail entry applies:
  *        create -> void the transaction (none of these can be deleted) / make the list record
- *                  inactive (the app's "delete"); estimates are marked Rejected, POs voided
+ *                  inactive (the app's "delete"); estimates are marked Rejected, POs voided,
+ *                  expense reports (drafts, nothing posted) deleted
  *        update -> the update service is called again with the snapshot taken before the change
  *        delete -> list records are made active again (their data never left)
  *        void   -> a voided posting can't be un-voided safely (its entry is reversed and stock /
  *                  applications were unwound), so the document is re-entered as a NEW copy from
  *                  the pre-void snapshot, keeping its number where the numbering rules allow,
  *                  and the message says so. A voided purchase order (no posting) is simply
- *                  reopened.
+ *                  reopened. A deleted or voided expense report is entered again as a new
+ *                  report and taken back to its status (reimbursed again, if it was).
  *      An undo is refused with a plain message when: the token belongs to another user or
  *      company, it was already used, the 30 seconds have passed, or the record changed since
  *      the action (record-locking version moved).
@@ -28,7 +30,8 @@
  *      quantities, billed time & costs, item-receipt billing or billed retainage (a copy would
  *      not be linked again); a Pay Bills save that also applied vendor credits; a Receive
  *      Payments save that also used earlier payments; a payment edit that took it out of its
- *      deposit; a create whose response carried no new record id.
+ *      deposit; a create whose response carried no new record id; a list record deleted for
+ *      good rather than made inactive (an account that was never used).
  *
  * The token claim, the stale check and the inverse run in ONE database transaction: a failed
  * inverse (closing date, reconciliation, ...) leaves the token usable, so the user can retry
@@ -47,12 +50,15 @@ import {
   deposits,
   estimates,
   expenseLines,
+  expenseReports,
   expenses,
   invoiceLines,
   invoices,
   itemReceiptBillLines,
   items,
   journalEntries,
+  journalEntryLines,
+  mileageLogs,
   paymentsReceived,
   purchaseOrders,
   salesReceipts,
@@ -64,7 +70,7 @@ import {
   vendors,
 } from '@/lib/db/schema';
 import { retainageAccountIdOf } from './retainageAccount';
-import { hasOpenItemOffset } from './openItemsOffset';
+import { hasOpenItemOffset, openItemTagOf } from './openItemsOffset';
 import { apiActivityFor, apiRuleFor } from '@/lib/permissions/routes';
 import { assertRule } from '@/lib/permissions/enforce';
 import { assertAccountantCopyAllowsPath } from './accountantCopy/routeGate';
@@ -139,10 +145,21 @@ import {
 import { deactivateCustomer, getCustomer, reactivateCustomer, updateCustomer, type UpdateCustomerInput } from './customers';
 import { deactivateVendor, loadVendorUnmasked, reactivateVendor, updateVendor, type UpdateVendorInput } from './vendors';
 import { deactivateItem, getItem, updateItem, type UpdateItemInput } from './items';
+import {
+  approveAndReimburse,
+  createReport,
+  deleteReport,
+  getReport,
+  rejectReport,
+  submitReport,
+  updateReport,
+  type CreateReportInput,
+} from './expenseReports';
 import { setReorderPoint } from './inventory';
 import { deactivateAccount, getAccount, updateAccount } from './accounts';
 import { qbAccountTypeOf } from '@/lib/accountTypes';
 import { formatCurrency, Money } from '@/lib/money';
+import { discountPercentOf } from '@/lib/invoiceLineMath';
 
 /** How long an undo stays available after the action (the toast shows the same countdown). */
 export const UNDO_WINDOW_MS = 30_000;
@@ -313,6 +330,20 @@ const openingNote = (n: number) => (n ? ' Its opening balance was voided.' : '')
 // Snapshot -> service input mappers
 // ---------------------------------------------------------------------------
 
+/**
+ * An invoice row always stores its header discount in DOLLARS, also when it was entered as a
+ * percent (discountType only remembers how). Handing the stored figure back as a percent would
+ * take $20.00 off a $200.00 invoice as 20%. So: the percent that gives back exactly the stored
+ * dollars when there is one, otherwise the dollars themselves.
+ */
+function invoiceDiscount(s: Snap): Pick<CreateInvoiceInput, 'discount' | 'discountType'> {
+  if (str(s.discountType) === 'percent') {
+    const percent = discountPercentOf(s.subtotal, s.discount);
+    if (percent) return { discount: percent, discountType: 'percent' };
+  }
+  return { discount: num(s.discount), discountType: 'amount' };
+}
+
 function invoiceInput(s: Snap): CreateInvoiceInput {
   return {
     refNumber: str(s.refNumber),
@@ -334,6 +365,7 @@ function invoiceInput(s: Snap): CreateInvoiceInput {
       taxRateId: str(l.taxRateId),
       classId: str(l.classId),
       jobId: str(l.jobId),
+      serviceDate: date(l.serviceDate),
       estimateLineId: str(l.estimateLineId),
       ...(l.estimateLineId && l.amount != null ? { amount: String(l.amount) } : {}),
       // The billable cost / time the line billed: undoing an edit that removed it bills it again.
@@ -344,8 +376,7 @@ function invoiceInput(s: Snap): CreateInvoiceInput {
     classId: str(s.classId),
     jobId: str(s.jobId),
     salesRepId: str(s.salesRepId),
-    discount: num(s.discount),
-    discountType: (str(s.discountType) as 'amount' | 'percent' | null) ?? 'amount',
+    ...invoiceDiscount(s),
     retainagePercent: num(s.retainagePercent),
     memo: str(s.memo),
     currency: str(s.currency),
@@ -590,6 +621,8 @@ function estimateInput(s: Snap): CreateEstimateInput {
     toBePrinted: bool(s.toBePrinted),
     toBeEmailed: bool(s.toBeEmailed),
     customerMessageId: str(s.customerMessageId),
+    salesRepId: str(s.salesRepId),
+    jobId: str(s.jobId),
     lines: arr(s.lines).map((l) => ({
       // The line's id: pending invoices link to it (re-matched by position it lost the link).
       ...(str(l.id) ? { id: str(l.id)! } : {}),
@@ -653,6 +686,7 @@ function creditMemoInput(s: Snap): CreateCreditMemoInput {
     classId: str(s.classId),
     jobId: str(s.jobId),
     customerMessageId: str(s.customerMessageId),
+    poNumber: str(s.poNumber),
     lines: arr(s.lines).map((l) => ({
       itemId: str(l.itemId),
       accountId: str(l.accountId),
@@ -678,6 +712,12 @@ function purchaseOrderInput(s: Snap, keepLineIds: Set<string> | null): UpdatePur
     date: reqDate(s.date),
     expectedDate: date(s.expectedDate),
     memo: str(s.memo),
+    // The service keeps a field the request leaves out, so each one the edit may have changed is
+    // sent back as it was: else Undo left the new Ship To / Ship Via / F.O.B. in place.
+    shipTo: (s.shipTo as UpdatePurchaseOrderInput['shipTo']) ?? null,
+    shipToCustomerId: str(s.shipToCustomerId),
+    shipVia: str(s.shipVia),
+    fob: str(s.fob),
     lines: arr(s.lines).map((l) => ({
       ...(keepLineIds && l.id && keepLineIds.has(String(l.id)) ? { id: String(l.id) } : {}),
       itemId: str(l.itemId),
@@ -685,6 +725,11 @@ function purchaseOrderInput(s: Snap, keepLineIds: Set<string> | null): UpdatePur
       description: str(l.description),
       quantity: reqStr(l.quantity ?? '1'),
       rate: reqStr(l.rate ?? '0'),
+      // A line left without them is saved with none, so Undo would have cleared each line's
+      // Customer:Job and Class.
+      customerId: str(l.customerId),
+      jobId: str(l.jobId),
+      classId: str(l.classId),
     })),
   };
 }
@@ -794,6 +839,46 @@ function itemPatch(s: Snap): UpdateItemInput {
   };
 }
 
+function expenseReportInput(s: Snap): CreateReportInput {
+  return {
+    employeeId: reqStr(s.employeeId),
+    title: str(s.title),
+    lines: arr(s.lines).map((l) => ({
+      accountId: reqStr(l.accountId),
+      date: date(l.date),
+      description: str(l.description),
+      amount: reqStr(l.amount),
+    })),
+  };
+}
+
+/** Key of the snapshot field holding a reimbursed report's payment (bank account and day). */
+const REIMBURSEMENT_KEY = '__reimbursement';
+
+/**
+ * An expense report as getReport gives it, plus, once it was reimbursed, the bank account and the
+ * day of its reimbursement entry (the report row keeps neither): re-entering a voided report pays
+ * it back the same way.
+ */
+async function expenseReportSnapshot(ctx: ServiceContext, id: string): Promise<Snap> {
+  const report = await getReport(ctx, id);
+  const snap = toJson(report);
+  if (report.postedEntryId) {
+    const [entry] = await ctx.db
+      .select({ date: journalEntries.date })
+      .from(journalEntries)
+      .where(and(eq(journalEntries.id, report.postedEntryId), eq(journalEntries.companyId, ctx.companyId)));
+    // The entry debits each expense account and credits the bank once (approveAndReimburse).
+    const [bank] = await ctx.db
+      .select({ accountId: journalEntryLines.accountId })
+      .from(journalEntryLines)
+      .where(and(eq(journalEntryLines.journalEntryId, report.postedEntryId), sql`${journalEntryLines.credit} > 0`))
+      .limit(1);
+    if (entry && bank) snap[REIMBURSEMENT_KEY] = toJson({ bankAccountId: bank.accountId, date: entry.date });
+  }
+  return snap;
+}
+
 // ---------------------------------------------------------------------------
 // Adapters
 // ---------------------------------------------------------------------------
@@ -896,7 +981,12 @@ async function invoiceVoidLinks(ctx: ServiceContext, id: string): Promise<string
     .from(timeEntries)
     .where(and(eq(timeEntries.companyId, ctx.companyId), eq(timeEntries.invoicedInvoiceId, id)))
     .limit(1);
-  if (bill || check || time) links.push('billable time and costs');
+  const [trip] = await ctx.db
+    .select({ id: mileageLogs.id })
+    .from(mileageLogs)
+    .where(and(eq(mileageLogs.companyId, ctx.companyId), eq(mileageLogs.billedInvoiceId, id)))
+    .limit(1);
+  if (bill || check || time || trip) links.push('billable time and costs');
   // Billing retainage = a line on Retainage Receivable (retainage.ts); the void puts it back on
   // hold, and a copy would bill it again without the open-retainage check.
   // The retainage account, not merely account 1250 (on a converted chart 1250 can be A/R itself).
@@ -979,12 +1069,20 @@ function voidLinksOf(snap: unknown): string[] {
   return Array.isArray(v) ? v.map(String) : [];
 }
 
-function voidLinksError(a: Adapter, links: string[]): ServiceError {
+function voidLinksError(a: Adapter, links: string[], snap: unknown): ServiceError {
   if (links.includes(IMPORT_OFFSET_LINK)) {
     // Re-entering it by hand would count the amount twice as well: the import is what brings both back.
+    // Not always as it was, for a document from an IIF file ([qbdoc:…] tag): one that a payment in
+    // the same file had reduced is refused by the re-import, or comes back at its full amount
+    // (_vr_tmp/IMPORT-FIX-PLAN.md, "Known limit of the Undo advice"). The message says so.
+    const memo = snap && typeof snap === 'object' ? (snap as Snap).memo : null;
+    const fromIif = openItemTagOf(typeof memo === 'string' ? memo : null)?.startsWith('qbdoc:') ?? false;
+    const iifLimit = fromIif
+      ? ` If a payment in that IIF file had reduced the ${a.noun}, the import may refuse it or bring it back at its full amount, so compare it with QuickBooks afterwards.`
+      : '';
     return new ServiceError(
       'CONFLICT',
-      `Can't undo this void: the ${a.noun} came from a QuickBooks import, and the void also took out the entry that keeps its amount from counting twice in Accounts Receivable or Accounts Payable. A copy re-entered by Undo would count it twice. To bring the ${a.noun} back, import the QuickBooks file it came from again.`,
+      `Can't undo this void: the ${a.noun} came from a QuickBooks import, and the void also took out the entry that keeps its amount from counting twice in Accounts Receivable or Accounts Payable. A copy re-entered by Undo would count it twice. To bring the ${a.noun} back, import the QuickBooks file it came from again.${iifLimit}`,
       { voidLinks: links },
     );
   }
@@ -1171,6 +1269,58 @@ const ADAPTERS: Record<string, Adapter> = {
     },
   },
 
+  'expense-reports': {
+    entity: 'expense_report',
+    resource: 'expense-reports',
+    noun: 'expense report',
+    list: false,
+    snapshot: expenseReportSnapshot,
+    describe: (s) => (s.title ? `expense report “${s.title}”` : `expense report of ${money(s.total)}`),
+    async undoCreate(ctx, id, snap) {
+      // A new report is a draft with nothing posted, so undoing it deletes it.
+      await deleteReport(ctx, id);
+      return { message: `Undone: ${this.describe(snap)} was deleted.` };
+    },
+    async restore(ctx, id, before, now) {
+      await updateReport(ctx, id, expenseReportInput(before));
+      // Changing a rejected report sends it back to draft; send it back to rejected again.
+      if (before.status === 'rejected' && now.status === 'draft') {
+        await submitReport(ctx, id);
+        await rejectReport(ctx, id);
+      }
+      return { message: `Undone: your changes to ${this.describe(before)} were reversed.` };
+    },
+    async undoVoid(ctx, _id, before) {
+      // DELETE removes a report that was never reimbursed and voids a reimbursed one. Neither
+      // comes back as it was, so the report is entered again as a new one with the same lines and
+      // taken to the status it had. A reimbursed one is reimbursed again from the same bank
+      // account on the same day: a new entry, through the same closing-date and period rules.
+      const status = String(before.status ?? 'draft');
+      const reimbursement = (before[REIMBURSEMENT_KEY] ?? null) as Snap | null;
+      if (status === 'reimbursed' && !reimbursement) {
+        throw new ServiceError('CONFLICT', `Can't undo: the reimbursement of ${this.describe(before)} could not be read, so it can't be paid back the same way. Enter the report again by hand.`);
+      }
+      const created = await createReport(ctx, expenseReportInput(before));
+      if (status === 'submitted' || status === 'rejected' || status === 'reimbursed') await submitReport(ctx, created.id);
+      if (status === 'rejected') await rejectReport(ctx, created.id);
+      if (status === 'reimbursed') {
+        // Paying it back is the Reimburse action, which needs its own right.
+        assertRoutePermission(ctx, `/api/expense-reports/${created.id}`, 'POST');
+        await approveAndReimburse(ctx, created.id, { bankAccountId: str(reimbursement!.bankAccountId), date: date(reimbursement!.date) });
+        return {
+          message: `A voided expense report can't be un-voided, so Undo entered ${this.describe(before)} again as a new report and reimbursed it again (a new entry). The voided report stays in your records marked VOID.`,
+          newId: created.id,
+          copy: true,
+        };
+      }
+      return {
+        message: `A deleted expense report can't be brought back as it was, so Undo entered ${this.describe(before)} again as a new report with the same lines (status ${status}).`,
+        newId: created.id,
+        copy: true,
+      };
+    },
+  },
+
   customers: {
     entity: 'customer',
     resource: 'customers',
@@ -1333,6 +1483,7 @@ const VERSION_TABLES = {
   bill_payment: billPayments,
   vendor_credit: vendorCredits,
   account: accounts,
+  expense_report: expenseReports,
 } as const;
 
 async function currentVersion(ctx: ServiceContext, entity: VersionedEntity, id: string): Promise<Date | null> {
@@ -1607,7 +1758,7 @@ export async function commitUndo(
   if (Date.now() - new Date(tok.createdAt).getTime() > 10 * 60_000) throw notDone();
   // A void that released order / billing links can't be undone (see Adapter.voidLinks).
   const links = input.kind === 'void' ? voidLinksOf(tok.snapshot) : [];
-  if (links.length) throw voidLinksError(a, links);
+  if (links.length) throw voidLinksError(a, links, tok.snapshot);
   let entityId = tok.entityId!;
   const audit = await auditSince(ctx, a.entity, entityId, userId, tok.createdAt);
   if (!audit || (await lastChangedByOther(ctx, a.entity, entityId, userId))) throw notDone();
@@ -1621,6 +1772,12 @@ export async function commitUndo(
     if (typeof replacedBy === 'string') entityId = replacedBy;
   }
   const version = await currentVersion(ctx, a.entity, entityId);
+  // A list record's delete is undone by making it active again, which needs the row. A record
+  // deleted for good (an account that was never used, deleteUnusedAccount) has none left: arming
+  // would show "made inactive" with an Undo that can only fail.
+  if (input.kind === 'delete' && !version) {
+    throw new ServiceError('CONFLICT', `There is nothing to undo: the ${a.noun} was deleted for good, not made inactive.`);
+  }
   const [armed] = await ctx.db
     .update(undoActions)
     .set({ status: 'armed', entityId, afterVersion: version, armedAt: now, expiresAt })
@@ -1628,12 +1785,19 @@ export async function commitUndo(
     .returning();
   if (!armed) throw notDone();
   const label = tok.label ?? a.noun;
+  // DELETE of an expense report that was never reimbursed removes it (only a reimbursed one is
+  // voided); Undo handles both as a 'void', but the toast says what the person did.
+  const status = (tok.snapshot as Snap | null)?.status;
+  const verb =
+    a.resource === 'expense-reports' && input.kind === 'void' && status !== 'reimbursed' && status !== 'void'
+      ? 'deleted'
+      : VERB[input.kind];
   return {
     token: tok.id,
     label,
     kind: input.kind,
     expiresAt: expiresAt.toISOString(),
-    message: `${cap(label)} ${VERB[input.kind]}.`,
+    message: `${cap(label)} ${verb}.`,
   };
 }
 
@@ -1686,7 +1850,7 @@ export async function performUndo(ctx: ServiceContext, token: string): Promise<U
   await assertAccountantCopyAllowsPath(ctx.db, ctx.companyId, path);
   // A void that released order / billing links is never re-entered (commitUndo already refuses).
   const links = kind === 'void' ? voidLinksOf(tok.snapshot) : [];
-  if (links.length) throw voidLinksError(a, links);
+  if (links.length) throw voidLinksError(a, links, tok.snapshot);
 
   const result = await inTransaction(ctx, async (tx) => {
     // Claim the token first: a second click (or a second tab) finds nothing to claim.
@@ -1699,7 +1863,8 @@ export async function performUndo(ctx: ServiceContext, token: string): Promise<U
 
     // Record locking: refuse when anyone (including this user) changed the record since.
     const version = await currentVersion(tx, a.entity, entityId);
-    if (!version && tok.afterVersion) throw new ServiceError('CONFLICT', `Can't undo: the ${a.noun} no longer exists.`);
+    // A delete armed before commitUndo refused a record deleted for good has no version at all.
+    if (!version && (tok.afterVersion || kind === 'delete')) throw new ServiceError('CONFLICT', `Can't undo: the ${a.noun} no longer exists.`);
     if (tok.afterVersion && version && version.getTime() !== tok.afterVersion.getTime()) {
       const [last] = await tx.db
         .select({ userId: auditLogs.userId, at: auditLogs.createdAt })

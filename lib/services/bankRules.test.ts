@@ -44,7 +44,8 @@ import {
   testBankRule,
   updateBankRule,
 } from './bankRules';
-import { bulkAccept, runAutoRules, suggestForAccount } from './bankSuggest';
+import { LIKELY_MATCH_REASON, bulkAccept, runAutoRules, suggestForAccount } from './bankSuggest';
+import { postJournalEntry } from './posting';
 import { matchRule } from './rules';
 import { ruleBodySchema } from '@/lib/bankRules/schemas';
 
@@ -630,6 +631,81 @@ describe('bank rules that learn', () => {
       await expect(
         dismissOffer(ctx, { pattern: 'REFUNDO SHOP', accountId: office, direction: 'sideways' as never }),
       ).rejects.toThrow(/Direction/);
+    });
+  });
+
+  describe('accept selected never books a likely match a second time', () => {
+    it('a listed line that looks like a transaction already entered is refused unless the item says addAnyway', async () => {
+      // Own register, so only this check can be a match candidate.
+      const gl = (await db.insert(accounts).values({ companyId: ctx.companyId, code: '1015', name: 'Match Checking', type: 'asset', subtype: 'checking' }).returning())[0].id;
+      const ba = (await db.insert(bankAccounts).values({ companyId: ctx.companyId, accountId: gl, bankName: 'Match Bank', accountNumber: '5501' }).returning())[0].id;
+      // A check the person already entered in the register…
+      const check = await postJournalEntry(ctx, {
+        date: new Date('2025-04-02T12:00:00Z'),
+        description: 'Check to Acme Supply',
+        lines: [
+          { accountId: office, debit: '250.00', credit: '0' },
+          { accountId: gl, debit: '0', credit: '250.00' },
+        ],
+      });
+      // …and the bank's line for it the next day, plus an unrelated line.
+      const cleared = await feed('CHECK 1042 ACME SUPPLY', '-250.00', '2025-04-03', ba);
+      const plain = await feed('QUIET STATIONERS 77', '-31.00', '2025-04-03', ba);
+
+      // What "select all" + "Accept selected" sends when nobody looked at the match.
+      const res = await bulkAccept(
+        ctx,
+        { items: [{ bankTransactionId: cleared, accountId: office }, { bankTransactionId: plain, accountId: office }] },
+        { localModel: false },
+      );
+      expect(res.accepted.map((a) => a.bankTransactionId)).toEqual([plain]);
+      expect(res.failed).toEqual([{ bankTransactionId: cleared, reason: LIKELY_MATCH_REASON, code: 'CONFLICT' }]);
+      const [left] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, cleared));
+      expect(left.matched).toBe(false);
+      // The register still holds the one check: nothing was posted for the refused line.
+      const onRegister = await db
+        .select({ id: journalEntryLines.id })
+        .from(journalEntryLines)
+        .innerJoin(journalEntries, eq(journalEntries.id, journalEntryLines.journalEntryId))
+        .where(and(eq(journalEntryLines.accountId, gl), eq(journalEntryLines.credit, '250.00'), eq(journalEntries.status, 'posted')));
+      expect(onRegister).toHaveLength(1);
+      expect(check.id).toBeTruthy();
+
+      // The person says it is a different payment (clicked Add on the line): it is added.
+      const forced = await bulkAccept(
+        ctx,
+        { items: [{ bankTransactionId: cleared, accountId: office, addAnyway: true }] },
+        { localModel: false },
+      );
+      expect(forced.failed).toEqual([]);
+      expect(forced.accepted).toHaveLength(1);
+      await expectBalanced(ctx);
+    });
+
+    it('a match several days apart (not a "high" one) is refused the same way', async () => {
+      const gl = (await db.insert(accounts).values({ companyId: ctx.companyId, code: '1016', name: 'Late Checking', type: 'asset', subtype: 'checking' }).returning())[0].id;
+      const ba = (await db.insert(bankAccounts).values({ companyId: ctx.companyId, accountId: gl, bankName: 'Late Bank', accountNumber: '5502' }).returning())[0].id;
+      // Entered on the 2nd; the bank shows it on the 8th, with nothing that names the check.
+      await postJournalEntry(ctx, {
+        date: new Date('2025-05-02T12:00:00Z'),
+        description: 'Payment to Birch Lumber',
+        lines: [
+          { accountId: office, debit: '412.50', credit: '0' },
+          { accountId: gl, debit: '0', credit: '412.50' },
+        ],
+      });
+      const late = await feed('ACH DEBIT 99120', '-412.50', '2025-05-08', ba);
+
+      const res = await bulkAccept(ctx, { items: [{ bankTransactionId: late, accountId: office }] }, { localModel: false });
+      expect(res.accepted).toEqual([]);
+      expect(res.failed).toEqual([{ bankTransactionId: late, reason: LIKELY_MATCH_REASON, code: 'CONFLICT' }]);
+      const [left] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, late));
+      expect(left.matched).toBe(false);
+
+      const forced = await bulkAccept(ctx, { items: [{ bankTransactionId: late, accountId: office, addAnyway: true }] }, { localModel: false });
+      expect(forced.failed).toEqual([]);
+      expect(forced.accepted).toHaveLength(1);
+      await expectBalanced(ctx);
     });
   });
 

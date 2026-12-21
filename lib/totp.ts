@@ -56,6 +56,9 @@ export function totpStepAt(timeMs: number, step = 30): number {
  * A code is valid for about 90 seconds; callers that sign someone in remember the step they
  * accepted and refuse any step that is not newer (lib/services/totpCodes.ts), so a code that was
  * seen once can't be used again.
+ *
+ * There is deliberately no yes/no "verify" helper here: one without that memory let a code be
+ * replayed, so every check goes through lib/services/totpCodes.ts.
  */
 export function matchTotpStep(secret: string, token: string, timeMs: number, window = 1, step = 30): number | null {
   if (!secret || typeof token !== 'string' || !/^\d{6}$/.test(token.trim())) return null;
@@ -67,11 +70,6 @@ export function matchTotpStep(secret: string, token: string, timeMs: number, win
     if (crypto.timingSafeEqual(expected, typed)) found = now + w;
   }
   return found;
-}
-
-/** Verify a token within ±window steps to tolerate clock drift (no memory of codes already used). */
-export function verifyTotp(secret: string, token: string, timeMs: number, window = 1, step = 30): boolean {
-  return matchTotpStep(secret, token, timeMs, window, step) !== null;
 }
 
 /** otpauth:// URI for QR provisioning. */

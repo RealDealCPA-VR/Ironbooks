@@ -15,8 +15,11 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I send a customer a statement?](#customer-statement)
 - [How do I email or print invoices and other forms?](#email-print-forms)
 - [How do I add a customer or a job?](#add-customer)
+- [How do I track a lead and turn it into a customer?](#leads)
+- [How do I print letters, mailing labels or envelopes?](#letters-and-labels)
 - [How do I invoice many customers the same thing?](#batch-invoice)
 - [How do I charge late fees or interest?](#late-fees)
+- [How do I write off an invoice a customer will never pay?](#write-off-invoices)
 - [How do I set up, charge and pay sales tax?](#sales-tax)
 - [How do I put my logo and branding on invoices, statements and reports?](#invoice-template)
 
@@ -110,9 +113,9 @@ A credit memo lowers what a customer owes you, for a return or a mistake. You ca
 
 The A/R Aging report shows each customer, what they owe and how late it is. Collect overdue payments is where you follow up.
 
-**Where:** **A/R Aging** (`/reports/ar-aging`)
+**Where:** **Reports › Report Center › A/R Aging Summary** (`/reports/ar-aging`)
 
-1. Open A/R Aging to see every customer balance by how overdue it is. → **A/R Aging** (`/reports/ar-aging`)
+1. Open A/R Aging to see every customer balance by how overdue it is. → **Reports › Report Center › A/R Aging Summary** (`/reports/ar-aging`)
 2. Open Collect overdue payments to log a call, email the overdue invoices or a statement, or print a collection letter. → **Sales › Collect overdue payments** (`/collections-center`)
 3. Money coming in shows estimates, unbilled work, open and overdue invoices in one view. → **Sales › Money coming in** (`/income-tracker`)
 
@@ -126,9 +129,9 @@ The A/R Aging report shows each customer, what they owe and how late it is. Coll
 
 Customer Statement lists a customer’s charges, payments and balance for a period, one at a time or for every customer with a balance.
 
-**Where:** **Customer Statement** (`/reports/statements`)
+**Where:** **Reports › Report Center › Customer Statements** (`/reports/statements`)
 
-1. Open Customer Statement. → **Customer Statement** (`/reports/statements`)
+1. Open Customer Statement. → **Reports › Report Center › Customer Statements** (`/reports/statements`)
 2. Choose the Format (Balance Forward or Open Item), the customer and the dates, then view it.
 3. For everyone at once, use "Batch — all customers with balances" and choose Combined PDF or ZIP (one PDF per customer).
 4. To email one statement, use "Email a customer statement" on Print & Send Forms. → **Print & Send Forms** (`/invoices/send-forms`)
@@ -147,7 +150,7 @@ Print & Send Forms holds everything marked "To be emailed" or "To be printed", s
 2. Open Print & Send Forms. → **Print & Send Forms** (`/invoices/send-forms`)
 3. Under "To be emailed", tick the forms and click "Send selected". Under "To be printed", tick them and click "Print selected".
 
-> Good to know: The name and address your forms are sent from, and "Bcc me", are in My Preferences.
+> Good to know: The name and address your forms are sent from, and "Send me a copy (Bcc) of every form I email", are in My Preferences.
 >
 > Good to know: One invoice to mail right now? "Save & Print" on the invoice saves it and opens it as a PDF to print. "PDF" on the invoice list opens one you saved earlier.
 
@@ -168,6 +171,36 @@ Customers lists everyone you sell to, with their details, balance and history. A
 > Good to know: You can also type a new name straight into an invoice and add it from there.
 
 *In the app: Help & Glossary → "How do I add a customer or a job?", or ask Ask AI.*
+
+## How do I track a lead and turn it into a customer?
+
+<a id="leads"></a>
+
+The Lead Center keeps the people who might buy from you, with their contacts, notes, to-dos and how likely they are to buy. When one buys, make it a customer in one click.
+
+**Where:** **Sales › Leads** (`/leads`)
+
+1. Open Leads and click "New lead". Enter the name, company, contacts and "How likely to buy" (Hot, Warm or Cold), and save. → **Sales › Leads** (`/leads`)
+2. Click a lead to see it. To plan a follow-up, type it under "Add a to-do", pick the Due date and click Add.
+3. They bought? Click "Convert to customer". The details and open to-dos move to the new customer.
+
+*In the app: Help & Glossary → "How do I track a lead and turn it into a customer?", or ask Ask AI.*
+
+## How do I print letters, mailing labels or envelopes?
+
+<a id="letters-and-labels"></a>
+
+Letters & Labels fills in a letter for each person you pick (customers, vendors, employees or leads) and prints the letters, Avery 5160 mailing labels or #10 envelopes.
+
+**Where:** **Admin › Letters & Labels** (`/letters`)
+
+1. Open Letters & Labels. Under "Send to" pick Customers, Vendors, Employees or Leads (customers can be only those overdue by at least so many days), and tick the people. → **Admin › Letters & Labels** (`/letters`)
+2. Pick a Letter and type who it is "Signed by". Change the text if you like: its fill-in fields, such as the name and the overdue balance, are filled in for each person.
+3. Click Preview to check, then "Print letters". For labels or envelopes, click "Mailing labels (Avery 5160)" or "Envelopes (#10)".
+
+> Good to know: "Save as my template" keeps your changed letter for next time. The built-in letters cannot be renamed or deleted.
+
+*In the app: Help & Glossary → "How do I print letters, mailing labels or envelopes?", or ask Ask AI.*
 
 ## How do I invoice many customers the same thing?
 
@@ -196,6 +229,24 @@ Late-payment charges adds interest or a late fee to customers whose invoices are
 
 *In the app: Help & Glossary → "How do I charge late fees or interest?", or ask Ask AI.*
 
+## How do I write off an invoice a customer will never pay?
+
+<a id="write-off-invoices"></a>
+
+Write Off Invoices clears the open balance of invoices that will never be paid to a bad debt expense account. Each write-off is a credit memo applied to the invoice, so the customer balance, A/R and your reports agree.
+
+**Where:** **Admin › Write off unpaid invoices** (`/accountant/write-off`)
+
+1. Open Write Off Invoices (in the Accountant Center). Set "At least this many days past due" and, if you like, "Balance no more than", then click "Find invoices". → **Admin › Write off unpaid invoices** (`/accountant/write-off`)
+2. Tick the invoices to clear. Pick the "Write-off date" and the "Bad debt account" (an expense account), add a memo if you like, then click "Write off".
+3. Check the customer’s balance on the A/R Aging report. → **Reports › Report Center › A/R Aging Summary** (`/reports/ar-aging`)
+
+> Good to know: If a customer pays after all, you can void the credit memo the write-off made.
+>
+> Good to know: Invoices in a foreign currency cannot be written off here.
+
+*In the app: Help & Glossary → "How do I write off an invoice a customer will never pay?", or ask Ask AI.*
+
 ## How do I set up, charge and pay sales tax?
 
 <a id="sales-tax"></a>
@@ -206,7 +257,7 @@ Add a sales tax item for each rate you charge and the agency it is paid to. Invo
 
 1. Open Sales tax items and click "New sales tax item". Give it a name and a rate, and pick (or add) its tax agency. → **Accounting › Sales tax items** (`/sales-tax-components`)
 2. Charge it on invoices and sales receipts. The Sales Tax Liability report shows what you owe each agency. → **Reports › Sales Tax Liability** (`/reports/sales-tax`)
-3. To pay: open Pay Sales Tax, pick the bank account and the "show tax due through" date, tick the agencies and pay. → **Purchases › Pay Sales Tax** (`/sales-tax`)
+3. To pay: open Pay Sales Tax, pick the bank account and the "Show sales tax due through" date, tick the agencies and pay. → **Purchases › Pay Sales Tax** (`/sales-tax`)
 
 > Good to know: Sales tax must be switched on in Preferences for these screens to show.
 

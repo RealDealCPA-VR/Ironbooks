@@ -229,9 +229,9 @@ describe('scanned bank statements', () => {
     ];
 
     it('without an AI set up, says so plainly', async () => {
-      await expect(
-        assistStatement(ctx, { bankAccountId: checking, text: 'x', rows: rowsNow, openingBalance: '5000.00', closingBalance: '6165.80' }),
-      ).rejects.toThrow(/No AI is set up|could not help/);
+      const err: Error = await assistStatement(ctx, { bankAccountId: checking, text: 'x', rows: rowsNow, openingBalance: '5000.00', closingBalance: '6165.80' }).catch((e) => e);
+      expect(err.message).toMatch(/^No AI is connected\..*AI & Automation/);
+      expect(err.message).not.toMatch(/could not help/);
     });
 
     it("sends the rows, balances, statement text and the person's note; returns the corrected list and tie-out", async () => {
@@ -269,6 +269,34 @@ describe('scanned bank statements', () => {
       expect(prompt).toContain('"the shell row is money out"');
       expect(prompt).toContain('1. 2026-10-02 | SHELL OIL | 42.10');
       expect(prompt).toContain('Ending Balance $6,207.90');
+    });
+
+    // Gap audit F44-06: a connected model that failed used to be reported as "No AI is set up".
+    const failing = () => ({ bankAccountId: checking, text: 'x', rows: rowsNow, openingBalance: '5000.00', closingBalance: null });
+
+    it('a connected AI that is not running, or answers with something unusable, is named with what went wrong', async () => {
+      const down: FetchLike = async () => {
+        throw new TypeError('fetch failed');
+      };
+      const off: Error = await assistStatement(ctx, failing(), { routerOpts: { deps: { fetch: down }, retries: 0 } }).catch((e) => e);
+      expect(off.message).toBe('Your AI could not help with this statement: No AI model returned a valid answer (GPU: Could not reach 100.80.1.2:11434: fetch failed).');
+      expect(off.message).not.toMatch(/No AI is (set up|connected)/);
+      // The stored provider id is not shown: the label the person gave it is.
+      expect(off.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+
+      const junk: Error = await assistStatement(ctx, failing(), { routerOpts: { deps: { fetch: ollama('I cannot read this statement.').fetch } } }).catch((e) => e);
+      expect(junk.message).toMatch(/^Your AI could not help with this statement: No AI model returned a valid answer \(GPU: Invalid structured output/);
+    });
+
+    it('a connected AI that does not answer in time is named, with the time it was given', async () => {
+      await updateSettings(ctx, {
+        providers: [{ kind: 'ollama', label: 'Office GPU', baseUrl: 'http://100.80.1.2:11434', model: 'qwen2.5:14b', enabled: true, timeoutMs: 1000 }],
+      });
+      // Never answers; it stops only when the call is given up on.
+      const hung: FetchLike = (_url, init) =>
+        new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+      const late: Error = await assistStatement(ctx, failing(), { routerOpts: { deps: { fetch: hung }, retries: 0 } }).catch((e) => e);
+      expect(late.message).toBe('Your AI could not help with this statement: No AI model returned a valid answer (Office GPU: Office GPU timed out after 1000ms.).');
     });
 
     it("another company's bank account is not found", async () => {

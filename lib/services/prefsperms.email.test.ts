@@ -39,8 +39,8 @@ import {
   saveEmailSetup,
   sendTestEmail,
 } from './emailSettings';
-import { emailInvoice, isConfigured, sendMail } from './email';
-import { emailCustomerStatement, emailSalesForm } from './salesForms';
+import { isConfigured, sendMail } from './email';
+import { emailCustomerStatement, emailSalesForm, sendQueuedEmails, setSendFlags } from './salesForms';
 import { emailPurchaseOrder } from './purchaseOrderEmail';
 import { sendPaymentReminder } from './attention';
 
@@ -274,7 +274,7 @@ describe('Test button', () => {
     await updateMyPreferences(clerkCtx, { sendFromName: '', sendFromEmail: '', bccMe: false });
     // Status is fine for any member and says nothing secret.
     const status = await getEmailStatus(clerkCtx);
-    expect(status).toEqual({ configured: true, source: 'file', fromEmail: 'billing@acme.test', useSenderAddress: true });
+    expect(status).toEqual({ configured: true, source: 'file', fromEmail: 'billing@acme.test', useSenderAddress: true, passwordNotHere: false, message: '' });
   });
 });
 
@@ -326,13 +326,15 @@ describe('every form uses its Send Forms template', () => {
       dueDate: new Date('2026-04-01T00:00:00.000Z'),
       lines: [{ accountId: acct['4000'], description: 'Work', quantity: 1, rate: '1250.00' }],
     } as never);
-    await emailInvoice(ctx, inv.id);
+    // What POST /api/invoices/[id]/email calls.
+    await emailSalesForm(ctx, 'invoice', inv.id);
     expect(sent[0].message.subject).toMatch(/^Bill .+ for Globex LLC$/);
     expect(sent[0].message.text).toBe('Total $1,250.00, due 2026-04-01. From Acme Billing <billing@acme.test>');
     expect(sent[0].message.to).toBe('ap@globex.test');
 
-    // The sales-form path (Send Forms queue) uses the same template.
-    await emailSalesForm(ctx, 'invoice', inv.id);
+    // The Send Forms queue uses the same template.
+    await setSendFlags(ctx, 'invoice', inv.id, { toBeEmailed: true });
+    expect((await sendQueuedEmails(ctx, [{ kind: 'invoice', id: inv.id }])).failed).toEqual([]);
     expect(sent[1].message.subject).toBe(sent[0].message.subject);
     expect(sent[1].message.text).toBe(sent[0].message.text);
   });

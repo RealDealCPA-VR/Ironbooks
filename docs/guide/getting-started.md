@@ -14,6 +14,8 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [Where are all the other screens? (Simple and All menus)](#simple-advanced-menu)
 - [How do I turn a feature on or off (payroll, inventory, sales tax…)?](#turn-features-on)
 - [What should I work on first each day?](#what-to-do-first)
+- [How do I keep a to-do list and see it on a calendar?](#to-do-list)
+- [How do I see reminders of what is due?](#reminders)
 - [How do I enter opening balances?](#opening-balances)
 
 ---
@@ -59,7 +61,7 @@ Each company is one file, for example "Acme Plumbing.ironbooks", like a QuickBoo
 
 **Where:** **Setup › Company File** (`/company-file`)
 
-1. Open it with File > Open or Restore Company… (Ctrl+O), from File > Open Previous Company, or by double-clicking the file.
+1. Open it with File > Open or Restore Company… (Ctrl+O while no company is open), from File > Open Previous Company, or by double-clicking the file.
 2. Ironbooks saves your work into the file a few seconds after each change and when you close it. The title bar says Saved.
 3. Everyone signs in with their own user name and password every time the file is opened. They are stored in the file, so they go wherever it goes.
 4. Copy it, back it up or send it to your accountant like any other file, or use "Save a copy…". → **Setup › Company File** (`/company-file`)
@@ -140,6 +142,37 @@ Open "Needs attention". It lists everything waiting on you, most urgent first: b
 3. Home shows the same list plus an Overview of how money moves. Click any step there to do it. → **Home** (`/dashboard`)
 
 *In the app: Help & Glossary → "What should I work on first each day?", or ask Ask AI.*
+
+## How do I keep a to-do list and see it on a calendar?
+
+<a id="to-do-list"></a>
+
+The To Do list keeps the calls, emails, meetings and tasks you want to remember, about a customer, vendor, employee or lead if you like. The Calendar shows them by day, with what is due.
+
+**Where:** **To Do list** (`/todos`)
+
+1. Open To Do list and click "New to-do". Describe it, pick a due date and, if it is about someone, pick them under "About a…". → **To Do list** (`/todos?new=1`)
+2. Done? Click the tick (Mark done) on its row. "Show" lists the to-dos not done, done or inactive; "Only to-dos assigned to me" keeps just yours.
+3. Open Calendar for a day, week or month: what was entered, invoices and bills due, and to-dos. Click a day to see it, or click "Add to-do". → **Admin › Calendar** (`/calendar`)
+
+> Good to know: To-dos also show in Reminders ("Remind me on" puts one there from that day), and a lead's to-dos are on its page in the Lead Center.
+
+*In the app: Help & Glossary → "How do I keep a to-do list and see it on a calendar?", or ask Ask AI.*
+
+## How do I see reminders of what is due?
+
+<a id="reminders"></a>
+
+Reminders lists what needs doing soon: overdue invoices, bills to pay, checks to print, money to deposit, to-dos and more. You choose what it shows and how many days ahead it looks.
+
+**Where:** **Admin › Reminders** (`/reminders`)
+
+1. Open Reminders and click a line to go straight to the screen that handles it. → **Admin › Reminders** (`/reminders`)
+2. To change what is listed, click "Choose what to show" (Preferences > Reminders). For each kind pick Summary, Full list or "Don't remind me", and set its Days. → **Setup › Preferences** (`/settings`)
+
+> Good to know: Needs attention, on Home, is the shorter list of what is most urgent, with a button to act on each line.
+
+*In the app: Help & Glossary → "How do I see reminders of what is due?", or ask Ask AI.*
 
 ## How do I enter opening balances?
 

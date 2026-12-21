@@ -3,11 +3,12 @@
  * Letters, labels & envelopes (QB Company > Prepare Letters with Envelopes; File > Print Forms >
  * Labels). Pick who to write to (e.g. customers more than 30 days overdue), pick a letter (the
  * built-in collection letters or your own), preview the filled-in text, then print letters,
- * Avery 5160 mailing labels, or #10 envelopes as PDF.
+ * Avery 5160 mailing labels, or #10 envelopes as PDF. Your own letters can be updated with the
+ * edited text, renamed or deleted; the built-in ones cannot.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Eye, Mail, Printer, Save, StickyNote } from 'lucide-react';
-import { Button, Card, Input, Label, PageHeader, Select, Spinner, toast } from '@/components/ui';
+import { Eye, Mail, Pencil, Printer, Save, StickyNote, Trash2 } from 'lucide-react';
+import { Button, Card, ConfirmDialog, Input, Label, Modal, PageHeader, Select, Spinner, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 
@@ -64,6 +65,11 @@ export default function LettersPage() {
   const [preview, setPreview] = useState<Array<{ recipientId: string; body: string }> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [startPosition, setStartPosition] = useState('1');
+  // The name dialog: a new template from the letter as typed, or a new name for one of yours.
+  // (window.prompt shows nothing in the desktop app, so the name is asked here.)
+  const [naming, setNaming] = useState<{ mode: 'new' } | { mode: 'rename'; id: string } | null>(null);
+  const [nameText, setNameText] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const loadRecipients = useCallback(async () => {
     setLoading(true);
@@ -100,6 +106,8 @@ export default function LettersPage() {
   }, [available, templateId]);
 
   const ids = recipients.filter((r) => checked.has(r.id)).map((r) => r.id);
+  /** The picked letter when it is one of yours (built-in letters cannot be changed or deleted). */
+  const mine = templates.find((t) => t.id === templateId && !t.builtIn) ?? null;
 
   async function doPreview() {
     if (ids.length === 0) return toast('Pick at least one recipient', 'danger');
@@ -131,20 +139,66 @@ export default function LettersPage() {
     }
   }
 
-  async function saveAsTemplate() {
-    const name = window.prompt('Name for this letter template?');
-    if (!name?.trim()) return;
+  /** Put a template the server returned in the list, in place of the one with its id. */
+  function replaceTemplate(updated: LetterTemplate) {
+    setTemplates((list) => list.map((t) => (t.id === updated.id ? updated : t)));
+  }
+
+  /** Save from the name dialog: a new template from the letter as typed, or a rename. */
+  async function saveName() {
+    const name = nameText.trim();
+    if (!naming || !name) return;
+    setBusy('name');
     try {
-      const created = await api.post<LetterTemplate>('/api/letters/templates', {
-        category: type === 'customer' ? (templates.find((t) => t.id === templateId)?.category ?? 'customer') : type,
-        name: name.trim(),
-        body,
-      });
-      setTemplates((t) => [...t, created]);
-      setTemplateId(created.id);
-      toast('Letter template saved', 'success');
+      if (naming.mode === 'new') {
+        const created = await api.post<LetterTemplate>('/api/letters/templates', {
+          category: type === 'customer' ? (templates.find((t) => t.id === templateId)?.category ?? 'customer') : type,
+          name,
+          body,
+        });
+        setTemplates((t) => [...t, created]);
+        setTemplateId(created.id);
+        toast('Letter template saved', 'success');
+      } else {
+        replaceTemplate(await api.patch<LetterTemplate>(`/api/letters/templates/${encodeURIComponent(naming.id)}`, { name }));
+        toast('Letter template renamed', 'success');
+      }
+      setNaming(null);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not save the template', 'danger');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Save the letter as edited into your own template. */
+  async function updateTemplate() {
+    if (!mine) return;
+    setBusy('update');
+    try {
+      replaceTemplate(await api.patch<LetterTemplate>(`/api/letters/templates/${encodeURIComponent(mine.id)}`, { body }));
+      toast('Letter template updated', 'success');
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not update the template', 'danger');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteTemplate() {
+    if (!mine) return;
+    setBusy('delete');
+    try {
+      await api.del(`/api/letters/templates/${encodeURIComponent(mine.id)}`);
+      // The first letter for these recipients is picked in its place (the effect above).
+      setTemplates((list) => list.filter((t) => t.id !== mine.id));
+      setTemplateId('');
+      setConfirmDelete(false);
+      toast('Letter template deleted', 'success');
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not delete the template', 'danger');
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -265,6 +319,23 @@ export default function LettersPage() {
               <Input id="ltr-signer" value={signer} onChange={(e) => setSigner(e.target.value)} placeholder="Your name" />
             </div>
           </div>
+          {mine && (
+            <div className="mt-2 flex flex-wrap gap-1">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setNameText(mine.name);
+                  setNaming({ mode: 'rename', id: mine.id });
+                }}
+              >
+                <Pencil className="h-3.5 w-3.5" /> Rename
+              </Button>
+              <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setConfirmDelete(true)}>
+                <Trash2 className="h-3.5 w-3.5" /> Delete template
+              </Button>
+            </div>
+          )}
           <textarea
             aria-label="Letter text"
             rows={14}
@@ -284,7 +355,24 @@ export default function LettersPage() {
             <Button onClick={() => void run('letters')} loading={busy === 'letters'}>
               <Printer className="h-4 w-4" /> Print letters
             </Button>
-            <Button variant="ghost" onClick={() => void saveAsTemplate()}>
+            {mine && (
+              <Button
+                variant="ghost"
+                onClick={() => void updateTemplate()}
+                loading={busy === 'update'}
+                disabled={body === mine.body}
+                title={`Save the text above into "${mine.name}"`}
+              >
+                <Save className="h-4 w-4" /> Update my template
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setNameText('');
+                setNaming({ mode: 'new' });
+              }}
+            >
               <Save className="h-4 w-4" /> Save as my template
             </Button>
           </div>
@@ -324,6 +412,46 @@ export default function LettersPage() {
           {preview.length > 6 && <p className="mt-2 text-xs text-navy/50">Showing 6 of {preview.length}.</p>}
         </Card>
       )}
+
+      {/* Esc or Cancel closes it like a prompt would, without the "record your changes?" question. */}
+      <Modal
+        open={naming !== null}
+        onClose={() => setNaming(null)}
+        title={naming?.mode === 'rename' ? 'Rename letter template' : 'Save as my template'}
+        confirmChanges={false}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveName();
+          }}
+        >
+          {naming?.mode === 'new' && (
+            <p className="mb-3 text-sm text-navy/60">The letter text as it is now is saved under this name, in the Letter list.</p>
+          )}
+          <Label htmlFor="ltr-template-name">Template name</Label>
+          <Input id="ltr-template-name" value={nameText} maxLength={100} onChange={(e) => setNameText(e.target.value)} />
+          <div className="mt-6 flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setNaming(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={busy === 'name'} disabled={!nameText.trim()}>
+              Save
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={confirmDelete && mine !== null}
+        title="Delete letter template?"
+        message={mine ? `"${mine.name}" will be removed from the Letter list. This cannot be undone.` : undefined}
+        confirmLabel="Delete"
+        tone="danger"
+        loading={busy === 'delete'}
+        onConfirm={() => void deleteTemplate()}
+        onClose={() => setConfirmDelete(false)}
+      />
     </main>
   );
 }

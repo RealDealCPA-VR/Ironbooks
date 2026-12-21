@@ -163,6 +163,7 @@ const MENU_SECTIONS = [
     items: [
       { label: 'Report Center', route: '/reports' },
       { label: 'Report Builder', route: '/reports/builder' },
+      { label: 'Scheduled Reports', route: '/reports/schedules' },
       { separator: true },
       { label: 'Profit & Loss', route: '/reports/profit-loss' },
       { label: 'Balance Sheet', route: '/reports/balance-sheet' },
@@ -226,19 +227,59 @@ function nativeItem(item, navigate, sendAction, showKeys) {
 }
 
 /**
+ * Is this route's page hidden? `hidden` holds page paths (the sidebar's hiddenPaths: features
+ * turned off in Preferences, components/AppShell.tsx); a path hides itself and the pages under it,
+ * as lib/preferences.ts featureGateForPage matches them.
+ * @param {string} route
+ * @param {ReadonlySet<string>} hidden
+ */
+function routeHidden(route, hidden) {
+  const base = route.split(/[?#]/)[0];
+  for (const p of hidden) if (base === p || base.startsWith(`${p}/`)) return true;
+  return false;
+}
+
+/**
+ * The entries left once hidden pages are taken out, with no separator at either end or two in a
+ * row (QuickBooks drops the menu items of a feature that is off).
+ * @param {MenuEntry[]} items
+ * @param {ReadonlySet<string>} hidden
+ * @returns {MenuEntry[]}
+ */
+function visibleEntries(items, hidden) {
+  const out = [];
+  for (const item of items) {
+    if ('route' in item && routeHidden(item.route, hidden)) continue;
+    if ('separator' in item && (out.length === 0 || 'separator' in out[out.length - 1])) continue;
+    out.push(item);
+  }
+  while (out.length && 'separator' in out[out.length - 1]) out.pop();
+  return out;
+}
+
+/**
  * Electron menu template for the sections, given a navigate(route) callback. Shortcut keys are
  * displayed, not registered (registerAccelerator: false, Windows / Linux). macOS has no such
  * switch — a menu key equivalent would take the key before the page — so they are left off there.
  * @param {(route: string) => void} navigate
  * @param {string} [platform] process.platform (for tests)
  * @param {(action: string) => void} [sendAction] runs an in-app action (default: nothing)
+ * @param {Iterable<string>} [hiddenPaths] pages left off the menus: the features turned off in
+ *   Preferences, as the page reports them (electron/main.js 'chrome:setHiddenMenuPaths')
  */
-function buildSectionMenus(navigate, platform = process.platform, sendAction = () => {}) {
+function buildSectionMenus(navigate, platform = process.platform, sendAction = () => {}, hiddenPaths = []) {
   const showKeys = platform !== 'darwin';
-  return MENU_SECTIONS.map((section) => ({
-    label: section.label,
-    submenu: section.items.map((item) => nativeItem(item, navigate, sendAction, showKeys)),
-  }));
+  const hidden = new Set(hiddenPaths);
+  return MENU_SECTIONS.map((section) => {
+    const items = visibleEntries(section.items, hidden);
+    return {
+      label: section.label,
+      // Every section keeps its place in the menu bar (the title bar lists them by position).
+      submenu: items.length
+        ? items.map((item) => nativeItem(item, navigate, sendAction, showKeys))
+        : [{ label: 'Turned off in Preferences', enabled: false }],
+    };
+  });
 }
 
 /**

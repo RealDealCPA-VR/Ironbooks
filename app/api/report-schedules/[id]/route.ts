@@ -1,5 +1,8 @@
 /**
- * PATCH  /api/report-schedules/[id] — rename / change frequency / pause / recipients ({ name?, frequency?, isActive?, format?, emailTo? })
+ * PATCH  /api/report-schedules/[id] — rename / change frequency, file type, sub-folder or next run / pause / recipients
+ *        ({ name?, frequency?, isActive?, format?, emailTo?, folder?, nextRunDate? }). The Edit window of the
+ *        Scheduled Reports page (the pencil on a row) sends the name, how often, file type, and the sub-folder and next
+ *        run when they changed; the recipients and the pause have their own buttons there.
  * DELETE /api/report-schedules/[id]
  */
 import { NextRequest, NextResponse } from 'next/server';

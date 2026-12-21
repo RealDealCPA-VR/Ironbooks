@@ -8,12 +8,14 @@
  * Rules:
  *  - No direct GL posting; GL happens only through createInvoice.
  *  - All queries are scoped to ctx.companyId.
- *  - Rate fallback (B13): entry.rate → the employee's billing rate level → service item
+ *  - The Name (QB timesheet): an employee, a vendor (subcontractor) or an other name (0109), at
+ *    most one per entry. Payroll pulls employee time only.
+ *  - Rate fallback (B13): entry.rate → that person's billing rate level → service item
  *    salesPrice → 0 (lists/billingRates.resolveTimeEntryRates, shared by every billing path).
  */
 import { and, eq, inArray, isNull, like } from 'drizzle-orm';
 import { Money, toAmountString } from '@/lib/money';
-import { timeEntries, customers, items, employees, jobs } from '@/lib/db/schema';
+import { timeEntries, customers, items, employees, jobs, otherNames, vendors } from '@/lib/db/schema';
 import { resolveTimeEntryRates, type TimeRateSource } from './lists/billingRates';
 import { companyToday } from './salesDates';
 import {
@@ -35,6 +37,10 @@ import { assertLineJobs } from './jobCustomers';
 
 export interface TimeEntryInput {
   employeeId?: string | null;
+  /** A vendor (subcontractor) whose time this is, instead of an employee. */
+  vendorId?: string | null;
+  /** An Other Names entry whose time this is, instead of an employee. */
+  otherNameId?: string | null;
   customerId?: string | null;
   jobId?: string | null;
   serviceItemId?: string | null;
@@ -46,7 +52,13 @@ export interface TimeEntryInput {
 }
 
 export interface TimeEntryUpdate {
+  /**
+   * The Name: naming one of employee / vendor / other name replaces the entry's current name
+   * (the two not sent are cleared); null clears only that one.
+   */
   employeeId?: string | null;
+  vendorId?: string | null;
+  otherNameId?: string | null;
   customerId?: string | null;
   jobId?: string | null;
   serviceItemId?: string | null;
@@ -119,14 +131,46 @@ export async function listTimeEntriesWithRates(
 // createTimeEntry
 // ---------------------------------------------------------------------------
 
-/** Employee / job / service item ids from the payload must belong to this company. */
+/** Employee / vendor / other name / job / service item ids from the payload must belong to this company. */
 async function assertTimeRefsOwned(
   ctx: ServiceContext,
-  refs: Pick<TimeEntryInput, 'employeeId' | 'jobId' | 'serviceItemId'>,
+  refs: Pick<TimeEntryInput, 'employeeId' | 'vendorId' | 'otherNameId' | 'jobId' | 'serviceItemId'>,
 ) {
   if (refs.employeeId) await assertRefInCompany(ctx, employees, refs.employeeId, 'Employee');
+  if (refs.vendorId) await assertRefInCompany(ctx, vendors, refs.vendorId, 'Vendor');
+  if (refs.otherNameId) await assertRefInCompany(ctx, otherNames, refs.otherNameId, 'Other name');
   if (refs.jobId) await assertRefInCompany(ctx, jobs, refs.jobId, 'Job');
   if (refs.serviceItemId) await assertRefInCompany(ctx, items, refs.serviceItemId, 'Service item');
+}
+
+/** Whose time it is: at most one of employee, vendor and other name (QB's single Name field). */
+interface TimeName {
+  employeeId: string | null;
+  vendorId: string | null;
+  otherNameId: string | null;
+}
+
+function assertOneName(name: TimeName): TimeName {
+  if ([name.employeeId, name.vendorId, name.otherNameId].filter(Boolean).length > 1) {
+    throw validation('A time entry is for one name: an employee, a vendor or an other name. Pick only one.');
+  }
+  return name;
+}
+
+/**
+ * The name an update leaves on the entry. Naming one kind replaces the current name (the kinds not
+ * sent are cleared: an employee's entry moved to a subcontractor is no longer the employee's);
+ * null clears only the kind sent; nothing sent keeps the current name.
+ */
+function nameAfterUpdate(existing: TimeName, update: TimeEntryUpdate): TimeName {
+  const next: TimeName = { employeeId: existing.employeeId, vendorId: existing.vendorId, otherNameId: existing.otherNameId };
+  const kinds = ['employeeId', 'vendorId', 'otherNameId'] as const;
+  for (const k of kinds) if (update[k] !== undefined) next[k] = update[k] ?? null;
+  for (const k of kinds) {
+    if (!update[k]) continue;
+    for (const other of kinds) if (other !== k && update[other] === undefined) next[other] = null;
+  }
+  return assertOneName(next);
 }
 
 /** Hours as stored (2 decimals): must be a finite number that is still above zero once rounded. */
@@ -141,6 +185,11 @@ function hoursOf(raw: string | number): ReturnType<typeof Money.of> {
 
 export async function createTimeEntry(ctx: ServiceContext, input: TimeEntryInput) {
   const hours = hoursOf(input.hours);
+  const name = assertOneName({
+    employeeId: input.employeeId ?? null,
+    vendorId: input.vendorId ?? null,
+    otherNameId: input.otherNameId ?? null,
+  });
 
   // Verify customer belongs to company if supplied.
   if (input.customerId) {
@@ -162,7 +211,7 @@ export async function createTimeEntry(ctx: ServiceContext, input: TimeEntryInput
     .insert(timeEntries)
     .values({
       companyId: ctx.companyId,
-      employeeId: input.employeeId ?? null,
+      ...name,
       customerId: input.customerId ?? null,
       jobId: input.jobId ?? null,
       serviceItemId: input.serviceItemId ?? null,
@@ -178,7 +227,13 @@ export async function createTimeEntry(ctx: ServiceContext, input: TimeEntryInput
     action: 'create',
     entityType: 'time_entry',
     entityId: entry.id,
-    newValues: { hours: entry.hours, customerId: entry.customerId, billable: entry.billable },
+    newValues: {
+      hours: entry.hours,
+      customerId: entry.customerId,
+      billable: entry.billable,
+      ...(entry.vendorId ? { vendorId: entry.vendorId } : {}),
+      ...(entry.otherNameId ? { otherNameId: entry.otherNameId } : {}),
+    },
   });
 
   return entry;
@@ -193,10 +248,18 @@ export async function updateTimeEntry(
   id: string,
   update: TimeEntryUpdate,
 ) {
+  // One transaction, the entry locked: "not invoiced, not paid yet" is still true when the
+  // change is written. Checked on its own, a pay run could tag the entry in between and the
+  // edit then wrote its description over the paid mark (the hours could be paid again).
+  return inTransaction(ctx, (tx) => updateTimeEntryInTx(tx, id, update));
+}
+
+async function updateTimeEntryInTx(ctx: ServiceContext, id: string, update: TimeEntryUpdate) {
   const [existing] = await ctx.db
     .select()
     .from(timeEntries)
-    .where(and(eq(timeEntries.companyId, ctx.companyId), eq(timeEntries.id, id)));
+    .where(and(eq(timeEntries.companyId, ctx.companyId), eq(timeEntries.id, id)))
+    .for('update');
   if (!existing) throw notFound('Time entry');
 
   if (existing.invoicedInvoiceId) {
@@ -204,18 +267,19 @@ export async function updateTimeEntry(
   }
 
   if (update.hours !== undefined) hoursOf(update.hours);
+  const name = nameAfterUpdate(existing, update);
 
   // Time already paid on a paycheck: its hours, day and employee are what the check paid, so they
   // stay as they are until the paycheck is voided (which releases the entry). The description may
   // change, but the payroll link travels with it — dropping the tag would let the same hours be
-  // paid a second time.
+  // paid a second time. Moving it to a vendor or other name would take it off the employee too.
   const paidTag = paidPaycheckTag(existing.description);
   let description = update.description;
   if (paidTag) {
     const changed =
       (update.hours !== undefined && !Money.eq(update.hours, existing.hours)) ||
       (update.date !== undefined && update.date.getTime() !== existing.date.getTime()) ||
-      (update.employeeId !== undefined && (update.employeeId ?? null) !== existing.employeeId);
+      name.employeeId !== existing.employeeId;
     if (changed) {
       throw new ServiceError(
         'CONFLICT',
@@ -245,7 +309,9 @@ export async function updateTimeEntry(
   }
 
   const patch: Partial<typeof timeEntries.$inferInsert> = {};
-  if (update.employeeId !== undefined) patch.employeeId = update.employeeId;
+  if (name.employeeId !== existing.employeeId) patch.employeeId = name.employeeId;
+  if (name.vendorId !== existing.vendorId) patch.vendorId = name.vendorId;
+  if (name.otherNameId !== existing.otherNameId) patch.otherNameId = name.otherNameId;
   if (update.customerId !== undefined) patch.customerId = update.customerId;
   if (update.jobId !== undefined) patch.jobId = update.jobId;
   if (update.serviceItemId !== undefined) patch.serviceItemId = update.serviceItemId;
@@ -254,6 +320,8 @@ export async function updateTimeEntry(
   if (update.billable !== undefined) patch.billable = update.billable;
   if (update.rate !== undefined) patch.rate = update.rate != null ? toAmountString(update.rate) : null;
   if (description !== undefined) patch.description = description;
+  // Nothing changes (e.g. clearing a name the entry does not have): nothing to write or audit.
+  if (Object.keys(patch).length === 0) return existing;
 
   const [updated] = await ctx.db
     .update(timeEntries)
@@ -277,10 +345,17 @@ export async function updateTimeEntry(
 // ---------------------------------------------------------------------------
 
 export async function deleteTimeEntry(ctx: ServiceContext, id: string) {
+  // As in updateTimeEntry: the checks and the delete are one step, so time a pay run has just
+  // paid cannot be deleted from under its paycheck.
+  return inTransaction(ctx, (tx) => deleteTimeEntryInTx(tx, id));
+}
+
+async function deleteTimeEntryInTx(ctx: ServiceContext, id: string) {
   const [existing] = await ctx.db
     .select()
     .from(timeEntries)
-    .where(and(eq(timeEntries.companyId, ctx.companyId), eq(timeEntries.id, id)));
+    .where(and(eq(timeEntries.companyId, ctx.companyId), eq(timeEntries.id, id)))
+    .for('update');
   if (!existing) throw notFound('Time entry');
 
   if (existing.invoicedInvoiceId) {
@@ -318,7 +393,8 @@ export async function deleteTimeEntry(ctx: ServiceContext, id: string) {
  *
  * Rate resolution order per entry (lists/billingRates.resolveTimeEntryRates):
  *   1. entry.rate (if set)
- *   2. the employee's billing rate level (custom rate for the service item, else its fixed rate)
+ *   2. the billing rate level of the entry's employee, vendor or other name (custom rate for the
+ *      service item, else its fixed rate)
  *   3. service item salesPrice (if serviceItemId set)
  *   4. 0
  */

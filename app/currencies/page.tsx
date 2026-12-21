@@ -28,6 +28,7 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { toDecimal } from '@/lib/money';
+import { isAccountsPayable, isAccountsReceivable, isNonPosting } from '@/lib/accountTypes';
 import { formatDate, todayISO } from '@/lib/dates';
 import { HomeCurrencyAdjustmentHistory, HomeCurrencyAdjustmentModal } from './HomeCurrencyAdjustment';
 import FeatureOff from '@/components/FeatureOff';
@@ -62,6 +63,17 @@ interface Account {
   code: string;
   name: string;
   type: string;
+  subtype?: string | null;
+}
+
+/**
+ * Accounts an FX Adjustment can revalue. Not A/R or A/P: the entry names no customer or vendor,
+ * so posting refuses it (lib/services/posting.ts assertControlAccountNames); customer and vendor
+ * balances are revalued with Home Currency Adjustment. Not a non-posting account either.
+ */
+function fxAdjustable(a: Account): boolean {
+  const acct = { type: a.type, subtype: a.subtype ?? null };
+  return !isAccountsReceivable(acct) && !isAccountsPayable(acct) && !isNonPosting(acct);
 }
 
 // ---------------------------------------------------------------------------
@@ -216,12 +228,14 @@ function FxAdjustmentModal({
   const [date, setDate] = useState(() => todayISO());
   const [memo, setMemo] = useState('');
   const [saving, setSaving] = useState(false);
+  const choices = accounts.filter(fxAdjustable);
+  const firstChoice = choices[0]?.id ?? '';
 
   useEffect(() => {
-    if (open && accounts.length > 0 && !accountId) {
-      setAccountId(accounts[0].id);
+    if (open && firstChoice && !accountId) {
+      setAccountId(firstChoice);
     }
-  }, [open, accounts, accountId]);
+  }, [open, firstChoice, accountId]);
 
   async function handleSave() {
     if (!accountId) { toast('Please select an account.', 'danger'); return; }
@@ -267,6 +281,8 @@ function FxAdjustmentModal({
       <div className="flex flex-col gap-4">
         <p className="text-sm text-navy/60">
           Posts a balanced journal entry for a foreign-exchange gain or loss against the selected account.
+          To revalue what customers owe you (A/R) or what you owe vendors (A/P), use Home Currency
+          Adjustment instead: it revalues each customer&apos;s and vendor&apos;s open balance.
         </p>
 
         <div>
@@ -276,7 +292,7 @@ function FxAdjustmentModal({
             value={accountId}
             onChange={(e) => setAccountId(e.target.value)}
           >
-            {accounts.map((a) => (
+            {choices.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.code} — {a.name}
               </option>
@@ -339,7 +355,7 @@ function FxAdjustmentModal({
           <Label htmlFor="fx-memo">Memo (optional)</Label>
           <Input
             id="fx-memo"
-            placeholder="e.g. EUR A/R revaluation Q2"
+            placeholder="e.g. EUR bank account revaluation Q2"
             value={memo}
             onChange={(e) => setMemo(e.target.value)}
           />

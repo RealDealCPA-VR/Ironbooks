@@ -22,6 +22,7 @@ import { apAging, arAging } from './reportsExtra';
 import { budgetVsActualReport } from './budgets';
 import { salesLines } from './reportsLists';
 import { rangeLabel } from './reportsStandard';
+import { loadClassTree, subclassesOf } from './classTree';
 import {
   PL_SECTIONS,
   SECTION_LABELS,
@@ -241,6 +242,15 @@ export async function pivotReport(ctx: ServiceContext, input: PivotInput): Promi
   }
   const measureOf = (f: Fact): Decimal =>
     input.measure === 'count' ? Money.of(1) : input.measure === 'debit' ? f.debit : input.measure === 'credit' ? f.credit : input.measure === 'quantity' ? f.quantity : f.amount;
+  // The pivot groups lines by their exact class, but a report's class filter takes in the class's
+  // subclasses (classTree.ts). A zoom on a parent class whose subclasses have lines here would open
+  // more than the number adds up to, so those cells get no link.
+  let parentsWithSubLines = new Set<string>();
+  if (input.source === 'gl' && (input.rows === 'class' || input.cols === 'class')) {
+    const tree = await loadClassTree(ctx);
+    const used = new Set(facts.map((f) => f.dims.class?.key ?? '').filter((k) => k !== ''));
+    parentsWithSubLines = new Set([...used].filter((k) => subclassesOf(tree, k).slice(1).some((s) => used.has(s))));
+  }
 
   const rowVals = new Map<string, { label: string; sort: string }>();
   const colVals = new Map<string, { label: string; sort: string }>();
@@ -273,16 +283,22 @@ export async function pivotReport(ctx: ServiceContext, input: PivotInput): Promi
   let grand = Money.zero();
   // QuickZoom filters for a cell; null when the cell's lines can't be filtered to exactly (no
   // class / customer / vendor, ...) — then the cell gets no link rather than one that opens every
-  // line in the range.
+  // line in the range. Item sales open Sales by Customer / Item Detail, which read the same sales
+  // lines (salesLines, accrual); a customer there is that customer:job alone, as on this table.
   const drill = (dim: PivotDimension, key: string): Record<string, string | undefined> | null => {
-    if (input.source !== 'gl' || !key) return null;
-    if (dim === 'account') return { accountId: key };
-    if (dim === 'accountType') return { section: key };
-    if (dim === 'class') return { classId: key };
-    if (dim === 'customer') return { customerId: key };
-    if (dim === 'vendor') return { vendorId: key };
-    if (dim === 'name') return { nameId: key };
-    if (dim === 'txnType') return { txnType: key };
+    if (!key) return null;
+    if (input.source === 'sales') {
+      if (dim === 'customer') return { customerJobId: key };
+      if (dim === 'item') return { itemId: key };
+    } else {
+      if (dim === 'account') return { accountId: key };
+      if (dim === 'accountType') return { section: key };
+      if (dim === 'class') return parentsWithSubLines.has(key) ? null : { classId: key };
+      if (dim === 'customer') return { customerId: key };
+      if (dim === 'vendor') return { vendorId: key };
+      if (dim === 'name') return { nameId: key };
+      if (dim === 'txnType') return { txnType: key };
+    }
     if (dim === 'month') return { from: `${key}-01`, to: dayStr(new Date(Date.UTC(Number(key.slice(0, 4)), Number(key.slice(5, 7)), 0))) };
     if (dim === 'quarter') {
       const y = Number(key.slice(0, 4));
@@ -298,6 +314,18 @@ export async function pivotReport(ctx: ServiceContext, input: PivotInput): Promi
     ...(f.from && f.from < dayStr(from) ? { from: dayStr(from) } : {}),
     ...(f.to && f.to > dayStr(to) ? { to: dayStr(to) } : {}),
   });
+  // Where a number opens: the ledger lines behind it, or for item sales the sales detail grouped
+  // like the table (by item when items are on it and customers are not down the side).
+  const zoomKey =
+    input.source === 'gl'
+      ? 'transaction-detail-by-account'
+      : input.rows === 'item' || (input.rows !== 'customer' && input.cols === 'item')
+        ? 'sales-by-item-detail'
+        : 'sales-by-customer-detail';
+  const section = input.source === 'gl' ? input.section : undefined;
+  // Item sales here are on the accrual basis (salesLines). Without a basis in the link the sales
+  // detail runs on the company's report basis, and on cash it would not add up to the number.
+  const basis = input.source === 'sales' ? 'accrual' : undefined;
   const rows: StdRow[] = sortVals(rowVals).map(([rk, rv]) => {
     const cells: Record<string, CellValue> = { label: rv.label };
     let rowTotal = Money.zero();
@@ -309,13 +337,14 @@ export async function pivotReport(ctx: ServiceContext, input: PivotInput): Promi
       if (v) colTotals[i] = colTotals[i].plus(v);
       const zr = drill(input.rows, rk);
       const zc = input.cols ? drill(input.cols, ck) : null;
-      if (v && input.source === 'gl' && input.cols && zr && zc) {
+      if (v && input.cols && zr && zc) {
         hrefs[`c${i}`] = stdHref(
-          'transaction-detail-by-account',
+          zoomKey,
           within({
             from: dayStr(from),
             to: dayStr(to),
-            ...(input.section && !zr.section && !zc.section ? { section: input.section } : {}),
+            basis,
+            ...(section && !zr.section && !zc.section ? { section } : {}),
             ...zr,
             ...zc,
             // Both a period (month rows, quarter columns): the cell is where they overlap.
@@ -336,7 +365,7 @@ export async function pivotReport(ctx: ServiceContext, input: PivotInput): Promi
       href: (() => {
         const z = drill(input.rows, rk);
         return z
-          ? stdHref('transaction-detail-by-account', within({ from: dayStr(from), to: dayStr(to), ...(input.section && !z.section ? { section: input.section } : {}), ...z }))
+          ? stdHref(zoomKey, within({ from: dayStr(from), to: dayStr(to), basis, ...(section && !z.section ? { section } : {}), ...z }))
           : null;
       })(),
     };
@@ -396,11 +425,16 @@ export async function graphData(ctx: ServiceContext, kind: GraphKind, p: ReportP
     const t = aging.totals;
     const labels = ['Current', '1-30', '31-60', '61-90', '> 90'];
     const by = new Map<string, { label: string; value: Decimal; href?: string }>();
+    // QuickZoom keeps the graph's date: a graph drawn for a past date opened the reports as of
+    // today, so the amounts behind a bar or a name did not match it. An A/R slice is that
+    // customer:job's own balance (each job has its own slice), so it opens that job alone —
+    // customerId would take in the customer's jobs too.
+    const day = dayStr(asOf);
     for (const r of aging.rows) {
       by.set(r.id, {
         label: r.name,
         value: Money.of(r.total),
-        href: stdHref(kind === 'ar' ? 'customer-balance-detail' : 'vendor-balance-detail', { [kind === 'ar' ? 'customerId' : 'vendorId']: r.id }),
+        href: stdHref(kind === 'ar' ? 'customer-balance-detail' : 'vendor-balance-detail', { [kind === 'ar' ? 'customerJobId' : 'vendorId']: r.id, to: day }),
       });
     }
     return {
@@ -410,7 +444,7 @@ export async function graphData(ctx: ServiceContext, kind: GraphKind, p: ReportP
       labels,
       series: [{ name: 'Open balance', values: [t.current, t.days1_30, t.days31_60, t.days61_90, t.days91plus].map((v) => num(Money.of(v))) }],
       breakdown: topN(by, 8),
-      hrefs: labels.map(() => (kind === 'ar' ? '/reports/ar-aging-detail' : '/reports/ap-aging-detail')),
+      hrefs: labels.map(() => `${kind === 'ar' ? '/reports/ar-aging-detail' : '/reports/ap-aging-detail'}?${new URLSearchParams({ asOf: day })}`),
     };
   }
   if (kind === 'budget-vs-actual') {

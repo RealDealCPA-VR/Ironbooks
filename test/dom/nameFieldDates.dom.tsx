@@ -112,4 +112,27 @@ domTest('a name not on the list opens Quick Add and the new name is chosen', asy
   equal((post?.body as { displayName?: string })?.displayName, 'Zephyr Co', 'saved with the typed name');
 });
 
+domTest('a new name typed over a chosen one: Quick Add is offered, and cancelling leaves nothing chosen (not the old name)', async () => {
+  let picked = 'unset';
+  await mount(<Picker onPicked={(v) => (picked = v)} />);
+  const field = $<HTMLInputElement>('[aria-label="Customer"]')!;
+  field.focus();
+  await settle();
+  await typeText('bak');
+  await press('Tab');
+  equal(picked, 'c2', 'Baker Farms chosen first');
+  // Back in the field, type a different, new name over it and leave.
+  field.focus();
+  field.select();
+  await settle();
+  await typeText('Zephyr Co');
+  await press('Tab');
+  await until(() => button(/Add Customer/), 'Quick Add box');
+  equal(picked, '', 'the old customer is no longer chosen while Quick Add asks');
+  await press('Escape');
+  await until(() => !button(/Add Customer/), 'Quick Add closed');
+  equal(picked, '', 'nothing is chosen after Cancel');
+  equal(field.value, '', 'the field is empty, not showing Baker Farms');
+});
+
 void runDomTests();

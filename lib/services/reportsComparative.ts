@@ -8,8 +8,14 @@
  *  - profitAndLossComparative   — current vs prior period with variance / %
  *  - profitAndLossByMonth       — 12-column monthly P&L for a given year
  *  - profitAndLossPercentOfIncome — single period with each line as % of total income
+ *
+ * No screen calls these: the report screens run the standard report engine (Profit & Loss Prev
+ * Year Comparison, by Month, % of Income). They stay because agents read them through
+ * /api/reports/pl-comparative, pl-monthly and pl-percent, and must get the numbers the screens
+ * show: legacyReportRoutes.gf-B072.test.ts checks them against those reports (gap audit F19-12).
  */
 import { profitAndLoss, type ReportLine } from './reports';
+import { loadAccountMeta } from './reportEngine';
 import { Money, toAmountString } from '@/lib/money';
 import type { ServiceContext } from './_base';
 import Decimal from 'decimal.js';
@@ -57,10 +63,14 @@ export interface ProfitAndLossComparative {
   priorTo: string;
 }
 
-/** Compute variance and variancePct strings from two Decimal amounts. */
+/**
+ * Compute variance and variancePct strings from two Decimal amounts. The percentage is of the
+ * prior amount's size, as Profit & Loss Prev Year Comparison shows it (gap audit F19-12): a loss
+ * of 400 turning into a profit of 5 is +101.25%, not -101.25%.
+ */
 function variance(current: Decimal, prior: Decimal): { variance: string; variancePct: string | null } {
   const v = current.minus(prior);
-  const pct = prior.isZero() ? null : v.dividedBy(prior).times(100);
+  const pct = prior.isZero() ? null : v.dividedBy(prior.abs()).times(100);
   return {
     variance: toAmountString(v),
     variancePct: pct !== null ? pct.toFixed(2) : null,
@@ -305,17 +315,22 @@ export interface PercentRow {
   code: string;
   name: string;
   amount: string;
-  /** Amount as a percentage of total income (2dp), null when totalIncome is zero. */
+  /** Amount as a percentage of Total Income (2dp, see below), null when that is zero. */
   pctOfIncome: string | null;
 }
 
+/**
+ * Every percentage is of Total Income as Profit & Loss % of Income shows it: the Income section
+ * only (Other Income is not in it) and its size. `totalIncome` here is every income account, Other
+ * Income included, so its own percentage is 100.00 only when there is no Other Income.
+ */
 export interface ProfitAndLossPercentOfIncome {
   income: PercentRow[];
   expenses: PercentRow[];
   totalIncome: string;
   totalExpenses: string;
   netIncome: string;
-  /** Total income % of itself = "100.00" (or null if no income). */
+  /** totalIncome as a percentage of Total Income (null when that is zero). */
   totalIncomePct: string | null;
   /** Total expenses as % of total income. */
   totalExpensesPct: string | null;
@@ -333,12 +348,17 @@ export async function profitAndLossPercentOfIncome(
   ctx: ServiceContext,
   range?: { from?: Date; to?: Date },
 ): Promise<ProfitAndLossPercentOfIncome> {
-  const pl = await profitAndLoss(ctx, range);
-  const totalIncome = Money.of(pl.totalIncome);
+  const [pl, meta] = await Promise.all([profitAndLoss(ctx, range), loadAccountMeta(ctx, { raw: true })]);
+  // The base the screen's report uses (reportsStandard.ts profitAndLossReport, percentOfIncome):
+  // the Income section, without Other Income, divided by its size. Gap audit F19-12: this used
+  // every income account, so with any Other Income each line's percentage differed from the screen.
+  const incomeBase = pl.income
+    .filter((l) => meta.get(l.accountId)?.section === 'income')
+    .reduce<Decimal>((sum, l) => sum.plus(Money.of(l.amount)), Money.zero());
 
   function toPct(amount: string): string | null {
-    if (totalIncome.isZero()) return null;
-    return Money.of(amount).dividedBy(totalIncome).times(100).toFixed(2);
+    if (incomeBase.isZero()) return null;
+    return Money.of(amount).dividedBy(incomeBase.abs()).times(100).toFixed(2);
   }
 
   const income: PercentRow[] = pl.income.map((l) => ({
@@ -357,7 +377,7 @@ export async function profitAndLossPercentOfIncome(
     totalIncome: pl.totalIncome,
     totalExpenses: pl.totalExpenses,
     netIncome: pl.netIncome,
-    totalIncomePct: totalIncome.isZero() ? null : '100.00',
+    totalIncomePct: toPct(pl.totalIncome),
     totalExpensesPct: toPct(pl.totalExpenses),
     netIncomePct: toPct(pl.netIncome),
     from: pl.from,

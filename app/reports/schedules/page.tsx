@@ -7,6 +7,8 @@
  * its files to the people listed in "Email to" (QB "Send report as e-mail"): the email goes out
  * through the company's Send Forms / email settings, only with the company's network opt-in for
  * an outside mail server, and never from a sandbox copy. Without recipients files stay here.
+ * The pencil on a row edits a schedule's name, how often, file type, sub-folder and next run; it
+ * never sends the recipients, so it never confirms a schedule an agent set up (see below).
  *
  * Agent full access: a schedule an agent set up or changed (or whose report an agent changed) does
  * not run until a person has looked at it, because it would run unattended with its creator's full
@@ -24,10 +26,10 @@
  * test/dom/agentChrome.dom.tsx pins both.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Bot, CalendarClock, Mail, Pause, Play, Plus, Trash2 } from 'lucide-react';
+import { Bot, CalendarClock, Mail, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Input, Label, Modal, PageHeader, Select, Table, Td, Th, Tr, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
-import { todayISO } from '@/lib/dates';
+import { localDateISO, todayISO } from '@/lib/dates';
 
 interface Schedule {
   id: string;
@@ -130,6 +132,17 @@ export default function ScheduledReportsPage() {
   // "Email to" of an existing schedule (null = dialog closed). `confirm`: opened from "Confirm
   // recipients" (or the envelope) on a schedule waiting for a person, which Save confirms.
   const [mailEdit, setMailEdit] = useState<{ s: Schedule; value: string; confirm: boolean } | null>(null);
+  // Edit of an existing schedule: its name, how often, file type, sub-folder and next run (gap
+  // audit F41-10: changing them meant deleting the schedule and making it again). `nextRun` is a
+  // local calendar day, as the new schedule's "First run". Null = dialog closed.
+  const [edit, setEdit] = useState<{
+    s: Schedule;
+    name: string;
+    frequency: Schedule['frequency'];
+    format: Schedule['format'];
+    folder: string;
+    nextRun: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
   /** Load the list (and what the schedules run); the schedules as loaded, or null when it failed. */
@@ -216,6 +229,32 @@ export default function ScheduledReportsPage() {
     }
   };
 
+  // Sends only what the window edits, never the recipients: they keep their own Save, the one that
+  // confirms a schedule an agent set up (an edit here does not). The sub-folder and the next run
+  // go only when changed: sending the next run unchanged would move a monthly schedule's day of
+  // the month (the 31st, shown as the 28th in February) to the day shown.
+  const saveEdit = async () => {
+    if (!edit) return;
+    const body: { name: string; frequency: Schedule['frequency']; format: Schedule['format']; folder?: string | null; nextRunDate?: string } = {
+      name: edit.name.trim(),
+      frequency: edit.frequency,
+      format: edit.format,
+    };
+    if (edit.folder.trim() !== (edit.s.folder ?? '')) body.folder = edit.folder.trim() || null;
+    if (edit.nextRun !== localDateISO(new Date(edit.s.nextRunAt))) body.nextRunDate = edit.nextRun;
+    setBusy(true);
+    try {
+      await api.patch(`/api/report-schedules/${edit.s.id}`, body);
+      setEdit(null);
+      await load();
+      toast('Schedule saved.', 'success');
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not save the schedule.', 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const toggle = async (s: Schedule) => {
     try {
       await api.patch(`/api/report-schedules/${s.id}`, { isActive: !s.isActive });
@@ -257,7 +296,7 @@ export default function ScheduledReportsPage() {
       />
       <p className="text-sm text-navy/60 -mt-4 mb-6">
         Files are saved on this computer in <code className="rounded bg-white px-1">{folder || '…'}</code>. A schedule with people in
-        &ldquo;Email to&rdquo; also emails them the files, using your Send Forms email settings; without recipients nothing leaves this computer.
+        &ldquo;Email to&rdquo; also emails them the files, using your Send Forms email settings and its &ldquo;Scheduled Report&rdquo; wording; without recipients nothing leaves this computer.
       </p>
       <Card className="p-0 overflow-hidden">
         {schedules.length === 0 ? (
@@ -332,6 +371,23 @@ export default function ScheduledReportsPage() {
                           Confirm recipients
                         </Button>
                       )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setEdit({
+                            s: raw,
+                            name: raw.name,
+                            frequency: raw.frequency,
+                            format: raw.format,
+                            folder: raw.folder ?? '',
+                            nextRun: localDateISO(new Date(raw.nextRunAt)),
+                          })
+                        }
+                        aria-label={`Edit ${s.name}`}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -485,6 +541,65 @@ export default function ScheduledReportsPage() {
           autoFocus
         />
         <p className="text-xs text-navy/50 mt-1">Separate addresses with commas. Clear the box to stop emailing and only save files.</p>
+      </Modal>
+
+      <Modal
+        open={edit !== null}
+        onClose={() => setEdit(null)}
+        title={edit ? `Edit “${edit.s.name}”` : 'Edit schedule'}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEdit(null)}>
+              Cancel
+            </Button>
+            <Button onClick={saveEdit} loading={busy} disabled={!edit?.name.trim() || !edit?.nextRun}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        {edit && (
+          <div className="space-y-3" data-schedule-edit>
+            <div>
+              <Label htmlFor="sc-edit-name">Schedule name</Label>
+              <Input id="sc-edit-name" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} autoFocus />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="sc-edit-freq">How often</Label>
+                <Select id="sc-edit-freq" value={edit.frequency} onChange={(e) => setEdit({ ...edit, frequency: e.target.value as Schedule['frequency'] })}>
+                  <option value="daily">Every day</option>
+                  <option value="weekly">Every week</option>
+                  <option value="monthly">Every month</option>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="sc-edit-next">Next run</Label>
+                <Input id="sc-edit-next" type="date" value={edit.nextRun} onChange={(e) => setEdit({ ...edit, nextRun: e.target.value })} />
+              </div>
+              <div>
+                <Label htmlFor="sc-edit-format">File type</Label>
+                <Select id="sc-edit-format" value={edit.format} onChange={(e) => setEdit({ ...edit, format: e.target.value as Schedule['format'] })}>
+                  <option value="csv">CSV (one file per report)</option>
+                  <option value="xlsx">Excel (one workbook)</option>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="sc-edit-folder">Sub-folder (optional)</Label>
+                <Input id="sc-edit-folder" value={edit.folder} onChange={(e) => setEdit({ ...edit, folder: e.target.value })} placeholder="Scheduled" />
+              </div>
+            </div>
+            <p className="text-xs text-navy/50">
+              It runs {targetName(edit.s)}. A new next run starts that day, and a monthly schedule then runs on that day of the month.
+              To run another report, delete the schedule and schedule that report. Who it emails is changed with the envelope button.
+            </p>
+            {agentHoldNow(edit.s) && (
+              <p className="rounded-md bg-electric/5 px-3 py-2 text-sm text-navy/80" data-edit-agent-note>
+                An agent set up or changed this schedule. Saving here does not let it run: check it and choose Confirm recipients.
+              </p>
+            )}
+          </div>
+        )}
       </Modal>
     </main>
   );

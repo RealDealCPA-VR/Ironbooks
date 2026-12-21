@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useState, useCallback } from 'react';
 import { Combine, Layers, Plus, Trash2, Hammer, Hourglass, CheckCircle2, XCircle } from 'lucide-react';
 import {
   Button,
@@ -23,12 +23,19 @@ import { api, ApiError } from '@/lib/client';
 import { formatCurrency, Money } from '@/lib/money';
 import { formatShortDate } from '@/lib/format';
 import { todayISO } from '@/lib/dates';
+import { useFocusParam } from '@/lib/useFocusParam';
 import {
   InventoryLineFields,
   type InvDetail,
   inventoryLinePayload,
   useAdvancedInventory,
+  type AdvancedInventoryState,
 } from '@/components/inventory/AdvancedInventory';
+import {
+  BuildComponentFields,
+  buildComponentsPayload,
+  type BuildComponentDetail,
+} from '@/components/inventory/BuildComponentFields';
 
 /** Display a decimal quantity without trailing-zero noise (max 4dp). */
 function formatQty(value: string | number | null | undefined): string {
@@ -91,14 +98,28 @@ interface PendingBuild {
 function PendingBuildsSection({
   refreshKey,
   onStockChanged,
+  adv,
+  items,
 }: {
   refreshKey: number;
   onStockChanged: () => void;
+  /** Sites and bins, and the item list (for each item's tracking): what Finalize asks for. */
+  adv: AdvancedInventoryState;
+  items: Item[];
 }) {
   const [builds, setBuilds] = useState<PendingBuild[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirm, setConfirm] = useState<{ id: string; action: 'finalize' | 'cancel' } | null>(null);
   const [acting, setActing] = useState(false);
+  // Finalize builds now: the finished assemblies' site / bin / serials / lot, and each tracked
+  // component's. Finalize used to send none, so a build with a tracked item was always refused.
+  const [finInv, setFinInv] = useState<InvDetail>({});
+  const [finComp, setFinComp] = useState<BuildComponentDetail>({});
+  const openConfirm = (next: { id: string; action: 'finalize' | 'cancel' }) => {
+    setFinInv({});
+    setFinComp({});
+    setConfirm(next);
+  };
 
   const fetchBuilds = useCallback(async () => {
     setLoading(true);
@@ -120,7 +141,14 @@ function PendingBuildsSection({
     if (!confirm) return;
     setActing(true);
     try {
-      await api.post(`/api/assemblies/pending/${confirm.id}`, { action: confirm.action });
+      const build = builds.find((b) => b.id === confirm.id);
+      const components = buildComponentsPayload((build?.components ?? []).map((c) => c.componentItemId), finComp);
+      await api.post(
+        `/api/assemblies/pending/${confirm.id}`,
+        confirm.action === 'finalize'
+          ? { action: 'finalize', ...inventoryLinePayload(finInv), ...(components.length > 0 ? { components } : {}) }
+          : { action: confirm.action },
+      );
       toast(confirm.action === 'finalize' ? 'Build finalized.' : 'Pending build cancelled.', 'success');
       setConfirm(null);
       await fetchBuilds();
@@ -212,7 +240,7 @@ function PendingBuildsSection({
                         size="sm"
                         disabled={!b.canBuild}
                         title={b.canBuild ? undefined : 'Blocked: insufficient component stock'}
-                        onClick={() => setConfirm({ id: b.id, action: 'finalize' })}
+                        onClick={() => openConfirm({ id: b.id, action: 'finalize' })}
                       >
                         <Hammer className="h-3.5 w-3.5" /> Finalize
                       </Button>
@@ -220,7 +248,7 @@ function PendingBuildsSection({
                         variant="ghost"
                         size="sm"
                         className="text-red-400 hover:text-red-600 hover:bg-red-50"
-                        onClick={() => setConfirm({ id: b.id, action: 'cancel' })}
+                        onClick={() => openConfirm({ id: b.id, action: 'cancel' })}
                       >
                         <XCircle className="h-3.5 w-3.5" /> Cancel
                       </Button>
@@ -240,9 +268,41 @@ function PendingBuildsSection({
         confirmLabel={confirm?.action === 'finalize' ? 'Build Now' : 'Cancel Build'}
         loading={acting}
         message={
-          confirm?.action === 'finalize'
-            ? `Build ${confirmBuild ? parseFloat(confirmBuild.quantity).toFixed(2) : ''} unit(s) of ${confirmBuild?.assemblyName ?? 'this assembly'} now? Component stock will be consumed.`
-            : `Cancel this pending build of ${confirmBuild?.assemblyName ?? 'this assembly'}? No stock will move.`
+          confirm?.action === 'finalize' ? (
+            <>
+              <span>
+                {`Build ${confirmBuild ? parseFloat(confirmBuild.quantity).toFixed(2) : ''} unit(s) of ${confirmBuild?.assemblyName ?? 'this assembly'} now? Component stock will be consumed.`}
+              </span>
+              {confirmBuild && (
+                <span className="mt-3 block" data-finalize-details="">
+                  <InventoryLineFields
+                    className="mb-2"
+                    adv={adv}
+                    item={items.find((i) => i.id === confirmBuild.assemblyItemId)}
+                    quantity={confirmBuild.quantity}
+                    direction="in"
+                    value={finInv}
+                    onChange={setFinInv}
+                  />
+                  <BuildComponentFields
+                    adv={adv}
+                    components={confirmBuild.components.map((c) => ({
+                      componentItemId: c.componentItemId,
+                      name: c.componentName,
+                      quantity: parseFloat(c.required) || 0,
+                      item: items.find((i) => i.id === c.componentItemId),
+                    }))}
+                    siteId={finInv.siteId}
+                    direction="out"
+                    value={finComp}
+                    onChange={setFinComp}
+                  />
+                </span>
+              )}
+            </>
+          ) : (
+            `Cancel this pending build of ${confirmBuild?.assemblyName ?? 'this assembly'}? No stock will move.`
+          )
         }
         onConfirm={runAction}
         onClose={() => (acting ? undefined : setConfirm(null))}
@@ -253,7 +313,7 @@ function PendingBuildsSection({
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-export default function AssembliesPage() {
+function AssembliesPageContent() {
   // All items list (for dropdowns)
   const [allItems, setAllItems] = useState<Item[]>([]);
   const [loadingItems, setLoadingItems] = useState(true);
@@ -280,6 +340,9 @@ export default function AssembliesPage() {
   // Advanced Inventory: build site (+ bin / serials / lot of the finished assemblies).
   const adv = useAdvancedInventory(true);
   const [buildInv, setBuildInv] = useState<InvDetail>({});
+  // ...and each component's bin / serial numbers / lot (the service refuses a build whose
+  // serial- or lot-tracked component names none).
+  const [compInv, setCompInv] = useState<BuildComponentDetail>({});
 
   // Pending builds
   const [pendingRefresh, setPendingRefresh] = useState(0);
@@ -344,6 +407,7 @@ export default function AssembliesPage() {
     setBom([]);
     setDraftRows([]);
     setBuildQty('1');
+    setCompInv({});
     if (!id) {
       setSelectedAssembly(null);
       return;
@@ -352,6 +416,12 @@ export default function AssembliesPage() {
     setSelectedAssembly(item);
     fetchBom(id);
   }
+
+  // Opened from an item (Edit Item's "Add or change the parts" of a bundle: ?focus=<id>).
+  useFocusParam(allItems, loadingItems, (item) => handleSelectAssembly(item.id));
+
+  // A bundle (group item) is never built: its parts become separate lines on a sales form.
+  const isBundle = selectedAssembly?.type === 'bundle';
 
   // ── Draft BOM editing ──────────────────────────────────────────────────────
 
@@ -401,12 +471,14 @@ export default function AssembliesPage() {
 
     setBuilding(true);
     try {
+      const components = buildComponentsPayload(bom.map((r) => r.componentItemId), compInv);
       await api.post('/api/assemblies/build', {
         assemblyItemId: selectedAssemblyId,
         quantity: buildQty,
         action: buildAction,
         date: buildDate || undefined,
         ...inventoryLinePayload(buildInv),
+        ...(components.length > 0 ? { components } : {}),
       });
       const verb = buildAction === 'build' ? 'Built' : 'Unbuilt';
       toast(`${verb} ${buildQty} unit(s) of ${selectedAssembly?.name ?? 'assembly'}.`, 'success');
@@ -415,6 +487,7 @@ export default function AssembliesPage() {
       await fetchBom(selectedAssemblyId);
       setBuildQty('1');
       setBuildInv((p) => ({ siteId: p.siteId }));
+      setCompInv({});
     } catch (err) {
       toast(err instanceof ApiError ? err.message : `${buildAction} failed.`, 'danger');
     } finally {
@@ -520,6 +593,8 @@ export default function AssembliesPage() {
       {/* Pending builds (always visible) */}
       <PendingBuildsSection
         refreshKey={pendingRefresh}
+        adv={adv}
+        items={allItems}
         onStockChanged={() => {
           fetchItems();
           if (selectedAssemblyId) {
@@ -631,7 +706,19 @@ export default function AssembliesPage() {
             )}
           </Card>
 
+          {isBundle && (
+            <Card className="p-6" data-bundle-note>
+              <h2 className="text-lg font-bold text-navy mb-2">Bundle parts</h2>
+              <p className="text-sm text-navy/60">
+                {selectedAssembly?.name} is a bundle: it is not built. The components above are its parts, and on an
+                invoice, sales receipt, estimate, sales order or credit memo the bundle becomes one line for each part,
+                with these quantities. Click &quot;Save BOM&quot; after changing them.
+              </p>
+            </Card>
+          )}
+
           {/* Build / Unbuild Panel */}
+          {!isBundle && (
           <Card className="p-6">
             <div className="flex items-center gap-3 mb-4">
               <Hammer className="h-5 w-5 text-electric" />
@@ -685,6 +772,21 @@ export default function AssembliesPage() {
                 />
               )}
 
+              <BuildComponentFields
+                className="w-full"
+                adv={adv}
+                components={bom.map((row) => ({
+                  componentItemId: row.componentItemId,
+                  name: row.componentName,
+                  quantity: (parseFloat(row.quantity) || 0) * (parseFloat(buildQty) || 0),
+                  item: allItems.find((i) => i.id === row.componentItemId),
+                }))}
+                siteId={buildInv.siteId}
+                direction={buildAction === 'build' ? 'out' : 'in'}
+                value={compInv}
+                onChange={setCompInv}
+              />
+
               <Button onClick={handleBuildAction} loading={building} disabled={bom.length === 0}>
                 <Hammer className="h-4 w-4" />
                 {buildAction === 'build' ? 'Build Assembly' : 'Unbuild Assembly'}
@@ -733,14 +835,24 @@ export default function AssembliesPage() {
                   </li>
                 </ul>
                 <p className="mt-3 text-xs text-navy/40">
-                  No GL journal entry is posted — both sides are account 1300 (net $0).
-                  Quantities and average cost are updated directly on the item records.
+                  Each component&apos;s cost moves from its inventory asset account to the assembly&apos;s, one journal
+                  entry per component (it nets to $0 when both use the same account). FIFO items are costed from
+                  their oldest cost layers; the others at average cost.
                 </p>
               </div>
             )}
           </Card>
+          )}
         </>
       )}
     </main>
+  );
+}
+
+export default function AssembliesPage() {
+  return (
+    <Suspense fallback={null}>
+      <AssembliesPageContent />
+    </Suspense>
   );
 }

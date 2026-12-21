@@ -188,7 +188,9 @@ describe('restoring a backup into the open company file from File > Open or Rest
     expect(preload).toMatch(/takePending: \(token\) => ipcRenderer\.invoke\('backup:takePending', String\(token\)\)/);
     expect(page).toMatch(/<Suspense fallback=\{null\}>\s*<PendingBackupRestore onFile=\{startFromFile\} \/>/);
     expect(page).toMatch(/useSearchParams\(\)\.get\('restore'\)/);
-    expect(page).toMatch(/onFile\(new File\(\[r\.data\], r\.name\)\)/);
+    // Named by a ticket, not sent: the server reads it from disk (any size up to 2 GB).
+    expect(ipc.slice(0, 1200)).toMatch(/ticket: fileTicket\(filePath\)/);
+    expect(page).toMatch(/onFile\(r\.ticket \? \{ name: r\.name, ticket: r\.ticket \} : new File\(\[r\.data!\], r\.name\)\)/);
   });
 });
 

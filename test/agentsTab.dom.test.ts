@@ -105,6 +105,7 @@ describe('the Agents tab', () => {
       'an audit trail entry that cannot be found is said once, and the whole trail is shown; another failure is said as it is, with Try again',
       'an audit trail row whose details cannot be loaded stays closed and says why; a second click asks again',
       "the audit trail shows an entry's own words in the list and in its details",
+      'the email notice says when email cannot be sent from here, and where a notice that did not go out is noted',
     ]);
   }, 300_000);
 });

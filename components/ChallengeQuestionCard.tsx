@@ -2,15 +2,25 @@
 /**
  * "If you forget your password" — set or change your challenge question (QuickBooks parity).
  * Shown on the Security page; after sign-in, someone without one is sent here once with
- * `prompt` set (a short why, and Not now). Saving needs the current password.
+ * `prompt` set (a short why, and Not now). So is someone whose answer can't open a protected
+ * company file yet (`slotMissing`: the form opens to set it again). Saving needs the current password.
  */
 import * as React from 'react';
 import { CheckCircle2, KeyRound } from 'lucide-react';
 import { Button, Card, Input, Label, Select, toast } from '@/components/ui';
 import { api } from '@/lib/client';
-import { CHALLENGE_QUESTIONS, CHALLENGE_SLOT_RULE_TEXT, challengeAnswerOpensFile } from '@/lib/challengeQuestions';
+import { CHALLENGE_QUESTIONS, CHALLENGE_SLOT_RULE_TEXT, MIN_CHALLENGE_SLOT_ANSWER, challengeAnswerOpensFile } from '@/lib/challengeQuestions';
 
-export function ChallengeQuestionCard({ prompt = false, onDone }: { prompt?: boolean; onDone?: () => void }) {
+export function ChallengeQuestionCard({
+  prompt = false,
+  slotMissing = false,
+  onDone,
+}: {
+  prompt?: boolean;
+  /** The question is set, but its answer can't open this protected company file yet: ask for it again. */
+  slotMissing?: boolean;
+  onDone?: () => void;
+}) {
   const [current, setCurrent] = React.useState<string | null | undefined>(undefined);
   const [question, setQuestion] = React.useState<string>(CHALLENGE_QUESTIONS[0]);
   const [answer, setAnswer] = React.useState('');
@@ -24,10 +34,11 @@ export function ChallengeQuestionCard({ prompt = false, onDone }: { prompt?: boo
       .then((r) => {
         setCurrent(r.question);
         if (r.question) setQuestion(r.question);
-        if (!r.question) setEditing(true);
+        // Setting it again (the answer is only stored hashed) is what gives the answer its key slot.
+        if (!r.question || (prompt && slotMissing)) setEditing(true);
       })
       .catch(() => setCurrent(null));
-  }, []);
+  }, [prompt, slotMissing]);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -56,9 +67,11 @@ export function ChallengeQuestionCard({ prompt = false, onDone }: { prompt?: boo
         <div>
           <h2 className="text-lg font-bold text-navy">If you forget your password</h2>
           <p className="text-sm text-navy/60">
-            {prompt
-              ? 'Your user name and password are stored in this company file, and go wherever the file goes. Choose a challenge question now: it is the only way to reset your password yourself if you forget it.'
-              : 'Ironbooks asks this question before it lets anyone reset your password on the sign-in screen.'}
+            {prompt && slotMissing
+              ? `This company file is protected with its own passwords, and your challenge answer can't open it yet. Enter your question and answer again (at least ${MIN_CHALLENGE_SLOT_ANSWER} characters) so that "I forgot my password" can open the file if you forget your password.`
+              : prompt
+                ? 'Your user name and password are stored in this company file, and go wherever the file goes. Choose a challenge question now: it is the only way to reset your password yourself if you forget it.'
+                : 'Ironbooks asks this question before it lets anyone reset your password on the sign-in screen.'}
           </p>
         </div>
       </div>

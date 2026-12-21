@@ -1358,19 +1358,6 @@ export async function reverseDocumentInventory(
   return reverseSourceMovements(tx, sourceType, sourceId, opts);
 }
 
-/** Delete stored details of a document (e.g. a deleted draft). */
-export async function deleteDocumentInventoryDetails(tx: ServiceContext, sourceType: string, sourceId: string) {
-  await tx.db
-    .delete(inventoryLineDetails)
-    .where(
-      and(
-        eq(inventoryLineDetails.companyId, tx.companyId),
-        eq(inventoryLineDetails.sourceType, sourceType),
-        eq(inventoryLineDetails.sourceId, sourceId),
-      ),
-    );
-}
-
 /**
  * Attach stored site/bin/serial/lot detail to a document's lines for display/editing.
  * Lines without stored detail are returned unchanged (keeps legacy response shapes intact).

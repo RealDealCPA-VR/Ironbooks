@@ -10,6 +10,8 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I pay my employees?](#run-payroll)
 - [How do I pay payroll taxes?](#pay-payroll-taxes)
 - [Where do I get W-2, 941 and 940 figures?](#payroll-forms)
+- [How do employees see their pay stubs online?](#employee-portal)
+- [How do I track sick and vacation time?](#sick-vacation-leave)
 - [How do I track hours worked?](#time-tracking)
 
 ---
@@ -44,8 +46,11 @@ Run payroll works out each paycheck, the taxes withheld and what you owe the gov
 
 1. Open Run payroll and click "New Pay Run". → **Accounting › Run payroll** (`/pay-runs`)
 2. Enter the Pay Date and the Period Start and Period End, and pick the employees. "Pull time" brings in hours from Time Tracking.
-3. Check the paychecks, then click "Run Payroll".
-4. Print the checks or the pay stubs. → **Accounting › Pay Stubs** (`/pay-stubs`)
+3. After your first pay run, "Next pay date" shows when the next one is due by your pay frequency (Preferences > Payroll & Employees), and "Use these dates" fills in its pay date and period.
+4. To take out a 401(k), health insurance or a garnishment, open "Deductions" on the employee's line and pick the payroll item. "Same as last paycheck" copies the ones from the last check.
+5. To print the paychecks on check stock, tick "Print paychecks later". They then wait in Print Checks, which assigns the check numbers. → **Purchases › Print Checks** (`/print-checks`)
+6. Click "Preview taxes" to see each paycheck's taxes, deductions and net pay before anything is saved. Check them, then click "Run Payroll".
+7. Print the checks or the pay stubs. → **Accounting › Pay Stubs** (`/pay-stubs`)
 
 *In the app: Help & Glossary → "How do I pay my employees?", or ask Ask AI.*
 
@@ -58,7 +63,7 @@ Pay payroll taxes records the payment of the taxes you withheld and owe to the g
 **Where:** **Accounting › Pay payroll taxes** (`/pay-liabilities`)
 
 1. Open Pay payroll taxes. → **Accounting › Pay payroll taxes** (`/pay-liabilities`)
-2. Under "Pay Payroll Liabilities by Item", pick what you are paying, the Payment Date and the Payment Account, then "Record Payment".
+2. Under "Pay Payroll Liabilities by Item", tick what you are paying (the amounts owed through today), pick the Payment Date and the Payment Account, then "Pay Selected".
 3. Make the actual payment to the agency yourself: Ironbooks records it, it does not send it.
 
 *In the app: Help & Glossary → "How do I pay payroll taxes?", or ask Ask AI.*
@@ -79,6 +84,44 @@ Payroll Forms downloads the W-2, W-3, Form 941 and Form 940 figures from the pay
 
 *In the app: Help & Glossary → "Where do I get W-2, 941 and 940 figures?", or ask Ask AI.*
 
+## How do employees see their pay stubs online?
+
+<a id="employee-portal"></a>
+
+The employee portal lets each employee sign in with their email and a password you set, to see their own pay stubs.
+
+**Where:** **Accounting › Employees & payroll** (`/employees`)
+
+1. Open Employees & payroll. Make sure the employee has an email address (Edit): it is their sign-in name. → **Accounting › Employees & payroll** (`/employees`)
+2. Click "Portal" on the employee's row, type a password for them and click "Set Password".
+3. The same window shows the sign-in address (it ends in /portal/login). Click "Copy" and give it to the employee with their password.
+4. For employees to sign in from their own phone or computer, turn on multi-user hosting first; without it the address only works on this computer. → **Setup › Multi-user** (`/multi-user`)
+
+> Good to know: "Remove Access" in the same window ends the employee's portal access.
+>
+> Good to know: Preferences > Integrated Applications can turn the employee portal off for everyone.
+>
+> Good to know: The portal shows pay stubs only, no W-2 or other tax form: print the W-2s from Payroll Forms and give them to your employees yourself.
+
+*In the app: Help & Glossary → "How do employees see their pay stubs online?", or ask Ask AI.*
+
+## How do I track sick and vacation time?
+
+<a id="sick-vacation-leave"></a>
+
+Set how fast each employee earns sick and vacation hours, then pay the hours they take as Sick Pay or Vacation Pay: the balances go up with each paycheck and down by the hours taken.
+
+**Where:** **Accounting › Employees & payroll** (`/employees`)
+
+1. Open Employees & payroll and click "Edit" on the employee. → **Accounting › Employees & payroll** (`/employees`)
+2. Under "Leave Accruals", enter the sick and vacation accrual rates, the starting balances and the date they are as of, then click "Save Accruals".
+3. When the employee takes time off, click "Paycheck" on their row and add a line of type Sick Pay or Vacation Pay with the hours taken. For a salaried employee, lower the Regular line by the same amount.
+4. Pay Stubs shows each employee's hours accrued, taken and left, and each pay stub prints the balances. → **Accounting › Pay Stubs** (`/pay-stubs`)
+
+> Good to know: Hours on Sick Pay and Vacation Pay lines do not earn leave themselves. A pay run cannot add them: add them on the single paycheck, or later with Edit Paycheck.
+
+*In the app: Help & Glossary → "How do I track sick and vacation time?", or ask Ask AI.*
+
 ## How do I track hours worked?
 
 <a id="time-tracking"></a>
@@ -87,9 +130,12 @@ Time Tracking records hours by employee, and by customer or job when you bill fo
 
 **Where:** **Operations › Time Tracking** (`/time-tracking`)
 
-1. Open Time Tracking and click "Log Time". Pick the employee, the hours and, for billable work, the customer, service item and rate. → **Operations › Time Tracking** (`/time-tracking`)
-2. To bill the customer: "Create Invoice from Billable Time" on the same screen.
-3. To pay the hours: in a pay run, click "Pull time". → **Accounting › Run payroll** (`/pay-runs`)
+1. Open Time Tracking and click "Log Time". Pick the name (an employee, or a vendor or other name for a subcontractor), the hours and, for billable work, the customer or one of its jobs (Customer:Job), service item and rate. → **Operations › Time Tracking** (`/time-tracking`)
+2. To fix an entry, click Edit on its row.
+3. To bill the customer: "Create Invoice from Billable Time" on the same screen.
+4. To pay the hours: in a pay run, click "Pull time". → **Accounting › Run payroll** (`/pay-runs`)
+
+> Good to know: Invoiced time cannot be edited or deleted until the invoice is voided. Time paid on a paycheck can be edited, but its employee, date and hours stay as paid until the paycheck is voided.
 
 *In the app: Help & Glossary → "How do I track hours worked?", or ask Ask AI.*
 

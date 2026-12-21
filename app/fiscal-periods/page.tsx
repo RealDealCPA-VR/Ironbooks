@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { CalendarRange, Lock, LockOpen, Plus } from 'lucide-react';
+import { CalendarRange, Lock, LockOpen, Plus, Trash2 } from 'lucide-react';
 import {
   Button,
   Card,
@@ -132,6 +132,10 @@ export default function FiscalPeriodsPage() {
   const [closeOpen, setCloseOpen] = useState(false);
   const [reopenTarget, setReopenTarget] = useState<FiscalPeriod | null>(null);
   const [reopening, setReopening] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<FiscalPeriod | null>(null);
+  const [removing, setRemoving] = useState(false);
+  /** The period being closed again from its row. */
+  const [reclosingId, setReclosingId] = useState<string | null>(null);
 
   async function fetchPeriods() {
     try {
@@ -161,6 +165,38 @@ export default function FiscalPeriodsPage() {
       toast(err instanceof ApiError ? err.message : 'Failed to reopen period.', 'danger');
     } finally {
       setReopening(false);
+    }
+  }
+
+  /** Close a reopened period again, same dates, same row (the server re-closes it, adds none). */
+  async function handleCloseAgain(period: FiscalPeriod) {
+    setReclosingId(period.id);
+    try {
+      await api.post('/api/fiscal-periods', {
+        periodStart: String(period.periodStart).slice(0, 10),
+        periodEnd: String(period.periodEnd).slice(0, 10),
+      });
+      toast('Period closed again.', 'success');
+      fetchPeriods();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to close the period.', 'danger');
+    } finally {
+      setReclosingId(null);
+    }
+  }
+
+  async function handleRemove() {
+    if (!removeTarget) return;
+    setRemoving(true);
+    try {
+      await api.del(`/api/fiscal-periods/${removeTarget.id}`);
+      toast('Period removed.', 'success');
+      setRemoveTarget(null);
+      fetchPeriods();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to remove the period.', 'danger');
+    } finally {
+      setRemoving(false);
     }
   }
 
@@ -204,7 +240,7 @@ export default function FiscalPeriodsPage() {
                   <Th>Period Start</Th>
                   <Th>Period End</Th>
                   <Th className="w-28 text-center">Status</Th>
-                  <Th className="w-28 text-center">Actions</Th>
+                  <Th className="w-48 text-center">Actions</Th>
                 </tr>
               </thead>
               <tbody>
@@ -230,9 +266,25 @@ export default function FiscalPeriodsPage() {
                           Reopen
                         </button>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-xs text-navy/30">
-                          <Lock className="h-3.5 w-3.5" />
-                          —
+                        // Reopened: it can be locked again, or taken off the list.
+                        <span className="inline-flex items-center gap-3">
+                          <button
+                            className="inline-flex items-center gap-1 text-xs text-navy/60 hover:text-navy font-medium transition-colors disabled:opacity-50"
+                            title="Close this period again"
+                            disabled={reclosingId === period.id}
+                            onClick={() => handleCloseAgain(period)}
+                          >
+                            <Lock className="h-3.5 w-3.5" />
+                            Close again
+                          </button>
+                          <button
+                            className="inline-flex items-center gap-1 text-xs text-navy/60 hover:text-red-600 font-medium transition-colors"
+                            title="Remove this open period from the list"
+                            onClick={() => setRemoveTarget(period)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Remove
+                          </button>
                         </span>
                       )}
                     </Td>
@@ -269,6 +321,28 @@ export default function FiscalPeriodsPage() {
           loading={reopening}
           onConfirm={handleReopen}
           onClose={() => setReopenTarget(null)}
+        />
+
+        <ConfirmDialog
+          open={!!removeTarget}
+          title="Remove Period"
+          message={
+            <>
+              Remove the open period{' '}
+              <span className="font-semibold text-navy">
+                {removeTarget
+                  ? `${formatDate(removeTarget.periodStart)} – ${formatDate(removeTarget.periodEnd)}`
+                  : ''}
+              </span>{' '}
+              from the list? It locks nothing now, so no entries change. To lock these dates later, close
+              the period again.
+            </>
+          }
+          confirmLabel="Remove"
+          tone="danger"
+          loading={removing}
+          onConfirm={handleRemove}
+          onClose={() => setRemoveTarget(null)}
         />
       </main>
     </>

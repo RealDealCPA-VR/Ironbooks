@@ -2,8 +2,8 @@
  * GET  /api/invoices          — list invoices (optional ?customerId=&status= filters)
  * POST /api/invoices          — create a new invoice and post to the GL.
  *                               Optional body.billables = { billLineIds, expenseLineIds,
- *                               timeEntryIds, markupPercent } pulls unbilled billable
- *                               time & costs onto the invoice and stamps them billed
+ *                               timeEntryIds, mileageLogIds, markupPercent } pulls unbilled
+ *                               billable time, costs & mileage onto the invoice and stamps them billed
  *                               in the same transaction.
  */
 import { NextRequest, NextResponse } from 'next/server';
@@ -48,6 +48,7 @@ export async function POST(req: NextRequest) {
           billLineIds: rawBillables!.billLineIds ?? [],
           expenseLineIds: rawBillables!.expenseLineIds ?? [],
           timeEntryIds: rawBillables!.timeEntryIds ?? [],
+          mileageLogIds: rawBillables!.mileageLogIds ?? [],
           markupPercent: rawBillables!.markupPercent ?? null,
         }
       : null;

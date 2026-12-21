@@ -1,8 +1,10 @@
 # Privacy & Network
 
-Ironbooks is **local-first**. Your company file is a folder on your computer (or on a
-drive you choose). Client data is never stored in the cloud, and the app makes no network
-connection you have not turned on.
+Ironbooks is **local-first**. Your company file is one file (such as `ABC Company.ironbooks`) on
+your computer, or on a drive you choose. Client data is never stored in the cloud. The one
+connection that is on by default is the check for app updates, which sends the app version and
+platform only, never company data, and can be turned off; everything else that can connect
+(AI, email, multi-user hosting, vendor lookup, agents) stays off until you turn it on.
 
 This document lists everything that can leave the machine, and what controls it.
 
@@ -12,8 +14,8 @@ This document lists everything that can leave the machine, and what controls it.
 | --- | --- | --- |
 | Company data (books, customers, vendors, payroll, attachments) | **Never stored remotely.** | — |
 | Multi-user hosting | Only to devices on **your** Tailscale tailnet, or in office-network mode to devices on your private network, and only while hosting is on. Starting tailnet hosting asks Tailscale for an HTTPS certificate, which makes this computer's `*.ts.net` name public (see below). | File > Host multi-user access; File > Switch to Multi-user Mode (office network) |
-| AI (assistant, categorization, AI Review "Analyze") | Model servers on this computer, your LAN or your tailnet by default; a cloud AI provider only if opted in (and then redacted) | AI & Automation (providers) + Privacy & Network → AI assistance |
-| Emailing an invoice | Only the message and PDF you send, to your SMTP server | Privacy & Network → Email |
+| AI (assistant, categorization, AI Review "Analyze") | Model servers on this computer, your LAN or your tailnet by default; a cloud AI provider only if opted in. What goes is what the feature works on: the question with the report and ledger figures Ask AI looks up, the bank lines and statement, bill or receipt text it reads, the entries AI Review checks; redacted before it goes to a cloud provider, never pictures, never the company file | AI & Automation (providers) + Privacy & Network → AI assistance |
+| Email (forms, reports, notices) | What you send, or set up to be sent, through your mail server to the addresses on it: invoices, statements, purchase orders and other forms as PDF; reports as PDF, Excel or CSV, including **scheduled reports, mailed on their own** to their saved recipients; a copy of each to the company's "Always send a copy to" list and, if you ticked "Send me a copy (Bcc)", to you; and, if an Admin turns it on, a short notice to the Admins when an agent waits for approval (see below) | Privacy & Network → Email |
 | Bank transactions | **Nothing.** Ironbooks never connects to your bank or a feed service; transactions come only from statement files you import. | — |
 | Vendor lookup (new vendors only) | Only the vendor's name (store numbers and long digit runs removed), to **your own** SearXNG, which searches public engines. **Off by default**; needs your OK even when SearXNG is on your tailnet; never in Offline mode. | Privacy & Network → Vendor lookup (your SearXNG) |
 | AI agents you connect (agent access) | Ironbooks sends nothing to the agent's AI service itself. An agent an Admin lets in works in the books on this computer, and what it reads goes to whoever runs that agent's model, **not redacted** (full SSNs and account numbers stay masked unless a person approves a reveal). Anything an agent asks to send out (an email, a 1099 file, a call to the app's AI) goes only after a person approves it. Nothing leaves when the agent runs on a model on your own computer or network. **Off until an Admin makes an agent.** | Users & Roles → Agents; Agent requests; Preferences → Integrated Applications |
@@ -27,8 +29,9 @@ Each company has a network mode (Settings → **Privacy & Network**). Owners and
 change it on the computer that holds the company file; every change is written to the audit
 trail.
 
-- **Offline** — the app connects to nothing outside the computer. Email, AI and update checks are
-  off. One thing can still happen: if a `*.ts.net` address is saved or used in the app (an AI
+- **Offline** — the app connects to nothing outside the computer. Programs on this computer itself
+  can still be reached, so an AI model in Ollama or LM Studio here keeps working; cloud and network
+  AI, mail servers on other computers or online, and update checks are off. One thing can still happen: if a `*.ts.net` address is saved or used in the app (an AI
   model server, a mail server, your SearXNG), the app looks that name up through this computer's
   normal DNS to check that it really is on your tailnet (see below). Only the name is looked up;
   no connection to it is made.
@@ -43,6 +46,15 @@ trail.
 - **Allow cloud services I choose** — as above, plus the public internet **only** for the
   purposes you switch on individually (AI, email). Those are off until you turn them
   on; update checks stay on unless you turn them off.
+
+  The AI page can make this change for you, for AI only. Saving with **Allow cloud AI for this
+  company** turned on, testing a cloud AI with that box ticked (these two only on the computer
+  that holds the company file), or clicking **Continue with ChatGPT** moves the company to
+  *Allow cloud services I choose* with AI switched on, on that click, so you do not have to
+  visit Privacy & Network as well. It is written to the audit trail like any other change. It
+  never moves a company out of **Offline**, and a computer capped by `BKA_NETWORK_MODE` keeps
+  its cap: the AI page says so instead. A cloud AI test that fails, and a ChatGPT sign-in that
+  is cancelled or never finished, put the setting back as it was.
 
 Hostnames other than `localhost` and `*.ts.net` are treated as public internet, because a
 name can resolve anywhere. A `*.ts.net` name counts as your tailnet only when it resolves to
@@ -79,9 +91,11 @@ files are not held.
   `lib/net/guard.ts` (`assertOutboundAllowed` and `policyFetch`), which applies the rules in
   `lib/net/policy.ts`. A blocked call fails with a plain-English message and never opens a
   connection. Redirects are checked hop by hop, so an allowed host cannot bounce a request to a
-  disallowed one. Today that covers SMTP (email) and every AI provider
+  disallowed one. Today that covers SMTP (email, `lib/services/emailSettings.ts`), vendor lookup
+  (your SearXNG, `lib/services/vendorLookup.ts`) and every AI provider
   configured in AI & Automation (Ollama / OpenAI-compatible / Anthropic / your ChatGPT plan, see
-  `lib/ai/providers.ts` and `lib/ai/chatgpt.ts`); new integrations must use the same gate.
+  `lib/ai/providers.ts` and `lib/ai/chatgpt.ts`), including the ChatGPT sign-in and sign-out at
+  OpenAI (`lib/services/chatgptSignIn.ts`); new integrations must use the same gate.
 - **Set up free AI (desktop app):** after you confirm, the app downloads Ollama's installer from
   `ollama.com` (which may hand off to GitHub), checks it is signed by Ollama, and starts it. This
   follows the *App updates* purpose (blocked in Offline mode or when updates are turned off). Your
@@ -92,7 +106,12 @@ files are not held.
   refresh token, plus your ChatGPT account email) is sealed inside the company file like an API
   key. Requests go to `api.openai.com` with `store: false`, redacted like every cloud AI call, and
   count against your ChatGPT plan's usage. **Disconnect** on the AI page removes the sign-in and
-  signs Ironbooks out at OpenAI.
+  signs Ironbooks out at OpenAI. Clicking **Continue with ChatGPT** also turns cloud AI on for
+  the company: Privacy & Network moves to *Allow cloud services I choose* with AI on (see the
+  network modes above; never out of Offline), and **Allow cloud AI for this company** is ticked.
+  On the first sign-in, AI tasks set to *Local only* become *Local first, cloud if local fails*:
+  a local model still answers first, and ChatGPT takes over when it cannot. A sign-in that is
+  cancelled or never finished puts the network setting back.
 - **Recent network activity:** the Privacy & Network page lists every outbound attempt since the
   app started: destination host, purpose and whether it was allowed. It never records the
   content, headers or query strings.
@@ -116,8 +135,22 @@ files are not held.
     asks before downloading a new version.
   - Next.js telemetry is disabled for the app server (`NEXT_TELEMETRY_DISABLED=1`).
 
-User actions that open your system browser are not data transfers by the app. These are
-**Help → Ironbooks on the web** and the IRS FIRE upload link.
+User actions that open your system browser are not data transfers by the app: the page opens only
+when you click, and Ironbooks sends it nothing from your books. These are:
+
+- **Help → Ironbooks on the web** (the project's page on `github.com`), and **Help → Check for
+  Updates** with no company file open, which offers the download page;
+- the link to the IRS's own filing system (`irs.gov/iris`) on the 1099 Data File page;
+- on the AI & Automation page: **Continue with ChatGPT**, which opens OpenAI's sign-in page (see
+  above); **Manage usage** beside a ChatGPT connection (`chatgpt.com/settings/usage`); the link
+  beside each AI provider to get it or one of its API keys on that provider's own site (such as
+  **Get Ollama**, `ollama.com/download`); and **Set up free AI** where the app cannot install
+  Ollama itself (macOS, Linux, or the app used in a web browser), which opens
+  `ollama.com/download` once Privacy & Network allows it.
+
+An email link (an email address shown in a center or a list, or **Email** on a report)
+opens a new message in your own email program, which sends it only if you do; Ironbooks sends
+nothing itself.
 
 ## Multi-user hosting
 

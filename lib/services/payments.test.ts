@@ -18,7 +18,7 @@ import { users, companies, accounts, customers, invoices } from '@/lib/db/schema
 import type { ServiceContext } from './_base';
 import { createAccount } from './accounts';
 import { trialBalance } from './reports';
-import { receivePayment, listPayments, getPayment } from './payments';
+import { receivePayment, searchPayments, getPayment } from './payments';
 import { ServiceError } from './_base';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-payments');
@@ -262,10 +262,11 @@ describe('payments-ar: Receive Payments', () => {
     expect(tb.balanced).toBe(true);
   });
 
-  it('listPayments returns all payments for company', async () => {
-    const list = await listPayments(ctx);
+  it('searchPayments (the Receive Payments list) returns all payments for company', async () => {
+    const { payments: list, total } = await searchPayments(ctx, { limit: 100 });
     // We've created at least 5 payments in this test suite
     expect(list.length).toBeGreaterThanOrEqual(5);
+    expect(total).toBe(list.length);
   });
 
   it('getPayment returns payment with applications', async () => {

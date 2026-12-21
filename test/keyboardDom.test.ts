@@ -31,6 +31,14 @@ describe('QuickBooks keys in the browser', () => {
     expectAllPassed(await runDomFile('test/dom/registerGoTo.dom.tsx'));
   }, 180_000);
 
+  it('deductions on the Pay Runs screen and in Edit Paycheck go out with their payroll item', async () => {
+    expectAllPassed(await runDomFile('test/dom/payRunDeductions.dom.tsx'));
+  }, 180_000);
+
+  it('a register line recorded with Enter gets the automatic decimal point first', async () => {
+    expectAllPassed(await runDomFile('test/dom/registerAutoDecimal.dom.tsx'));
+  }, 180_000);
+
   it('Chart of Accounts: one list across the account types; type-ahead on the number or the name', async () => {
     expectAllPassed(await runDomFile('test/dom/chartOfAccounts.dom.tsx'));
   }, 180_000);
@@ -38,4 +46,9 @@ describe('QuickBooks keys in the browser', () => {
   it('Customer / Vendor Center: arrows and type-ahead choose the name, the right side follows', async () => {
     expectAllPassed(await runDomFile('test/dom/centerView.dom.tsx'));
   }, 180_000);
+
+  it('Ctrl+M memorizes what is typed in the field, and does not start over while its dialog is open', async () => {
+    expectAllPassed(await runDomFile('test/dom/memorizeShortcut.dom.tsx'));
+  }, 180_000);
 });
+

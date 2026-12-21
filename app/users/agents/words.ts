@@ -165,6 +165,14 @@ export const ADMIN_TO_ADD_FIRST_FOLDER = 'Only an Admin can give an agent a fold
 export const ADMIN_TO_RAISE_DAYS = 'Only an Admin can let requests wait longer. You can shorten the wait.';
 export const ADMIN_TO_NOTIFY = 'Only an Admin can turn the email notice on, since it sends email outside this computer. You can turn it off.';
 /**
+ * Beside the email notice when this company can't send email from here (GET /api/email/status),
+ * followed by that status's own message (gap audit F55-06: the notice used to vanish unsaid).
+ */
+export const NOTICE_EMAIL_NOT_READY = "Email can't be sent from here yet, so this notice would not go out.";
+/** Beside the email notice: where a notice that did not go out is noted (agentRequests.ts noticeAdmins). */
+export const NOTICE_NOT_SENT_NOTE =
+  "A notice that can't be sent (no mail server, email not allowed in Privacy & Network, or the mail server refused it) is noted on this agent in the audit trail, with why.";
+/**
  * On Resume, for a person who is not an Admin, when the agent holds the Admin role: the server's
  * own words (lib/services/agentPolicies.ts ADMIN_AGENT_RESUME). An agent with more access than the
  * person in another way is refused by the server too, and that refusal is shown as it is.

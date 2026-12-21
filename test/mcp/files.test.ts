@@ -812,3 +812,43 @@ describe('get_file and save_file', () => {
     expect(acted).toHaveLength(1);
   });
 });
+
+describe('remove_file', () => {
+  /** Holds one file the agent may remove, once. */
+  function holding() {
+    const acted: Any[] = [];
+    let held = true;
+    const client = {
+      async act(r: Any) {
+        acted.push(r);
+        if (r.verb !== 'remove_file' || r.fileId !== FILE || !held) throw new IronbooksError('Not found', { status: 404 });
+        held = false;
+        return { fileId: FILE, removed: true };
+      },
+    };
+    return { client, acted };
+  }
+
+  it('removes a file the agent holds through the remove_file verb, and says its room is free', async () => {
+    const { client, acted } = holding();
+    const r = await call(client, 'remove_file', { file_id: FILE });
+    expect(r.isError).toBe(false);
+    expect(acted).toEqual([{ verb: 'remove_file', fileId: FILE }]);
+    expect(r.data).toMatchObject({ file_id: FILE, removed: true });
+    expect(r.data.said).toMatch(/room is free now/);
+    // Asked again, or for a file it does not hold: said plainly, nothing removed.
+    for (const id of [FILE, 'ef'.repeat(16)]) {
+      const again = await call(client, 'remove_file', { file_id: id });
+      expect(again.isError, id).toBe(true);
+      expect(again.text, id).toMatch(/You hold no file or unfinished upload with that id/);
+    }
+  });
+
+  it('takes nothing but a file id: no path, no folder, nothing else', async () => {
+    const { client, acted } = holding();
+    for (const args of [{}, { file_id: '..\\..\\x' }, { file_id: 'C:\\Books\\a.pdf' }, { file_id: FILE, folder: ALLOWED }, { file_id: FILE, agent_id: ID }]) {
+      expect((await call(client, 'remove_file', args)).isError, JSON.stringify(args)).toBe(true);
+    }
+    expect(acted).toEqual([]);
+  });
+});

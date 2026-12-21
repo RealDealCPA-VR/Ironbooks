@@ -8,10 +8,12 @@
  *  - Changed after reconciling (QB warns, then allows it): the reconciled amount, the amount now
  *    and the effect on the reconciled balance.
  *  - CSV export of the full report.
+ * QuickZoom: a transaction's entry number (or a double-click on its row) opens its form, as on the
+ * standard reports; Back returns to this report.
  */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { CheckSquare } from 'lucide-react';
 import {
   Badge,
@@ -29,6 +31,7 @@ import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatShortDate } from '@/lib/format';
 import { csvMinimal, withCsvBom } from '@/lib/csv';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 
 // ---------------------------------------------------------------------------
 // Types (mirror lib/services/reconcile.ts ReconciliationReport)
@@ -171,6 +174,17 @@ function downloadCsv(csv: string, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+/** The entry number as a QuickZoom link to the transaction's form (plain text when there is none). */
+function EntryLink({ entryId, entryNumber, back }: { entryId: string | null; entryNumber: number | null; back: string }) {
+  if (entryNumber == null) return null;
+  if (!entryId) return <>#{entryNumber}</>;
+  return (
+    <Link href={sourceFormHref(entryId, back)} className="text-electric hover:underline" title="Open this transaction (QuickZoom)">
+      #{entryNumber}
+    </Link>
+  );
+}
+
 function SummaryRow({
   label,
   value,
@@ -202,8 +216,16 @@ function SummaryRow({
 
 export default function ReconciliationDetailReportPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const [report, setReport] = useState<ReconciliationReport | null>(null);
   const [loading, setLoading] = useState(true);
+  // QuickZoom comes back to this report.
+  const back = `/reports/reconciliation/${params?.id ?? ''}`;
+  /** Row props for QuickZoom on a double-click (QB opens the transaction from any report line). */
+  const zoomRow = (entryId: string | null | undefined) =>
+    entryId
+      ? { onDoubleClick: () => router.push(sourceFormHref(entryId, back)), 'data-journal-entry': entryId }
+      : {};
 
   useEffect(() => {
     if (!params?.id) return;
@@ -319,9 +341,11 @@ export default function ReconciliationDetailReportPage() {
                 </thead>
                 <tbody>
                   {report.discrepancies.map((l) => (
-                    <Tr key={l.lineId} className="bg-red-50/50">
+                    <Tr key={l.lineId} className="bg-red-50/50 cursor-pointer" {...zoomRow(l.journalEntryId)}>
                       <Td>{fmtDate(l.date)}</Td>
-                      <Td className="tabular-nums text-navy/60">#{l.entryNumber}</Td>
+                      <Td className="tabular-nums text-navy/60">
+                        <EntryLink entryId={l.journalEntryId} entryNumber={l.entryNumber} back={back} />
+                      </Td>
                       <Td>{l.description}</Td>
                       <Td numeric className="text-red-600">
                         {formatCurrency(l.amount)}
@@ -356,9 +380,11 @@ export default function ReconciliationDetailReportPage() {
                 </thead>
                 <tbody>
                   {report.changes!.map((c) => (
-                    <Tr key={c.id}>
+                    <Tr key={c.id} className={c.journalEntryId ? 'cursor-pointer' : ''} {...zoomRow(c.journalEntryId)}>
                       <Td>{fmtDate(c.date)}</Td>
-                      <Td className="tabular-nums text-navy/60">{c.entryNumber != null ? `#${c.entryNumber}` : ''}</Td>
+                      <Td className="tabular-nums text-navy/60">
+                        <EntryLink entryId={c.journalEntryId} entryNumber={c.entryNumber} back={back} />
+                      </Td>
                       <Td>{c.description}</Td>
                       <Td numeric>{formatCurrency(c.reconciledAmount)}</Td>
                       <Td>{c.changeType === 'removed' ? 'Moved to another account' : 'Amount changed'}</Td>
@@ -396,9 +422,11 @@ export default function ReconciliationDetailReportPage() {
                 </thead>
                 <tbody>
                   {report.lines.map((l) => (
-                    <Tr key={l.lineId} className={l.isVoided ? 'bg-red-50/50' : ''}>
+                    <Tr key={l.lineId} className={`cursor-pointer ${l.isVoided ? 'bg-red-50/50' : ''}`} {...zoomRow(l.journalEntryId)}>
                       <Td className="whitespace-nowrap">{fmtDate(l.date)}</Td>
-                      <Td className="tabular-nums text-navy/60">#{l.entryNumber}</Td>
+                      <Td className="tabular-nums text-navy/60">
+                        <EntryLink entryId={l.journalEntryId} entryNumber={l.entryNumber} back={back} />
+                      </Td>
                       <Td className="max-w-xs truncate">{l.description}</Td>
                       <Td className="text-navy/60">{l.memo ?? '—'}</Td>
                       <Td numeric>{l.debit ? formatCurrency(l.debit) : ''}</Td>
@@ -440,9 +468,11 @@ export default function ReconciliationDetailReportPage() {
                   </thead>
                   <tbody>
                     {report.uncleared.map((l) => (
-                      <Tr key={l.lineId}>
+                      <Tr key={l.lineId} className="cursor-pointer" {...zoomRow(l.journalEntryId)}>
                         <Td className="whitespace-nowrap">{fmtDate(l.date)}</Td>
-                        <Td className="tabular-nums text-navy/60">#{l.entryNumber}</Td>
+                        <Td className="tabular-nums text-navy/60">
+                          <EntryLink entryId={l.journalEntryId} entryNumber={l.entryNumber} back={back} />
+                        </Td>
                         <Td className="max-w-xs truncate">{l.description}</Td>
                         <Td className="text-navy/60">{l.memo ?? '—'}</Td>
                         <Td numeric className={Number(l.amount) < 0 ? 'text-red-500' : 'text-navy'}>

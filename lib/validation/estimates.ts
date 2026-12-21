@@ -49,6 +49,12 @@ export const createEstimateSchema = z.object({
   lines: zLines(estimateLineSchema).describe('Estimate lines; at least one.'),
   ...sendFlagFields,
   ...customerMessageField,
+  salesRepId: zUuid
+    .nullish()
+    .describe('Id of the sales rep (sales rep list) printed as Rep and copied to the invoice made from the estimate; on an edit leave it out to keep it.'),
+  jobId: zUuid
+    .nullish()
+    .describe("Id of one of the customer's jobs (job list) printed as Project and copied to the invoice made from the estimate; on an edit leave it out to keep it."),
 });
 export type CreateEstimateBody = z.infer<typeof createEstimateSchema>;
 
@@ -94,7 +100,7 @@ export const estimateActionSchema = z.discriminatedUnion('action', [
         }),
       ),
     ).describe('Older form of lines, by amount only; use lines instead.'),
-    date: zLenient(z.union([z.string(), z.number()]).nullable()).describe('Date of the invoice, YYYY-MM-DD; leave out for today.'),
+    date: zLenient(z.string().nullable()).describe('Date of the invoice, YYYY-MM-DD (a real calendar day); leave out for today.'),
     overrideCreditLimit,
     allowOverBilling: zLenient(z.boolean()).describe(
       'Send true only after the app answered PROGRESS_OVERBILL (a line would be billed over 100%), to bill it anyway.',

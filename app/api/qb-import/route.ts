@@ -1,91 +1,43 @@
 /**
  * POST /api/qb-import
  *
- * Import QuickBooks data into the active company.
+ * The older address of the QuickBooks list import. No screen calls it: Migrate from QuickBooks
+ * imports through POST /api/import/qb (app/qb-import/ListImport.tsx). It stays for agents
+ * (agent operation qb-import) and API callers who still use this address, and it runs the very
+ * same handler, so both addresses import the same way: the same body (IIF, CSV or .xlsx; customers,
+ * vendors, items or accounts; open items, opening balances and their date, replacing the starter
+ * chart), the same checks and the same answer. Gap audit F43-09: this route used to import IIF
+ * with none of those options and only customer and vendor CSV files.
  *
- * Body (JSON):
+ * Body (JSON): as POST /api/import/qb (app/api/import/qb/route.ts):
  *   {
- *     format:  'iif' | 'csv',
- *     kind?:   'customers' | 'vendors',   // required when format === 'csv'
- *     content: string,                     // raw file text
- *     mapping?: CsvColumnMapping,          // required when format === 'csv'
+ *     format:  'iif' | 'csv' | 'xlsx',
+ *     kind?:   'customers' | 'vendors' | 'items' | 'accounts',  // required for csv / xlsx
+ *     content?: string,                                         // raw text (iif / csv)
+ *     data?:   string,                                          // base64 bytes (xlsx)
+ *     mapping?: Record<string, string>,                         // required for csv / xlsx
+ *     preview?: boolean,
+ *     openItems?: { asDocuments: boolean, alreadyInGl?: boolean },
+ *     postOpeningBalances?: boolean,
+ *     openingBalanceDate?: 'YYYY-MM-DD',
+ *     replaceStarterChart?: boolean
  *   }
  *
- * Response (200 JSON):
- *   { accounts: number, customers: number, vendors: number, skipped: number }
- *
- * Error responses follow the project convention:
- *   VALIDATION -> 400, NOT_FOUND -> 404, CONFLICT -> 409, FORBIDDEN -> 403, else -> 500.
+ * Response (200 JSON): ImportCounts, as POST /api/import/qb answers.
  */
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
 import { getServerContext } from '@/lib/context';
-import { assertExclusiveAccess } from '@/lib/services/sessions';
-import { importIIF, importCustomersCSV, importVendorsCSV, importBodyTooLarge } from '@/lib/services/qbImport';
-import { ServiceError } from '@/lib/services/_base';
-import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
-
-function errorResponse(err: unknown) {
-  if (err instanceof ServiceError) {
-    const status = serviceErrorStatus(err.code);
-    return NextResponse.json({ error: err.message, code: err.code }, { status });
-  }
-  console.error('[qb-import] unexpected error:', err);
-  return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
-}
+import { routeError } from '@/lib/routeErrors';
+import { POST as importQuickBooks } from '../import/qb/route';
 
 export async function POST(req: NextRequest) {
+  // This address's own check in the route map (File Utilities) runs here, in this file, as for
+  // every mapped route (lib/permissions/routes.test.ts and the agent registry read it off this
+  // file). The import/qb handler then asks for the same context again and gets the same answer.
   try {
-    const ctx = await getServerContext();
-    // Refuse an oversized upload before reading it into memory (the 60 MB cap is also checked on
-    // the decoded file by the service).
-    if (importBodyTooLarge(req.headers)) {
-      return NextResponse.json({ error: 'The file is larger than 60 MB.', code: 'VALIDATION' }, { status: 413 });
-    }
-    // QuickBooks list/transaction import: owner/admin, single-user while others are on.
-    await assertExclusiveAccess(ctx, 'Import');
-    const body = await requireJsonObject(req) as {
-      format: string;
-      kind?: string;
-      content: string;
-      mapping?: Record<string, string>;
-    };
-
-    const { format, kind, content, mapping } = body;
-
-    if (!content || typeof content !== 'string') {
-      return NextResponse.json({ error: 'content is required and must be a string.' }, { status: 400 });
-    }
-
-    if (format === 'iif') {
-      const counts = await importIIF(ctx, content);
-      return NextResponse.json(counts);
-    }
-
-    if (format === 'csv') {
-      if (kind !== 'customers' && kind !== 'vendors') {
-        return NextResponse.json(
-          { error: 'For CSV imports, kind must be "customers" or "vendors".' },
-          { status: 400 },
-        );
-      }
-
-      const colMapping = (mapping ?? {}) as Record<string, string>;
-
-      if (kind === 'customers') {
-        const counts = await importCustomersCSV(ctx, content, colMapping);
-        return NextResponse.json(counts);
-      }
-
-      // kind === 'vendors'
-      const counts = await importVendorsCSV(ctx, content, colMapping);
-      return NextResponse.json(counts);
-    }
-
-    return NextResponse.json(
-      { error: 'format must be "iif" or "csv".' },
-      { status: 400 },
-    );
+    await getServerContext();
   } catch (err) {
-    return errorResponse(err);
+    return routeError(err, 'qb-import');
   }
+  return importQuickBooks(req);
 }

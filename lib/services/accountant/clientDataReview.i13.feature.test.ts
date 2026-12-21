@@ -144,6 +144,9 @@ describe('I13 Client Data Review tasks', () => {
     expect(issue?.title).toMatch(/pay rate/);
     expect(issue?.title).toMatch(/Social Security number/);
     expect(issue?.title).toMatch(/address/);
+    // "Edit employee" opens this employee: the Employee Center reads ?focus=<id> and opens Edit
+    // Employee (test/dom/employeeFocus.dom.tsx), gap F29-07 / F53-09.
+    expect(issue?.fix).toEqual({ kind: 'link', href: `/employees?focus=${e.id}`, label: 'Edit employee' });
   });
 
   it('payroll and vendor tasks are empty for a member without Payroll / Vendors view (review P2)', async () => {

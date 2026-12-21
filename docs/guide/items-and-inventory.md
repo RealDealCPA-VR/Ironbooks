@@ -24,11 +24,16 @@ Items are the products and services you buy and sell. Each item knows its price 
 
 1. Open Items and click "Add Item". → **Sales › Items** (`/items`)
 2. Choose the kind: Service, Inventory (a product you keep in stock), Non-Inventory, Bundle (group), Other Charge or Discount. Then enter the name, Sales Price and income account.
-3. Pick the item on invoices, sales receipts, purchase orders and bills.
+3. For a Bundle (group), create it, then add its parts in Build products: pick the bundle, click "Add Component" for each part with its quantity, then "Save BOM". Editing the bundle on the Item List shows its parts and "Add or change the parts". → **Operations › Build products** (`/assemblies`)
+4. Pick the item on invoices, sales receipts, purchase orders and bills. On a sales form a bundle becomes one line for each of its parts.
 
 > Good to know: You can also add a service or product without leaving an invoice, estimate, sales order, sales receipt or credit memo: click "New item" on the form, enter its price and click "Add item".
 >
 > Good to know: On an invoice, estimate or sales order, typing a name that is not on your Item List offers to add it. On a sales receipt or credit memo, choose "+ Add a new item…" at the foot of the item list.
+>
+> Good to know: An inventory item is costed at average cost. To cost it first in, first out, choose FIFO under "Costing" when you enter its opening stock, or use "Receive Stock" on FIFO Inventory for an item you already have.
+>
+> Good to know: To bring back an item you deactivated, tick "Show inactive" on the Item List and click "Make Active" on its row.
 
 *In the app: Help & Glossary → "How do I add a product or service I sell?", or ask Ask AI.*
 
@@ -43,6 +48,8 @@ Adjust inventory records a physical count or a change in value, and posts the di
 1. Open Adjust inventory. → **Operations › Adjust inventory** (`/inventory-ops`)
 2. Physical Count: pick the item, enter the Counted Quantity and Count Date, then "Record Count". Batch Count does many items from a worksheet.
 3. Value Adjustment changes what the stock is worth without changing the quantity.
+
+> Good to know: A FIFO item is counted like any other: units short come out of its oldest cost layers, and units found are added as a new layer at its current FIFO cost.
 
 *In the app: Help & Glossary → "How do I correct inventory after a count?", or ask Ask AI.*
 
@@ -70,6 +77,10 @@ Build products turns component items into a finished item, using its bill of mat
 1. Add the finished product and its parts as items. → **Sales › Items** (`/items`)
 2. Open Build products and pick the product under "Select Assembly Item". Under Bill of Materials, "Add Component" for each part with its quantity per assembly, then "Save BOM". → **Operations › Build products** (`/assemblies`)
 3. Under Build / Unbuild, enter the Quantity and build. "Queue as Pending" holds a build until the parts are in stock; Finalize it from Pending Builds.
+
+> Good to know: FIFO items can be built and unbuilt too: a FIFO part is costed from its oldest cost layers, and a FIFO product gets a new cost layer worth what its parts cost.
+>
+> Good to know: To be reminded to build more, open the product on the Item List and fill in its Build Point (the Reorder Point field, named Build Point once the product has parts). Reminders lists it under Assemblies to Build when on hand falls to that number.
 
 *In the app: Help & Glossary → "How do I build a product from parts?", or ask Ask AI.*
 

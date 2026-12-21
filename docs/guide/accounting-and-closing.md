@@ -8,6 +8,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 
 - [How do I add or change an account (category)?](#chart-of-accounts)
 - [How do I make a journal entry?](#journal-entry)
+- [How do I move many transactions to the right account or class?](#reclassify-transactions)
 - [How do I close the month?](#close-month)
 - [How do I close the year?](#close-year)
 - [How do I send my books to my accountant?](#accountants-copy)
@@ -16,6 +17,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I make a transaction repeat (rent, subscriptions)?](#recurring-transactions)
 - [How do I see who changed or deleted something?](#audit-trail)
 - [How do I track equipment and depreciation?](#fixed-assets)
+- [How do I use more than one currency?](#multi-currency)
 
 ---
 
@@ -31,7 +33,7 @@ The Chart of Accounts is the list of categories your money is sorted into: bank 
 2. Choose the type and detail type, give it a name, and pick a tax line if your accountant uses one. Save.
 3. An account you no longer use: make it inactive instead of deleting it, so its history stays.
 
-> Good to know: Any account picker also offers "Set Up" for a name it does not know, so you can add the account without leaving the form.
+> Good to know: On a check, bill, deposit or journal entry, type a name that is not in your chart in the Account column and leave the field: "Add Account" opens with that name filled in, so you can add the account without leaving the form.
 
 *In the app: Help & Glossary → "How do I add or change an account (category)?", or ask Ask AI.*
 
@@ -50,8 +52,28 @@ A journal entry moves amounts between accounts directly. It is mostly used by ac
 > Good to know: Not an accountant? Most things have their own screen (invoice, bill, check, transfer). Use those first.
 >
 > Good to know: Ask AI can draft a journal entry for you to approve: ask it to "record…" and review the proposed entry.
+>
+> Good to know: Lines already posted to the wrong account or class? Reclassify Transactions moves them without a journal entry.
 
 *In the app: Help & Glossary → "How do I make a journal entry?", or ask Ask AI.*
+
+## How do I move many transactions to the right account or class?
+
+<a id="reclassify-transactions"></a>
+
+Reclassify Transactions moves lines that were posted to the wrong account or class, many at a time. Amounts never change, so your books stay balanced.
+
+**Where:** **Admin › Reclassify transactions** (`/accountant/reclassify`)
+
+1. Open Reclassify Transactions (in the Accountant Center). Choose the "Account to look in" and the dates, then click "Show transactions". → **Admin › Reclassify transactions** (`/accountant/reclassify`)
+2. Tick the lines that belong elsewhere. Choose "Change account to", and "Change class to" if you use classes, then click "Reclassify".
+3. The original invoice, bill, check or deposit is updated too, and each change is recorded in the Audit Trail. → **Admin › Audit Trail** (`/audit-trail`)
+
+> Good to know: Lines that come from an item keep the item’s account (you can still change their class): change the item’s account instead.
+>
+> Good to know: Accounts linked to bank, customer, vendor, inventory, sales tax or payroll records cannot be reclassified here. Edit the original transaction instead.
+
+*In the app: Help & Glossary → "How do I move many transactions to the right account or class?", or ask Ask AI.*
 
 ## How do I close the month?
 
@@ -79,10 +101,13 @@ Year-End Close moves the year’s net income into Retained Earnings with one clo
 **Where:** **Accounting › Year-End Close** (`/year-end`)
 
 1. Finish and close the last month of the year first. → **Admin › Close the month** (`/month-end`)
-2. Open Year-End Close, enter the Fiscal Year and confirm. → **Accounting › Year-End Close** (`/year-end`)
+2. Open Year-End Close, check the Fiscal Year (it starts at the most recent year that has ended; the years already closed are listed below it) and confirm. → **Accounting › Year-End Close** (`/year-end`)
 3. To reverse it, void the closing entry it created.
+4. To lock the year against changes, click "Set Closing Date…" on the same page. After a close the date starts at the year’s last day.
 
 > Good to know: Reports work without this step: they show prior-year profit as Retained Earnings on their own. Ask your accountant whether they want the closing entry.
+>
+> Good to know: A fiscal year can be closed only after its last day has passed (Fiscal Year End is under Preferences > Accounting).
 
 *In the app: Help & Glossary → "How do I close the year?", or ask Ask AI.*
 
@@ -152,7 +177,7 @@ The Audit Trail records every change: who made it, when, and the values before a
 **Where:** **Admin › Audit Trail** (`/audit-trail`)
 
 1. Open the Audit Trail and filter by Action, Entity Type and dates. Click a line to see the values before and after. → **Admin › Audit Trail** (`/audit-trail`)
-2. For voided and deleted transactions only, open the Voided/Deleted Transactions report. → **Voided/Deleted Transactions** (`/reports/voided-deleted`)
+2. For voided and deleted transactions only, open the Voided/Deleted Transactions report. → **Reports › Report Center › Voided/Deleted Transactions** (`/reports/voided-deleted`)
 
 *In the app: Help & Glossary → "How do I see who changed or deleted something?", or ask Ask AI.*
 
@@ -167,9 +192,33 @@ Fixed Assets lists the equipment, vehicles and other things the business owns fo
 1. Open Fixed Assets and click "Add Asset". Enter the Asset Name, Cost, Salvage Value, Useful Life (months) and the Placed in Service date. → **Operations › Fixed Assets** (`/fixed-assets`)
 2. Each period, click Depreciate on the asset, check the Monthly Amount and the Depreciation Date, then "Post Depreciation".
 3. Schedule shows every period and which ones are posted.
+4. To correct an asset, click its pencil (Edit). Its cost, salvage value, useful life and in-service date can change only until depreciation is posted; after that, void its depreciation entries in Journal Entries first. When an asset is sold or scrapped, click Make Inactive: it leaves the list and takes no more depreciation, and nothing is posted. "Show inactive" lists it again.
 
 > Good to know: Depreciation here is straight-line: (Cost - Salvage) / Useful Life per month. For another method, post the journal entry your accountant gives you.
 
 *In the app: Help & Glossary → "How do I track equipment and depreciation?", or ask Ask AI.*
+
+## How do I use more than one currency?
+
+<a id="multi-currency"></a>
+
+Turn on Multiple Currencies, list each currency with its rate to your home currency, then enter transactions in it. The books stay in your home currency, at each transaction’s own rate.
+
+**Where:** **Accounting › Currencies** (`/currencies`)
+
+1. In Preferences > Multiple Currencies, tick "I use more than one currency". Once there are foreign-currency transactions it cannot be turned off. → **Setup › Preferences** (`/settings`)
+2. Open Currencies and click "Add / Update Currency" for each currency: its code, its name and the "Rate to Base Currency", what 1 unit of it is worth in your home currency. → **Accounting › Currencies** (`/currencies`)
+3. Give a vendor its Currency, or a bank or card account its currency on the Banking screen; on an invoice, type the Currency. A transaction saved without an exchange rate uses the rate on Currencies.
+4. When rates move, click "Home Currency Adjustment" on Currencies. Pick the date, check each rate, click "Calculate", then "Post adjustment".
+
+> Good to know: Each currency has one current rate. Saving a new rate replaces the old one, and no history of rates by date is kept. A saved transaction keeps the rate it was saved with.
+>
+> Good to know: When a foreign invoice or bill is paid at another rate, the difference is posted to Exchange Gain/Loss.
+>
+> Good to know: Home Currency Adjustment posts the unrealized gain or loss on foreign bank and card accounts, customer and vendor balances and loans to Exchange Gain/Loss. The customer, vendor and loan part reverses the next day, so the gain or loss is counted once, when they are paid. A posted adjustment can be voided from the list on Currencies.
+>
+> Good to know: FX Adjustment posts one gain or loss against a single account. It cannot be used on Accounts Receivable or Payable: Home Currency Adjustment revalues those.
+
+*In the app: Help & Glossary → "How do I use more than one currency?", or ask Ask AI.*
 
 [← All guides](./README.md)

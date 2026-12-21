@@ -1,12 +1,13 @@
 /**
  * GET    /api/vendors/:id   — fetch a single vendor
- * PATCH  /api/vendors/:id   — update vendor fields
+ * PATCH  /api/vendors/:id   — update vendor fields; { isActive: true } makes an inactive vendor
+ *                             active again
  * DELETE /api/vendors/:id   — deactivate (soft-delete) a vendor
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { balancesForContext } from '@/lib/services/access';
-import { getVendor, updateVendor, deactivateVendor } from '@/lib/services/vendors';
+import { getVendor, updateVendor, deactivateVendor, reactivateVendor } from '@/lib/services/vendors';
 import { ServiceError } from '@/lib/services/_base';
 import { expectedVersion, withVersionCheck } from '@/lib/services/concurrency';
 import { zodErrorBody } from '@/lib/validation/helpers';
@@ -49,9 +50,16 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
     }
 
     // Multi-user: 409 if someone else saved this vendor since it was loaded.
-    const vendor = await withVersionCheck(ctx, 'vendor', id, expectedVersion(req), (c) =>
-      updateVendor(c, id, parsed.data),
-    );
+    const { isActive, ...fields } = parsed.data;
+    const vendor = await withVersionCheck(ctx, 'vendor', id, expectedVersion(req), async (c) => {
+      // Make Active (the list's "Show inactive" view): the only way back for a vendor made
+      // inactive once the Undo of that has gone.
+      if (isActive === true) {
+        const row = await reactivateVendor(c, id);
+        if (Object.keys(fields).length === 0) return row;
+      }
+      return updateVendor(c, id, fields);
+    });
     return NextResponse.json(vendor);
   } catch (err) {
     return errorResponse(err);

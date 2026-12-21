@@ -412,7 +412,9 @@ describe('item 23: the item list of a real QuickBooks export (groups with their 
     await importIIF(ctx, QB_EXPORT);
     const group = await rateNamed(ctx, 'Harbor Combined');
     const comps = await db.select().from(taxRateComponents).where(eq(taxRateComponents.taxRateId, group.id));
-    expect(Object.fromEntries(comps.map((c) => [c.name, c.agencyId]))).toEqual({ 'Harbor Levy': agency.id, 'Harbor Surcharge': null });
+    // The surcharge's own row names the same agency (TAXVEND, gap F04-01): found by name, so it is
+    // that agency too, not a second one of the same name.
+    expect(Object.fromEntries(comps.map((c) => [c.name, c.agencyId]))).toEqual({ 'Harbor Levy': agency.id, 'Harbor Surcharge': agency.id });
   });
 
   it('a group written without its closing row does not take the next group and its members', async () => {

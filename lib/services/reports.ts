@@ -2,9 +2,10 @@
  * Financial reports computed from the journal (the source of truth), not cached balances.
  * Start with Trial Balance, P&L, and Balance Sheet — the foundation set.
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { accounts, companies, journalEntries, journalEntryLines } from '@/lib/db/schema';
 import { onOrBeforeDay } from './journal';
+import { classWithSubclasses } from './classTree';
 import { Money, toAmountString } from '@/lib/money';
 import { localDateISO } from '@/lib/dates';
 import type { ServiceContext } from './_base';
@@ -131,7 +132,7 @@ export interface ProfitAndLoss {
 /**
  * Profit & Loss for a date range (revenue - expenses).
  * Optionally filtered to a single class dimension (opts.classId) — only
- * journal lines tagged with that class are included.
+ * journal lines tagged with that class or one of its subclasses are included.
  */
 export async function profitAndLoss(
   ctx: ServiceContext,
@@ -146,7 +147,8 @@ export async function profitAndLoss(
   ];
   if (range?.from) conds.push(sql`${journalEntries.date} >= ${range.from}`);
   if (range?.to) conds.push(onOrBeforeDay(range.to));
-  if (opts?.classId) conds.push(eq(journalEntryLines.classId, opts.classId));
+  // A class takes in its subclasses (QB), as the report screens do.
+  if (opts?.classId) conds.push(inArray(journalEntryLines.classId, await classWithSubclasses(ctx, opts.classId)));
 
   const rows = await ctx.db
     .select({

@@ -167,10 +167,3 @@ export function formatCurrency(
     toDecimal(value).toNumber(),
   );
 }
-
-/** Accounting-style: negatives in parentheses, e.g. (1,234.56). */
-export function formatAccounting(value: MoneyInput, currency = 'USD', locale = 'en-US'): string {
-  const d = toDecimal(value);
-  const formatted = formatCurrency(d.abs(), currency, locale);
-  return d.isNegative() ? `(${formatted})` : formatted;
-}

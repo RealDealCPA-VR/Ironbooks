@@ -3,6 +3,7 @@
  * GET  /api/attachments?entityType=&entityId=  — documents attached to one record
  * GET  /api/attachments?unfiled=1              — the inbox (documents not attached to anything)
  * GET  /api/attachments?all=1[&q=text]         — every document, optionally searched by name/description
+ *      [&entityType=other][&limit=1000]          (only those filed to one record type; up to 1000, default 200)
  * POST /api/attachments                        — upload { filename, mimeType, base64, description?,
  *                                                entityType?, entityId? } (omit both to leave it unfiled)
  * Files are stored locally in the company data directory.
@@ -16,7 +17,7 @@ import {
   searchAttachments,
 } from '@/lib/services/attachments';
 import { routeError } from '@/lib/routeErrors';
-import { zodErrorBody } from '@/lib/validation/helpers';
+import { queryInt, zodErrorBody } from '@/lib/validation/helpers';
 import { uploadAttachmentSchema } from '@/lib/validation/prefs';
 
 export async function GET(req: NextRequest) {
@@ -27,7 +28,13 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(await listUnfiledAttachments(ctx));
     }
     if (searchParams.get('all') === '1') {
-      return NextResponse.json(await searchAttachments(ctx, { q: searchParams.get('q') ?? undefined }));
+      return NextResponse.json(
+        await searchAttachments(ctx, {
+          q: searchParams.get('q') ?? undefined,
+          entityType: searchParams.get('entityType') ?? undefined,
+          limit: queryInt(searchParams, 'limit', 200, 1000),
+        }),
+      );
     }
     const entityType = searchParams.get('entityType') ?? '';
     const entityId = searchParams.get('entityId') ?? '';

@@ -458,10 +458,6 @@ export async function clearSettledForeignApplications(
   });
 }
 
-export function isForeignApplication(credit: VendorCreditRow, bill: BillRow): boolean {
-  return !!credit.currency || !!bill.currency;
-}
-
 /**
  * Apply a vendor credit to a bill when either is in a foreign currency. Both must be in the same
  * currency (QB: a vendor's transactions are all in the vendor's currency).
@@ -719,19 +715,4 @@ export async function refundForeignVendorCredit(
     });
     return { credit: updatedCredit, entry };
   });
-}
-
-/** Refuse to refund a HOME credit into a foreign-currency account (amounts would mix currencies). */
-export async function assertHomeRefundAccount(ctx: ServiceContext, bankAccountId: string): Promise<void> {
-  const [bank] = await ctx.db
-    .select({ currency: accounts.currency })
-    .from(accounts)
-    .where(and(eq(accounts.id, bankAccountId), eq(accounts.companyId, ctx.companyId)));
-  const cur = foreignCode(bank?.currency ?? null, await homeCode(ctx));
-  if (cur) {
-    throw new ServiceError(
-      'VALIDATION',
-      `This is a ${cur} account. A home-currency vendor's refund can only go into a home-currency bank account.`,
-    );
-  }
 }

@@ -502,11 +502,21 @@ function drawCheck(a: DrawArgs) {
   /** Voucher checks: the detail stub in every other slot of the sheet. */
   function drawVoucherStubs() {
     if (style !== 'voucher') return;
+    const sheetH = pageH / IN;
+    const checkBottom = slotTop + checkH;
     for (let s = 0; s < CHECKS_PER_STANDARD_SHEET; s++) {
-      const top = s * checkH;
-      if (Math.abs(top - slotTop) < 1e-6 || top + 0.5 > pageH / IN) continue;
-      // Stubs never overlap the check itself.
-      const bottom = top < slotTop ? Math.min(top + checkH, slotTop) : top + checkH;
+      // The third's own span, kept on the sheet, minus whatever of it the check covers. The check
+      // is not always exactly on a third: the tallest check (3.67") at the bottom is pulled up a
+      // hair to stay on the sheet, and comparing the two tops for equality then let a stub print
+      // over the check.
+      let top = s * checkH;
+      let bottom = Math.min(top + checkH, sheetH);
+      if (top < checkBottom && bottom > slotTop) {
+        if (top < slotTop - 1e-6) bottom = slotTop;
+        else top = checkBottom;
+      }
+      // Less than half an inch left: no room for a stub.
+      if (bottom - top < 0.5) continue;
       drawVoucher(sy(top) - 24, sy(bottom) + 12);
     }
   }

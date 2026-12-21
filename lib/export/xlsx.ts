@@ -30,6 +30,8 @@ export interface XlsxSheetInput {
   rows: XlsxCell[][];
   /** Optional totals/footer rows appended after the data rows. */
   totals?: XlsxCell[][];
+  /** The report's notes ("only the first 50,000 lines…"): after a blank row, one per row, as text. */
+  notes?: string[];
 }
 
 /**
@@ -115,6 +117,13 @@ function worksheetXml(input: XlsxSheetInput): string {
   }
   for (const totalsRow of input.totals ?? []) {
     rows.push(rowXml(rowNumber++, totalsRow, input.columns));
+  }
+  const notes = (input.notes ?? []).filter((n) => typeof n === 'string' && n.trim() !== '');
+  if (notes.length > 0) rowNumber++; // blank spacer row
+  for (const note of notes) {
+    // Always text, whatever the first column holds.
+    rows.push(`<row r="${rowNumber}">${cellXml(`A${rowNumber}`, note, false)}</row>`);
+    rowNumber++;
   }
   return (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +

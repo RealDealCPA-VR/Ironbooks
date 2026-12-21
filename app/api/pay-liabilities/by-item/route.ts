@@ -70,6 +70,7 @@ export async function POST(req: NextRequest) {
       checkNumber?: string;
       toPrint?: boolean;
       allowDuplicateNumber?: boolean;
+      allowOverpayment?: boolean;
     };
 
     if (!body.date || typeof body.date !== 'string') {
@@ -104,6 +105,8 @@ export async function POST(req: NextRequest) {
       checkNumber: typeof body.checkNumber === 'string' ? body.checkNumber : null,
       toPrint: body.toPrint === true,
       allowDuplicateNumber: body.allowDuplicateNumber === true,
+      // Always a boolean from here, so the service checks unless the person confirmed.
+      allowOverpayment: body.allowOverpayment === true,
     });
 
     return NextResponse.json({ entry }, { status: 201 });

@@ -18,7 +18,7 @@ describe('classification: lists', () => {
     expect(bucketProblems('lists', LISTS_CLASSES)).toEqual([]);
   });
 
-  it('treats making a class or location inactive as a delete (nothing makes it active again)', () => {
+  it('treats making a class or location inactive as a delete (it drops off every form at once)', () => {
     for (const id of ['classes.update', 'locations.update']) {
       expect(op(id), id).toMatchObject({ method: 'PATCH', class: 'remove', body: 'none' });
     }

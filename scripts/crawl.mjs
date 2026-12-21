@@ -7,7 +7,8 @@
  *     streamed server-component errors (React error digests / Next error page markers).
  *  4. Calls every API route (app/api/**\/route.ts): GET bare, GET with realistic query params,
  *     GET with garbage query params; then POST/PUT/PATCH/DELETE with {} and invalid bodies.
- *     Anything >= 500 (or a hang) is a finding. Destructive whole-file routes are skipped or only
+ *     Anything >= 500 (or a hang) is a finding, except an AI route's 503 saying no AI server can be
+ *     reached (the crawl runs without Ollama). Destructive whole-file routes are skipped or only
  *     hit with a body that must fail validation.
  *  5. Scans the server's stdout/stderr for unhandled errors and attributes them to the request
  *     that was in flight (requests are sequential).
@@ -114,7 +115,10 @@ async function call(method, p, body, opts = {}) {
     const ct = res.headers.get('content-type') || '';
     const text = /json|text|html|xml|csv|javascript/.test(ct) || !ct ? buf.toString('utf8') : '';
     let data = null;
-    if (/json/.test(ct)) {
+    if (/ndjson|jsonl|json-seq/.test(ct)) {
+      // JSON Lines (the raw transaction log download): one JSON value per line, each checked.
+      try { data = text.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); } catch { data = Symbol.for('malformed-json'); }
+    } else if (/json/.test(ct)) {
       try { data = text ? JSON.parse(text) : null; } catch { data = Symbol.for('malformed-json'); }
     } else data = text;
     return { status: res.status, data, text, ms: Date.now() - t0, headers: res.headers, ct, bytes: buf.length, logMark };
@@ -158,6 +162,11 @@ const server = spawn(process.execPath, [path.join(root, '.next', 'standalone', '
     BKA_REPORT_EXPORT_DIR: path.join(tempRoot, 'exports'),
     BKA_SANDBOX_ROOT: path.join(tempRoot, 'sandboxes'),
     BKA_NETWORK_MODE: 'offline',
+    // Just after it starts, Next loads every route module in one go and answers nothing for
+    // several seconds (7 s here). A kept-alive connection left idle over that pause outlives
+    // Node's 5 s keep-alive timeout, and the server drops it as the next request arrives
+    // (ECONNRESET, read as a dropped connection). A longer timeout keeps such connections open.
+    KEEP_ALIVE_TIMEOUT: '120000',
     TMP: serverTmp,
     TEMP: serverTmp,
     TMPDIR: serverTmp,
@@ -922,9 +931,18 @@ async function crawlApi() {
 }
 
 const MALFORMED_VALUE = /"(?:NaN|Infinity|-Infinity|Invalid Date|\[object Object\])"|:\s*NaN\b|"undefined"/;
+
+/**
+ * The AI routes answer 503 with a code AI_* when no AI model or local AI server can be reached
+ * (app/api/ai/_errors.ts, app/api/command-bar/route.ts). The crawl's server has no Ollama, so that
+ * answer is the expected one, not a crash. Any other 5xx still counts.
+ */
+const aiUnavailable = (r) =>
+  r.status === 503 && r.data && typeof r.data === 'object' && typeof r.data.code === 'string' && r.data.code.startsWith('AI_');
+
 function checkApi(method, u, r, label, body) {
   const probs = [];
-  if (isBad(r)) probs.push(`HTTP ${r.status}`);
+  if (isBad(r) && !aiUnavailable(r)) probs.push(`HTTP ${r.status}`);
   if (typeof r.data === 'symbol') probs.push('malformed JSON body');
   if (method === 'GET' && typeof r.status === 'number' && r.status < 300 && typeof r.text === 'string' && /json/.test(r.ct) && MALFORMED_VALUE.test(r.text)) {
     probs.push(`suspicious value ${MALFORMED_VALUE.exec(r.text)[0]}`);

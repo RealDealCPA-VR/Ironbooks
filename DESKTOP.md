@@ -1,7 +1,12 @@
 # Ironbooks — Desktop App
 
-Ironbooks runs as a native desktop application (Windows/macOS/Linux) via Electron. All data
+Ironbooks runs as a native desktop application via Electron. All data
 lives **locally** in an embedded Postgres (PGlite) — fully offline, you own your data.
+
+Windows is the platform that is released, signed and tested: CI, the release workflow and the
+end-to-end scripts below all run on Windows. Electron can also build a macOS or Linux app from the
+same code (`npm run desktop:dist` on that system, [INSTALL.md](./INSTALL.md#macos-and-linux-build-it-yourself)),
+but no macOS or Linux build is published or tested yet, and such a build does not update itself.
 
 ## Architecture
 
@@ -39,8 +44,8 @@ npm run desktop
 ## Build a distributable
 
 ```bash
-npm run desktop:pack   # unpacked app in dist/ (fast, for smoke testing)
-npm run desktop:dist   # installers: Windows nsis+portable / mac dmg / linux AppImage+deb
+npm run desktop:pack   # unpacked app in release/win-unpacked on Windows (fast, for smoke testing)
+npm run desktop:dist   # installers in release/ for the system it runs on: Windows nsis+portable / mac dmg / linux AppImage+deb
 ```
 
 `output: 'standalone'` in `next.config.js` produces `.next/standalone/server.js`; electron-builder
@@ -174,9 +179,15 @@ its passwords — and nobody else:
   before its snapshot. From then on an old password, a removed user, an old recovery key or anyone
   holding an OLDER copy of the file (whose slots still open the old key) can open only what was
   saved before. Slots made by the first protected version have no public key: their users are listed
-  as "needs to sign in once" after a change (their next sign-in re-makes the slot). If the app stops
-  between the change and the save, the next open takes the file's key again (no one is locked out;
-  the next secret change rotates again).
+  as "needs to sign in once" after a change (their next sign-in re-makes the slot). A change asked
+  for is also noted in the working copy's marker (`.ironbooks-protected`, which holds no secret and
+  never goes into a save or a backup): if the app stops before the save, the first save after the
+  working copy is opened again makes it. If another computer saved the file in between (the
+  conflict question), the "unsaved changes" copy of that working copy gets a key of its own, wrapped
+  only for the slots its own books still allow, so the replaced secret does not open it either (if
+  the other computer had changed the key too, a password set on this one since can't be carried
+  over: that person opens the copy with another password or the recovery key). If the app stops
+  between the change and the save, the next open takes the file's key again (no one is locked out).
 - *Opening* is ONE sign-in, the QuickBooks way: the shell locks the file and works out the open plan
   (and asks the conflict question) without the key, then starts the server *sealed*
   (`BKA_COMPANY_SEALED` = extract / conflict / key; `lib/db/sealed.ts`): only the sign-in page and
@@ -221,11 +232,23 @@ Company Folder (Older Format)); File > Save as a Single Company File converts on
 
 **Known limits** (recorded so they are decided, not forgotten):
 
-- *Restore or preview of a backup over about 2 GB from the Back Up and Restore page* reads the whole
-  upload in memory (adm-zip; a protected backup is decrypted in memory too, about 2-3x its size).
-  Restoring it as a new company file through the desktop shell (File > Open or Restore Company)
-  reads with positioned reads and works at any size; streaming the page's restore is a larger
-  rewrite of `lib/services/backup.ts` / `backupPreview.ts`.
+- *File size when opening or restoring.* A file sent from a page (Back Up and Restore > Restore
+  from File or Restore Company as New, the Company File and Accountant's Copy pages, or any page
+  used from another computer or a browser) can be at most 256 MB (`MAX_REQUEST_BODY_MB`,
+  `lib/net/requestBody.ts`: Next.js cuts every request body off there); the Back Up and Restore
+  page says so before sending a larger full backup. A backup (Into the Open Company), portable
+  company file (.bkp) or Accountant's Copy (.ibac) opened from the desktop app's File > Open or
+  Restore Company, or double-clicked, is named to the server by a signed ticket instead
+  (`electron/localFileTicket.js`, `lib/net/localFile.ts`) and read from disk: up to 2 GB, because
+  the restore, preview and open work in memory (adm-zip; a protected file is decrypted in memory
+  too, about 2-3x its size). Restoring a backup as a new company file through the desktop shell
+  reads with positioned reads and works at any size; streaming the others is a larger rewrite of
+  `lib/services/backup.ts` / `backupPreview.ts` / `portableFile.ts`. Nothing warns yet when a
+  backup, portable file or Accountant's Copy is made larger than these limits.
+  Next.js copies a request body (up to that 256 MB) into memory before any sign-in check, so with
+  multi-user access on, the proxy (`electron/hosting.js` `BODY_LIMITS`) sends on a body over 1 MB
+  from another computer only once the app server says that computer has signed in (or, for the
+  phone receipt link, that the link is good), and refuses one over 256 MB at once.
 - *Safety copies made before a restore, condense or year-end close* stay in the working-copy folder
   of the computer that made them (rotated per company file); they are not moved next to the shared
   file, so another computer does not see them.
@@ -235,8 +258,6 @@ Company Folder (Older Format)); File > Save as a Single Company File converts on
 - *Ironbooks 1.6.0 and earlier cannot refuse files from later versions it does not know about* beyond
   `formatVersion` (it refuses format 2, so protected and newer files are safe). Update every
   computer of an office together (release notes).
-- *A file key change waits for the next save*: if the app stops between a password change (or a
-  deactivated user) and that save, the change is not made; the next secret change makes it.
 
 ### Moving files between computers (1.7.0)
 
@@ -261,20 +282,29 @@ Company Folder (Older Format)); File > Save as a Single Company File converts on
 
 ## Testing the desktop app
 
-After `npm run build && npx electron-builder --dir` (the packaged app in `release/win-unpacked`):
+After `npm run build` (the built server) and, for the packaged app, `npx electron-builder --dir` as
+well (`npm run desktop:pack` does both; the packaged app is in `release/win-unpacked`, Windows only):
 
 | Command | What it drives |
 |---|---|
-| `npm run test:e2e:file` | the built server on a single company file: autosave, close, reopen elsewhere |
+| `npm run test:e2e` | the built server through its HTTP API: first-run redirects, sign-up, a customer, an invoice paid in full, a report (CI runs it) |
+| `npm run test:crawl` | the built server: every page and API route, looking for server errors, hangs and malformed answers (CI runs it) |
+| `npm run test:e2e:file` | the built server on a single company file: autosave, close, reopen elsewhere (CI runs it) |
 | `npm run test:e2e:desktop` | the packaged app: open, lock, autosave, an access request answered on screen (Not Now, Hand It Over), No Company Open, sign-in, save on close |
 | `npm run test:e2e:keyboard` | QuickBooks keys in the packaged app (Ctrl+J/A/W/I, date keys, list keys, Previous / Next / Revert, Ctrl+Y) |
-| `npm run test:e2e:multiuser` | two copies of the app as two workstations on one company file: Ask to Come In, Let Them In, a second user working over the office network |
+| `npm run test:e2e:multiuser` | copies of the app as workstations on one company file: Ask to Come In, Let Them In, a second user working over the office network; then Hand It Over, and the asking workstation opens the file by itself |
+| `npm run test:e2e:window` | the packaged app: company files open, close and change in one window without a restart, with the password asked on every open |
+| `npm run test:e2e:conversion` | the packaged app: a Start fresh conversion from QuickBooks on the sample files, rehearsed, converted, signed off and reopened |
+| `npm run test:e2e:agent` | the packaged app and the MCP connector inside it: agent access, scenario by scenario (`-- --list` prints them) |
 
 Set `E2E_UNC=1` to put the company file behind this computer's SMB server (the `C$` share of
 `localhost` as a UNC path), so every lock, save and rename goes over the same protocol as an office file server.
 The scripts use their own settings and working-copy folders (`IRONBOOKS_USER_DATA`, `LOCALAPPDATA`),
 press keys through DevTools input (never the Windows keyboard) and click native message boxes only
-after checking, with UI Automation, that the button is really under the pointer.
+after checking, with UI Automation, that the button is really under the pointer. The one exception
+is `E2E_REAL_KEYS=1` with `test:e2e:desktop`: after a message box it then types a few letters into
+its own window with the real Windows keyboard (the check closest to a person's typing), only once
+Windows says that window is in front. Use it only when nobody is using the computer.
 
 ## Data & backups
 
@@ -302,7 +332,7 @@ after checking, with UI Automation, that the button is really under the pointer.
   the copy (`lib/services/sandbox.ts`, `electron/main.js`).
 - While the active file carries the marker: an orange "SANDBOX — changes here don't affect your
   real books" bar is on every page, printed checks / invoices / forms are stamped SANDBOX, and
-  email, bank-feed sync, scheduled reports, auto-backups, multi-user hosting, Recent Companies and
+  email, scheduled reports, auto-backups, multi-user hosting, Recent Companies and
   update prompts are off. The real file is not opened until you leave.
 - Leave by Discard sandbox (copy deleted) or Keep as a training file (moved next to the real file
   under the chosen name, with its own file id, still marked as a practice copy). Nothing is ever

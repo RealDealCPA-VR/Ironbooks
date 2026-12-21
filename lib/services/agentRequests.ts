@@ -323,16 +323,8 @@ function wake(row: Pick<Row, 'id' | 'companyId' | 'agentId' | 'status'>): void {
     /* a listener's problem never fails the request */
   }
 }
-
-/**
- * Hear every change to any request (made, decided, withdrawn, expired). For the desktop notice
- * and the badge. Returns the function that stops listening.
- */
-export function onRequestChange(listener: (change: RequestChange) => void): () => void {
-  const events = requestEvents();
-  events.on('change', listener);
-  return () => events.off('change', listener);
-}
+// Only a waiting agent listens (waitForDecision below). The badge and the desktop notice poll
+// GET /api/agent-requests/count instead (components/AgentRequestsBadge.tsx).
 
 // ---------------------------------------------------------------------------
 // Text, secrets and masking
@@ -2144,7 +2136,7 @@ export const createAgentRequest: CreateAgentRequest = async (ctx, req) => {
     throw new ServiceError('CONFLICT', 'That request is already being asked. Ask again in a moment with the same request id.');
   }
   wake(made.row);
-  if (me.unattended && policy?.notifyEmail === true) void noticeAdmins(db, ctx.companyId, agent, made.row.summary);
+  if (me.unattended && policy?.notifyEmail === true) void noticeAdmins(db, ctx.companyId, agent, made.row.summary, made.row.id);
   return (await viewsFor(db, ctx.companyId, [made.row], now))[0];
 };
 
@@ -2266,12 +2258,24 @@ export const waitForDecision: WaitForDecision = async (ctx, id, timeoutSeconds) 
  * D7: an agent that works unattended asked while nobody is signed in, and the Admin asked to be
  * told. A short email to the company's Admins naming the agent and the summary, nothing more (no
  * reason, no input, no links of its own). At most one per agent every few minutes. Never fails
- * the request it is sent for.
+ * the request it is sent for. A notice that does not go out (no mail server, email not allowed in
+ * Privacy & Network, the mail server refused it) is recorded in the audit trail on the agent, with
+ * why, so the Admin who ticked it can find out (gap audit F55-06: it used to vanish without a word).
  */
 const noticeState = globalThis as typeof globalThis & { __ironbooksAgentNotices?: Map<string, number> };
 const lastNotice: Map<string, number> = (noticeState.__ironbooksAgentNotices ??= new Map());
 
-async function noticeAdmins(db: DB, companyId: string, agent: { id: string; name: string }, summary: string): Promise<void> {
+/** The audit row of a notice that was not sent (entity 'agent'; read back by the tests). */
+export const NOTICE_NOT_SENT = 'not_sent';
+
+async function noticeAdmins(
+  db: DB,
+  companyId: string,
+  agent: { id: string; name: string },
+  summary: string,
+  requestId: string,
+): Promise<void> {
+  const failures: string[] = [];
   try {
     const sessions = await listActiveSessions(db, { companyId }).catch(() => []);
     if (sessions.length > 0) return; // someone is signed in and sees the badge
@@ -2309,12 +2313,26 @@ async function noticeAdmins(db: DB, companyId: string, agent: { id: string; name
     for (const { email } of emails) {
       try {
         await sendMail({ to: email, subject: `${name} is waiting for your approval in Ironbooks`, text }, ctx);
-      } catch {
-        /* a notice that cannot be sent never fails the request */
+      } catch (err) {
+        // A notice that cannot be sent never fails the request; it is recorded below.
+        failures.push(err instanceof Error && err.message ? err.message : 'The email could not be sent.');
       }
     }
+  } catch (err) {
+    failures.push(err instanceof Error && err.message ? err.message : 'The email could not be sent.');
+  }
+  if (failures.length === 0) return;
+  try {
+    // Why, in the mail set-up's own words (one line each; never the request's own text).
+    const reasons = [...new Set(failures.map((f) => oneLine(f).slice(0, 300)))];
+    await writeAudit(systemCtx(db, companyId), {
+      action: 'update',
+      entityType: 'agent',
+      entityId: agent.id,
+      newValues: { emailNotice: NOTICE_NOT_SENT, requestId, notSentTo: failures.length, reason: reasons.join(' ') },
+    });
   } catch {
-    /* a notice that cannot be sent never fails the request */
+    /* recording it is best effort too: the request stands */
   }
 }
 

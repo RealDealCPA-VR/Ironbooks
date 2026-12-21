@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { Fragment, Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { Receipt, Plus, Trash2, PlusCircle, MinusCircle, Pencil } from 'lucide-react';
 import { ItemQuickAddModal, NEW_ITEM_OPTION, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import {
@@ -26,6 +26,7 @@ import {
 } from '@/components/ui';
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
+import { bundlePartDescription, bundlePartQuantity, expandBundleRow, isBundle } from '@/lib/bundleLines';
 // purchbank: a reconciled receipt deposited to the bank asks QB's "Change it anyway?" first.
 import { saveWithReconciledCheck } from '@/lib/purchasesClient';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
@@ -62,6 +63,7 @@ import {
 } from '@/components/sales/DocNumberField';
 // wave2 prefs: Payments > default deposit account; Memorize (Ctrl+M)
 import { usePreferences } from '@/lib/usePreferences';
+import { confirmClassAssigned } from '@/lib/formPrefs';
 import MemorizeButton from '@/components/MemorizeButton';
 import { recallNote, useSmartDefaults } from '@/lib/useSmartDefaults';
 import { recallNumber, recallQuantity } from '@/lib/smartDefaults';
@@ -107,6 +109,13 @@ import { SaveAndNewButton } from '@/components/FormShortcuts';
 interface Customer {
   id: string;
   displayName: string;
+}
+
+/** GET /api/jobs: a job under its customer (the Customer:Job field). */
+interface Job {
+  id: string;
+  name: string;
+  customerId: string | null;
 }
 
 interface Item {
@@ -181,6 +190,8 @@ interface SalesReceiptDetail extends SalesReceipt {
     taxable: boolean;
     /** salesar (B9): the line's Sales Tax Code (null on lines saved before codes: shown by `taxable`). */
     salesTaxCodeId?: string | null;
+    /** Customer:Job the line's income counts toward (job costing). */
+    jobId?: string | null;
     // Advanced Inventory detail (present only when stored for the line)
     siteId?: string | null;
     binId?: string | null;
@@ -198,10 +209,14 @@ interface LineRow {
   taxable: boolean;
   /** salesar (B9): the line's Sales Tax Code ('' / absent = the standard code for `taxable`). */
   salesTaxCodeId?: string;
+  /** A job of its own, other than the receipt's Customer:Job (only from a receipt saved so). */
+  jobId?: string | null;
   /** Advanced Inventory: site / bin / serials / lot the stock is sold from. */
   inv?: InvDetail;
   /** Advanced pricing: the user typed the rate (automatic prices leave it alone). */
   rateManual?: boolean;
+  /** Set while this row's bundle is loading its parts (lib/bundleLines.ts). */
+  expandingBundle?: string;
 }
 
 const EMPTY_LINE: LineRow = { itemId: '', description: '', quantity: '', rate: '', taxable: true };
@@ -275,6 +290,9 @@ function NewReceiptModal({
   })();
 
   const [customerId, setCustomerId] = useState('');
+  /** The job picked in the Customer:Job field: every line without a job of its own counts toward it. */
+  const [headerJobId, setHeaderJobId] = useState('');
+  const [jobs, setJobs] = useState<Job[]>([]);
   const [date, setDate] = useState(() => todayISO());
   // B7: the Payment Method picker value (`pm:<entry id>` / `type:<type>`; '' = the default "Cash"
   // entry, resolved once the list has loaded).
@@ -322,6 +340,10 @@ function NewReceiptModal({
   useEffect(() => {
     if (open && editing) {
       setCustomerId(editing.customerId ?? '');
+      // The receipt keeps its job on the lines: the job every line shares is its Customer:Job.
+      const lineJobs = editing.lines.map((l) => l.jobId ?? null);
+      const sharedJob = lineJobs.length > 0 && lineJobs.every((j) => j && j === lineJobs[0]) ? lineJobs[0] : null;
+      setHeaderJobId(sharedJob ?? '');
       setDate(editing.date.slice(0, 10));
       // The saved Payment Method entry, or the bare type of a receipt saved before the list was used.
       setPmValue(paymentMethodValue(editing));
@@ -342,6 +364,8 @@ function NewReceiptModal({
           taxable: l.taxable,
           // Lines saved before codes have none: they show the standard code for `taxable`.
           salesTaxCodeId: l.salesTaxCodeId ?? '',
+          // A line on another job than the rest keeps it (an edit re-saves every line).
+          jobId: l.jobId && l.jobId !== sharedJob ? l.jobId : null,
           rateManual: true,
           // The site / bin / serials / lot the stock left from: an edit re-posts the receipt, and
           // a line sent without them went back to the default site with its serials dropped.
@@ -353,6 +377,7 @@ function NewReceiptModal({
     if (open) {
       setShip(shippingFromDoc(null));
       setCustomerId('');
+      setHeaderJobId('');
       // My Preferences > General "Default date": today, or the last receipt date entered this session.
       setDate(smart.defaultDate());
       setPmValue('');
@@ -391,7 +416,8 @@ function NewReceiptModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editing, prefill]);
 
-  // Classes for the Class field (shown while class tracking is on).
+  // Classes for the Class field (shown while class tracking is on), and the jobs of the
+  // Customer:Job field (none when the jobs list cannot be read: customers only, as before).
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -399,6 +425,10 @@ function NewReceiptModal({
       .get<Array<{ id: string; name: string }>>('/api/classes')
       .then((r) => live && setClasses(Array.isArray(r) ? r : []))
       .catch(() => live && setClasses([]));
+    api
+      .get<Job[]>('/api/jobs')
+      .then((r) => live && setJobs(Array.isArray(r) ? r : []))
+      .catch(() => live && setJobs([]));
     return () => {
       live = false;
     };
@@ -499,6 +529,25 @@ function NewReceiptModal({
       };
       return next;
     });
+    // A bundle becomes its parts, one line each (lib/bundleLines.ts): the receipt relieves stock
+    // and cost per inventory line, and a bundle left as one line has none behind it.
+    if (item && isBundle(item)) {
+      void expandBundleRow<LineRow>({
+        bundle: item,
+        idx,
+        update: (fn) => setLines(fn),
+        toLine: (c) => ({
+          ...EMPTY_LINE,
+          itemId: c.componentItemId,
+          description: bundlePartDescription(item.name, c),
+          quantity: bundlePartQuantity(c),
+          rate: c.salesPrice ?? '0',
+          ...itemLineTaxCode(items.find((i) => i.id === c.componentItemId) ?? { type: c.type, taxable: c.taxable }, taxCodes),
+          rateManual: false,
+        }),
+        notify: toast,
+      });
+    }
   }
 
   // Advanced pricing: server-side price rules / price levels / customer prices per line.
@@ -580,6 +629,8 @@ function NewReceiptModal({
         ...(itemType(l.itemId) === 'subtotal' ? { quantity: '1', rate: '0' } : { quantity: l.quantity, rate: l.rate }),
         // B9: the line's Sales Tax Code (the server decides taxability from it).
         ...lineTaxPayload({ ...l, itemType: itemType(l.itemId) }, taxCodes, customerTax),
+        // Job costing: the line's own job, else the receipt's Customer:Job (null: none).
+        jobId: l.jobId || headerJobId || null,
         ...inventoryLinePayload(l.inv),
       })),
     };
@@ -604,6 +655,8 @@ function NewReceiptModal({
         toast(`Line ${row + 1}: rate cannot be negative.`, 'danger'); return;
       }
     }
+    // Class tracking "Warn me when a transaction has no class" (the receipt's class is the only one).
+    if (!confirmClassAssigned(classId || null, prefs)) return;
 
     setSaving(true);
     try {
@@ -662,6 +715,7 @@ function NewReceiptModal({
                   rate: l.rate,
                   taxable: l.taxable,
                   salesTaxCodeId: l.salesTaxCodeId,
+                  jobId: l.jobId,
                 })),
               };
             }}
@@ -690,16 +744,34 @@ function NewReceiptModal({
         {/* Customer (optional) + date */}
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <Label htmlFor="sr-customer">Customer (optional)</Label>
+            <Label htmlFor="sr-customer">Customer:Job (optional)</Label>
+            {/* QuickBooks' Customer:Job: each customer, then its jobs as "Customer:Job" (values
+                "job:<id>"). A job picked here is the job every line's income counts toward. */}
             <Select
               id="sr-customer"
-              value={customerId}
-              onChange={(e) => setCustomerId(e.target.value)}
+              value={headerJobId && jobs.some((j) => j.id === headerJobId) ? `job:${headerJobId}` : customerId}
+              onChange={(e) => {
+                const v = e.target.value;
+                const job = v.startsWith('job:') ? jobs.find((j) => `job:${j.id}` === v) : undefined;
+                if (v.startsWith('job:') && !job?.customerId) return;
+                const id = job?.customerId ?? v;
+                // Lines' own jobs belong to the old customer: another customer drops them.
+                if (id !== customerId) setLines((prev) => prev.map((l) => (l.jobId ? { ...l, jobId: null } : l)));
+                setCustomerId(id);
+                setHeaderJobId(job?.id ?? '');
+              }}
               autoFocus
             >
               <option value="">Walk-in / no customer</option>
               {customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.displayName}</option>
+                <Fragment key={c.id}>
+                  <option value={c.id}>{c.displayName}</option>
+                  {jobs
+                    .filter((j) => j.customerId === c.id)
+                    .map((j) => (
+                      <option key={j.id} value={`job:${j.id}`}>{`${c.displayName}:${j.name}`}</option>
+                    ))}
+                </Fragment>
               ))}
             </Select>
             {recallText && <p className="mt-1 text-xs text-electric" role="status">{recallText}</p>}
@@ -817,6 +889,7 @@ function NewReceiptModal({
                   onChange={(e) => updateLine(idx, { description: e.target.value })}
                 />
                 <AmountInput
+                  aria-label={`Line ${idx + 1} quantity`}
                   placeholder="1"
                   value={line.quantity}
                   onChange={(e) => updateLine(idx, { quantity: e.target.value })}

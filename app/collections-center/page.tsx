@@ -7,6 +7,7 @@
  * print a collection letter, and Receive Payment per invoice; "last contacted" shows on each card.
  */
 import { useCallback, useEffect, useState } from 'react';
+import { MAIL_LINK_PROPS } from '@/lib/mailLink';
 import Link from 'next/link';
 import { PhoneCall } from 'lucide-react';
 import {
@@ -321,7 +322,7 @@ export default function CollectionsCenterPage() {
                   <div className="text-lg font-bold text-navy">{c.customerName}</div>
                   <div className="text-sm text-navy/60">
                     {c.phone ? <span className="mr-3">{c.phone}</span> : null}
-                    {c.email ? <a className="text-electric hover:underline" href={`mailto:${c.email}`}>{c.email}</a> : null}
+                    {c.email ? <a className="text-electric hover:underline" href={`mailto:${c.email}`} {...MAIL_LINK_PROPS}>{c.email}</a> : null}
                     {!c.phone && !c.email ? 'No phone or email on file' : null}
                   </div>
                   <div className="mt-1 text-xs text-navy/60">

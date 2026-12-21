@@ -36,7 +36,12 @@ import {
 import type Decimal from 'decimal.js';
 import { Money, formatCurrency, toAmountString } from '@/lib/money';
 import { canRef, refArea, type AccessRef, type Action, type Area } from '@/lib/permissions/model';
-import { searchPages } from '@/lib/nav';
+import { navGroups, searchPages, simpleNavGroups, type PageSearchResult } from '@/lib/nav';
+import { searchReports, type ReportSearchResult } from '@/lib/reports/reportSearch';
+import { reportActivity, reportFeatureOff } from '@/lib/reports/catalog';
+import { canUseActivity } from '@/lib/permissions/pageAccess';
+import type { CompanyPreferences } from '@/lib/preferences';
+import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
 import { AiError } from '@/lib/ai/types';
 import { parseCommand, cleanCommand } from '@/lib/commands/grammar';
 import {
@@ -73,6 +78,7 @@ import { type ServiceContext, validation } from './_base';
 import { agentCount } from './agents';
 import { buildRouter, type BuildRouterOptions } from './aiSettings';
 import { companyToday } from './preferences';
+import { getPreferences } from './company';
 import { notFiscalCloseEntry, profitAndLoss } from './reports';
 import { unpaidBillsDetail } from './reportsLists';
 import { openInvoicesReport } from './reportsAging';
@@ -1103,6 +1109,54 @@ async function companyHasAgents(ctx: ServiceContext): Promise<boolean> {
   }
 }
 
+/** The Report Center's cards, searched by name with the catalog, as the command palette does. */
+const REPORT_CARDS = REPORT_CENTER_SECTIONS.flatMap((s) => s.cards);
+
+/** Every menu entry of both menu styles, for the keywords each page answers to. */
+const MENU_LINKS = [...navGroups, ...simpleNavGroups].flatMap((g) => g.links);
+
+/** "P&L — By Month" → "p and l by month": the words of a name, compared as the searches do. */
+function nameWords(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/** The page's own names: its label and its QuickBooks name (searchPages gives it as "QuickBooks: …"). */
+function pageNames(page: PageSearchResult): string[] {
+  const qb = page.description?.startsWith('QuickBooks: ') ? page.description.slice('QuickBooks: '.length) : '';
+  return [page.label, qb].map(nameWords).filter(Boolean);
+}
+
+/** One of the page's keywords is the words typed, as typed ("reports" for the Report Center). */
+function pageKeywordIs(page: PageSearchResult, q: string): boolean {
+  const base = page.href.split(/[?#]/)[0];
+  return MENU_LINKS.some((l) => l.path === base && ` ${nameWords(l.keywords ?? '')} `.includes(` ${q} `));
+}
+
+/**
+ * Reports this person may open, by name: the Report Center's cards and the standard catalog,
+ * minus what the Report Center leaves out for them (their report rights, a feature switched off
+ * in Preferences). Preferences that cannot be read leave out every report of a feature.
+ */
+async function reportsNamed(ctx: ServiceContext, target: string, permissions: Partial<Record<string, readonly string[]>> | null): Promise<ReportSearchResult[]> {
+  let prefs: CompanyPreferences | null = null;
+  try {
+    prefs = await getPreferences(ctx);
+  } catch {
+    prefs = null;
+  }
+  return searchReports(target, {
+    cards: REPORT_CARDS,
+    canOpen: (href) => canOpenHref(href, permissions),
+    canView: (e) => canUseActivity(permissions, reportActivity(e), 'view'),
+    off: (e) => (prefs ? reportFeatureOff(e, prefs) : !!e.feature),
+    limit: 20,
+  });
+}
+
 async function executeNavigate(ctx: ServiceContext, intent: NavigateIntent): Promise<CommandOutcome> {
   // prefsperms: area and activity rights in one map (pages and actions check their activity).
   const permissions = ctx.access ? { ...ctx.access.activities, ...ctx.access.permissions } : null;
@@ -1111,12 +1165,34 @@ async function executeNavigate(ctx: ServiceContext, intent: NavigateIntent): Pro
   // Home) is not a match: the user is told the page wasn't found instead.
   const hasAgents = await companyHasAgents(ctx);
   const [page] = searchPages(intent.target, { permissions, hasAgents, limit: 1, strict: true });
-  if (page) return { type: 'navigate', href: page.href, title: page.label, summary: page.description };
-  const q = intent.target.toLowerCase();
+  // The menu pages alone sent a report's name to the wrong screen: "trial balance" is a keyword
+  // of the Conversion Report Card and "statements" one of Reconcile's ("bank statement"). So the
+  // reports are searched by name too, as the command palette does (lib/reports/reportSearch.ts):
+  //   1. a page named in full (its name or QuickBooks name is the words typed);
+  //   2. a report named in full ("trial balance");
+  //   3. a page whose name holds the words typed ("checks" → Write Checks);
+  //   4. a report whose name ends in the words typed ("statements" → Customer Statements), over
+  //      a page found only through another form of a keyword ("bank statement"). A page that has
+  //      the very word typed as a keyword keeps it ("reports" → Report Center, "p&l");
+  //   5. the page found, then an action, then such a report when there is no page at all.
+  const q = nameWords(intent.target);
+  const reports = await reportsNamed(ctx, intent.target, permissions);
+  const toPage = (p: PageSearchResult): CommandOutcome => ({ type: 'navigate', href: p.href, title: p.label, summary: p.description });
+  const toReport = (r: ReportSearchResult): CommandOutcome => ({ type: 'navigate', href: r.href, title: r.label });
+  const names = page ? pageNames(page) : [];
+  if (page && names.includes(q)) return toPage(page);
+  const fullName = reports.find((r) => r.exact);
+  if (fullName) return toReport(fullName);
+  if (page && q && names.some((n) => n.includes(q))) return toPage(page);
+  const endsIn = q ? reports.find((r) => ` ${nameWords(r.label)}`.endsWith(` ${q}`)) : undefined;
+  if (page && endsIn && !pageKeywordIs(page, q)) return toReport(endsIn);
+  if (page) return toPage(page);
+  const lower = intent.target.toLowerCase();
   const act = COMMAND_ACTIONS.find(
-    (a) => (a.label.toLowerCase().includes(q) || a.keywords.includes(q)) && canOpenHref(a.href, permissions) && canDoAction(a.needs, permissions, a.href),
+    (a) => (a.label.toLowerCase().includes(lower) || a.keywords.includes(lower)) && canOpenHref(a.href, permissions) && canDoAction(a.needs, permissions, a.href),
   );
   if (act) return { type: 'navigate', href: act.href, title: act.label, summary: act.description };
+  if (endsIn) return toReport(endsIn);
   return {
     type: 'unknown',
     message: `I couldn't find a page called “${intent.target}” that you can open.`,

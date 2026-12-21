@@ -9,6 +9,7 @@ import {
   isExactTypeaheadMatch,
   labelForId,
   moveHighlight,
+  choiceForTypedText,
   resolveTypedChoice,
   type TypeaheadChoice,
   type TypeaheadOption,
@@ -109,6 +110,19 @@ describe('TypeaheadSelect id resolution (review P2)', () => {
     expect(resolveTypedChoice(choices, '   ', 'a6300')).toBe('');
     expect(resolveTypedChoice(choices, 'Offi', 'a6300')).toBe('a6300');
     expect(resolveTypedChoice(choices, 'nope', '')).toBe('');
+  });
+
+  it('leaving a picker: a name typed over a chosen one never leaves the old one chosen', () => {
+    // What <TypeaheadSelect> does on leaving the field (choiceForTypedText): null = not on the
+    // list, so the choice is cleared and Quick Add is offered.
+    expect(choiceForTypedText(choices, 'Brand New Account', 'a6300')).toBeNull();
+    expect(choiceForTypedText(choices, 'Offi', 'a6300')).toBeNull();
+    expect(choiceForTypedText(choices, '6300 – Office Supplies', 'a6300')).toBe('a6300'); // untouched text
+    expect(choiceForTypedText(choices, '6600', 'a6300')).toBe('a6600'); // another entry, typed in full
+    expect(choiceForTypedText(choices, '', 'a6300')).toBe(''); // erased
+    // Two records share the label: the chosen one stays; with none chosen it never guesses.
+    expect(choiceForTypedText(choices, 'Twin Name', 'c3')).toBe('c3');
+    expect(choiceForTypedText(choices, 'Twin Name', '')).toBeNull();
   });
 
   it('a label shared by two records keeps the current one and never guesses', () => {

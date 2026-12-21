@@ -22,6 +22,14 @@
  * values, working on or before the closing date, or resending with a "yes, I am sure" flag after a
  * warning each make it a different question (`effectiveClass`). That never makes a request less
  * strict: the setting used is the strictest of every class the request falls under.
+ *
+ * The one way a request is judged under a lesser class than its operation's: a route whose one
+ * request does different kinds of work names the class of each by its input (Operation.classByInput,
+ * RequestFacts.inputClass; ticking reconciliation lines is prepare work, completing a change; a bank
+ * feed suggestion made on this computer a read). Never stricter than the operation's own
+ * (requestBaseClass). It may be a read where the operation is not one, because the route bridge
+ * runs such a request on its read-only path by the same class. It never holds for a request put to
+ * a person or for standing permission, which stay at the operation's own class.
  */
 import Decimal from 'decimal.js';
 import {
@@ -477,12 +485,36 @@ export function baseClass(operation: Pick<Operation, 'classified' | 'class'>): R
 }
 
 /**
- * Every class a request falls under: the operation's own first, then each one a fact of the
- * request adds. The policy setting used is the strictest of all of them, so adding a fact can
- * never loosen what the Admin set (a reveal on an operation set to Never is still Never).
+ * The class a request does its work under, from the class its own input gives it (lib/agent/facts.ts
+ * classForInput, from the operation's classByInput: ticking reconciliation lines is prepare work
+ * where completing is a change; a bank feed suggestion made on this computer is a read where asking
+ * the AI model is outside), when that may stand in for the operation's own: a classified operation,
+ * a known class, and no stricter than the operation's own. Otherwise the operation's own class.
+ *
+ * A read class is used too, for an operation that is not a read: the route bridge chooses its
+ * read-only path by this same class (lib/agent/bridge.ts runOperation), so a request judged a read
+ * runs where it can only read, and nothing it would send is sent.
+ */
+export function requestBaseClass(operation: Pick<Operation, 'classified' | 'class'>, inputClass: unknown): RiskClass {
+  const own = baseClass(operation);
+  if (!operation.classified || inputClass === undefined || inputClass === null || !isRiskClass(inputClass)) return own;
+  if (CLASS_RANK[inputClass] > CLASS_RANK[own]) return own;
+  return inputClass;
+}
+
+/** requestBaseClass of the request's facts (RequestFacts.inputClass). */
+function inputBaseClass(operation: Pick<Operation, 'classified' | 'class'>, facts: RequestFacts): RiskClass {
+  return requestBaseClass(operation, facts?.inputClass);
+}
+
+/**
+ * Every class a request falls under: the class its own input gives it where the operation has
+ * one (inputBaseClass), else the operation's own, first; then each one a fact of the request adds.
+ * The policy setting used is the strictest of all of them, so adding a fact can never loosen what
+ * the Admin set (a reveal on an operation set to Never is still Never).
  */
 export function requestClasses(operation: Pick<Operation, 'classified' | 'class'>, facts: RequestFacts): RiskClass[] {
-  const base = baseClass(operation);
+  const base = inputBaseClass(operation, facts);
   const out: RiskClass[] = [base];
   const add = (c: RiskClass) => {
     if (!out.includes(c)) out.push(c);
@@ -499,9 +531,12 @@ export function requestClasses(operation: Pick<Operation, 'classified' | 'class'
   return out;
 }
 
-/** The class a request is judged under: the strictest of `requestClasses`. Never below the operation's own. */
+/**
+ * The class a request is judged under: the strictest of `requestClasses`. Never below the
+ * operation's own, except where the request's own input gives it a lesser class (inputBaseClass).
+ */
 export function effectiveClass(operation: Pick<Operation, 'classified' | 'class'>, facts: RequestFacts): RiskClass {
-  let best = baseClass(operation);
+  let best = inputBaseClass(operation, facts);
   for (const c of requestClasses(operation, facts)) if (CLASS_RANK[c] > CLASS_RANK[best]) best = c;
   return best;
 }
@@ -516,9 +551,13 @@ function closingDateWork(operation: Pick<Operation, 'classified' | 'class'>, fac
   return baseClass(operation) === 'period' || closedPeriodWrite(operation, facts);
 }
 
-/** A request that can write to the books, dated on or before the closing date (any class in CLOSING_DATE_CLASSES). */
+/**
+ * A request that can write to the books, dated on or before the closing date (any class in
+ * CLOSING_DATE_CLASSES), by the class it is judged under: ticking an old reconciliation's lines is
+ * prepare work (inputBaseClass), which a person does without the closed-period right too.
+ */
 function closedPeriodWrite(operation: Pick<Operation, 'classified' | 'class'>, facts: RequestFacts): boolean {
-  return CLOSING_DATE_CLASSES.includes(baseClass(operation)) && closedPeriodAsked(facts);
+  return CLOSING_DATE_CLASSES.includes(inputBaseClass(operation, facts)) && closedPeriodAsked(facts);
 }
 
 // ---------------------------------------------------------------------------
@@ -668,7 +707,11 @@ export function grantCovers(grant: AgentGrant, operation: Operation, facts: Requ
   // day-long window open on a class that allows half an hour at most.
   const longest = (grantable === 'short' ? SHORT_GRANT_MINUTES : FULL_DAY_MINUTES) * 60_000;
   if (until - at > longest) return false;
-  if (effectiveClass(operation, facts) !== own) return false;
+  // Raised by a fact is a different question. Judged at the operation's own class, without the
+  // lesser class its input may give it: the grant was given for the operation's own class (a
+  // request put to a person is judged as that), so it covers that operation's lesser work too.
+  const { inputClass: _lesser, ...asOwn } = facts ?? ({} as RequestFacts);
+  if (effectiveClass(operation, asOwn as RequestFacts) !== own) return false;
   if (revealAsked(facts) || closedPeriodAsked(facts) || readConfirm(facts.confirm).any) return false;
   // Work a person must be present for is never standing permission's (plan D3): what the approver
   // types (a password), work approved only at the host's own window or only by the file's Admin,
@@ -747,9 +790,15 @@ export function minutesToEndOfDay(now: string, utcOffsetMinutes: number): number
  */
 export const ADMIN_GRANT_CLASSES: readonly RiskClass[] = ['outside'];
 
-/** Whether only an Admin may give standing permission while approving this request (D5). */
+/**
+ * Whether only an Admin may give standing permission while approving this request (D5). The
+ * operation's own class counts too: a grant is judged at it (grantCovers), so a request its input
+ * judges as lesser work (an agent's AI auto-apply, bulk, of an operation that is outside) is no
+ * reason to let someone else give one.
+ */
 export function grantNeedsAdmin(operation: Pick<Operation, 'classified' | 'class'>, facts: RequestFacts): boolean {
-  return requestClasses(operation, facts).some((c) => ADMIN_GRANT_CLASSES.includes(c) || ADMIN_APPROVAL_CLASSES.includes(c));
+  const adminOnly = (c: RiskClass) => ADMIN_GRANT_CLASSES.includes(c) || ADMIN_APPROVAL_CLASSES.includes(c);
+  return adminOnly(baseClass(operation)) || requestClasses(operation, facts).some(adminOnly);
 }
 
 // ---------------------------------------------------------------------------
@@ -775,7 +824,8 @@ const TWO_PERSON_BOOK_CLASSES: readonly RiskClass[] = ['enter', 'change', 'bulk'
  *  - an amount that cannot be read;
  *  - no amount, on a request that changes the books (enter, change, bulk, remove, period, a
  *    request raised to period by its closing date), or on any other operation that has an amount
- *    (`amountField`: an outside send or a print run that pays or posts money);
+ *    (`amountField`: an outside send or a print run that pays or posts money) or may post with
+ *    no amount to read (`mayPost`: the bank feed's AI auto-apply);
  *  - no amount, and the caller did not say what the operation is, or nobody classified it.
  * The caller (lib/agent/operate.ts) decides a second time with the facts of the dry run. That
  * second decision clears this rule only when the dry run reports an amount. For an operation with
@@ -788,7 +838,7 @@ const TWO_PERSON_BOOK_CLASSES: readonly RiskClass[] = ['enter', 'change', 'bulk'
 export function needsTwoPerson(
   policy: Pick<AgentPolicy, 'twoPersonOver'>,
   facts: Pick<RequestFacts, 'amount'> & Partial<RequestFacts>,
-  operation?: (Pick<Operation, 'amountField'> & Partial<Pick<Operation, 'classified' | 'class'>>) | null,
+  operation?: (Pick<Operation, 'amountField'> & Partial<Pick<Operation, 'classified' | 'class' | 'mayPost'>>) | null,
 ): boolean {
   if (policy.twoPersonOver === null || policy.twoPersonOver === undefined) return false;
   // Every class the request falls under, or null when that cannot be told.
@@ -799,7 +849,7 @@ export function needsTwoPerson(
   if (classes && classes.every((c) => READ_CLASSES.includes(c))) return false;
   if (facts.amount === null || facts.amount === undefined) {
     if (!classes) return true;
-    return classes.some((c) => TWO_PERSON_BOOK_CLASSES.includes(c)) || Boolean(operation?.amountField);
+    return classes.some((c) => TWO_PERSON_BOOK_CLASSES.includes(c)) || Boolean(operation?.amountField) || operation?.mayPost === true;
   }
   const limit = parseDecimal(policy.twoPersonOver) ?? new Decimal(0);
   const amount = parseDecimal(facts.amount);
@@ -951,6 +1001,10 @@ export function approvalNeeds(
   for (const c of requestClasses(operation, facts)) {
     if (GRANTABLE_STRICTNESS[GRANTABLE[c]] > GRANTABLE_STRICTNESS[grantable]) grantable = GRANTABLE[c];
   }
+  // A grant is judged at the operation's own class (grantCovers), so no more is offered than that
+  // class allows: work the input judges as lesser (an agent's AI auto-apply, bulk, of an operation
+  // that is outside) would otherwise offer a window the grant could never cover.
+  if (GRANTABLE_STRICTNESS[GRANTABLE[own]] > GRANTABLE_STRICTNESS[grantable]) grantable = GRANTABLE[own];
   if (revealAsked(facts) || operation.alwaysAsk || !operation.classified) grantable = 'no';
 
   return {

@@ -256,7 +256,7 @@ function CommentedReportView({ id }: { id: string }) {
   const table: ExportTable | null = useMemo(() => {
     if (!detail) return null;
     const t = commentedTable(detail.snapshot, comments);
-    return { filename: detail.name, title: detail.name, subtitle: [detail.snapshot.title, detail.snapshot.subtitle].filter(Boolean).join(' — '), columns: t.columns, rows: t.rows };
+    return { filename: detail.name, title: detail.name, subtitle: [detail.snapshot.title, detail.snapshot.subtitle].filter(Boolean).join(' — '), columns: t.columns, rows: t.rows, notes: detail.snapshot.notes };
   }, [detail, comments]);
 
   const saveComments = async () => {
@@ -312,7 +312,8 @@ function CommentedReportView({ id }: { id: string }) {
         </Link>
       </div>
 
-      <ReportToolbar table={table} />
+      {/* Its files and emails need the Print right of the report it is a picture of. */}
+      <ReportToolbar table={table} reportKey={detail.reportType} />
 
       <Card className="p-4 mb-4 print-hidden">
         <div className="flex flex-wrap items-center gap-2">

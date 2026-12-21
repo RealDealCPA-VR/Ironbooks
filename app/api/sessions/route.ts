@@ -8,13 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { ServiceError } from '@/lib/services/_base';
-import {
-  ACTIVE_WINDOW_MS,
-  getSingleUserMode,
-  isAdminRole,
-  listActiveSessions,
-  signOutOtherSessions,
-} from '@/lib/services/sessions';
+import { ACTIVE_WINDOW_MS, getSingleUserMode, signOutOtherSessions, whoIsLoggedIn } from '@/lib/services/sessions';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 
 function errorResponse(err: unknown) {
@@ -29,16 +23,15 @@ function errorResponse(err: unknown) {
 export async function GET() {
   try {
     const ctx = await getServerContext();
-    const isAdmin = isAdminRole(ctx.role);
     // Scoped to members of the caller's company — other companies in the file are never shown.
-    const all = await listActiveSessions(ctx.db, { currentSessionId: ctx.sessionId, companyId: ctx.companyId });
+    const { isAdmin, sessions, connectedCount } = await whoIsLoggedIn(ctx);
     const singleUser = await getSingleUserMode(ctx.db, ctx.companyId);
     return NextResponse.json({
       isAdmin,
       currentSessionId: ctx.sessionId ?? null,
       activeWindowMinutes: ACTIVE_WINDOW_MS / 60000,
-      sessions: isAdmin ? all : all.filter((s) => s.isCurrent),
-      connectedCount: all.length,
+      sessions,
+      connectedCount,
       singleUser: singleUser ? { ...singleUser, isYou: singleUser.sessionId === ctx.sessionId } : null,
     });
   } catch (err) {

@@ -328,6 +328,57 @@ describe('4.2: navigation away from the app', () => {
     expect(security.windowOpenAction('file:///C:/Windows/system32/calc.exe', APP)).toBe('deny');
   });
 
+  // Gap audit G9: every email link in the app did nothing in the desktop shell (a mailto
+  // navigation was blocked like any other). They now open in a new window, the one way out.
+  it('an email link in a new window starts a draft in the email program; a navigation to one stays blocked', () => {
+    expect(security.windowOpenAction('mailto:ap@acme.test', APP)).toBe('mail');
+    expect(security.windowOpenAction('mailto:?subject=Report&body=See%20attached', APP)).toBe('mail');
+    expect(security.navigationAllowed('mailto:ap@acme.test', APP)).toBe(false);
+    expect(security.mailLinkOf('mailto:ap@acme.test?subject=Hi&cc=b@acme.test')).toBe('mailto:ap@acme.test?subject=Hi&cc=b@acme.test');
+    // Not a draft: a file off the disk, another kind of link, or one too long to be a draft.
+    expect(security.mailLinkOf('mailto:x@evil.test?attach=C:\\Users\\me\\books.ibk')).toBeNull();
+    expect(security.mailLinkOf('mailto:x@evil.test?subject=a&Attachment=c:/x')).toBeNull();
+    expect(security.windowOpenAction('mailto:x@evil.test?attach=c:/x', APP)).toBe('deny');
+    expect(security.mailLinkOf('https://example.com')).toBeNull();
+    expect(security.mailLinkOf('tel:5550100')).toBeNull();
+    expect(security.mailLinkOf(`mailto:a@b.test?body=${'x'.repeat(9000)}`)).toBeNull();
+    expect(security.mailLinkOf(undefined)).toBeNull();
+  });
+
+  it('every email link in the app opens in a new window (lib/mailLink.ts)', () => {
+    const root = path.resolve(__dirname, '..');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (/\.tsx$/.test(e.name) && !/\.test\./.test(e.name)) files.push(full);
+      }
+    };
+    walk(path.join(root, 'app'));
+    walk(path.join(root, 'components'));
+    const offenders: string[] = [];
+    let links = 0;
+    for (const file of files) {
+      const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+      lines.forEach((line, i) => {
+        if (!line.includes('mailto:')) return;
+        links += 1;
+        const rel = `${path.relative(root, file).replace(/\\/g, '/')}:${i + 1}`;
+        if (/location\.(href|assign|replace)/.test(line)) return void offenders.push(`${rel} navigates to an email link`);
+        if (/href=\{`mailto:/.test(line)) {
+          // The anchor spreads MAIL_LINK_PROPS on this line or one of the next two.
+          if (!lines.slice(i, i + 3).join('\n').includes('MAIL_LINK_PROPS')) offenders.push(`${rel} has no MAIL_LINK_PROPS`);
+        }
+      });
+      const src = lines.join('\n');
+      // A link built into a variable (AttentionInbox) or opened from a button (ReportToolbar).
+      if (/href=\{mailto\}/.test(src) && !/href=\{mailto\}\s*\{\.\.\.MAIL_LINK_PROPS\}/.test(src)) offenders.push(`${path.relative(root, file)} href={mailto} has no MAIL_LINK_PROPS`);
+    }
+    expect(links).toBeGreaterThanOrEqual(7);
+    expect(offenders).toEqual([]);
+  });
+
   it('install() wires the guard to block only, and opens externally only from the window-open handler', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '..', 'electron', 'security.js'), 'utf8');
     const guard = src.slice(src.indexOf('const guard = (event, url) => {'), src.indexOf("contents.on('will-navigate', guard);"));

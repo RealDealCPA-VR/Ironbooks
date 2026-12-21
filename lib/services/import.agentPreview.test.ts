@@ -23,7 +23,7 @@ vi.mock('./aiCategorizer', async (orig) => ({
   ...(await orig<typeof import('./aiCategorizer')>()),
   autoApplyBankSuggestions: async () => {
     calls.autoApply += 1;
-    return { applied: [], skipped: [] };
+    return { applied: [], skipped: [], bankTransactionIds: [] };
   },
 }));
 

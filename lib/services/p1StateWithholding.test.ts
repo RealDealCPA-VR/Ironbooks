@@ -100,10 +100,15 @@ describe('P1 state withholding on paychecks and pay runs', () => {
 
   it('a pay date after the last table year warns instead of silently using old tables', async () => {
     const ken = await newEmp('Ken', 'KY');
-    const pv = await previewPaycheck(ctx, { employeeId: ken, payDate: d('2027-01-15'), grossPay: '2000.00', periodsPerYear: 26 });
+    const pv = await previewPaycheck(ctx, { employeeId: ken, payDate: d('2031-01-15'), grossPay: '2000.00', periodsPerYear: 26 });
     const text = pv.notes.join(' ');
-    expect(text).toMatch(/Federal withholding tables for 2027/);
-    expect(text).toMatch(/Kentucky withholding tables for 2027 are not in this version; the 2026 figures were used/);
+    expect(text).toMatch(/Federal withholding tables for 2031/);
+    expect(text).toMatch(/Kentucky withholding tables for 2031 are not in this version; the 2027 figures were used/);
+    // 2027 has its federal table (Rev. Proc. 2026-35) and Kentucky's (the 2027 K-4: $3,470).
+    const pv27 = await previewPaycheck(ctx, { employeeId: ken, payDate: d('2027-01-15'), grossPay: '2000.00', periodsPerYear: 26 });
+    const text27 = pv27.notes.join(' ');
+    expect(text27).not.toMatch(/Federal withholding tables for 2027/);
+    expect(text27).not.toMatch(/Kentucky withholding tables for 2027/);
   });
 
   it('a no-tax state adds nothing', async () => {

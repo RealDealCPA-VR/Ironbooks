@@ -1,16 +1,21 @@
 /**
  * The effects outbox (agent full access, plan section 5.4): everything an operation does that
- * leaves the database goes through here. An email, a file saved to disk, a print job, a call to
- * another computer. An agent's work can then be previewed and committed safely: those things must
- * not happen inside a transaction that may still roll back, and a preview must SHOW them.
+ * leaves the database goes through here. An email, a file saved to disk, a call to another
+ * computer. An agent's work can then be previewed and committed safely: those things must not
+ * happen inside a transaction that may still roll back, and a preview must SHOW them.
+ *
+ * Printing is not here. No route prints on the server: a person prints from the window, and an
+ * agent prints a staged PDF with its own request, the desktop operation shell.print.file
+ * (lib/agent/shell.ts), approved like any other. An outbox print path that no route called was
+ * taken out (gap audit F54-09).
  *
  * Three ways it runs:
  *  - No scope: every request a person makes in the window, every schedule, every test that does
  *    not open one. Each effect happens at once, exactly as before this module existed: the same
  *    send, the same errors, the same answer.
  *  - runWithEffects('capture', fn): a dry run. Nothing happens. Every effect is recorded so the
- *    preview can say who an email goes to, its subject and attachments, which file is saved where,
- *    which printer. A call to another computer is not made at all: effects.network throws
+ *    preview can say who an email goes to, its subject and attachments, and which file is saved
+ *    where. A call to another computer is not made at all: effects.network throws
  *    EffectNotRunInPreview, because the operation cannot carry on without the answer.
  *  - runWithEffects('defer', fn): a real run inside a database transaction. Effects are queued and
  *    happen only when the caller calls release() AFTER the transaction committed. If fn throws (the
@@ -27,7 +32,7 @@
  *
  * In memory only. The queue lives in this process until release(); it is not written anywhere.
  * If the app stops between the commit and release() (a crash, a power cut), the books are saved
- * but the queued emails are never sent, the files never written, the pages never printed. Nothing
+ * but the queued emails are never sent and the files never written. Nothing
  * retries them later. The caller records in the audit trail every effect release() reported as
  * failed (lib/agent/bridge.ts recordFailedEffects), so a record that says an email went out is
  * followed by one that says it did not, and a person can do it again by hand. A service names the
@@ -105,7 +110,7 @@ export type EffectStatus = 'done' | 'previewed' | 'queued';
 /** How one effect went when it was released (a call to another computer: when it ran). */
 export interface EffectReport {
   effect: EffectPreview;
-  /** 'sent': it happened (handed to the mail server, the file saved, the job sent to the printer). */
+  /** 'sent': it happened (handed to the mail server, the file saved). */
   status: 'sent' | 'failed';
   /** What went wrong, in the words it was raised with. Null when it was sent. */
   error: string | null;
@@ -189,27 +194,6 @@ export interface WriteFileResult {
   effect: EffectPreview;
 }
 
-export interface PrintJob {
-  /** The file to print (a staged output file id). */
-  fileId: string;
-  /** The printer's name; null or absent for the default printer. */
-  printer?: string | null;
-  /** Default 1. */
-  copies?: number;
-  /** The file's name, for the summary ("Print Check 1042.pdf ..."). */
-  name?: string | null;
-}
-
-/** Does the printing. The desktop shell registers one; the server alone cannot print. */
-export type PrintHandler = (job: { fileId: string; printer: string | null; copies: number; name: string | null }) => Promise<void>;
-
-export interface PrintResult {
-  /** True only when the job was handed to the printer now. */
-  printed: boolean;
-  status: EffectStatus;
-  effect: EffectPreview;
-}
-
 export interface NetworkCall {
   /** What the call is for, in plain words: "reading the bank statement". */
   purpose: string;
@@ -217,14 +201,8 @@ export interface NetworkCall {
   host: string;
 }
 
-/** The release report's words when no print handler is registered. */
-export const PRINTING_NOT_AVAILABLE = 'Printing is not available here.';
-
 /** The report's words for a call to another computer that had not finished when the work did. */
 export const STILL_RUNNING = 'Whether it worked is not known: it was still running when the work finished.';
-
-/** Most copies one print job may ask for. A person printing more prints again. */
-export const MAX_PRINT_COPIES = 100;
 
 // ---------------------------------------------------------------------------
 // Plain words for summaries
@@ -339,7 +317,6 @@ export interface EffectsOptions {
 
 interface EffectsState {
   scope: AsyncLocalStorage<Scope>;
-  printHandler: PrintHandler | null;
   /** What each run that threw had asked for, by the error it threw (effectsOfFailedRun). */
   failed: WeakMap<object, { mode: EffectsMode; entries: Entry[] }>;
   /** The record the effects asked for in this async work belong to (effectsAbout). */
@@ -352,7 +329,7 @@ const g = globalThis as typeof globalThis & { __ironbooksEffects?: EffectsState 
 
 function state(): EffectsState {
   if (!g.__ironbooksEffects) {
-    g.__ironbooksEffects = { scope: new AsyncLocalStorage<Scope>(), printHandler: null, failed: new WeakMap(), about: new AsyncLocalStorage<EffectAbout>() };
+    g.__ironbooksEffects = { scope: new AsyncLocalStorage<Scope>(), failed: new WeakMap(), about: new AsyncLocalStorage<EffectAbout>() };
   }
   // A store an older copy of this module left behind (a reload while developing) may lack the map;
   // without it a failed run would throw a TypeError in place of its own error.
@@ -508,10 +485,6 @@ export function outsideEffects<T>(fn: () => T): T {
  */
 export function effectsAbout<T>(about: EffectAbout, fn: () => T): T {
   return state().about.run({ ...about, ...(about.onFailure ? { onFailure: { ...about.onFailure } } : {}) }, fn);
-}
-/** Register (or, with null, remove) what does the printing. The desktop shell calls this. */
-export function setPrintHandler(handler: PrintHandler | null): void {
-  state().printHandler = handler;
 }
 
 // ---------------------------------------------------------------------------
@@ -715,7 +688,7 @@ export function emailPreview(message: EmailMessage): EffectPreview {
 }
 
 // ---------------------------------------------------------------------------
-// Files, printing, calls to other computers
+// Files, calls to other computers
 // ---------------------------------------------------------------------------
 
 function filePreview(file: { dir: string; name: string; path: string; size: number; replaces: boolean }): EffectPreview {
@@ -724,16 +697,6 @@ function filePreview(file: { dir: string; name: string; path: string; size: numb
     kind: 'file',
     summary: `Save ${oneLine(file.name, 80, 'middle')} (${formatSize(file.size)}) in ${oneLine(file.dir, 120, 'middle')}${replacing}`,
     detail: { dir: file.dir, name: file.name, path: file.path, size: file.size, replaces: file.replaces },
-  };
-}
-
-function printPreview(job: { fileId: string; printer: string | null; copies: number; name: string | null }, available: boolean): EffectPreview {
-  const what = job.name ? oneLine(job.name, 80, 'middle') : `file ${oneLine(job.fileId, 40, 'middle')}`;
-  const where = job.printer ? oneLine(job.printer, 60) : 'the default printer';
-  return {
-    kind: 'print',
-    summary: `Print ${what} on ${where}${job.copies > 1 ? `, ${job.copies} copies` : ''}`,
-    detail: { fileId: job.fileId, name: job.name, printer: job.printer, copies: job.copies, available },
   };
 }
 
@@ -809,25 +772,6 @@ async function writeNow(dir: string, full: string, bytes: Uint8Array | string): 
     await removeTmp();
     throw err;
   }
-}
-
-function checkPrint(job: PrintJob): { fileId: string; printer: string | null; copies: number; name: string | null } {
-  if (!job || typeof job.fileId !== 'string' || !job.fileId.trim()) {
-    throw new ServiceError('VALIDATION', 'Say which file to print.');
-  }
-  const copies = job.copies ?? 1;
-  if (!Number.isInteger(copies) || copies < 1 || copies > MAX_PRINT_COPIES) {
-    throw new ServiceError('VALIDATION', `The number of copies must be a whole number from 1 to ${MAX_PRINT_COPIES}.`);
-  }
-  const printer = typeof job.printer === 'string' && job.printer.trim() ? job.printer.trim() : null;
-  const name = typeof job.name === 'string' && job.name.trim() ? job.name.trim() : null;
-  return { fileId: job.fileId, printer, copies, name };
-}
-
-async function printNow(job: { fileId: string; printer: string | null; copies: number; name: string | null }): Promise<void> {
-  const handler = state().printHandler;
-  if (!handler) throw new ServiceError('VALIDATION', PRINTING_NOT_AVAILABLE);
-  await handler(job);
 }
 
 function checkCall(call: NetworkCall): NetworkCall {
@@ -1031,23 +975,6 @@ export const effects = {
           : writeNow(f.dir, f.full, bytes);
     record(scope, 'Saving a file', effect, run, false, target);
     return { written: false, status: scope.mode === 'capture' ? 'previewed' : 'queued', path: f.full, size: f.size, replaces, effect };
-  },
-
-  /**
-   * Print a file through the handler the desktop shell registers (setPrintHandler). No scope and
-   * no handler: throws "Printing is not available here." In 'defer' the handler is looked up at
-   * release, so one registered in between is used; with none, the release reports that failure.
-   */
-  async print(job: PrintJob): Promise<PrintResult> {
-    const scope = activeScope('Printing');
-    const j = checkPrint(job);
-    const effect = printPreview(j, state().printHandler !== null);
-    if (!scope) {
-      await printNow(j);
-      return { printed: true, status: 'done', effect };
-    }
-    record(scope, 'Printing', effect, () => printNow(j));
-    return { printed: false, status: scope.mode === 'capture' ? 'previewed' : 'queued', effect };
   },
 
   /**

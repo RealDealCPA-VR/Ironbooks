@@ -9,7 +9,7 @@ import { accounts, classes, customers, items, jobs, vendors } from '@/lib/db/sch
 import type { ServiceContext } from '@/lib/services/_base';
 import { getVendorCredit } from '@/lib/services/vendorCredits';
 import { defaultDesign } from './design';
-import { addressToLines, companyLetterhead } from './forms';
+import { addressToLines, companyLetterhead, homeCurrencyCode } from './forms';
 import { renderFormPdf } from './template';
 
 const isoDate = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
@@ -74,6 +74,8 @@ export async function buildVendorCreditPdf(
     {
       formType: 'purchase_order',
       company,
+      // The credit's own currency (a foreign vendor), else the company's: never a blanket USD.
+      currency: (credit as { currency?: string | null }).currency ?? (await homeCurrencyCode(ctx)),
       fields: {
         number: number || null,
         date: isoDate(credit.date),

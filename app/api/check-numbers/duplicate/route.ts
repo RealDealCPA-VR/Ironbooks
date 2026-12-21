@@ -1,7 +1,13 @@
 /**
  * GET /api/check-numbers/duplicate?paymentAccountId=&number=&excludeSource=&excludeId=
- *   QB duplicate check number check, run by Write Checks / Pay Bills / Print Checks before
- *   saving. -> { duplicate: boolean, matches: [{ source, id, date, amount }] }
+ *   QB duplicate check number check, ahead of a save. -> { duplicate: boolean, matches: [{ source, id, date, amount }] }
+ *
+ *   No screen calls this. Write Checks, Pay Bills and Print Checks rely on the save itself: the
+ *   server refuses a number already used on the account (409), and the form offers to keep it
+ *   (Write Checks and Pay Bills show "Use the next check number" / "Keep it anyway" fixes; Print
+ *   Checks asks through lib/purchasesClient.ts saveWithDuplicateCheck) and saves again with
+ *   allowDuplicateNumber. The route stays for agents, who can check a number before they write a
+ *   check (lib/agent/operations/classes/banking.ts).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

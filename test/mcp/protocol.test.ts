@@ -543,7 +543,10 @@ describe('the shipped server', () => {
       expect(t.name, t.name).toMatch(/^[a-z][a-z0-9_]{2,40}$/);
       expect(t.description.length, t.name).toBeGreaterThan(60);
       expect(t.inputSchema, t.name).toMatchObject({ type: 'object', additionalProperties: false });
-      expect(t.name).not.toMatch(/^(delete|remove|drop|purge)_/);
+      // Nothing offers to delete from the books. remove_file is the one tool named so: it removes
+      // only the agent's own copy of a file Ironbooks holds for it (never a record), is marked
+      // destructive, and is checked on its own below.
+      if (t.name !== 'remove_file') expect(t.name).not.toMatch(/^(delete|remove|drop|purge)_/);
       if (GENERIC.has(t.name)) continue;
       // A named tool whose name says it changes something is marked as one, takes a dry run and a
       // request id; a tool that only looks takes no dry run. Nothing offers to delete.
@@ -577,9 +580,13 @@ describe('the shipped server', () => {
       expect('request_id' in byName.get(name)!.inputSchema.properties, name).toBe(name === 'wait_for_decision');
     }
     // Changes something (the books, a request, a staged file, the disk): marked as such.
-    for (const name of ['run_operation', 'cancel_request', 'ask_for_permission', 'upload_file', 'attach_local_file', 'save_file']) {
+    for (const name of ['run_operation', 'cancel_request', 'ask_for_permission', 'upload_file', 'attach_local_file', 'save_file', 'remove_file']) {
       expect(byName.get(name)!.changes, name).toBe(true);
     }
+    // remove_file takes only the id of a file Ironbooks holds for the agent: no path, no request id.
+    expect(Object.keys(byName.get('remove_file')!.inputSchema.properties)).toEqual(['file_id']);
+    expect(byName.get('remove_file')!.inputSchema.required).toEqual(['file_id']);
+    expect(byName.get('remove_file')!.description).toMatch(/nothing in the books changes/);
     // A request id where something is kept or asked; only run_operation can be dry run.
     for (const name of ['run_operation', 'ask_for_permission', 'save_file']) expect('request_id' in byName.get(name)!.inputSchema.properties, name).toBe(true);
     expect([...GENERIC].filter((n) => 'dry_run' in byName.get(n)!.inputSchema.properties)).toEqual(['run_operation']);
@@ -603,6 +610,8 @@ describe('the shipped server', () => {
     expect(hint('run_operation')).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(hint('wait_for_decision')).toMatchObject({ readOnlyHint: true });
     expect(hint('save_file')).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    // Gone for good (the agent's own copy only), so a client may confirm it first.
+    expect(hint('remove_file')).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     // Every named tool that may change something says so, and only those (the list grows as named
     // tools are added, so it is held to the rule rather than to a count).
     const named = listed.filter((t) => !GENERIC.has(t.name));
@@ -610,7 +619,7 @@ describe('the shipped server', () => {
     expect(changes).toEqual(named.map((t) => t.name).filter((n) => CHANGING_NAME.test(n)));
     expect(changes.length).toBeGreaterThanOrEqual(30);
     expect(listed.filter((t) => GENERIC.has(t.name) && !t.annotations.readOnlyHint).map((t) => t.name).sort()).toEqual(
-      ['ask_for_permission', 'attach_local_file', 'cancel_request', 'run_operation', 'save_file', 'upload_file'],
+      ['ask_for_permission', 'attach_local_file', 'cancel_request', 'remove_file', 'run_operation', 'save_file', 'upload_file'],
     );
   });
 });

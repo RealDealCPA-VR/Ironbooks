@@ -277,6 +277,28 @@ describe('backups you can see and trust', () => {
       expect(after).not.toBeNull();
       expect(after).not.toBe(before);
     });
+
+    it('a backup this computer no longer has does not count: with its file gone, the next run makes one', async () => {
+      const at = Date.now() + 30 * HOUR;
+      const made = await runVersionedBackup('scheduled', { dataDir: TEST_DIR, now: new Date(at), companyName: 'Backup Bakery' });
+      expect(made.status).toBe('created');
+      const rec = newest();
+      expect(fs.existsSync(rec.path!)).toBe(true);
+      // Nothing changed and that backup is here: skipped.
+      expect((await runVersionedBackup('scheduled', { dataDir: TEST_DIR, now: new Date(at + HOUR) })).status).toBe('unchanged');
+      // Its file is gone (deleted by hand, or the history came in from another computer). Moved
+      // aside and put back afterwards, so the rotation test below still finds every file.
+      const aside = rec.path! + '.aside';
+      fs.renameSync(rec.path!, aside);
+      try {
+        const again = await runVersionedBackup('scheduled', { dataDir: TEST_DIR, now: new Date(at + 2 * HOUR), companyName: 'Backup Bakery' });
+        expect(again.status).toBe('created');
+        expect(newest().id).not.toBe(rec.id);
+        expect(fs.existsSync(newest().path!)).toBe(true);
+      } finally {
+        fs.renameSync(aside, rec.path!);
+      }
+    });
   });
 
   describe('rotation', () => {

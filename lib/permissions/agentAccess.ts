@@ -182,7 +182,7 @@ export { AGENT_ACTION_ROUTE, isAgentActionRequest };
 export const AGENT_OWN_ROUTES: readonly string[] = ['/api/agent/whoami', '/api/agent/requests', '/api/agent/requests/[id]'];
 
 /** True for a path the route map matches to one of AGENT_OWN_ROUTES. */
-function agentOwnRoute(path: string): boolean {
+export function agentOwnRoute(path: string): boolean {
   const pattern = matchRoutePattern(path);
   return pattern !== null && AGENT_OWN_ROUTES.includes(pattern);
 }

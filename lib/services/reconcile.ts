@@ -13,7 +13,7 @@
  * posted by other services (invoices, expenses, transfers, etc.).
  */
 import { assertReconciliationDateOpen } from './accountantCopy/guard';
-import { and, desc, eq, gte, inArray, isNull, lt, ne, notExists, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, like, lt, ne, notExists, or, sql } from 'drizzle-orm';
 import { onOrBeforeDay } from './journal';
 import {
   accounts,
@@ -237,6 +237,8 @@ export async function listReconciliations(ctx: ServiceContext) {
       createdBy: reconciliations.createdBy,
       createdAt: reconciliations.createdAt,
       completedAt: reconciliations.completedAt,
+      // The version (0101) a change made on top of this read can send back.
+      updatedAt: reconciliations.updatedAt,
       bankName: bankAccounts.bankName,
       accountNumber: bankAccounts.accountNumber,
     })
@@ -459,7 +461,24 @@ export async function toggleCleared(
 ): Promise<void> {
   // Check-then-insert in one transaction: two clicks at once must not insert two rows for the
   // same line (each would count toward the cleared balance).
-  return inTransaction(ctx, (tx) => toggleClearedInTx(tx, reconciliationId, journalEntryLineId, isCleared));
+  return inTransaction(ctx, async (tx) => {
+    await toggleClearedInTx(tx, reconciliationId, journalEntryLineId, isCleared);
+    await touchReconciliationVersion(tx, reconciliationId);
+  });
+}
+
+/**
+ * A tick (or an auto-cleared adjustment) changes what the session holds without changing its own
+ * row, so move its version (0101: the bka_version_reconciliations trigger moves updated_at on any
+ * UPDATE that leaves it as it was). Otherwise a copy read before a person ticked items in the
+ * Reconcile window, which sends no version, would still pass the version check of a later finish
+ * or cancel (lib/services/concurrency.ts).
+ */
+async function touchReconciliationVersion(ctx: ServiceContext, reconciliationId: string): Promise<void> {
+  await ctx.db
+    .update(reconciliations)
+    .set({ updatedAt: sql`${reconciliations.updatedAt}` })
+    .where(eq(reconciliations.id, reconciliationId));
 }
 
 /**
@@ -478,6 +497,7 @@ export async function setClearedMany(
   if (journalEntryLineIds.length > 20_000) throw validation('Too many lines at once (20,000 at most).');
   return inTransaction(ctx, async (tx) => {
     for (const id of new Set(journalEntryLineIds)) await toggleClearedInTx(tx, reconciliationId, id, isCleared);
+    await touchReconciliationVersion(tx, reconciliationId);
     return getProgress(tx, reconciliationId);
   });
 }
@@ -1011,6 +1031,14 @@ async function autoClearBankLine(
   });
 }
 
+/** A service charge / interest entry that stays in the register after its reconciliation is undone. */
+export interface ReconciliationAdjustmentKept {
+  entryId: string;
+  description: string;
+  /** Signed for the bank account: negative = money out (a service charge). */
+  amount: string;
+}
+
 /**
  * Source ref of a statement adjustment posted from Reconcile: "reconciliation:<id>:charge" for
  * the service charge, "reconciliation:<id>:interest" for interest earned. Reports show them as a
@@ -1131,6 +1159,7 @@ export async function addStatementAdjustments(
       await autoClearBankLine(tx, reconciliationId, entry.id, recon.glAccountId);
     }
 
+    await touchReconciliationVersion(tx, reconciliationId);
     return getProgress(tx, reconciliationId);
   });
 }
@@ -1240,12 +1269,12 @@ export async function undoLastReconciliation(
   bankAccountId: string,
   /** The statement date of the reconciliation the user confirmed undoing (refused if it moved). */
   expectStatementDate?: Date | string | null,
-): Promise<typeof reconciliations.$inferSelect> {
+): Promise<typeof reconciliations.$inferSelect & { adjustmentsKept: ReconciliationAdjustmentKept[] }> {
   // Reads and the write in ONE transaction: two confirmations (two windows, a retry) each undid
   // "the latest" — the second took the reconciliation before it.
   return inTransaction(outer, async (ctx) => {
   const [ba] = await ctx.db
-    .select({ id: bankAccounts.id })
+    .select({ id: bankAccounts.id, glAccountId: bankAccounts.accountId })
     .from(bankAccounts)
     .where(
       and(eq(bankAccounts.id, bankAccountId), eq(bankAccounts.companyId, ctx.companyId)),
@@ -1324,7 +1353,35 @@ export async function undoLastReconciliation(
       },
     });
 
-    return undone;
+    // The service charge / interest entered with this reconciliation are ordinary register
+    // entries and stay posted (as in QuickBooks). Say which, so they are ticked next time and
+    // not entered a second time.
+    const kept = await tx.db
+      .select({
+        entryId: journalEntries.id,
+        description: journalEntries.description,
+        sourceRef: journalEntries.sourceRef,
+        debit: journalEntryLines.debit,
+        credit: journalEntryLines.credit,
+      })
+      .from(journalEntries)
+      .innerJoin(journalEntryLines, eq(journalEntryLines.journalEntryId, journalEntries.id))
+      .where(
+        and(
+          eq(journalEntries.companyId, tx.companyId),
+          eq(journalEntries.status, 'posted'),
+          eq(journalEntryLines.accountId, ba.glAccountId),
+          or(eq(journalEntries.sourceRef, `reconciliation:${latest.id}`), like(journalEntries.sourceRef, `reconciliation:${latest.id}:%`)),
+        ),
+      );
+    const adjustmentsKept: ReconciliationAdjustmentKept[] = kept.map((k) => ({
+      entryId: k.entryId,
+      description: k.description ?? 'Statement adjustment',
+      // Signed as the register shows it: a charge takes money out of the account.
+      amount: toAmountString(Money.of(k.debit ?? '0').minus(Money.of(k.credit ?? '0'))),
+    }));
+
+    return { ...undone, adjustmentsKept };
   });
   });
 }

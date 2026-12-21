@@ -1,6 +1,6 @@
 /**
  * Zod schemas for /api/purchase-orders — mirrors CreatePurchaseOrderInput /
- * PurchaseOrderLineInput and the /:id action dispatch (convert / void / close)
+ * PurchaseOrderLineInput and the /:id action dispatch (convert / void / close / reopen)
  * (lib/services/purchaseOrders.ts).
  */
 import { z } from 'zod';
@@ -54,6 +54,17 @@ export const createPurchaseOrderSchema = z.object({
   shipToCustomerId: zUuid
     .nullish()
     .describe("Id of a customer (customer list) to drop ship to; their shipping address is used when shipTo is not given."),
+  /** 0106: the template's Ship Via and F.O.B. fields (omitted on an edit = kept). */
+  shipVia: z
+    .string()
+    .max(100)
+    .nullish()
+    .describe('How the vendor ships the goods, such as "UPS Ground" (at most 100 characters); printed in the Ship Via field. On an edit, leaving it out keeps it.'),
+  fob: z
+    .string()
+    .max(100)
+    .nullish()
+    .describe('F.O.B. point, where ownership of the goods passes to you (at most 100 characters); printed in the F.O.B. field. On an edit, leaving it out keeps it.'),
 });
 export type CreatePurchaseOrderBody = z.infer<typeof createPurchaseOrderSchema>;
 
@@ -72,7 +83,7 @@ export const poBillLineSchema = z.object({
   quantity: zDecimal.describe('Quantity of that line to bill now, as decimal text such as "5".'),
 });
 
-/** POST /api/purchase-orders/:id — { action: 'convert' | 'void' | 'close', ... }. */
+/** POST /api/purchase-orders/:id — { action: 'convert' | 'void' | 'close' | 'reopen', ... }. */
 export const purchaseOrderActionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('convert').describe('convert turns the purchase order into a bill.'),
@@ -90,5 +101,10 @@ export const purchaseOrderActionSchema = z.discriminatedUnion('action', [
   }),
   z.object({ action: z.literal('void').describe('void cancels the purchase order.') }),
   z.object({ action: z.literal('close').describe('close marks the purchase order as finished, leaving what is open unbilled.') }),
+  z.object({
+    action: z
+      .literal('reopen')
+      .describe('reopen undoes a close made by hand, so the purchase order is open (or partly received) again; one closed by billing everything stays closed.'),
+  }),
 ]);
 export type PurchaseOrderActionBody = z.infer<typeof purchaseOrderActionSchema>;

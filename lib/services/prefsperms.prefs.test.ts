@@ -238,7 +238,7 @@ describe('A2: Integrated Applications decide what may reach the company file', (
 describe('A2: Desktop View, Search and Calendar settings', () => {
   it('Home page icons the company turned off', () => {
     const prefs = resolveCompanyPreferences({ homeShowBills: false, homeShowStatements: false });
-    expect([...homeIconHiddenHrefs(prefs)].sort()).toEqual(['/bills', '/pay-bills', '/reports/statements']);
+    expect([...homeIconHiddenHrefs(prefs)].sort()).toEqual(['/bills', '/invoices/statement-charges', '/pay-bills', '/reports/statements']);
     expect(homeIconHiddenHrefs(resolveCompanyPreferences({})).size).toBe(0);
   });
 

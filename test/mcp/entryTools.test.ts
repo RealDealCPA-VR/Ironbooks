@@ -19,14 +19,13 @@ import { TOOLS } from '../../mcp/tools.mjs';
 import { ENTRY_TOOLS, fit } from '../../mcp/entry-tools.mjs';
 import { operationById } from '@/lib/agent/operations/registry';
 import { SCHEMA_LOADERS } from '@/lib/agent/operations/schemas.generated';
+// ajv's draft 2020-12 validator: the test that uses it fails, saying why, when it is not installed.
+import { ajv2020 } from '@/test/helpers/ajv';
 
 type Any = Record<string, any>;
 const ID = '11111111-2222-4333-8444-555555555555';
 const ID2 = '99999999-2222-4333-8444-555555555555';
 const ROOT = path.resolve(__dirname, '../..');
-
-/** ajv is not a dependency of its own (electron-builder brings it): skip its checks without it. */
-const Ajv2020: any = await import('ajv/dist/2020').then((m) => m.default ?? m).catch(() => null);
 
 /** Records every POST to the door and answers with `answer`. */
 function fake(answer: (r: Any) => unknown = (r) => ({ operation: r.operation, outcome: r.dryRun ? 'dry_run' : 'posted' })) {
@@ -248,7 +247,8 @@ describe('the entry tools and the registry agree', () => {
     }
   });
 
-  it.skipIf(!Ajv2020)('every schema compiles as JSON Schema 2020-12, strictly', () => {
+  it('every schema compiles as JSON Schema 2020-12, strictly', () => {
+    const Ajv2020 = ajv2020();
     const ajv = new Ajv2020({ strict: true, allErrors: true });
     ajv.addKeyword({ keyword: 'patternHint', schemaType: 'string' });
     ajv.addKeyword({ keyword: 'anyOfHint', schemaType: 'string' });

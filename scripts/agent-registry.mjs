@@ -58,6 +58,8 @@ const BODY_HELPERS = {
   requireJsonObject: 'json', // lib/routeErrors.ts (reads text, parses JSON)
   readJsonObject: 'json', // lib/routeErrors.ts
   readUploadedFile: 'multipart', // app/api/receipts/_upload.ts (formData, one `file`)
+  readUpload: 'bytes', // lib/net/requestBody.ts (the whole body; refuses one that arrived cut off)
+  readUploadOrLocalFile: 'bytes', // lib/net/localFile.ts (readUpload, or a file the desktop shell names)
 };
 
 /**

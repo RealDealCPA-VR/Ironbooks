@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileInput, Settings2 } from 'lucide-react';
 import {
+  AmountInput,
   Badge,
   Button,
   Card,
@@ -242,7 +243,10 @@ export default function ReceiveBillPage() {
   const previewGate = useRef(createLatestGate());
   useEffect(() => {
     const isLatest = previewGate.current.begin();
-    if (!vendorId || payload.lines.length === 0) {
+    // A unit cost still being typed as QuickMath ("12.5*") is worked out when the field is left:
+    // no preview until then, rather than a "not a valid amount" error that Save would then repeat.
+    const costBeingTyped = payload.lines.some((l) => !Number.isFinite(Number(l.unitCost)));
+    if (!vendorId || payload.lines.length === 0 || costBeingTyped) {
       setPreview(null);
       setPreviewError(null);
       return;
@@ -391,7 +395,7 @@ export default function ReceiveBillPage() {
                     <Td numeric>{formatCurrency(l.receiptUnitCost)}</Td>
                     <Td numeric className="text-navy/60">{l.poUnitCost ? formatCurrency(l.poUnitCost) : '—'}</Td>
                     <Td numeric>
-                      <Input type="number" min="0" step="any" className="w-24 ml-auto py-1 text-right" disabled={!r?.include} value={r?.unitCost ?? ''} onChange={(e) => setRow(l.lineId, { unitCost: e.target.value })} aria-label={`Bill unit cost for ${l.itemName}`} />
+                      <AmountInput className="w-24 ml-auto py-1 text-right" disabled={!r?.include} value={r?.unitCost ?? ''} onChange={(e) => setRow(l.lineId, { unitCost: e.target.value })} aria-label={`Bill unit cost for ${l.itemName}`} />
                     </Td>
                     <Td className="text-xs">
                       {r?.include && p ? (

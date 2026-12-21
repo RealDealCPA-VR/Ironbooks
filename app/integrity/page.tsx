@@ -4,7 +4,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Hammer, Lock, RefreshCw, Scale, ShieldAlert, ShieldCheck, Wrench } from 'lucide-react';
 import { Badge, Button, Card, ConfirmDialog, PageHeader, Spinner, Table, Td, Th, Tr, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
+import { repairFor } from '@/lib/integrityRepairs';
 import { formatCurrency } from '@/lib/money';
+import type { RebuildAction } from '@/lib/services/integrity';
+import Link from 'next/link';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -20,12 +23,6 @@ interface IntegrityResult {
   checks: IntegrityCheck[];
   allOk: boolean;
 }
-
-type RebuildAction =
-  | 'account_balances'
-  | 'document_balances'
-  | 'item_quantities'
-  | 'orphaned_audit_refs';
 
 interface RebuildActionInfo {
   action: RebuildAction;
@@ -89,12 +86,6 @@ const GUARANTEES: Array<{ title: string; body: string }> = [
     body: 'The trial balance and balance sheets (accrual and cash basis) are built from the same ledger rows, so Assets always equal Liabilities + Equity. If they ever did not, the report would stop with an integrity error instead of showing wrong numbers.',
   },
 ];
-
-/** Which rebuild action repairs which failed check (best match). */
-const CHECK_TO_ACTION: Record<string, RebuildAction> = {
-  'Cached account balances match GL': 'account_balances',
-  'A/R control account matches open invoices': 'document_balances',
-};
 
 // ---------------------------------------------------------------------------
 // Page
@@ -258,9 +249,11 @@ export default function IntegrityPage() {
 
         {!loading &&
           result?.checks.map((check, i) => {
-            const repairAction = !check.ok ? CHECK_TO_ACTION[check.name] : undefined;
+            // Which rebuild repairs a failed check, or what to do when none can (lib/integrityRepairs.ts).
+            const repair = !check.ok ? repairFor(check.name) : undefined;
+            const repairAction = repair?.action;
             return (
-              <div key={i} className="flex items-start gap-4 p-5">
+              <div key={i} className="flex items-start gap-4 p-5" data-integrity-check={check.name}>
                 {/* Status icon */}
                 <div className="mt-0.5 flex-shrink-0">
                   {check.ok ? (
@@ -305,6 +298,19 @@ export default function IntegrityPage() {
                         Rebuild
                       </Button>
                     </div>
+                  )}
+                  {!repairAction && repair?.advice && (
+                    <p className="mt-2 text-sm text-navy/70" data-integrity-advice>
+                      {repair.advice}
+                      {repair.link && (
+                        <>
+                          {' '}
+                          <Link href={repair.link.href} className="font-semibold text-electric hover:underline">
+                            {repair.link.label}
+                          </Link>
+                        </>
+                      )}
+                    </p>
                   )}
                 </div>
               </div>

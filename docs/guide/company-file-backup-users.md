@@ -9,6 +9,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I back up my books?](#back-up)
 - [How do I restore a backup?](#restore-backup)
 - [How do I move my books to another computer?](#move-to-another-computer)
+- [How do I keep documents with my records?](#attach-documents)
 - [How do I add a user and limit what they can do?](#users-and-roles)
 - [How do I protect my company file with a password?](#protect-file)
 - [I forgot my password. How do I get back in?](#forgot-password)
@@ -51,6 +52,8 @@ Pick a backup from the history, look inside it to be sure it is the one you want
 4. No company open (a new computer): on the start screen choose "Open or restore a company file…" and pick the backup file.
 
 > Good to know: Restoring replaces the current books with the backup. Anything entered since that backup is not in it.
+>
+> Good to know: Size limits: a backup file picked on the Back Up & Restore page can be up to 256 MB, and one from the Backup history up to 2 GB. For a larger backup use the desktop app: File > Open or Restore Company restores one of up to 2 GB "Into the Open Company", and one of any size "As a New Company File".
 
 *In the app: Help & Glossary → "How do I restore a backup?", or ask Ask AI.*
 
@@ -69,6 +72,22 @@ Your books are one file. Install Ironbooks on the other computer and open the sa
 > Good to know: Two people at once? Do not pass copies back and forth: put the file on a shared drive or use multi-user mode.
 
 *In the app: Help & Glossary → "How do I move my books to another computer?", or ask Ask AI.*
+
+## How do I keep documents with my records?
+
+<a id="attach-documents"></a>
+
+Attached documents (the Doc Center) keeps receipts, bills and other files with the invoice, bill, customer or other record they belong to.
+
+**Where:** **Admin › Attached documents** (`/attachments`)
+
+1. Open Attached documents. Drag files onto the Inbox, or click "Browse files". They wait there until you file them. → **Admin › Attached documents** (`/attachments`)
+2. On each file in the Inbox, pick the kind of record and the record, then click File.
+3. Find a file later under "All documents" (search by file name or description), or open "By record" to see and add the files of one record.
+
+> Good to know: You can also drag a file onto a new invoice or bill: it is attached when you save.
+
+*In the app: Help & Glossary → "How do I keep documents with my records?", or ask Ask AI.*
 
 ## How do I add a user and limit what they can do?
 
@@ -130,7 +149,7 @@ Put the company file on a shared drive and open it from any computer. While some
 4. To let people join without asking, the person in the file chooses File > Switch to Multi-user Mode. → **Setup › Multi-user** (`/multi-user`)
 5. The first time a computer lets others in, Windows may ask whether Ironbooks can use the network: choose Allow on private networks.
 
-> Good to know: Working from outside the office: host over your Tailscale tailnet with "Host on Tailscale" on the Multi-user screen, and give the other person the connection code.
+> Good to know: Working from outside the office: host over your Tailscale tailnet with "Host on Tailscale" on the Multi-user screen. The screen then shows the address to give the other person, who enters it under File > Open company on host. (A connection code is only shown for hosting on your office network.)
 
 *In the app: Help & Glossary → "How do several people work in the same company file?", or ask Ask AI.*
 
@@ -143,8 +162,9 @@ Yes. "Try it on a copy" opens Ironbooks on a throwaway copy of your whole compan
 **Where:** **Setup › Try it on a copy** (`/sandbox`)
 
 1. Click "Try it on a copy". The copy opens straight away. → **Setup › Try it on a copy** (`/sandbox`)
-2. Practice or test anything. Emails, bank feeds, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy.
-3. When you are done: discard the sandbox (the copy is deleted) or keep it as a training file with a name you choose. Nothing is ever copied back into your real books.
+2. Practice or test anything. Emails, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy.
+3. To practice the bank feed without a statement file: on Review bank transactions, pick a bank account with nothing to review and click "Load sample transactions" (it shows only in a practice copy). Eight made-up bank lines come in to review. → **Banking › Review bank transactions** (`/bank-review`)
+4. When you are done: discard the sandbox (the copy is deleted) or keep it as a training file with a name you choose. Nothing is ever copied back into your real books.
 
 *In the app: Help & Glossary → "Can I try something without changing my real books?", or ask Ask AI.*
 

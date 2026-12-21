@@ -37,8 +37,12 @@ export const taxOverrideSchema = z.object({
 });
 
 export const earningLineSchema = z.object({
-  kind: z.enum(['regular', 'overtime', 'bonus', 'commission']).describe('Kind of pay on this line.'),
-  hours: zDecimal.nullish().describe('Hours paid as decimal text such as "40"; used with rate when amount is left out.'),
+  kind: z
+    .enum(['regular', 'overtime', 'bonus', 'commission', 'sick', 'vacation'])
+    .describe('Kind of pay on this line; sick and vacation are paid leave taken, and their hours come off the employee\'s sick or vacation balance.'),
+  hours: zDecimal
+    .nullish()
+    .describe('Hours paid as decimal text such as "40"; used with rate when amount is left out. Required on sick and vacation lines.'),
   rate: zDecimal.nullish().describe('Pay per hour as decimal text such as "25.00"; used with hours when amount is left out.'),
   amount: zMoney.nullish().describe('Pay on this line as decimal text such as "1000.00"; leave out to work it out as hours times rate.'),
   payrollItemId: zUuid.nullish().describe('Id of the earning payroll item (payroll item list) whose expense account the wages post to.'),
@@ -56,7 +60,7 @@ export const runPaycheckSchema = z.object({
   earnings: z
     .array(earningLineSchema)
     .optional()
-    .describe('Itemized earnings (regular, overtime, bonus, commission); gross pay is their total.'),
+    .describe('Itemized earnings (regular, overtime, bonus, commission, sick, vacation); gross pay is their total.'),
   taxes: z
     .array(paycheckLineSchema)
     .optional()
@@ -84,6 +88,10 @@ export const runPaycheckSchema = z.object({
     .describe(
       "Pay periods per year used to work out withholding, such as 52 weekly, 26 every two weeks, 24 twice a month or 12 monthly; leave out for the company's pay period (Preferences > Payroll & Employees), or on an edit for the frequency the check already has.",
     ),
+  toPrint: z
+    .boolean()
+    .optional()
+    .describe('True puts the paycheck in the Print Checks queue to be printed later, where its check number is assigned; ignored when net pay is $0.'),
 });
 export type RunPaycheckBody = z.infer<typeof runPaycheckSchema>;
 
@@ -94,6 +102,9 @@ export const payRunEmployeeSchema = z.object({
     .nullish()
     .describe('Gross pay for this check as decimal text such as "2000.00", replacing hours times rate or the salary; required for commission employees.'),
   deductions: z.array(paycheckLineSchema).optional().describe('Deductions from this check, such as 401(k) or health insurance.'),
+  payrollItemId: zUuid
+    .nullish()
+    .describe("Id of the earning payroll item (payroll item list) whose expense account this check's wages post to; leave out for the default payroll expense account."),
   timeEntryIds: z
     .array(zUuid)
     .optional()
@@ -113,6 +124,10 @@ export const createPayRunSchema = z.object({
     .describe(
       "Pay periods per year used for salaries and withholding, such as 52 weekly, 26 every two weeks, 24 twice a month or 12 monthly; leave out for the company's pay period (Preferences > Payroll & Employees).",
     ),
+  toPrint: z
+    .boolean()
+    .optional()
+    .describe('True puts every paycheck of the run that has net pay in the Print Checks queue to be printed later, where the check numbers are assigned.'),
   employees: z
     .array(payRunEmployeeSchema, {
       required_error: 'employees must be a non-empty array',
@@ -123,8 +138,12 @@ export const createPayRunSchema = z.object({
 });
 export type CreatePayRunBody = z.infer<typeof createPayRunSchema>;
 
-/** PATCH /api/payroll/[id] — edit a paycheck (same fields as a new check, minus employee). */
-export const editPaycheckSchema = runPaycheckSchema.omit({ employeeId: true });
+/**
+ * PATCH /api/payroll/[id] — edit a paycheck (same fields as a new check, minus employee). Print
+ * later is not among them: an edit does not move the check in or out of the print queue (Print
+ * Checks does, with Reprint).
+ */
+export const editPaycheckSchema = runPaycheckSchema.omit({ employeeId: true, toPrint: true });
 export type EditPaycheckBody = z.infer<typeof editPaycheckSchema>;
 
 const adjustmentLineSchema = z.object({

@@ -20,7 +20,6 @@ import { postJournalEntry } from './posting';
 import {
   listPaymentChecks,
   payPayrollLiabilities,
-  paySalesTax,
   paySalesTaxAgencies,
   paySalesTaxScreen,
   queueCustomerRefundCheck,
@@ -147,9 +146,6 @@ describe('P1 purchases — sales tax payments', () => {
           paySalesTaxAgencies(ctx, { date: d('2026-10-06'), paymentAccountId: acct[code], payments: [{ agencyId: state, amount: '1.00' }] }),
         ).rejects.toMatchObject({ code: 'VALIDATION' });
       }
-      await expect(
-        paySalesTax(ctx, { date: d('2026-10-06'), paymentAccountId: acct['2100'], amount: '1.00' }),
-      ).rejects.toMatchObject({ code: 'VALIDATION' });
       await expectBalanced(ctx);
     });
 

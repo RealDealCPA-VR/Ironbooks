@@ -5,8 +5,9 @@
  *
  * It is a <TypeaheadSelect> of accounts. Typing a name that is not in the chart and leaving the
  * field (Tab or click away) opens the Add Account dialog with that name filled in; the account it
- * creates goes into the Chart of Accounts for good and onto this line. Cancel puts the line's
- * account back as it was.
+ * creates goes into the Chart of Accounts for good and onto this line. Cancel leaves the line
+ * without an account: the one that was there before the name was typed over it is not put back
+ * (components/TypeaheadSelect.tsx), and the form asks for an account as for any empty line.
  *
  * The page keeps its own account list: `onAccountCreated` adds the new account to it, so every
  * other picker on the page offers it too. Until the page has it, this picker shows it itself.

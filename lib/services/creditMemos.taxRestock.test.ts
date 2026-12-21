@@ -40,9 +40,9 @@ import {
   createCreditMemo,
   getCreditMemo,
   refundCreditMemo,
+  updateCreditMemo,
   voidCreditMemo,
 } from './creditMemos';
-import { salesTaxLiabilityNet } from './salesTax';
 import { creditMemos } from '@/lib/db/schema';
 
 const TEST_DIR = path.resolve(
@@ -470,9 +470,9 @@ describe('Credit memos — sales tax + inventory restocking', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // salesTaxLiabilityNet — credit memo tax reduces the reported liability
+  // Credit memo tax reduces the liability in the ledger (2200 Sales Tax Payable)
   // ---------------------------------------------------------------------------
-  it('salesTaxLiabilityNet nets credit-memo tax against invoice tax', async () => {
+  it('credit-memo tax nets against the Sales Tax Payable balance; void memos give theirs back', async () => {
     // Expected credited tax = sum of taxAmount over all non-void memos.
     const rows = await db
       .select({ taxAmount: creditMemos.taxAmount, status: creditMemos.status })
@@ -481,12 +481,44 @@ describe('Credit memos — sales tax + inventory restocking', () => {
     const expectedCredited = rows
       .filter((r) => r.status !== 'void')
       .reduce((s, r) => s.plus(Money.of(r.taxAmount)), Money.of(0));
-
-    const result = await salesTaxLiabilityNet(ctx);
-    expect(result.taxCollected).toBe('0.00'); // no invoices in this DB
-    expect(result.taxCredited).toBe(expectedCredited.toFixed(2));
-    expect(result.netLiability).toBe(expectedCredited.negated().toFixed(2));
     // Sanity: this run definitely credited some tax back.
-    expect(Number(result.taxCredited)).toBeGreaterThan(0);
+    expect(expectedCredited.greaterThan(0)).toBe(true);
+
+    // No invoices in this DB, so 2200 holds only the memos' tax: a debit balance of that sum.
+    expect(await balanceOf('2200')).toBe(expectedCredited.negated().toFixed(2));
+  });
+
+  it('a restocked item with no cost is not added twice by an edit and comes back off hand on void', async () => {
+    const [free] = await db
+      .insert(items)
+      .values({
+        companyId: ctx.companyId,
+        name: 'Free Sample',
+        type: 'inventory',
+        salesPrice: '5.00',
+        incomeAccountId: acct['4000'],
+        quantityOnHand: '0',
+        averageCost: '0',
+      })
+      .returning();
+    const input = {
+      customerId,
+      date: new Date('2025-06-01'),
+      lines: [{ itemId: free.id, description: 'Returned samples', quantity: 3, rate: 5 }],
+    };
+    const invBefore = await balanceOf('1300');
+    const memo = await createCreditMemo(ctx, input);
+    expect(await qtyOnHand(free.id)).toBe('3.0000');
+    // No cost, so no restock entry: the inventory account does not move.
+    expect(await balanceOf('1300')).toBe(invBefore);
+
+    // An edit takes the 3 back before putting 2 on hand (it used to leave 5).
+    await updateCreditMemo(ctx, memo.id, { ...input, lines: [{ ...input.lines[0], quantity: 2 }] });
+    expect(await qtyOnHand(free.id)).toBe('2.0000');
+
+    await voidCreditMemo(ctx, memo.id);
+    expect(await qtyOnHand(free.id)).toBe('0.0000');
+    expect(await balanceOf('1300')).toBe(invBefore);
+    await assertBalanced();
   });
 });

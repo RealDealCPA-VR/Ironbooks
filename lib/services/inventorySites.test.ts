@@ -20,7 +20,7 @@ import { createItemReceipt, voidItemReceipt } from './itemReceipts';
 import { createSalesReceipt, voidSalesReceipt } from './salesReceipts';
 import { createCreditMemo, voidCreditMemo } from './creditMemos';
 import { createItem, updateItem, findItemByBarcode } from './items';
-import { setBom, buildAssembly } from './assemblies';
+import { setBom, buildAssembly, createPendingBuild, finalizePendingBuild } from './assemblies';
 import { physicalCount } from './inventoryOps';
 import {
   createBin,
@@ -459,6 +459,27 @@ describe('Advanced Inventory: sites, bins, transfers, serial/lot, barcodes', () 
 
       const history = await transactionsBySerialLot(ctx, { lotNumber: 'L-100' });
       expect(history.rows.map((r) => r.quantity)).toEqual(['10.0000', '-4.0000']);
+      await assertInvariants();
+    });
+
+    // Gap audit G14: what the Build Assemblies screen now sends. A build whose component is
+    // lot-tracked is refused unless it names the lot; Build and Finalize both take it per component.
+    it('a build with a lot-tracked component needs the lot, on Build and on Finalize of a pending build', async () => {
+      const kit = await seedItem({ name: 'Syrup Kit' });
+      await setBom(ctx, kit, [{ componentItemId: syrup, quantity: 2 }]);
+      // The screen used to send no component detail: refused.
+      await expect(buildAssembly(ctx, { assemblyItemId: kit, quantity: 1 })).rejects.toMatchObject({ code: 'VALIDATION' });
+      await buildAssembly(ctx, { assemblyItemId: kit, quantity: 1, components: [{ componentItemId: syrup, lotNumber: 'L-100' }] });
+      expect(await siteQty(kit, mainId)).toBe('1.0000');
+
+      const pending = await createPendingBuild(ctx, { assemblyItemId: kit, quantity: 1, date: new Date('2026-03-04') });
+      await expect(finalizePendingBuild(ctx, pending.id)).rejects.toMatchObject({ code: 'VALIDATION' });
+      const done = await finalizePendingBuild(ctx, pending.id, { components: [{ componentItemId: syrup, lotNumber: 'L-100' }] });
+      expect(done.status).toBe('built');
+      expect(await siteQty(kit, mainId)).toBe('2.0000');
+      // 6 of L-100 were left after the invoice; two builds used 2 each.
+      const stock = await serialLotInStock(ctx, { itemId: syrup });
+      expect(stock.lots.find((l) => l.lotNumber === 'L-100')?.quantity).toBe('2.0000');
       await assertInvariants();
     });
 

@@ -696,7 +696,26 @@ export async function deactivateLoan(ctx: ServiceContext, id: string) {
       .set({ isActive: false, updatedAt: new Date() })
       .where(eq(loans.id, id))
       .returning();
-    await writeAudit(tx, { action: 'update', entityType: 'loan', entityId: id, oldValues: { isActive: true }, newValues: { isActive: false } });
+    // The state it really had: removing a loan that was already removed must not log it as active.
+    await writeAudit(tx, { action: 'update', entityType: 'loan', entityId: id, oldValues: { isActive: existing.isActive }, newValues: { isActive: false } });
+    return loan;
+  });
+}
+
+/** Put a removed loan back in the Loan Manager (Show removed loans > Restore). */
+export async function reactivateLoan(ctx: ServiceContext, id: string) {
+  const [existing] = await ctx.db
+    .select()
+    .from(loans)
+    .where(and(eq(loans.companyId, ctx.companyId), eq(loans.id, id)));
+  if (!existing) throw notFound('Loan');
+  return inTransaction(ctx, async (tx) => {
+    const [loan] = await tx.db
+      .update(loans)
+      .set({ isActive: true, updatedAt: new Date() })
+      .where(eq(loans.id, id))
+      .returning();
+    await writeAudit(tx, { action: 'update', entityType: 'loan', entityId: id, oldValues: { isActive: existing.isActive }, newValues: { isActive: true } });
     return loan;
   });
 }

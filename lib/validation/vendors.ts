@@ -62,5 +62,11 @@ export const createVendorSchema = vendorFieldsSchema.extend({
 });
 export type CreateVendorBody = z.infer<typeof createVendorSchema>;
 
-export const updateVendorSchema = vendorFieldsSchema.partial();
+export const updateVendorSchema = vendorFieldsSchema.partial().extend({
+  /** Only `true`: making a vendor inactive is the DELETE (it needs the right to delete). */
+  isActive: z
+    .literal(true)
+    .optional()
+    .describe('Send true to make an inactive vendor active again. To make a vendor inactive, use DELETE instead.'),
+});
 export type UpdateVendorBody = z.infer<typeof updateVendorSchema>;

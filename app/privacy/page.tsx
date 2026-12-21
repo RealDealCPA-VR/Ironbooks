@@ -60,7 +60,9 @@ const MODES: { id: Mode; title: string; body: string; icon: typeof WifiOff }[] =
   {
     id: 'offline',
     title: 'Offline',
-    body: 'Nothing leaves this computer. Email, AI and update checks are all off.',
+    // lib/net/policy.ts lets loopback through in every mode, so a model on this computer still works.
+    body:
+      'Nothing leaves this computer. Only programs on this computer itself can be reached, so an AI model in Ollama or LM Studio here keeps working; cloud and network AI, mail servers on other computers or online, and update checks are off.',
     icon: WifiOff,
   },
   {

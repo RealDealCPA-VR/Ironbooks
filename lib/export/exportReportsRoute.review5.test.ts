@@ -4,6 +4,7 @@
  * building the Content-Disposition header threw. The file downloads with a UTF-8 name instead.
  */
 import { describe, expect, it, vi } from 'vitest';
+import AdmZip from 'adm-zip';
 import { NextRequest } from 'next/server';
 
 vi.mock('@/lib/context', () => ({ getServerContext: vi.fn(async () => ({ db: null, companyId: 'x', userId: 'u' })) }));
@@ -30,5 +31,27 @@ describe('export file names', () => {
   it('a plain name is unchanged', async () => {
     const res = await post('profit-loss');
     expect(res.headers.get('content-disposition')).toContain('filename="profit-loss.xlsx"');
+  });
+});
+
+describe('report notes', () => {
+  it('the notes sent with the table are in the file', async () => {
+    const res = await POST(
+      new NextRequest('http://localhost/api/export/reports', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          format: 'xlsx',
+          filename: 'general-ledger',
+          title: 'General Ledger',
+          columns: [{ header: 'A' }],
+          rows: [['1']],
+          notes: ['Only the first 50,000 lines were included. Choose a shorter date range.'],
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const sheet = new AdmZip(Buffer.from(await res.arrayBuffer())).getEntry('xl/worksheets/sheet1.xml')!.getData().toString('utf-8');
+    expect(sheet).toContain('Only the first 50,000 lines were included. Choose a shorter date range.');
   });
 });

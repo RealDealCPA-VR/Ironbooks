@@ -17,13 +17,11 @@ import { type ServiceContext, notFound, validation, writeAudit } from './_base';
 import { requireActivity } from './access';
 import { getCompany, getPreferences } from './company';
 import { getHomeCurrencyCode } from './currencies';
-import { emailNotSetUpError, isConfigured, sendMail } from './email';
+import { emailNotReadyError, isConfigured, sendMail } from './email';
 import { effectsAbout } from '@/lib/effects';
-import { senderMergeFields } from './emailSettings';
+import { recipientProblem, senderMergeFields } from './emailSettings';
 import { getPurchaseOrder } from './purchaseOrders';
 import { assertNotSandbox } from './sandboxState';
-
-const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 
 function isoDay(d: Date | string | null | undefined): string {
   if (!d) return '';
@@ -76,18 +74,31 @@ export async function emailPurchaseOrder(
   if (typeof poId !== 'string' || !/^[0-9a-f-]{36}$/i.test(poId)) throw notFound('Purchase order');
   assertNotSandbox('Email');
   requireActivity(ctx, 'vendors.purchase_orders', 'print');
-  if (!(await isConfigured(ctx))) throw emailNotSetUpError();
+  // Not set up, or set up with a password typed on another computer: each says so (F55-05).
+  if (!(await isConfigured(ctx))) throw await emailNotReadyError(ctx);
   const po = await getPurchaseOrder(ctx, poId);
+  // A voided purchase order is no longer an order: it is not sent to the vendor as one.
+  if (po.status === 'void') {
+    throw validation('This purchase order is void, so it is not emailed. Print it if you need a copy: it prints marked VOID.');
+  }
   const [vendor] = await ctx.db
     .select({ displayName: vendors.displayName, email: vendors.email })
     .from(vendors)
     .where(and(eq(vendors.companyId, ctx.companyId), eq(vendors.id, po.vendorId)));
   const vendorName = vendor?.displayName ?? 'Vendor';
-  const recipient = (typeof to === 'string' && to.trim()) || vendor?.email || '';
+  const typed = typeof to === 'string' && to.trim() !== '';
+  const recipient = (typed && (to as string).trim()) || vendor?.email?.trim() || '';
   if (!recipient) {
     throw validation(`There is no email address for ${vendorName}. Type one in, or add it to the vendor record.`);
   }
-  if (!EMAIL_RE.test(recipient)) throw validation('That email address does not look right.');
+  // One recipient (lib/services/emailSettings.ts recipientProblem), typed or on the vendor's
+  // record: no comma or semicolon, and none of the characters the mailer reads as a name, a comment
+  // or another address ("a(b)@acme.com" reaches a@acme.com), so the order goes where the message
+  // and the audit trail say it went. An agent's must be a plain address.
+  const problem = recipientProblem(ctx, recipient, 'one');
+  if (problem) {
+    throw validation(typed ? problem : `The email address on ${vendorName}'s record cannot be used: ${problem}`);
+  }
   const { bytes, number } = await buildPurchaseOrderPdf(ctx, poId, templateId);
   const { subject, text } = await purchaseOrderEmailText(ctx, {
     number: String(number),

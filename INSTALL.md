@@ -1,8 +1,9 @@
 # Installing Ironbooks (desktop)
 
-You do **not** need Node, a terminal, or the dev server to use the app. There are two ways to get a
-clickable desktop icon. Both run the fully self-contained app (it starts its own local server +
-embedded database internally).
+On Windows you do **not** need Node, a terminal, or the dev server to use the app. There are two
+ways to get a clickable desktop icon; for a Mac or Linux, see
+[macOS and Linux](#macos-and-linux-build-it-yourself). Both run the fully self-contained app (it
+starts its own local server + embedded database internally).
 
 ## Option A — Installer (recommended; creates a Desktop icon)
 
@@ -32,6 +33,33 @@ Use **`Ironbooks-1.8.15.exe`** (the portable build). Double-click to run it dire
 installed. To get an icon, right-click it → *Send to → Desktop (create shortcut)*, or drag it to the
 taskbar to pin it.
 
+The portable file is not updated in place. To move to a new version, download the new portable
+`Ironbooks-<version>.exe` from the [latest release](https://github.com/RealDealCPA-VR/Ironbooks/releases/latest)
+and use it instead of the old one; your company files are not inside it and stay where they are.
+
+## macOS and Linux (build it yourself)
+
+There is no download for macOS or Linux yet: each release has the Windows files only. Build the app
+on the Mac or Linux computer you will use it on (each system builds its own kind of file). You need
+[Node.js](https://nodejs.org) 24, the version the release build uses, and Git:
+
+```bash
+git clone https://github.com/RealDealCPA-VR/Ironbooks.git
+cd Ironbooks
+npm install --legacy-peer-deps
+npm run desktop:dist     # a Mac makes a .dmg in release/; Linux makes an .AppImage and a .deb there
+```
+
+- **Mac:** open the `.dmg` and drag Ironbooks to Applications.
+- **Linux:** make the `.AppImage` executable (`chmod +x`) and run it, or install the `.deb`
+  (`sudo apt install ./release/<the .deb file>`).
+- A copy you build does not update itself, as the releases have no macOS or Linux files. To move
+  to a new version, run `git pull` and build again; your company files are not inside the app and
+  stay where they are.
+- The working copy, safety copies, automatic backups and settings described below are in
+  `~/Library/Application Support/Ironbooks` on a Mac and `~/.config/Ironbooks` on Linux, instead of
+  the `AppData` folders.
+
 ## Where your data lives
 
 Your books are in the **company file** you chose when you made it (File > New Company): one file,
@@ -51,7 +79,12 @@ Ironbooks also keeps, on this computer:
   window position). Company files made by versions before the single-file format are in
   `AppData\Roaming\Ironbooks\companies\` (or `AppData\Roaming\BookKeeper AI\` for very old installs).
 
-Nothing leaves your machine. **To back up:** File > Back Up Company… > **Back up now** (choose a
+Your company data stays on your computer, or wherever you keep the company file: Ironbooks never
+stores it in the cloud. What can go out is listed in [PRIVACY.md](./PRIVACY.md): the check for app
+updates, which is on by default and sends only the app version and platform, and AI, email and the
+other services only once you turn them on.
+
+**To back up:** File > Back Up Company… > **Back up now** (choose a
 backup folder on a USB drive or another disk first), or copy the `.ironbooks` file itself while it is
 closed in Ironbooks.
 
@@ -59,7 +92,7 @@ closed in Ironbooks.
 
 ```bash
 npm install
-npm run desktop:dist     # produces release/Ironbooks-Setup-<version>.exe + the portable Ironbooks-<version>.exe
+npm run desktop:dist     # on Windows: release/Ironbooks-Setup-<version>.exe + the portable Ironbooks-<version>.exe
 ```
 
 - The installer is **code-signed** if you set `CSC_LINK` / `CSC_KEY_PASSWORD` (see SIGNING.md).

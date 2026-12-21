@@ -47,6 +47,8 @@ import { ServiceError, inTransaction, writeAudit } from './_base';
 import { balanceSheetCashBasis } from './balanceSheetCashBasis';
 import { LedgerIntegrityError } from './ledgerAssert';
 import { balanceSheet, trialBalance } from './reports';
+import { agingSummary } from './reportsAging';
+import type { ReportParams } from '@/lib/validation/reports';
 
 export interface IntegrityCheck {
   name: string;
@@ -292,6 +294,63 @@ async function checkARControl(ctx: ServiceContext): Promise<IntegrityCheck> {
 }
 
 // ---------------------------------------------------------------------------
+// Check 3b: the A/P control accounts == what the vendors are owed.
+// ---------------------------------------------------------------------------
+export const AP_CONTROL_CHECK = 'A/P control account matches open bills';
+
+/**
+ * Accounts Payable had no check at all: an amount on it that no bill, credit, payment or named
+ * General Journal line explains went unreported, while the same thing on Accounts Receivable
+ * failed Verify Data. The vendor side is the A/P aging report's own total (every open bill,
+ * credit, unapplied payment and General Journal item, foreign ones at their home value), which
+ * is what the month-end close ties to the same accounts (monthEndClose.ts stepAging).
+ */
+async function checkAPControl(ctx: ServiceContext): Promise<IntegrityCheck> {
+  const name = AP_CONTROL_CHECK;
+  const apAccounts = await ctx.db
+    .select({ id: accounts.id, balance: accounts.balance })
+    .from(accounts)
+    .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.type, 'liability'), eq(accounts.subtype, 'accounts_payable')));
+  if (apAccounts.length === 0) {
+    return { name, ok: true, detail: 'No Accounts Payable account — check skipped.' };
+  }
+  const apBalance = apAccounts.reduce((sum, a) => sum.plus(Money.of(a.balance)), Money.zero());
+
+  // As of the end of time: the account balance counts every posted entry, post-dated ones too.
+  const report = await agingSummary(ctx, { asOf: '9999-12-31' } as ReportParams, 'ap');
+  const grand = report.rows.find((r) => r.id === 'ag:grand');
+  const owed = Money.of((grand?.cells.total as string | null) ?? 0);
+
+  if (Money.round2(apBalance).equals(Money.round2(owed))) {
+    return { name, ok: true, detail: `A/P balance (${toAmountString(apBalance)}) matches the open bills, credits and General Journal items.` };
+  }
+
+  const [unnamed] = await ctx.db
+    .select({ n: sql<number>`COUNT(*)` })
+    .from(journalEntryLines)
+    .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
+    .where(
+      and(
+        eq(journalEntries.companyId, ctx.companyId),
+        eq(journalEntries.status, 'posted'),
+        inArray(journalEntryLines.accountId, apAccounts.map((a) => a.id)),
+        generalJournalSourceSql(),
+        sql`${journalEntryLines.entityId} IS NULL`,
+      ),
+    );
+  const unnamedCount = Number(unnamed?.n ?? 0);
+  const hint =
+    unnamedCount > 0
+      ? ` ${unnamedCount} journal entry line(s) on Accounts Payable have no vendor name. Reverse each one and re-enter it with the vendor in the Name column.`
+      : ' Open the A/P Aging Summary to see what each vendor is owed, and the Accounts Payable register for an entry that names no vendor.';
+  return {
+    name,
+    ok: false,
+    detail: `A/P balance ${toAmountString(apBalance)} does not match the open bills, credits and General Journal items (${toAmountString(owed)}; difference ${toAmountString(apBalance.minus(owed))}).${hint}`,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Check 4: No journal_entry_lines reference an account from another company.
 // ---------------------------------------------------------------------------
 async function checkCrossCompanyLines(ctx: ServiceContext): Promise<IntegrityCheck> {
@@ -329,6 +388,7 @@ export async function verifyIntegrity(ctx: ServiceContext): Promise<IntegrityRes
     checkEntriesBalanced(ctx),
     checkCachedBalances(ctx),
     checkARControl(ctx),
+    checkAPControl(ctx),
     checkCrossCompanyLines(ctx),
     checkLedgerGuards(ctx),
   ]);
@@ -382,6 +442,11 @@ export const LEDGER_GUARD_TRIGGERS: Record<string, string> = {
       // drizzle/0067_r5_inventory.sql — items get an edited_at version that stock postings
       // (quantity on hand / average cost) do not move.
       'items',
+      // drizzle/0101_bank_versions.sql — bank feed lines and reconciliations.
+      'bank_transactions',
+      'reconciliations',
+      // drizzle/0108_expense_report_version.sql — expense reports (Undo's version check).
+      'expense_reports',
     ].map((t) => [`bka_version_${t}`, `Record locking: changes to ${t.replace(/_/g, ' ')} are detected`]),
   ),
 };
@@ -675,7 +740,13 @@ async function computeInvoiceFixes(ctx: ServiceContext): Promise<InvoiceFix[]> {
     const billedBase = Money.round2(Money.of(inv.total).minus(Money.of(inv.retainageAmount ?? 0)));
     const newBalance = Money.round2(billedBase.minus(Money.of(inv.amountPaid)));
     const newBalanceDue = toAmountString(Money.abs(newBalance)); // guard tiny negative rounding
-    const newStatus = newBalance.lessThanOrEqualTo(0)
+    // An invoice for nothing (a zero total, nothing paid) is saved as open: postedStatus in
+    // invoices.ts calls an invoice paid only once a payment exists. Either status is right for
+    // it, so it is left as it is. It used to be reported as "should be paid" on every run.
+    const nothingOwedOrPaid = newBalance.lessThanOrEqualTo(0) && !Money.isPositive(inv.amountPaid);
+    const newStatus = nothingOwedOrPaid && (inv.status === 'open' || inv.status === 'overdue' || inv.status === 'paid')
+      ? inv.status
+      : newBalance.lessThanOrEqualTo(0)
       ? 'paid'
       : Money.isPositive(inv.amountPaid)
         ? 'partial'

@@ -223,9 +223,10 @@ describe('main.js: people come first', () => {
 
   it('closing always finishes: a save that fails leaves the file marked unsaved for the next person', () => {
     const body = fnBody('async function closeOpenCompanyFile()');
-    expect(body).toMatch(/if \(agentServiceHidden\) \{[^}]*companyLock\.heartbeat\(openFile\.lock, \{ unsavedSince: new Date\(\)\.toISOString\(\) \}\);\n\s+return true;/);
+    // (The same quiet close serves a Windows sign-out or shutdown: test/sessionEnd.gf-B230.test.ts.)
+    expect(body).toMatch(/if \(agentServiceHidden \|\| sessionEnding\) \{[^}]*companyLock\.heartbeat\(openFile\.lock, \{ unsavedSince: new Date\(\)\.toISOString\(\) \}\);\n\s+return true;/);
     // The save is still tried first, exactly as for a person.
-    before(body, "'/api/company-file/close'", 'if (agentServiceHidden) {');
+    before(body, "'/api/company-file/close'", 'if (agentServiceHidden || sessionEnding) {');
   });
 
   it('quitting goes through the normal close: backup, save into the company file, release', () => {

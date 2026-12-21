@@ -55,7 +55,7 @@ import { canSeeTodoLink } from './todos';
 import { requireFileAdmin, requirePermission } from './access';
 import { isConfigured as emailIsConfigured, sendMail } from './email';
 import { effectsAbout } from '@/lib/effects';
-import { EMAIL_NOT_SET_UP_MESSAGE, recipientProblem, senderMergeFields } from './emailSettings';
+import { EMAIL_NOT_SET_UP_MESSAGE, emailSetupState, passwordNotHereError, recipientProblem, senderMergeFields } from './emailSettings';
 import { backupFolderIgnoredHere, lastFullBackup, readBackupHistory, readBackupSettings } from './backupHistory';
 import { runVersionedBackup } from './backupSchedule';
 import { buildInvoicePdf } from '@/lib/pdf/forms';
@@ -124,6 +124,11 @@ export interface AttentionResult {
   accountOptions: AccountOption[];
   /** Whether outgoing email (SMTP) is set up on this computer. */
   emailConfigured: boolean;
+  /**
+   * Not configured only because the mail password was typed on another computer (gap audit
+   * F55-05): the reminder panel says to type it once here, not that email is not set up.
+   */
+  emailPasswordNotHere?: boolean;
   /** The company's home currency (amounts are in it unless the item's data.currency says otherwise). */
   homeCurrency: string;
 }
@@ -802,7 +807,7 @@ const backupSource: Source = async ({ ctx, today, companyCreatedAt, dataDir, tim
     }
   }
   // Backup history is kept by lib/services/backupHistory.ts (every manual, scheduled, quit-time
-  // and Back up now copy of the whole file).
+  // and Back up now copy of the whole file). The backup_log table from 0054 is retired: not read.
   const newestFull = lastFullBackup(readBackupHistory(dataDir));
   const last = instantDay(newestFull?.at ?? null, timeZone);
   const since = last ?? instantDay(companyCreatedAt, timeZone) ?? today;
@@ -1026,6 +1031,7 @@ export async function getAttention(ctx: ServiceContext, opts: AttentionOptions =
       .orderBy(asc(accounts.code));
   }
 
+  const emailConfigured = opts.countOnly ? false : await emailIsConfigured(ctx);
   return {
     asOf: today,
     items: visible,
@@ -1034,7 +1040,8 @@ export async function getAttention(ctx: ServiceContext, opts: AttentionOptions =
     hiddenCount,
     ...(opts.includeHidden ? { hidden: hidden.sort(compareItems) } : {}),
     accountOptions,
-    emailConfigured: opts.countOnly ? false : await emailIsConfigured(ctx),
+    emailConfigured,
+    emailPasswordNotHere: !opts.countOnly && !emailConfigured && (await emailSetupState(ctx)) === 'password_not_here',
     homeCurrency,
   };
 }
@@ -1170,6 +1177,9 @@ export async function sendPaymentReminder(
     throw validation(typed ? problem : `The email address on ${inv.customerName}'s record cannot be used: ${problem}`);
   }
   if (!(await emailIsConfigured(ctx))) {
+    // A mail server whose password was typed on another computer is set up: say to type it once
+    // here, not that email is not set up (gap audit F55-05).
+    if ((await emailSetupState(ctx)) === 'password_not_here') throw passwordNotHereError();
     throw validation(EMAIL_NOT_SET_UP, undefined, [
       { id: 'email.setup', label: 'Set up email', kind: 'navigate', href: '/settings?tab=sendForms' },
     ]);

@@ -1,6 +1,6 @@
 /**
  * Zod schemas for /api/budgets — mirror the inline input types of
- * createBudget / setBudgetLine (lib/services/budgets.ts).
+ * createBudget / setBudgetLine / renameBudget (lib/services/budgets.ts).
  */
 import { z } from 'zod';
 import { zDecimal, zUuid } from './helpers';
@@ -43,6 +43,17 @@ export const setBudgetLineSchema = z.object({
   classId: zUuid.nullish().describe('Id of a class (class list) when budgeting by class.'),
 });
 export type SetBudgetLineBody = z.infer<typeof setBudgetLineSchema>;
+
+/** PUT /api/budgets/:id — rename a budget or forecast (renameBudget). */
+export const renameBudgetSchema = z.object({
+  name: z
+    .string({ required_error: 'name is required', invalid_type_error: 'name must be text' })
+    .trim()
+    .min(1, 'Budget name is required')
+    .max(255, 'Budget name is too long (255 characters at most).')
+    .describe('New name of the budget or forecast; its amounts, year and type stay as they are.'),
+});
+export type RenameBudgetBody = z.infer<typeof renameBudgetSchema>;
 
 /** POST /api/budgets/:id/fill-from-actuals — QB "Create budget from previous year's actual data". */
 export const fillBudgetSchema = z.object({

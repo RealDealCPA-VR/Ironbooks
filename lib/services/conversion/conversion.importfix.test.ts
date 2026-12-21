@@ -29,7 +29,7 @@ import { postSetupOpeningBalances } from '../setupOpeningBalances';
 import { SAMPLE_GL, fxEnding, trialBalanceCsv } from '@/test/fixtures/qbGlFixtures';
 import { SAMPLE_OPEN_INVOICES, conversionSampleFiles, sampleListsIif } from '@/test/fixtures/conversionSample';
 import { renderReportCardPdf } from './reportCard';
-import { conversionQuestions, runConversion, type ConversionFile } from './run';
+import { runConversion, type ConversionFile, type ConversionQuestions } from './run';
 import { previewTbOpening, runTbOpening } from './trialBalanceOpening';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-importfix-conversion');
@@ -40,6 +40,8 @@ const AS_OF = '2024-03-31';
 /** A day after the Trial Balance date. */
 const LATER = '2024-06-01';
 const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+/** The questions a stopped conversion carries in its error's details (as the screen reads them). */
+const conversionQuestions = (details: unknown) => (details as { questions?: ConversionQuestions } | null | undefined)?.questions ?? null;
 
 const FILES: ConversionFile[] = conversionSampleFiles().map((f) => ({ name: f.name, bytes: enc(f.text) }));
 

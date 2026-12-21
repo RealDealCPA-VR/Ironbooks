@@ -1,15 +1,15 @@
 /**
  * GET /api/reports/1099-xml?year=YYYY
  *
- * Returns a 1099-NEC XML e-file for all eligible vendors (is_1099 = true,
- * NEC box 1 at or above the year's threshold: $600; $2,000 from 2026) in the requested calendar year.
+ * Returns the 1099-NEC data file (XML) for all eligible vendors (is_1099 = true,
+ * NEC box 1 at or above the year's threshold, lib/form1099Threshold.ts) in the requested calendar year.
  *
  * Response headers:
  *   Content-Type: application/xml
  *   Content-Disposition: attachment; filename="1099-nec-<year>.xml"
  *
- * Transmission to the IRS FIRE system is external to this endpoint.
- * Upload the downloaded file at https://fire.irs.gov using your TCC.
+ * The file is the app's own layout, for checking the figures or handing to an accountant or a
+ * filing service. It is NOT a file the IRS accepts as it is, and nothing is sent to the IRS.
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

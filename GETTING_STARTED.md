@@ -1,7 +1,7 @@
 > **⚠️ HISTORICAL DOCUMENT — December 2025 planning; do NOT follow these setup steps.**
 > The instructions below target a cloud Neon/NextAuth stack that was never built.
 > The app shipped instead as an offline **Electron + PGlite** desktop application.
-> For actual setup see [README.md](README.md) and [INSTALL.md](INSTALL.md); for the roadmap see [TODO.md](TODO.md).
+> For actual setup see [README.md](README.md) and [INSTALL.md](INSTALL.md); for open work see [PARITY.md](PARITY.md).
 
 # Getting Started with Ironbooks
 

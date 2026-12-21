@@ -13,7 +13,13 @@ test company, not your real books.
 - [ ] Ironbooks 1.8.15 is installed on both PCs (Help > About shows 1.8.15).
 - [ ] Both PCs can open the shared folder in File Explorer and create a file in it.
 - [ ] On PC A: File > New Company, save it in the shared folder as **Field Test.ironbooks**.
-- [ ] Set up the Admin user name, password and challenge question when asked. Write the password down.
+- [ ] Set up the Admin user name, password and challenge question when asked. Leave **Protect this
+  company file with passwords** ticked (the default). The answer must be at least 10 characters
+  with some variety, like a short phrase ("pip the gray cat"): a shorter one is refused while
+  protection is on, because only a strong answer can open the encrypted file in section 6. Write
+  the password and the answer down.
+- [ ] The recovery key is shown next, once. Choose **Print…** or **Save to a File…**, tick that you
+  kept it, and keep it for section 6.
 - [ ] On PC A: Company > Users & Roles, add a second user (for example **Bob**) with a password, for PC B to use.
 - [ ] In File Explorer, `Field Test.ironbooks` is one file in the shared folder.
 
@@ -36,6 +42,10 @@ PC A stays in Field Test the whole time.
 - [ ] On PC B, ask to come in again. On PC A, choose **Let Them In** (leave the checkbox clear).
 - [ ] If Windows on PC A asks whether Ironbooks may use the network, choose **Allow** for private
   networks. Note whether it asked.
+- [ ] PC B shows "Check the host computer before joining" with a **Connection code** (the first
+  time this PC joins Field Test). On PC A, File > Multi-user status shows the same connection
+  code. If it matches, choose **The code matches — Join** on PC B; if it does not, choose
+  **Cancel** and write down both codes.
 - [ ] PC B restarts Ironbooks connected to PC A and shows the sign-in box for Field Test. Bob
   signs in with his own password.
 - [ ] On PC A, enter an invoice for $100. On PC B, open the invoice list: the $100 invoice is there.
@@ -103,9 +113,15 @@ Nothing typed should be lost, and the file on the server should never be damaged
 - [ ] It asks for a user name and password before showing anything, and names the company and
   the file's location.
 - [ ] A wrong password is refused. The Admin password from section 1 works.
-- [ ] Choose **I forgot my password**: it asks the Admin's challenge question, and the right
-  answer lets you set a new password.
-- [ ] Open the original on the server again: the password you just changed in the copy did not
+- [ ] Close the copy and open it again. Choose **I forgot my password**: it asks the Admin's
+  challenge question, and the answer from section 1 lets you set a new password. This works on
+  PC B because PC B has saved Field Test before (section 4). On a computer that has never had the
+  file open, the challenge question can't open the protected file: it says the file opens there
+  only with a user name and password or with its recovery key.
+- [ ] Close the copy and open it again. Choose **Use the recovery key**: the recovery key from
+  section 1, the Admin's user name and a new password set that Admin's password, and the Admin
+  can sign in with it.
+- [ ] Open the original on the server again: the passwords you just changed in the copy did not
   change there (each file keeps its own users).
 
 ## 7. Keyboard
@@ -137,8 +153,9 @@ Use a PC that has never had Ironbooks, if you have one.
   (Windows Security > App & browser control) is On.
 - [ ] The installer finishes without errors, and Ironbooks opens to the welcome screen.
 - [ ] Double-clicking a `.ironbooks` file in File Explorer opens it in Ironbooks.
-- [ ] Once the winget listing is approved, `winget install RealDealCPA-VR.Ironbooks` in a terminal
-  installs it with no Windows warning.
+- [ ] Only if `winget search RealDealCPA-VR.Ironbooks` finds it (Ironbooks is not in winget yet:
+  `packaging/winget/README.md` says where the listing stands), `winget install
+  RealDealCPA-VR.Ironbooks` in a terminal installs it with no Windows warning.
 - [ ] Help > Check for Updates says Ironbooks is up to date.
 
 ## 9. When something doesn't match

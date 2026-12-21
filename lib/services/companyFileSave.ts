@@ -358,10 +358,13 @@ async function assertLockStillOurs(s: SaveState): Promise<void> {
     return;
   }
   if (!owner) {
+    const where = path.dirname(s.file);
+    // The folder itself cannot be seen: the network to the file server dropped (or the drive was
+    // disconnected). Nothing is wrong with the lock record, so say what is.
+    if (!fs.existsSync(where)) throw Object.assign(new Error(friendlyIoError({ code: 'ENOENT' }, s.file)), { code: 'LOCK_UNCONFIRMED' });
     // Several saves in a row: it is not a passing hiccup (a damaged lock record after a file-server
     // power cut, say), and nothing repairs it by itself — say so instead of "just now".
     s.lockUnconfirmed = (s.lockUnconfirmed ?? 0) + 1;
-    const where = path.dirname(s.file);
     throw Object.assign(
       new Error(
         s.lockUnconfirmed >= 3
@@ -485,7 +488,27 @@ async function doSave(s: SaveState, opts: { force?: boolean; final?: boolean }):
   }
 
   // Still ours? (A computer that slept past the lock's stale time may have lost it.)
-  await assertLockStillOurs(s);
+  try {
+    await assertLockStillOurs(s);
+  } catch (err) {
+    // Not confirmed (the shared folder cannot be reached, say): this save waits, recorded as a
+    // save that failed while writing is (below), so the title bar says why instead of showing
+    // "Saving soon" for as long as it lasts. Taken over: assertLockStillOurs has set 'lost' (and a
+    // file already taken over stays 'lost'). Only what is really here and not in the company file is
+    // recorded as unsaved, as for a take-over: a close with nothing changed must not leave a working
+    // copy that the next open keeps apart as an "unsaved changes" copy.
+    if ((err as { code?: string })?.code === 'LOCK_UNCONFIRMED' && s.status !== 'lost') {
+      s.lastSaveEndedAt = Date.now();
+      const fp = currentFingerprint(s.dataDir);
+      const lsn = await currentLsn(s);
+      if (fp !== s.savedFingerprint || s.unsavedSince !== null || (lsn !== null && lsn !== baselineLsn(s))) {
+        noteUnsaved(s, Date.now(), fp !== s.savedFingerprint);
+      }
+      s.status = 'error';
+      s.error = (err as Error).message;
+    }
+    throw err;
+  }
 
   // Nothing to do? Only when it is certain: the database was never opened in this process, or its
   // write position is exactly where the last save left it (an unknown position counts as changed,

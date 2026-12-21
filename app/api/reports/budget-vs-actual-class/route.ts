@@ -5,6 +5,11 @@
  *
  * Query params:
  *   budgetId  UUID — required.
+ *
+ * No screen calls this route (gap audit F19-12): Budget vs. Actual on screen runs the standard
+ * report budget-vs-actual-report (StdReportView), one class at a time. It stays for agents (agent
+ * operation reports.budget-vs-actual-class), which see every class at once here;
+ * legacyReportRoutes.gf-B072.test.ts keeps each class's numbers equal to that report's.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

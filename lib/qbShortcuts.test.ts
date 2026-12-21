@@ -309,4 +309,20 @@ describe("QuickBooks Desktop's shortcut list", () => {
     expect(desk.flatMap((g) => g.rows)).toHaveLength(done.length);
     expect(desk.map((g) => g.id)).toEqual(QB_SHORTCUT_GROUPS.map((g) => g.id));
   });
+
+  // Gap audit F35-06: the row said a company file "always opens on the Home page", while
+  // Preferences > Desktop View can reopen the page you left (lib/startPage.ts).
+  it('"Hold Alt while opening" names the start-page preference as the settings screen shows it', async () => {
+    const row = QB_SHORTCUTS.find((r) => r.keys === 'Hold Alt while opening')!;
+    expect(row.status).toBe('na');
+    expect(row.ironbooks).not.toMatch(/always opens on the Home page/);
+    const { FIELD_META } = await import('./preferenceFields');
+    const options = Object.fromEntries(FIELD_META.startPage.options ?? []);
+    expect(row.ironbooks).toContain('opens on the Home page, or on the page you left');
+    expect(options.last).toBeTruthy();
+    expect(row.ironbooks).toContain(`"${options.last}"`);
+    const settings = fs.readFileSync(path.resolve(process.cwd(), 'app/settings/page.tsx'), 'utf8');
+    expect(settings).toContain("label: 'Desktop View'");
+    expect(row.ironbooks).toContain('Preferences > Desktop View');
+  });
 });

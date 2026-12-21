@@ -7,7 +7,8 @@
  * File > New Company all land here, and Help > "Run setup interview" (and the command palette)
  * opens it again for the company that is open. "Skip for now" is always offered.
  *
- * Step 1 — Welcome (+ "Coming from QuickBooks Desktop?" link to /qb-import)
+ * Step 1 — Welcome (+ "Coming from QuickBooks Desktop?" link to /qb-import and the privacy line,
+ *          components/PrivacyNote.tsx)
  * Step 2 — Company information: name, legal name, address, phone, email, EIN (used on invoices,
  *          W-2 and 1099), home currency
  * Step 3 — Industry (picks the starter chart of accounts)
@@ -19,7 +20,8 @@
  * Step 7 — Opening balances (optional, QB EasyStep "Add your bank accounts"): bank, credit card,
  *          loan and other accounts, what customers owe you and what you owe vendors, as of the
  *          day before the start date; each is balanced through Opening Balance Equity
- * Step 8 — Review (the summary is built from the values that will be saved) and finish
+ * Step 8 — Review (the summary is the server's: what Finish will save, including what a re-run
+ *          keeps as set in Preferences) and finish
  *
  * Finishing POSTs the answers to /api/company/setup-interview, which applies them to the open
  * company in one transaction (lib/services/setupInterview.ts + setupOpeningBalances.ts).
@@ -46,6 +48,7 @@ import {
 } from 'lucide-react';
 import { Button, Card, Input, Select, Label, toast, toastError } from '@/components/ui';
 import { Help } from '@/components/Help';
+import PrivacyNote from '@/components/PrivacyNote';
 import { api } from '@/lib/client';
 import { resolveCompanyPreferences } from '@/lib/preferences';
 import { UNSAVED_WORK_ATTR } from '@/lib/shortcuts';
@@ -66,26 +69,12 @@ import {
   type InterviewAnswers,
   type SetupStep,
 } from '@/lib/onboarding';
+// One list with Preferences > Accounting, so every currency picked here can be shown there.
+import { HOME_CURRENCIES as CURRENCIES } from '@/lib/homeCurrencies';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-const CURRENCIES = [
-  { value: 'USD', label: 'USD — US Dollar ($)' },
-  { value: 'EUR', label: 'EUR — Euro (€)' },
-  { value: 'GBP', label: 'GBP — British Pound (£)' },
-  { value: 'CAD', label: 'CAD — Canadian Dollar (C$)' },
-  { value: 'AUD', label: 'AUD — Australian Dollar (A$)' },
-  { value: 'NZD', label: 'NZD — New Zealand Dollar (NZ$)' },
-  { value: 'JPY', label: 'JPY — Japanese Yen (¥)' },
-  { value: 'CHF', label: 'CHF — Swiss Franc (Fr)' },
-  { value: 'INR', label: 'INR — Indian Rupee (₹)' },
-  { value: 'MXN', label: 'MXN — Mexican Peso (MX$)' },
-  { value: 'BRL', label: 'BRL — Brazilian Real (R$)' },
-  { value: 'SGD', label: 'SGD — Singapore Dollar (S$)' },
-  { value: 'HKD', label: 'HKD — Hong Kong Dollar (HK$)' },
-];
 
 const STEPS = [
   { label: 'Welcome', icon: BookOpen },
@@ -515,6 +504,11 @@ function StepWelcome({ onNext, rerun }: { onNext: () => void; rerun: boolean }) 
         {rerun ? 'Start' : 'Start the interview'}
         <ChevronRight className="h-4 w-4" aria-hidden="true" />
       </Button>
+
+      {/* A new company's first screen after the Admin is set up says where the books and the AI
+          run (the same line as sign-in and the Admin setup); signed in now, so it links to the
+          Privacy & Network page. Not on a re-run: that company has been in use for a while. */}
+      {!rerun && <PrivacyNote signedIn className="w-full text-left border-t border-navy/10 pt-4" />}
     </div>
   );
 }
@@ -1004,7 +998,26 @@ function StepFinish({
       .then(setExisting)
       .catch(() => setExisting([]));
   }, []);
-  const preview = useMemo(() => buildSetupPlan(toAnswers(state), existing), [state, existing]);
+  const localPreview = useMemo(() => buildSetupPlan(toAnswers(state), existing), [state, existing]);
+  // What Finish will save, from the server: on a re-run it keeps settings chosen since in
+  // Preferences (default terms, purchase orders, pay period, the multiple currencies lock), which
+  // the plan built here can't know. The local plan shows until it answers (or if it can't).
+  const [serverPreview, setServerPreview] = useState<{ summary: string[]; accounts: { name: string }[] } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .post<{ summary: string[]; accounts: { name: string }[] }>('/api/company/setup-interview', { ...toAnswers(state), preview: true })
+      .then((p) => {
+        if (!cancelled && Array.isArray(p?.summary) && Array.isArray(p?.accounts)) setServerPreview(p);
+      })
+      .catch(() => {
+        /* the local plan stays */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state]);
+  const preview = serverPreview ?? localPreview;
   const bt = businessTypeOption(state.businessType);
   const entity = entityTypeOption(state.entityType);
   const balanceRows = useMemo(() => {

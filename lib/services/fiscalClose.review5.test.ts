@@ -17,6 +17,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { getDb, closeDb, type DB } from '@/lib/db';
 import { users, companies } from '@/lib/db/schema';
+import { eq } from 'drizzle-orm';
 import type { ServiceContext } from './_base';
 import { createAccount, findOrCreateOpeningBalanceEquity, getAccount } from './accounts';
 import { postJournalEntry } from './posting';
@@ -124,5 +125,38 @@ describe('year-end close (review round 5)', () => {
     expect(pl2024.netIncome).toBe('300.00');
     // Voiding the closing entry still works (the way to take a year-end close back).
     await voidEntry(ctx, closed.entry.id);
+  });
+
+  it('D: a close is refused when an earlier year was closed under another fiscal year end', async () => {
+    const [bank] = await db.query.accounts.findMany({ where: (a, { and, eq }) => and(eq(a.companyId, ctx.companyId), eq(a.code, '1000')) });
+    const [sales] = await db.query.accounts.findMany({ where: (a, { and, eq }) => and(eq(a.companyId, ctx.companyId), eq(a.code, '4000')) });
+    // 2024 is closed (test A) with a closing entry dated 2024-12-31. Sales follow in 2025.
+    await postJournalEntry(ctx, {
+      date: new Date('2025-03-01T00:00:00Z'),
+      description: 'Cash sale',
+      lines: [
+        { accountId: bank.id, debit: '90.00' },
+        { accountId: sales.id, credit: '90.00' },
+      ],
+    });
+    const setYearEnd = async (fiscalYearEnd: string) => {
+      const [row] = await db.select({ settings: companies.settings }).from(companies).where(eq(companies.id, ctx.companyId));
+      await db.update(companies).set({ settings: { ...(row.settings ?? {}), fiscalYearEnd } as never }).where(eq(companies.id, ctx.companyId));
+    };
+
+    // The fiscal year now ends June 30. Fiscal 2025 (Jul 2024 to Jun 2025) holds the 2024-12-31
+    // closing entry in its middle; fiscal 2024 (Jul 2023 to Jun 2024) was half closed by it.
+    await setYearEnd('06-30');
+    for (const fiscalYear of [2025, 2024]) {
+      await expect(yearEndClose(ctx, { fiscalYear })).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: expect.stringMatching(/closing entry \(CLOSE-2024\) is dated 2024-12-31.*ended on a different day/),
+      });
+    }
+
+    // Back on the calendar year: 2025 closes as usual.
+    await setYearEnd('12-31');
+    const closed = await yearEndClose(ctx, { fiscalYear: 2025 });
+    expect(closed.netIncome).toBe('90.00');
   });
 });

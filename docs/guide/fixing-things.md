@@ -7,6 +7,7 @@ Correct a mistake, undo, void, locked dates, check the data.
 Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks and type the screen’s name to open it.
 
 - [How do I fix a mistake?](#fix-a-mistake)
+- [How do I void or delete many transactions at once?](#batch-void)
 - [Why can’t I change a transaction with an old date?](#closed-period)
 - [How do I check that my data is sound?](#data-integrity)
 - [How do I merge duplicate customers, vendors or accounts?](#merge-duplicates)
@@ -21,14 +22,35 @@ Your books keep a permanent history, so mistakes are corrected rather than erase
 
 **Where:** **Reports › Find Transactions** (`/find`)
 
-1. Just saved it? Click Undo on the message that appears: it works for 30 seconds after a save, void or delete.
+1. Just saved it? Click Undo on the message that appears. It works for 30 seconds after you save, void or delete an invoice, sales receipt, credit memo, customer payment, deposit, bill, bill payment, check, cash or credit card expense, vendor credit, transfer, journal entry or expense report; after you save an estimate, or save or void a purchase order; and after you add, change or make inactive a customer, vendor, item or account.
 2. Wrong amount, date, customer or account on an invoice, bill, check or receipt: open it from its list, change it and save. If it is linked to a payment or deposit, you may need to undo that first.
 3. The transaction should never have happened: Void it. The amounts become zero but the record stays visible in the Audit Trail. → **Admin › Audit Trail** (`/audit-trail`)
 4. A payment went to the wrong invoice: open Receive Payments, void the payment, then record it again against the right invoice. → **Sales › Receive Payments** (`/payments`)
-5. Money is in the wrong account: open the transaction and change the account, or for many at once use a journal entry. → **Accounting › Journal entries** (`/journal`)
+5. Money is in the wrong account or class: open the transaction and change it, or for many at once use Reclassify Transactions. → **Admin › Reclassify transactions** (`/accountant/reclassify`)
 6. Not sure what went wrong? Error Review looks for duplicates, out-of-balance entries and other common problems. → **Reports › Error Review** (`/errors`)
 
+> Good to know: Many to void or delete at once? Use Batch Delete/Void in the Accountant Center.
+>
+> Good to know: No Undo message means that change has no Undo: paychecks, payroll liability and sales tax payments, sales orders, item receipts, inventory adjustments and transfers, assembly builds, time entries, employees, classes, Reverse on a journal entry, and a few changes tied to other records (such as voiding an invoice made from a sales order). Change or void those by hand.
+
 *In the app: Help & Glossary → "How do I fix a mistake?", or ask Ask AI.*
+
+## How do I void or delete many transactions at once?
+
+<a id="batch-void"></a>
+
+Batch Delete/Void voids or deletes many transactions in one step. Transactions that others depend on (for example an invoice with a payment applied), reconciled lines and closed periods are protected.
+
+**Where:** **Admin › Void or delete many** (`/accountant/batch-void`)
+
+1. Open Batch Delete/Void (in the Accountant Center). Pick the dates and the Type, then click "Show transactions". → **Admin › Void or delete many** (`/accountant/batch-void`)
+2. Tick the transactions, choose the Action (Void, or "Delete (where allowed)") and click the button below the list. A transaction that cannot be changed shows the reason in the Result column.
+3. Deleted one by mistake? Tick it under "Deleted transactions you can restore" and click Restore.
+4. Each void and delete is listed on the Voided/Deleted Transactions report. → **Reports › Report Center › Voided/Deleted Transactions** (`/reports/voided-deleted`)
+
+> Good to know: Voiding keeps the transaction on record with a zero amount. Delete works for General Journal entries you entered, estimates, sales orders and purchase orders (the "Can delete" column); void the others.
+
+*In the app: Help & Glossary → "How do I void or delete many transactions at once?", or ask Ask AI.*
 
 ## Why can’t I change a transaction with an old date?
 
@@ -55,7 +77,8 @@ Data Integrity proves that debits equal credits, the balance sheet balances and 
 **Where:** **Admin › Data Integrity** (`/integrity`)
 
 1. Open Data Integrity. The checks run on their own. → **Admin › Data Integrity** (`/integrity`)
-2. If a check fails, click "Preview Rebuild" to see what would change, then "Rebuild".
+2. If a failed check shows "Preview Rebuild", click it to see what would change, then "Rebuild". The account balance, A/R and A/P checks can be rebuilt.
+3. The other checks (unbalanced entries, lines from another company, ledger guards) cannot be rebuilt: the failed check says what to do instead, such as reopening the company file or restoring a backup.
 
 > Good to know: Make a backup before a rebuild.
 

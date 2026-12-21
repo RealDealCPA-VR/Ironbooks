@@ -104,7 +104,11 @@ export function centsToString(c: number): string {
   return `${sign}${Math.floor(a / 100)}.${String(a % 100).padStart(2, '0')}`;
 }
 
-const MONEY_SRC = String.raw`\(?[-+]?\$?\s?\d{1,3}(?:,\d{3})*\.\d{2}\)?(?:\s?(?:CR|DR)\b|-(?=\s|$))?`;
+// A money token starts where a number starts (never in the middle of one), and its whole part is
+// either grouped with commas or a plain run of digits: "1300.00" is 1,300.00. It used to be read
+// as "300.00" (three digits at most without commas), the "1" joining the description, and a
+// statement printed without commas could even tie out with every figure cut the same way.
+const MONEY_SRC = String.raw`(?<![\d.,])\(?[-+]?\$?\s?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?!\d)\)?(?:\s?(?:CR|DR)\b|-(?=\s|$))?`;
 const MONEY_RE = new RegExp(MONEY_SRC, 'gi');
 
 /** Money tokens at the END of a line (amount, or amount + running balance), with their offsets. */
@@ -262,12 +266,15 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
     const b = sorted[sorted.length - 1];
     if ((b.y - a.y) * 12 + (b.m - a.m) <= 2) period = { start: iso(a.y, a.m, a.d), end: iso(b.y, b.m, b.d) };
   }
-  const startYear = period ? Number(period.start.slice(0, 4)) : undefined;
-  const startMonth = period ? Number(period.start.slice(5, 7)) : undefined;
   const endYear = period ? Number(period.end.slice(0, 4)) : undefined;
+  const endMonth = period ? Number(period.end.slice(5, 7)) : undefined;
+  // A row without a year is on a statement that ends in `endMonth` of `endYear`. Nothing on it is
+  // dated after it ends, so a later month is last year's: a 12/30 purchase posted on a January
+  // card statement is December of the year before. (It used to get the statement's own year
+  // unless the period itself ran over New Year, and so landed eleven months in the future.)
   const yearFor = (month: number, given?: number): number => {
     if (given) return given;
-    if (startYear !== undefined && endYear !== undefined) return startYear !== endYear && month < (startMonth ?? 1) ? endYear : startYear;
+    if (endYear !== undefined && endMonth !== undefined) return month > endMonth ? endYear - 1 : endYear;
     return opts.fallbackYear ?? new Date().getFullYear();
   };
   if (!period) warnings.push('No statement period found; dates without a year use ' + (opts.fallbackYear ?? new Date().getFullYear()) + '.');

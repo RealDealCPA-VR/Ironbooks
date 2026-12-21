@@ -23,7 +23,7 @@ import { createBill, getBill, updateBill } from './bills';
 import { listUnbilled, createInvoiceWithBillables } from './billables';
 import { createCustomer } from './customers';
 import { createExpense, getExpense, updateExpense } from './expenses';
-import { exportListCsv } from './listExport';
+import { exportList } from './listExport';
 import { importCustomersCSV } from './qbImport';
 import { readCsv } from './qbGlFiles';
 import { parseCSV } from './import';
@@ -195,7 +195,7 @@ describe('review3 ui/io', () => {
 
   it('a customer list exported to CSV re-imports without duplicating names that start with -', async () => {
     await createCustomer(ctx, { displayName: '-Dash Corp' });
-    const { csv } = await exportListCsv(ctx, 'customers');
+    const csv = String((await exportList(ctx, 'customers', 'csv')).body);
     expect(csv).toContain("'-Dash Corp");
     const counts = await importCustomersCSV(ctx, csv, { displayName: 'Name' });
     const rows = await db.select({ name: customers.displayName }).from(customers).where(eq(customers.companyId, ctx.companyId));

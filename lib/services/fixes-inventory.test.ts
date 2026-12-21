@@ -2,12 +2,13 @@
  * Regression tests for the inventory-package audit fixes:
  *
  *  1. Reorder point is settable (setReorderPoint) and feeds the reorder report.
- *  2. Physical counts reject non-inventory item types and FIFO-tracked items
- *     (assertPhysicalCountable, used by POST /api/inventory/physical-count).
+ *  2. Physical counts reject non-inventory item types (assertPhysicalCountable, used by
+ *     POST /api/inventory/physical-count); FIFO-tracked items are counted through their layers.
  *  3. FIFO postings honor item.assetAccountId instead of always hitting 1300.
  *  4. inventoryValuation values FIFO items from remaining layers, average-cost
  *     items at averageCost, excludes non-inventory items, and ties to GL 1300.
- *  5. buildAssembly/unbuildAssembly reject FIFO-tracked assemblies/components.
+ *  5. buildAssembly/unbuildAssembly cost FIFO-tracked assemblies/components through their layers
+ *     (gap audit F40-03; they used to be refused).
  *  6. unbuildAssembly conserves total inventory value when component average
  *     costs have drifted since the build (no silent value creation).
  *  7. setBom rejects circular BOMs (direct and indirect) but allows diamonds.
@@ -155,7 +156,7 @@ describe('assertPhysicalCountable (physical-count preconditions)', () => {
     });
   });
 
-  it('rejects FIFO-tracked items (layers exist)', async () => {
+  it('allows FIFO-tracked items (counted through their layers); the average-cost guard says so plainly', async () => {
     const fifoItemId = await newItem(ctx, 'FIFO Counted Widget');
     await receiveStock(ctx, {
       itemId: fifoItemId,
@@ -164,12 +165,16 @@ describe('assertPhysicalCountable (physical-count preconditions)', () => {
       date: new Date('2025-02-01'),
     });
 
-    await expect(assertPhysicalCountable(ctx, fifoItemId)).rejects.toMatchObject({
-      code: 'VALIDATION',
-    });
-    await expect(assertNotFifoTracked(ctx, fifoItemId)).rejects.toMatchObject({
-      code: 'VALIDATION',
-    });
+    await expect(assertPhysicalCountable(ctx, fifoItemId)).resolves.toBeUndefined();
+    // The guard the average-cost paths still use names the item and the screens to use, not
+    // "endpoints".
+    const err = await assertNotFifoTracked(ctx, fifoItemId).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'VALIDATION' });
+    const message = (err as Error).message;
+    expect(message).toContain('"FIFO Counted Widget"');
+    expect(message).toContain('FIFO');
+    expect(message).toContain('Adjust inventory');
+    expect(message).not.toMatch(/endpoint/i);
   });
 
   it('allows an average-cost inventory item', async () => {
@@ -289,17 +294,18 @@ describe('inventoryValuation (FIFO from layers, average from averageCost)', () =
 });
 
 // ---------------------------------------------------------------------------
-// 5. Assembly FIFO guards
+// 5. Assemblies with FIFO items
 // ---------------------------------------------------------------------------
 
-describe('buildAssembly/unbuildAssembly reject FIFO-tracked items', () => {
+describe('buildAssembly/unbuildAssembly cost FIFO-tracked items through their layers', () => {
   let ctx: ServiceContext;
+  let acct: Record<string, string>;
 
   beforeAll(async () => {
-    ({ ctx } = await newCompany('Assembly Guard Co'));
+    ({ ctx, acct } = await newCompany('Assembly Guard Co'));
   });
 
-  it('buildAssembly rejects when a component is FIFO-tracked', async () => {
+  it('buildAssembly takes a FIFO component from its layers', async () => {
     const assemblyId = await newItem(ctx, 'Guarded Assembly');
     const fifoCompId = await newItem(ctx, 'FIFO Component');
     await receiveStock(ctx, {
@@ -311,12 +317,13 @@ describe('buildAssembly/unbuildAssembly reject FIFO-tracked items', () => {
 
     await setBom(ctx, assemblyId, [{ componentItemId: fifoCompId, quantity: '1' }]);
 
-    await expect(
-      buildAssembly(ctx, { assemblyItemId: assemblyId, quantity: '1' }),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    const built = await buildAssembly(ctx, { assemblyItemId: assemblyId, quantity: '1' });
+    expect(built.totalCost).toBe('2.00');
+    const [comp] = await db.select().from(items).where(eq(items.id, fifoCompId));
+    expect(comp.quantityOnHand).toBe('9.0000');
   });
 
-  it('unbuildAssembly rejects when a component became FIFO-tracked after the build', async () => {
+  it('unbuildAssembly returns a component that became FIFO-tracked after the build as a layer', async () => {
     const assemblyId = await newItem(ctx, 'Drifting Assembly');
     const compId = await newItem(ctx, 'Avg-Then-FIFO Component');
     await adjustInventory(ctx, {
@@ -336,9 +343,13 @@ describe('buildAssembly/unbuildAssembly reject FIFO-tracked items', () => {
       date: new Date('2025-05-03'),
     });
 
-    await expect(
-      unbuildAssembly(ctx, { assemblyItemId: assemblyId, quantity: '1' }),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await unbuildAssembly(ctx, { assemblyItemId: assemblyId, quantity: '1' });
+    // 8 left after the build became the opening layer, +5 received, +2 back from the unbuild.
+    const [comp] = await db.select().from(items).where(eq(items.id, compId));
+    expect(comp.quantityOnHand).toBe('15.0000');
+    // Every item's value still adds up to the inventory account: nothing was made or lost.
+    const valuation = await inventoryValuation(ctx);
+    expect(valuation.grandTotal).toBe(await accountBalance(acct['1300']));
   });
 });
 

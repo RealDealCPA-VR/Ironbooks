@@ -1,9 +1,11 @@
 /**
- * /api/conversion — Conversion Assistant: "Start fresh" from QuickBooks in one go
- * (lib/services/conversion; plan in _vr_tmp/CONVERSION-ASSISTANT-PLAN.md).
+ * /api/conversion — Conversion Assistant: a QuickBooks conversion in one go, "Start fresh" or
+ * "Full history" (lib/services/conversion; plan in _vr_tmp/CONVERSION-ASSISTANT-PLAN.md).
  *
  * POST body (JSON, lib/validation/conversion.ts):
- *   { action: 'plan' | 'opening' | 'rehearse' | 'run', files: [{ name, data: base64 }], accounts? }
+ *   { action: 'plan' | 'opening' | 'rehearse' | 'run', path?: 'start-fresh' | 'full-history',
+ *     files: [{ name, data: base64 }], accounts? }
+ *   `path` (default 'start-fresh') is how much history to bring; plan, rehearse and run follow it.
  *
  * plan     → ConversionPlan: what each file is, the steps in order, problems and notes.
  * opening  → TbOpeningPreview of the Trial Balance among the files (lines, matches, unmatched).
@@ -128,10 +130,10 @@ export async function POST(req: NextRequest) {
     }
     const parsed = conversionSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
-    const { action, accounts } = parsed.data;
+    const { action, accounts, path } = parsed.data;
     const files = parsed.data.files.map((f) => ({ name: f.name, bytes: fileBytes(f.name, f.data) }));
 
-    if (action === 'plan') return NextResponse.json(await planConversion(files));
+    if (action === 'plan') return NextResponse.json(await planConversion(files, path));
     if (action === 'opening') {
       const kinds = await identifyFiles(files);
       const i = kinds.findIndex((k) => k.kind === 'trial-balance');
@@ -139,7 +141,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(await previewTbOpening(ctx, { file: files[i], accounts }));
     }
     await assertExclusiveAccess(ctx, 'Import');
-    return NextResponse.json(await runConversion(ctx, files, { rehearse: action === 'rehearse', accounts }));
+    return NextResponse.json(await runConversion(ctx, files, { path, rehearse: action === 'rehearse', accounts }));
   } catch (err) {
     return errorResponse(err);
   }

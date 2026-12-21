@@ -57,33 +57,27 @@
  * One request, two kinds of work: the Reconcile window's PATCH ticks lines and corrects the
  * statement (prepare work) but also completes the reconciliation and posts its adjustments
  * (change), by body.action; the bank feed's suggestions stay on this computer unless ai=1 asks
- * the company's AI model. An operation has one class (types.ts), so each is classed by its
- * riskiest work, and BANKING_CLASS_BY_INPUT below says how the input would class it. The policy
- * does not read that table yet: until types.ts has a field for a class that depends on the input,
- * ticking a line asks like completing, and a local suggestion asks like an AI one (fail closed).
+ * the company's AI model. An operation's own class is its riskiest work, and BANKING_CLASS_BY_INPUT
+ * below says how the input classes one request (classByInput on both entries; types.ts
+ * ClassByInput). The policy judges a request by it (lib/agent/policy.ts requestBaseClass), so ticking
+ * a line is prepare work, which "Ask for every change" lets run unasked, while completing still
+ * asks. A request put to a person is still judged, and approved, as the operation's own class. A
+ * local suggestion is a read: the route bridge runs it on its read-only path by that same class
+ * (lib/agent/bridge.ts), so it saves nothing and sends nothing, whatever the route would try.
  *
  * `id` names an operation where the id rule (registry.ts operationIdFor) would give the neutral
  * ".post", with a short verb; the real lists whose records live at another address also get
  * ".list" and ".create" (bank-accounts.list, bank-accounts.create).
  */
-import type { ClassificationMap, OperationKey, RiskClass } from '../types';
+import type { ClassByInput, ClassificationMap, OperationKey } from '../types';
 
 /**
- * How one value of a request would class it, for a route whose one request does different kinds
- * of work. NOT READ BY THE POLICY: types.ts (OperationClassification) has no such field yet, so the
- * operation's own class is the strictest class of its table, and classes/banking.test.ts holds that
- * and that the table names every value the route acts on.
+ * How one value of a request classes it, for the routes whose one request does different kinds of
+ * work. Each entry is the classByInput of its route's classification below, which the registry
+ * carries to the operation and the policy reads (types.ts ClassByInput). The operation's own class
+ * is the strictest class of its table; classes/banking.test.ts holds that, that the table names
+ * every value the route acts on, and that the registry carries it.
  */
-export interface ClassByInput {
-  /** Where the value is: a body field, or a query parameter (its first value, as the route reads it). */
-  from: 'body' | 'query';
-  field: string;
-  /** The class for each value the route acts on. */
-  classes: Readonly<Record<string, RiskClass>>;
-  /** Any other value, or none: what the route then does. */
-  otherwise: RiskClass;
-}
-
 export const BANKING_CLASS_BY_INPUT: Readonly<Partial<Record<OperationKey, ClassByInput>>> = {
   // Ticking lines and correcting the statement never reach the books and are undone by unticking
   // or cancelling (prepare, like starting the reconciliation). Completing it, with or without the
@@ -124,6 +118,18 @@ export const BANKING_CLASSES: ClassificationMap = {
     // The body carries the full account number the agent typed; the answer is masked.
     sensitiveFields: ['accountNumber'],
   },
+  'PATCH /api/bank-accounts/[id]': {
+    class: 'change',
+    describe: 'Change the bank name or account number of bank account {id}',
+    why: 'Changes the name or the account number of an existing bank or credit card link. Nothing new is entered and no amount moves.',
+    // The body may carry the full account number the agent typed; the answer is masked.
+    sensitiveFields: ['accountNumber'],
+  },
+  'DELETE /api/bank-accounts/[id]': {
+    class: 'remove',
+    describe: 'Unlink bank account {id}',
+    why: 'Removes the link for good (there is no undo; it can be linked again as a new link). Refused while the link has imported bank lines, a reconciliation or a bank rule of its own; the GL account and its transactions are not touched.',
+  },
   'POST /api/banking/account-currency': {
     class: 'change',
     describe: 'Set the currency of bank account {accountId} to {currency}',
@@ -145,13 +151,14 @@ export const BANKING_CLASSES: ClassificationMap = {
   },
   'GET /api/bank-transactions/suggestions': {
     class: 'outside',
+    classByInput: BANKING_CLASS_BY_INPUT['GET /api/bank-transactions/suggestions'],
     describe:
       'Suggest accounts for the bank feed lines of bank account {bankAccountId} (ai: {ai}; with ai 1, the payee, description and amount of unsure lines go to the company\'s AI model)',
     why:
       'Classed by its riskiest form. With ai=1 the low-confidence lines (payee, description, amount) are sent to the AI model the company set up, which may be a cloud service, and, when the owner turned vendor lookup on, the payee name to that web lookup, so that form leaves this computer. ' +
       'Without ai=1 nothing leaves it: the suggestions come from the bank rules, the history and the learned model on this computer, and the only write is the refresh of that learned model (ai_categorizer_models), which an agent\'s read-only run cannot make (its opinion is then left out). ' +
-      'That form would be a read, but an operation has one class, so it asks too until the policy can class a request by its query (BANKING_CLASS_BY_INPUT). ' +
-      'Suggestions from the rules and the history alone are a read: the curated bank_feed_suggestions action. No dry run: a preview would send the same lines out.',
+      'So that form is judged a read (BANKING_CLASS_BY_INPUT), and the route bridge runs it on its read-only path, where nothing is saved or sent; a request put to a person is still approved as outside. ' +
+      'Suggestions from the rules and the history alone are a read too: the curated bank_feed_suggestions action. No dry run: a preview would send the same lines out.',
     effects: ['network'],
     dryRun: 'none',
   },
@@ -177,7 +184,7 @@ export const BANKING_CLASSES: ClassificationMap = {
     why:
       'Nothing reaches the ledger, but an excluded line is never recorded and leaves the review list; it shows again only under Excluded. A real charge excluded is missing from the books until someone finds it, at the latest when the account is reconciled and the difference shows. ' +
       'That is a bookkeeping decision about a line whose text outsiders wrote and the agent read, so excluding is a change, not prepare: under "Ask for every change" (the default) a person sees each one, and a policy that lets changes run lets this run too. ' +
-      'Ticking a reconciliation line is different: it would be prepare once the policy can class a request by its body.action (see PATCH /api/reconciliations/[id]), and today it is a change as well. restore: true brings the line back.',
+      'Ticking a reconciliation line is different: the policy judges it as prepare by its body.action (see PATCH /api/reconciliations/[id]), as it only marks a line the statement shows and is undone by unticking. restore: true brings the line back.',
   },
   'POST /api/bank-transactions/bulk': {
     class: 'bulk',
@@ -272,11 +279,12 @@ export const BANKING_CLASSES: ClassificationMap = {
     describe: 'Add categorization rule {name}',
   },
 
-  // Sample data for trying the bank feed.
+  // Sample data for trying the bank feed. On the screen, Review bank transactions offers it only
+  // in a practice copy (components/SampleBankLines.tsx); this route itself does not check.
   'POST /api/demo-feed': {
     class: 'enter',
     describe: 'Load 8 made-up sample lines into the real bank feed of bank account {bankAccountId}',
-    why: 'Adds made-up statement lines (a $3,850 payroll payment, customer deposits, travel ...) to a real bank account\'s feed, with no audit row. They are not prepare work: a line an "Add automatically" rule matches is posted without review the next time anyone opens the bank feed. Sample data has no use in a real company file, so it always asks.',
+    why: 'Adds made-up statement lines (a $3,850 payroll payment, customer deposits, travel ...) to a real bank account\'s feed, each with an audit row. They are not prepare work: a line an "Add automatically" rule matches is posted without review the next time anyone opens the bank feed. Sample data has no use in a real company file (the screen offers it only in a practice copy), so it always asks.',
     alwaysAsk: true,
   },
 
@@ -543,10 +551,11 @@ export const BANKING_CLASSES: ClassificationMap = {
   },
   'PATCH /api/reconciliations/[id]': {
     class: 'change',
+    classByInput: BANKING_CLASS_BY_INPUT['PATCH /api/reconciliations/[id]'],
     describe: 'Work on reconciliation {id} (action: {action})',
     why:
       'One request for every action. setClearedMany, toggleCleared and updateStatement tick lines and correct the statement: prepare work, nothing reaches the books. complete (with adjust: true, after posting the difference to Reconciliation Discrepancies) marks every ticked line reconciled, and adjustments posts the service charge and interest entries: change. ' +
-      'An operation has one class, so it is the stricter one, and ticking a line asks wherever completing would, until the policy can class a request by its body.action (BANKING_CLASS_BY_INPUT).',
+      'The operation\'s class is the stricter one, but the policy judges each request by its body.action (BANKING_CLASS_BY_INPUT): ticking lines and correcting the statement are prepare work, completing and the adjustments a change. A request put to a person is approved as a change, and standing permission given for this operation covers both.',
   },
   'DELETE /api/reconciliations/[id]': {
     class: 'remove',

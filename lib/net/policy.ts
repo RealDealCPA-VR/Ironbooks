@@ -64,13 +64,20 @@ export const PURPOSE_INFO: Record<
 > = {
   ai: {
     label: 'AI assistance',
+    // What each AI feature puts in the conversation: Ask AI adds the report and ledger results its
+    // tools return (lib/services/aiAssistant.ts), the others the lines or text they read. The cloud
+    // redaction is lib/ai/redact.ts; pictures stay off cloud models (lib/ai/router.ts).
     sends:
-      'The specific transaction(s) you ask the AI to review (description, accounts, amounts, dates). Nothing else, and nothing is stored by Ironbooks off this machine.',
+      'What the AI feature you use works on: your question or command, with the report and ledger figures Ask AI looks up to answer it; the bank lines and the statement, bill or receipt text it reads or categorizes; the entries AI Review checks. Before any of it goes to a cloud service, customer, vendor and employee names, emails, phone numbers, street addresses, SSNs, tax IDs and account numbers are replaced (amounts, dates and account names are sent as they are), and pictures are never sent there. Never the company file itself, and nothing is stored by Ironbooks off this machine.',
     destinations: 'The configured AI provider (e.g. api.anthropic.com), or a model server on your LAN/tailnet.',
   },
   email: {
     label: 'Email (invoices, statements)',
-    sends: 'The message and PDF attachment you choose to send, to the recipient you enter.',
+    // Every sendMail in lib/services goes through this one opt-in: forms, report emails, scheduled
+    // reports (memorizedReports.ts, unattended), the company Bcc list and "Bcc me" (email.ts), and
+    // the agent approval notice (agentRequests.ts).
+    sends:
+      'What you send, or set up to be sent, to the addresses on it: invoices, statements, purchase orders and other forms as PDF; reports as PDF, Excel or CSV, including scheduled reports, which are mailed on their own to their saved recipients; a copy of each to the "Always send a copy to" list and, if you ticked "Send me a copy (Bcc)", to you; and, if an Admin turns it on, a short notice to the Admins when an agent waits for approval.',
     destinations: 'The mail server set up under Preferences > Send Forms (or SMTP_HOST on a server). A relay on your LAN/tailnet works without cloud opt-in.',
   },
   'vendor-lookup': {
@@ -136,7 +143,8 @@ export function normalizeLookupUrl(raw: unknown): string | null {
 const RELAYING_PURPOSES: ReadonlySet<OutboundPurpose> = new Set(['vendor-lookup']);
 
 /**
- * The machine-wide ceiling from BKA_NETWORK_MODE (unset/blank = no ceiling). Case-insensitive.
+ * The machine-wide ceiling from BKA_NETWORK_MODE (unset/blank = no ceiling; documented for people
+ * in PRIVACY.md and .env.example). Case-insensitive.
  * The ceiling only ever restricts, so it fails CLOSED: a value that is set but not recognised
  * (a typo) means 'offline', never "no ceiling".
  */

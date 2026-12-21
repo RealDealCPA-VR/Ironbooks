@@ -91,6 +91,19 @@ describe('helpers', () => {
     expect(isMoneyField({ placeholder: 'Rate' })).toBe(true);
     expect(isMoneyField({ placeholder: 'Qty' })).toBe(false);
     expect(isMoneyField({ ariaLabel: 'Hours' })).toBe(false);
+    // The label says what the id does not (C1): a percentage is not money, a wage limit is.
+    expect(isMoneyField({ id: 'ln-rate', labelText: 'Interest rate (% per year)' })).toBe(false);
+    expect(isMoneyField({ id: 'st-sui', placeholder: '3.4', labelText: 'Unemployment rate %' })).toBe(false);
+    expect(isMoneyField({ id: 'stPct', placeholder: 'e.g. 4.5', labelText: 'Withhold this percent of wages' })).toBe(false);
+    expect(isMoneyField({ id: 'fc-rate', labelText: 'Annual interest rate (%)' })).toBe(false);
+    expect(isMoneyField({ id: 'bt-pct' })).toBe(false);
+    expect(isMoneyField({ id: 'ln-term', labelText: 'Term (months)' })).toBe(false);
+    expect(isMoneyField({ placeholder: '1', ariaLabel: 'Line 2 quantity' })).toBe(false);
+    expect(isMoneyField({ id: 'st-suibase', placeholder: '7000', labelText: 'Unemployment wage limit' })).toBe(true);
+    expect(isMoneyField({ id: 'fc-min', labelText: 'Minimum finance charge' })).toBe(true);
+    expect(isMoneyField({ id: 'ln-amt', labelText: 'Loan amount' })).toBe(true);
+    expect(isMoneyField({ placeholder: 'Rate', ariaLabel: 'Line 1 rate' })).toBe(true);
+    expect(isMoneyField({ id: 'x', notMoney: true })).toBe(false);
     expect(isNewTransactionDateField({ labelText: 'Date' })).toBe(true);
     expect(isNewTransactionDateField({ labelText: 'Due date' })).toBe(false);
     expect(isNewTransactionDateField({ id: 'filter-from' })).toBe(false);

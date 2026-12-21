@@ -1,7 +1,8 @@
 'use client';
 
 import { Fragment, Suspense, useEffect, useState } from 'react';
-import { Users, Pencil, UserX, Plus, Download, ListPlus, PlusCircle, MinusCircle, Briefcase } from 'lucide-react';
+import { MAIL_LINK_PROPS } from '@/lib/mailLink';
+import { Users, Pencil, UserX, UserCheck, Plus, Download, ListPlus, PlusCircle, MinusCircle, Briefcase } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -67,6 +68,38 @@ interface Customer {
   shipToAddresses?: ShipToAddress[] | null;
   /** B4: Customer Type list entry. */
   customerTypeId?: string | null;
+  /** Bill To: the address printed on invoices and statements. */
+  billingAddress?: Partial<Record<BillPart, string>> | null;
+  /** Invoices that would take the balance over it ask before saving; null = no limit. */
+  creditLimit?: string | null;
+}
+
+/** The parts of a Bill To address (lib/validation/customers.ts customerAddressSchema). */
+const BILL_PARTS = ['line1', 'line2', 'city', 'state', 'zip', 'country'] as const;
+type BillPart = (typeof BILL_PARTS)[number];
+/** Form field of each Bill To part. */
+const BILL_FIELD: Record<BillPart, 'billLine1' | 'billLine2' | 'billCity' | 'billState' | 'billZip' | 'billCountry'> = {
+  line1: 'billLine1',
+  line2: 'billLine2',
+  city: 'billCity',
+  state: 'billState',
+  zip: 'billZip',
+  country: 'billCountry',
+};
+
+/** The Bill To typed on the form as the API takes it: only the parts with text, null when none. */
+function billingAddressOf(form: CustomerFormState): Partial<Record<BillPart, string>> | null {
+  const out: Partial<Record<BillPart, string>> = {};
+  for (const p of BILL_PARTS) {
+    const v = form[BILL_FIELD[p]].trim();
+    if (v) out[p] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** True when two Bill To addresses have the same text in every part (blank = missing). */
+function sameBillTo(a: Customer['billingAddress'], b: Customer['billingAddress']): boolean {
+  return BILL_PARTS.every((p) => (a?.[p] ?? '').trim() === (b?.[p] ?? '').trim());
 }
 
 /** B4: Customer Type list entry (GET /api/type-lists/customer). */
@@ -145,6 +178,15 @@ interface CustomerFormState {
   priceLevelId: string;
   notes: string;
   customerTypeId: string;
+  /** Bill To address, one field per part. */
+  billLine1: string;
+  billLine2: string;
+  billCity: string;
+  billState: string;
+  billZip: string;
+  billCountry: string;
+  /** Blank = no credit limit. */
+  creditLimit: string;
   /** New customer only (QB "Opening Balance ... as of"). */
   openingBalance: string;
   openingBalanceDate: string;
@@ -164,6 +206,13 @@ const EMPTY_FORM: CustomerFormState = {
   priceLevelId: '',
   notes: '',
   customerTypeId: '',
+  billLine1: '',
+  billLine2: '',
+  billCity: '',
+  billState: '',
+  billZip: '',
+  billCountry: '',
+  creditLimit: '',
   openingBalance: '',
   openingBalanceDate: '',
 };
@@ -321,6 +370,20 @@ function CustomerForm({
         </div>
       </div>
       <div>
+        <Label htmlFor="creditLimit">Credit limit</Label>
+        <AmountInput
+          id="creditLimit"
+          placeholder="No limit"
+          value={form.creditLimit}
+          onChange={(e) => onChange('creditLimit', e.target.value)}
+          onValueCommit={(v) => onChange('creditLimit', v)}
+        />
+        <p className="mt-1 text-xs text-navy/50">
+          An invoice that would take this customer&apos;s balance over the limit asks before it is saved. Leave blank
+          for no limit.
+        </p>
+      </div>
+      <div>
         <Label htmlFor="taxItem">Tax item</Label>
         <Select id="taxItem" value={form.taxRateId} onChange={(e) => onChange('taxRateId', e.target.value)}>
           <option value="">—</option>
@@ -393,6 +456,18 @@ function CustomerForm({
           </div>
         </div>
       )}
+      <div className="border-t border-slate-100 pt-4">
+        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-navy/50">Bill To address</p>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-6">
+          <Input id="billLine1" className="sm:col-span-3" placeholder="Street" aria-label="Bill To street" value={form.billLine1} onChange={(e) => onChange('billLine1', e.target.value)} />
+          <Input id="billLine2" className="sm:col-span-3" placeholder="Suite / line 2" aria-label="Bill To line 2" value={form.billLine2} onChange={(e) => onChange('billLine2', e.target.value)} />
+          <Input id="billCity" className="sm:col-span-2" placeholder="City" aria-label="Bill To city" value={form.billCity} onChange={(e) => onChange('billCity', e.target.value)} />
+          <Input id="billState" className="sm:col-span-1" placeholder="State" aria-label="Bill To state" value={form.billState} onChange={(e) => onChange('billState', e.target.value)} />
+          <Input id="billZip" className="sm:col-span-1" placeholder="ZIP" aria-label="Bill To ZIP" value={form.billZip} onChange={(e) => onChange('billZip', e.target.value)} />
+          <Input id="billCountry" className="sm:col-span-2" placeholder="Country" aria-label="Bill To country" value={form.billCountry} onChange={(e) => onChange('billCountry', e.target.value)} />
+        </div>
+        <p className="mt-1 text-xs text-navy/50">Printed as the Bill To on this customer&apos;s invoices, estimates and other sales forms.</p>
+      </div>
       <ShipToEditor rows={shipTos} onChange={onShipTosChange} />
       <div>
         <Label htmlFor="notes">Notes</Label>
@@ -695,6 +770,8 @@ function CustomersPageContent() {
         taxRateId: addForm.taxRateId || undefined,
         priceLevelId: addForm.priceLevelId || undefined,
         customerTypeId: addForm.customerTypeId || undefined,
+        billingAddress: billingAddressOf(addForm) ?? undefined,
+        creditLimit: addForm.creditLimit.trim() || undefined,
         shipToAddresses: shipToRowsPayload(addShipTos),
         notes: addForm.notes.trim() || undefined,
         // QB "Opening Balance ... as of": recorded as an invoice in the same save.
@@ -747,6 +824,13 @@ function CustomersPageContent() {
       priceLevelId: customer.priceLevelId ?? '',
       notes: customer.notes ?? '',
       customerTypeId: customer.customerTypeId ?? '',
+      billLine1: customer.billingAddress?.line1 ?? '',
+      billLine2: customer.billingAddress?.line2 ?? '',
+      billCity: customer.billingAddress?.city ?? '',
+      billState: customer.billingAddress?.state ?? '',
+      billZip: customer.billingAddress?.zip ?? '',
+      billCountry: customer.billingAddress?.country ?? '',
+      creditLimit: customer.creditLimit ?? '',
       openingBalance: '',
       openingBalanceDate: '',
     });
@@ -775,8 +859,10 @@ function CustomersPageContent() {
         companyName: editForm.companyName.trim() || null,
         email: editForm.email.trim() || null,
         phone: editForm.phone.trim() || null,
-        // Terms change only when a Terms list entry is picked (an older setting is kept otherwise).
-        ...(editForm.termsId ? { termsId: editForm.termsId } : {}),
+        // Terms change when a Terms list entry is picked. Choosing "—" on a customer who had a
+        // list entry removes the terms (both sent as null); the blank choice of a customer with
+        // only an older setting ("Net 30 (old setting)") still keeps it.
+        ...(editForm.termsId ? { termsId: editForm.termsId } : editTarget.termsId ? { termsId: null, terms: null } : {}),
         salesTaxCodeId: editForm.salesTaxCodeId || null,
         resaleNumber: editForm.resaleNumber.trim() || null,
         taxExemptionReason: editForm.taxExemptionReason.trim() || null,
@@ -784,6 +870,10 @@ function CustomersPageContent() {
         // Only when the levels loaded, so a user without Advanced Pricing access never clears it.
         ...(priceLevels ? { priceLevelId: editForm.priceLevelId || null } : {}),
         ...(customerTypesLoaded ? { customerTypeId: editForm.customerTypeId || null } : {}),
+        // Bill To and credit limit go only when changed here, so an address an import stored
+        // is left exactly as it is by a save that did not touch it. Emptied means removed (null).
+        ...(sameBillTo(billingAddressOf(editForm), editTarget.billingAddress) ? {} : { billingAddress: billingAddressOf(editForm) }),
+        ...(editForm.creditLimit.trim() === (editTarget.creditLimit ?? '') ? {} : { creditLimit: editForm.creditLimit.trim() || null }),
         shipToAddresses: shipToRowsPayload(editShipTos),
         notes: editForm.notes.trim() || null,
       });
@@ -825,6 +915,17 @@ function CustomersPageContent() {
       toast(err instanceof ApiError ? err.message : 'Failed to deactivate customer', 'danger');
     } finally {
       setDeactivating(false);
+    }
+  }
+
+  /** Make an inactive customer active again (shown on the rows of "Show inactive"). */
+  async function handleMakeActive(c: Customer) {
+    try {
+      await api.patch(`/api/customers/${c.id}`, { isActive: true });
+      toast(`${c.displayName} is active again`, 'success');
+      await fetchCustomers();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not make the customer active', 'danger');
     }
   }
 
@@ -970,6 +1071,7 @@ function CustomersPageContent() {
                     {c.email ? (
                       <a
                         href={`mailto:${c.email}`}
+                        {...MAIL_LINK_PROPS}
                         className="text-electric hover:underline"
                       >
                         {c.email}
@@ -1043,6 +1145,18 @@ function CustomersPageContent() {
                         >
                           <UserX className="h-3.5 w-3.5" />
                           {wide && 'Deactivate'}
+                        </Button>
+                      )}
+                      {!c.isActive && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleMakeActive(c)}
+                          title="Make this customer active again"
+                          aria-label={wide ? undefined : 'Make Active'}
+                        >
+                          <UserCheck className="h-3.5 w-3.5" />
+                          {wide && 'Make Active'}
                         </Button>
                       )}
                     </div>

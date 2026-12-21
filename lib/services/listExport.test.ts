@@ -21,7 +21,7 @@ import {
   employees,
 } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
-import { buildCsv, csvEscape, exportListCsv } from './listExport';
+import { buildCsv, csvEscape, exportList } from './listExport';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-listexport-c4d1');
 let ctx: ServiceContext;
@@ -159,8 +159,15 @@ describe('listExport service (integration)', () => {
   // per-list exports
   // -------------------------------------------------------------------------
 
+  /** One list as CSV, the way the Export button gets it (GET /api/export/[list]). */
+  async function csvExport(list: string): Promise<{ filename: string; csv: string }> {
+    const file = await exportList(ctx, list, 'csv');
+    expect(file.contentType).toMatch(/^text\/csv/);
+    return { filename: file.filename, csv: String(file.body) };
+  }
+
   it('exports customers with escaping, both active and inactive, company-scoped', async () => {
-    const { filename, csv } = await exportListCsv(ctx, 'customers');
+    const { filename, csv } = await csvExport('customers');
     expect(filename).toMatch(/^customers-\d{4}-\d{2}-\d{2}\.csv$/);
     const lines = rows(csv);
     // Review round 4 (round-trip fidelity): the billing address is exported in its parts, as in
@@ -184,7 +191,7 @@ describe('listExport service (integration)', () => {
   });
 
   it('exports vendors with the 1099 flag but never the tax id', async () => {
-    const { csv } = await exportListCsv(ctx, 'vendors');
+    const { csv } = await csvExport('vendors');
     const lines = rows(csv);
     expect(lines[0]).toBe(
       'Name,Company,Email,Phone,Address,Terms,1099 Vendor,Vendor Type,Balance,Notes,Active',
@@ -196,7 +203,7 @@ describe('listExport service (integration)', () => {
   });
 
   it('exports items with resolved account labels', async () => {
-    const { csv } = await exportListCsv(ctx, 'items');
+    const { csv } = await csvExport('items');
     const lines = rows(csv);
     expect(lines[0].startsWith('Name,SKU,Type,Description,Sales Price,Purchase Cost')).toBe(true);
     expect(lines).toHaveLength(2);
@@ -206,7 +213,7 @@ describe('listExport service (integration)', () => {
   });
 
   it('exports the chart of accounts with parent codes', async () => {
-    const { filename, csv } = await exportListCsv(ctx, 'accounts');
+    const { filename, csv } = await csvExport('accounts');
     expect(filename).toMatch(/^chart-of-accounts-/);
     const lines = rows(csv);
     expect(lines[0]).toBe('Code,Name,Type,Subtype,Parent Code,Balance,Description,Active');
@@ -216,7 +223,7 @@ describe('listExport service (integration)', () => {
   });
 
   it('exports employees WITHOUT the SSN', async () => {
-    const { csv } = await exportListCsv(ctx, 'employees');
+    const { csv } = await csvExport('employees');
     const lines = rows(csv);
     expect(lines[0]).toBe('First Name,Last Name,Email,Phone,Pay Type,Pay Rate,Address,Hire Date,Release Date,Active');
     expect(lines).toHaveLength(2);
@@ -226,6 +233,6 @@ describe('listExport service (integration)', () => {
   });
 
   it('throws VALIDATION on an unknown list', async () => {
-    await expect(exportListCsv(ctx, 'paychecks')).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(exportList(ctx, 'paychecks', 'csv')).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 });

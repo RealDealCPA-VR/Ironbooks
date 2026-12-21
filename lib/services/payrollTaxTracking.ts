@@ -17,7 +17,8 @@
  *
  * Pure module (no database) so the UI can import the labels too.
  */
-import { Money, toAmountString, type MoneyInput } from '@/lib/money';
+import { Money, type MoneyInput } from '@/lib/money';
+import { stripLineDetail } from '@/lib/payrollLineNames';
 
 /** Employee-paid taxes withheld from the check (kind 'tax'). */
 export const EMPLOYEE_TAX_TRACKING = [
@@ -318,15 +319,35 @@ export function paycheckWageBases(
   };
 }
 
-/** Sum a list of amounts by tracking code (convenience for reports). */
-export function sumByTracking(
-  lines: Array<{ kind: string; name: string; amount: MoneyInput; taxTracking?: string | null }>,
-  tracking: TaxTracking,
-  kind?: string,
-): string {
-  return toAmountString(
-    lines
-      .filter((l) => (!kind || l.kind === kind) && lineTracking(l) === tracking)
-      .reduce((s, l) => s.plus(Money.of(l.amount)), Money.zero()),
-  );
+/** How a payroll item name is compared: without its "(detail)" ending, in lower case. */
+export function itemNameKey(name: string): string {
+  return stripLineDetail(name).trim().toLowerCase();
+}
+
+/**
+ * Names (itemNameKey) of the company's payroll items that are certainly not a payroll tax: an
+ * earning, a deduction, a garnishment, or a company contribution set up as health, HSA,
+ * retirement or the like. A Pay Liabilities line carries only the item's name, and the forms
+ * recognise a tax by that name, so a deduction called "Medicare Supplement Plan" was counted as
+ * a Medicare deposit. A name that a tax item (or a company contribution with no type, which may
+ * be one) also has is left out: it stays judged by its name, as before.
+ */
+export function nonTaxItemNames(
+  items: Array<{ name: string; kind: string; taxTracking?: string | null }>,
+): Set<string> {
+  const notTax = new Set<string>();
+  const maybeTax = new Set<string>();
+  const contributions: readonly string[] = EMPLOYER_CONTRIBUTION_TRACKING;
+  for (const item of items) {
+    const key = itemNameKey(item.name);
+    if (!key) continue;
+    const certain =
+      item.kind === 'earning' ||
+      item.kind === 'deduction' ||
+      item.kind === 'garnishment' ||
+      (item.kind === 'employer_contribution' && !!item.taxTracking && contributions.includes(item.taxTracking));
+    (certain ? notTax : maybeTax).add(key);
+  }
+  for (const key of maybeTax) notTax.delete(key);
+  return notTax;
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { Receipt, Download, Settings2 } from 'lucide-react';
+import { Receipt, Download, Printer, Settings2 } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -21,6 +21,7 @@ import { formatCurrency, Money, toAmountString } from '@/lib/money';
 import { MoneyProvider, useMoney, useReportNumbers } from '@/app/reports/_components/NumberFormatPanel';
 import { csvQuoted, withCsvBom } from '@/lib/csv';
 import { lastCompletedYear } from '@/lib/formPeriods';
+import { canDoActivity, useMe } from '@/lib/usePermissions';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -43,9 +44,13 @@ interface WorksheetRow {
 interface Worksheet {
   year: number;
   mapped: boolean;
-  /** Amount at which a form is required for the year ($600; $2,000 for payments from 2026). */
+  /** Amount at which a form is required for the year (lib/form1099Threshold.ts). */
   threshold?: string;
+  /** Set when the IRS has not published the year's amount yet (`threshold` is the latest one). */
+  thresholdNote?: string | null;
   rows: WorksheetRow[];
+  /** Bank Review payments of the year that are in no vendor's total (no vendor is recorded). */
+  feedPaymentsWithoutVendor?: { count: number; total: string };
 }
 
 /** "$2,000" — the worksheet's threshold for display (the $600 of years before 2026 by default). */
@@ -115,6 +120,15 @@ function downloadCsv(rows: WorksheetRow[], year: number, threshold?: string) {
   a.download = `1099-worksheet-${year}.csv`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+// ---------------------------------------------------------------------------
+// 1099-NEC PDF (GET /api/reports/1099-pdf: one vendor, or all=1 for every vendor that gets one)
+// ---------------------------------------------------------------------------
+
+function open1099NecPdf(year: number, vendorId: string | 'all') {
+  const who = vendorId === 'all' ? 'all=1' : `vendorId=${encodeURIComponent(vendorId)}`;
+  window.open(`/api/reports/1099-pdf?${who}&year=${year}`, '_blank');
 }
 
 // ---------------------------------------------------------------------------
@@ -264,15 +278,31 @@ function MappingEditor({
 // Worksheet tables
 // ---------------------------------------------------------------------------
 
-function NecTable({ rows, threshold }: { rows: WorksheetRow[]; threshold?: string }) {
+function NecTable({
+  rows,
+  threshold,
+  onPrint,
+}: {
+  rows: WorksheetRow[];
+  threshold?: string;
+  /** Opens one vendor's 1099-NEC PDF; left out when this person may not print 1099s. */
+  onPrint?: (vendorId: string) => void;
+}) {
   const money = useMoney();
   const visible = rows.filter((r) => Number(r.nec1) > 0);
   const total = toAmountString(Money.add(...visible.map((r) => r.nec1), 0));
+  const columns = onPrint ? 5 : 4;
   return (
     <Card className="p-0 overflow-hidden mb-6">
       <div className="px-4 pt-4 pb-2">
         <h2 className="text-sm font-bold text-navy">1099-NEC Worksheet</h2>
         <p className="text-xs text-navy/50">Box 1 — Nonemployee compensation. Form required at {thresholdLabel(threshold)}.</p>
+        {onPrint && (
+          <p className="text-xs text-navy/50 print-hidden">
+            Print opens a vendor&apos;s 1099-NEC as a PDF for your records. File Copy A with the IRS via official
+            channels.
+          </p>
+        )}
       </div>
       <Table>
         <thead>
@@ -281,12 +311,13 @@ function NecTable({ rows, threshold }: { rows: WorksheetRow[]; threshold?: strin
             <Th>Tax ID (EIN / SSN)</Th>
             <Th numeric>Box 1 — Nonemployee Comp</Th>
             <Th>Form Required</Th>
+            {onPrint && <Th className="print-hidden">1099-NEC</Th>}
           </tr>
         </thead>
         <tbody>
           {visible.length === 0 ? (
             <tr>
-              <Td colSpan={4} className="py-10 text-center text-navy/40">
+              <Td colSpan={columns} className="py-10 text-center text-navy/40">
                 No NEC-reportable payments for this year.
               </Td>
             </tr>
@@ -305,6 +336,23 @@ function NecTable({ rows, threshold }: { rows: WorksheetRow[]; threshold?: strin
                     <Badge tone="neutral">Under {thresholdLabel(threshold)}</Badge>
                   )}
                 </Td>
+                {onPrint && (
+                  <Td className="print-hidden">
+                    {/* Only a vendor that gets a 1099-NEC has a form to print (the PDF route
+                        answers from the same worksheet rows). */}
+                    {row.necEligible && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`Print 1099-NEC for ${row.vendorName}`}
+                        onClick={() => onPrint(row.vendorId)}
+                      >
+                        <Printer className="h-4 w-4" />
+                        Print
+                      </Button>
+                    )}
+                  </Td>
+                )}
               </Tr>
             ))
           )}
@@ -317,6 +365,7 @@ function NecTable({ rows, threshold }: { rows: WorksheetRow[]; threshold?: strin
               </td>
               <td className="py-3 px-4 text-right tabular-nums">{money(total)}</td>
               <td />
+              {onPrint && <td className="print-hidden" />}
             </tr>
           </tfoot>
         )}
@@ -401,6 +450,9 @@ export default function Report1099Page() {
   // Fonts & Numbers (the same remembered format as the standard reports).
   const nums = useReportNumbers();
   const yearOptions = buildYearOptions();
+  // The 1099-NEC PDF needs Print on 1099 Reports (the server checks it too).
+  const { me } = useMe();
+  const canPrint = canDoActivity(me, 'reports_purchases.tax_1099', 'print');
 
   // 1099s are prepared for the last finished calendar year (QB: "Last Calendar Year").
   const [selectedYear, setSelectedYear] = useState(String(lastCompletedYear()));
@@ -463,15 +515,29 @@ export default function Report1099Page() {
         title="1099 Worksheets (NEC + MISC)"
         icon={Receipt}
         action={
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!worksheet?.rows.length}
-            onClick={() => worksheet && downloadCsv(worksheet.rows, worksheet.year, worksheet.threshold)}
-          >
-            <Download className="h-4 w-4" />
-            Download CSV
-          </Button>
+          <div className="flex items-center gap-2">
+            {canPrint && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!worksheet?.rows.some((r) => r.necEligible)}
+                title="Every vendor that gets a 1099-NEC this year, one page each"
+                onClick={() => worksheet && open1099NecPdf(worksheet.year, 'all')}
+              >
+                <Printer className="h-4 w-4" />
+                Print all 1099-NEC
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!worksheet?.rows.length}
+              onClick={() => worksheet && downloadCsv(worksheet.rows, worksheet.year, worksheet.threshold)}
+            >
+              <Download className="h-4 w-4" />
+              Download CSV
+            </Button>
+          </div>
         }
       />
       <div className="-mt-3 mb-4 flex justify-end print-hidden">{nums.button}</div>
@@ -511,6 +577,31 @@ export default function Report1099Page() {
         </p>
       </Card>
 
+      {/* ---- Payments the worksheet cannot count (Bank Review records no vendor) ---- */}
+      {!loading && worksheet && (worksheet.feedPaymentsWithoutVendor?.count ?? 0) > 0 && (
+        <Card className="p-4 mb-6 border border-gold/30 bg-gold/10" data-feed-warning="">
+          <p className="text-sm text-navy/80 leading-relaxed">
+            <strong>
+              {worksheet.feedPaymentsWithoutVendor!.count} payment
+              {worksheet.feedPaymentsWithoutVendor!.count === 1 ? '' : 's'} added in Bank Review in {worksheet.year},{' '}
+              {formatCurrency(worksheet.feedPaymentsWithoutVendor!.total)} in all,{' '}
+              {worksheet.feedPaymentsWithoutVendor!.count === 1 ? 'is' : 'are'} not in these totals.
+            </strong>{' '}
+            Bank Review records no vendor on a payment it adds, so it cannot be counted toward anyone&apos;s 1099
+            {worksheet.mapped ? ' (only payments on the accounts mapped below are counted here)' : ''}. If any of them
+            went to a 1099 vendor, undo the Add in Bank Review, enter the payment as a check or an expense for that
+            vendor, and match the bank line to it. Card payments are left out.
+          </p>
+        </Card>
+      )}
+
+      {/* ---- A year whose 1099 threshold the IRS has not published yet ---- */}
+      {!loading && worksheet?.thresholdNote && (
+        <Card className="p-4 mb-6 border border-gold/30 bg-gold/10" data-threshold-note="">
+          <p className="text-sm text-navy/80 leading-relaxed">{worksheet.thresholdNote}</p>
+        </Card>
+      )}
+
       {/* ---- Mapping editor (settings live on this page) ---- */}
       {mappingBoxes.length > 0 && (
         <MappingEditor
@@ -543,7 +634,11 @@ export default function Report1099Page() {
 
       {!loading && !error && worksheet !== null && (
         <>
-          <NecTable rows={worksheet.rows} threshold={worksheet.threshold} />
+          <NecTable
+            rows={worksheet.rows}
+            threshold={worksheet.threshold}
+            onPrint={canPrint ? (vendorId) => open1099NecPdf(worksheet.year, vendorId) : undefined}
+          />
           <MiscTable rows={worksheet.rows} threshold={worksheet.threshold} />
         </>
       )}

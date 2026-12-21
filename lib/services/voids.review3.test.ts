@@ -6,7 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { eq, asc } from 'drizzle-orm';
 import { getDb, closeDb, type DB } from '@/lib/db';
-import { users, companies, customers, salesOrderLines, vendorCredits } from '@/lib/db/schema';
+import { users, companies, customers, invoices, salesOrderLines, vendorCredits } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
 import { createAccount } from './accounts';
 import { trialBalance } from './reports';
@@ -94,14 +94,17 @@ describe('review3: void symmetry (voids.review3)', () => {
     await billRetainage(ctx, { customerId: cust.id, date: d('2026-06-10') });
     expect(await openRetainage(ctx, cust.id)).toBe('0.00');
 
-    let refused = false;
-    try {
-      await voidInvoice(ctx, held.id);
-    } catch {
-      refused = true;
-    }
-    // Either the void is refused, or retainage receivable cannot go negative.
-    if (!refused) expect(Money(await openRetainage(ctx, cust.id))).toBeGreaterThanOrEqual(0);
+    // The void is refused with the reason (it used to pass either way: refused, or not refused
+    // and merely checked that retainage was not negative).
+    await expect(voidInvoice(ctx, held.id)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringMatching(/retainage held on this invoice has already been billed/i),
+    });
+    // Nothing changed: the invoice is still open and the customer's retainage is still all billed.
+    const [after] = await db.select({ status: invoices.status }).from(invoices).where(eq(invoices.id, held.id));
+    expect(after.status).not.toBe('void');
+    expect(await openRetainage(ctx, cust.id)).toBe('0.00');
+    expect((await trialBalance(ctx)).balanced).toBe(true);
   });
 
   it('voiding a foreign vendor credit refund gives back the FOREIGN amount (and its home value)', async () => {
@@ -128,7 +131,3 @@ describe('review3: void symmetry (voids.review3)', () => {
     expect((await trialBalance(ctx)).balanced).toBe(true);
   });
 });
-
-function Money(s: string): number {
-  return Number(s);
-}

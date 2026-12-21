@@ -1,16 +1,20 @@
 'use client';
 /**
- * Conversion Assistant: "Start fresh" from QuickBooks Desktop on one screen
+ * Conversion Assistant: a conversion from QuickBooks Desktop on one screen
  * (_vr_tmp/CONVERSION-ASSISTANT-PLAN.md, phase 4). POST /api/conversion does the work
  * (lib/services/conversion).
  *
- *   1. The export checklist: the reports to export from QuickBooks, ticked as each file arrives.
+ *   0. How much history: "Start fresh" (the balances on the day before you start) or "Full
+ *      history" (every transaction from the General Ledger). Every request carries the choice.
+ *   1. The export checklist for that choice: the reports to export, ticked as each file arrives.
  *   2. One drop zone for every file (any order). Each file shows what it was recognised as, or
  *      what is wrong with it and how to export it again (action "plan").
  *   3. Trial Balance lines the chart has no match for: choose the account. Without a lists file
  *      the chart is the one in the company, so they are known at once (action "opening"). With a
  *      lists file the chart only exists during the conversion: Rehearse comes back with the lines
- *      and that chart to choose from (the error's details.questions), then rehearse again.
+ *      and that chart to choose from (the error's details.questions), then rehearse again. Without
+ *      a lists file a line can also get a new account ("Add it as a new account…", the Add Account
+ *      window), made in the company's chart at once.
  *   4. Rehearse (the whole conversion, then rolled back), then Convert (all of it or none).
  *      Both end with the report card (ReportCardView): Ironbooks against QuickBooks, to the
  *      penny. Convert saves it; Reports > Conversion Report Card opens it again, to sign and print.
@@ -21,9 +25,10 @@ import { Badge, Button, Select } from '@/components/ui';
 import Link from 'next/link';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
+import { AddAccountModal, type Account } from '@/components/accounts/AccountForm';
 import { ReportCardView } from './ReportCardView';
 import { AfterConversion, notifyConversionChecklistChanged } from './AfterConversion';
-import type { ConversionPlan, ConversionQuestions, ConversionResult } from '@/lib/services/conversion/run';
+import type { ConversionPath, ConversionPlan, ConversionQuestions, ConversionResult } from '@/lib/services/conversion/run';
 import type { TbOpeningPreview } from '@/lib/services/conversion/trialBalanceOpening';
 import type { ConversionFileKind } from '@/lib/services/conversion/identify';
 
@@ -32,28 +37,73 @@ interface Upload {
   data: string;
 }
 
-/** What to export from QuickBooks Desktop to start fresh (menu paths as in identify.ts). */
-const CHECKLIST: Array<{ kind: ConversionFileKind; title: string; how: string; required?: boolean }> = [
+type ChecklistLine = { kind: ConversionFileKind; title: string; how: string; required?: boolean };
+
+const LISTS_LINE: ChecklistLine = {
+  kind: 'iif-lists',
+  title: 'Your lists (chart of accounts, customers, vendors, items)',
+  how: 'File → Utilities → Export → Lists to IIF Files. Tick every list, save one .IIF file.',
+};
+
+/** What to export from QuickBooks Desktop for each choice (menu paths as in identify.ts). */
+const CHECKLIST: Record<ConversionPath, ChecklistLine[]> = {
+  'start-fresh': [
+    LISTS_LINE,
+    {
+      kind: 'trial-balance',
+      title: 'Trial Balance as of the day before you start in Ironbooks',
+      how: 'Reports → Accountant & Taxes → Trial Balance. Dates: that one day. Accrual basis. Every sub-account showing (not collapsed). Excel or CSV.',
+      required: true,
+    },
+    {
+      kind: 'open-invoices',
+      title: 'Open Invoices, same date',
+      how: 'Reports → Customers & Receivables → Open Invoices, as of the same day. Excel or CSV.',
+    },
+    {
+      kind: 'unpaid-bills',
+      title: 'Unpaid Bills, same date',
+      how: 'Reports → Vendors & Payables → Unpaid Bills Detail, as of the same day. Excel or CSV.',
+    },
+  ],
+  'full-history': [
+    LISTS_LINE,
+    {
+      kind: 'general-ledger',
+      title: 'General Ledger with every transaction to bring',
+      how: 'Reports → Accountant & Taxes → General Ledger. Dates: from the first day you want to keep to your last day in QuickBooks. Accrual basis. Excel, CSV or PDF.',
+      required: true,
+    },
+    {
+      kind: 'trial-balance',
+      title: "Trial Balance as of the General Ledger's last day",
+      how: 'Reports → Accountant & Taxes → Trial Balance. Dates: that last day. Accrual basis. Every sub-account showing (not collapsed). Excel or CSV. Every balance is checked against it.',
+      required: true,
+    },
+    {
+      kind: 'open-invoices',
+      title: 'Open Invoices, same date',
+      how: 'Reports → Customers & Receivables → Open Invoices, as of that last day. Excel or CSV.',
+    },
+    {
+      kind: 'unpaid-bills',
+      title: 'Unpaid Bills, same date',
+      how: 'Reports → Vendors & Payables → Unpaid Bills Detail, as of that last day. Excel or CSV.',
+    },
+  ],
+};
+
+/** The two choices of "How much history?", as the person reads them. */
+const PATHS: Array<{ value: ConversionPath; title: string; detail: string }> = [
   {
-    kind: 'iif-lists',
-    title: 'Your lists (chart of accounts, customers, vendors, items)',
-    how: 'File → Utilities → Export → Lists to IIF Files. Tick every list, save one .IIF file.',
+    value: 'start-fresh',
+    title: 'Start fresh on a date (recommended)',
+    detail: 'Your balances on the day before you start, your lists, and every open invoice and unpaid bill. Old transactions stay in QuickBooks.',
   },
   {
-    kind: 'trial-balance',
-    title: 'Trial Balance as of the day before you start in Ironbooks',
-    how: 'Reports → Accountant & Taxes → Trial Balance. Dates: that one day. Accrual basis. Excel or CSV.',
-    required: true,
-  },
-  {
-    kind: 'open-invoices',
-    title: 'Open Invoices, same date',
-    how: 'Reports → Customers & Receivables → Open Invoices, as of the same day. Excel or CSV.',
-  },
-  {
-    kind: 'unpaid-bills',
-    title: 'Unpaid Bills, same date',
-    how: 'Reports → Vendors & Payables → Unpaid Bills Detail, as of the same day. Excel or CSV.',
+    value: 'full-history',
+    title: 'Full history',
+    detail: 'Every transaction from the General Ledger, checked against the Trial Balance, plus the same lists, open invoices and unpaid bills.',
   },
 ];
 
@@ -78,13 +128,29 @@ function questionsOf(err: unknown): ConversionQuestions | null {
 /** A choice made by account code (from a rehearsal's questions): it belongs to the files it was asked for. */
 const byCode = (value: string) => value.startsWith('code:');
 
+/** The account question's last option: set up the account the chart is missing (never sent to the server). */
+const NEW_ACCOUNT = '__new_account__';
+
+/**
+ * Number and name of a Trial Balance line's own account (its last segment), to start the Add
+ * Account window with: '60000 · Automobile:60100 · Fuel' → { code: '60100', name: 'Fuel' }.
+ */
+export function newAccountFromLine(label: string): { code: string; name: string } {
+  const leaf = (label.split(':').pop() ?? label).replace(/\s+/g, ' ').trim();
+  const m = /^([A-Za-z0-9][\w.-]*)\s*[·•]\s*(.+)$/.exec(leaf) ?? /^(\d[\d.-]*)\s+-\s+(.+)$/.exec(leaf);
+  return m ? { code: m[1], name: m[2].trim() } : { code: '', name: leaf };
+}
+
 export function ConversionAssistant() {
+  const [path, setPath] = React.useState<ConversionPath>('start-fresh');
   const [files, setFiles] = React.useState<Upload[]>([]);
   const [plan, setPlan] = React.useState<ConversionPlan | null>(null);
   const [opening, setOpening] = React.useState<TbOpeningPreview | null>(null);
   const [questions, setQuestions] = React.useState<ConversionQuestions | null>(null);
   const [accountsList, setAccountsList] = React.useState<Array<{ id: string; code: string; name: string }>>([]);
   const [choices, setChoices] = React.useState<Record<string, string>>({});
+  /** The Trial Balance line whose missing account is being set up in the Add Account window. */
+  const [adding, setAdding] = React.useState<{ key: string; label: string } | null>(null);
   // Two things can be in progress, each with its own flag: reading the files (file reads and plan
   // requests, counted) and a rehearsal or the conversion. One shared flag let a plan that came
   // back during a rehearsal turn the buttons on again.
@@ -115,7 +181,8 @@ export function ConversionAssistant() {
     questionsRef.current?.querySelector('select')?.focus({ preventScroll: true });
   }, [questions]);
 
-  // A change to the files makes the plan and any rehearsal out of date: read the files again.
+  // A change to the files (or to how much history) makes the plan and any rehearsal out of date:
+  // read the files again.
   const refresh = React.useCallback(async (next: Upload[], nextChoices: Record<string, string>) => {
     const mine = ++planSeq.current;
     setRehearsal(null);
@@ -130,7 +197,7 @@ export function ConversionAssistant() {
     }
     setReading((n) => n + 1);
     try {
-      const p = await api.post<ConversionPlan>('/api/conversion', { action: 'plan', files: next });
+      const p = await api.post<ConversionPlan>('/api/conversion', { action: 'plan', path, files: next });
       // The files changed again while this was on its way: the later request has the answer.
       if (mine !== planSeq.current) return;
       setPlan(p);
@@ -151,7 +218,9 @@ export function ConversionAssistant() {
           setChoices({});
         }
       }
-      if (p.files.some((f) => f.kind === 'trial-balance' && !f.problems.length) && !lists) {
+      // Only a start fresh posts the Trial Balance line by line, so only there can a line need an
+      // account. In a full history the General Ledger import adds any account the chart lacks.
+      if (path === 'start-fresh' && p.files.some((f) => f.kind === 'trial-balance' && !f.problems.length) && !lists) {
         const o = await api.post<TbOpeningPreview>('/api/conversion', { action: 'opening', files: next, accounts: use });
         if (mine !== planSeq.current) return;
         setOpening(o);
@@ -163,12 +232,19 @@ export function ConversionAssistant() {
     } finally {
       setReading((n) => n - 1);
     }
-  }, []);
+  }, [path]);
 
-  // Whenever the files change (a drop, Remove), whichever change came last.
+  // Whenever the files change (a drop, Remove) or the history choice does, whichever came last.
   React.useEffect(() => {
     void refresh(files, choicesRef.current);
   }, [files, refresh]);
+
+  function choosePath(next: ConversionPath) {
+    if (next === path) return;
+    // A rehearsal on its way was made for the other choice: it must not enable Convert.
+    inputsRev.current++;
+    setPath(next);
+  }
 
   React.useEffect(() => {
     api
@@ -202,12 +278,23 @@ export function ConversionAssistant() {
     dropCodeChoices();
   }
 
+  /** The account chosen for a Trial Balance line ('' clears it): any rehearsal before it is out of date. */
+  function choose(key: string, value: string) {
+    inputsRev.current++;
+    setChoices((prev) => {
+      const next = { ...prev, [key]: value };
+      if (!value) delete next[key];
+      return next;
+    });
+    setRehearsal(null);
+  }
+
   async function go(action: 'rehearse' | 'run') {
     const rev = inputsRev.current;
     setWorking(action);
     setError(null);
     try {
-      const r = await api.post<ConversionResult>('/api/conversion', { action, files, accounts: choices });
+      const r = await api.post<ConversionResult>('/api/conversion', { action, path, files, accounts: choices });
       // A conversion that ran is done, whatever happened on screen meanwhile. A rehearsal counts
       // only for the files and choices it was made from: if they changed while it ran, it is not
       // shown, so Convert cannot post a set that was never rehearsed.
@@ -295,10 +382,29 @@ export function ConversionAssistant() {
 
   return (
     <div className="space-y-5">
+      <fieldset disabled={!!working}>
+        <legend className="font-semibold text-navy">How much history do you want to bring?</legend>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          {PATHS.map((p) => (
+            <label
+              key={p.value}
+              className={`flex cursor-pointer gap-2 rounded-lg border p-3 text-sm ${path === p.value ? 'border-electric bg-electric/5' : 'border-slate-200'}`}
+            >
+              <input type="radio" name="conversion-path" value={p.value} checked={path === p.value} onChange={() => choosePath(p.value)} className="mt-0.5" />
+              <span>
+                <b className="text-navy">{p.title}</b>
+                <br />
+                <span className="text-navy/60">{p.detail}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+
       <div>
         <h3 className="font-semibold text-navy">1. Export these from QuickBooks Desktop</h3>
         <ul className="mt-2 space-y-2">
-          {CHECKLIST.map((c) => (
+          {CHECKLIST[path].map((c) => (
             <li key={c.kind} className="flex gap-2 text-sm">
               {found.has(c.kind) ? (
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-label="received" />
@@ -441,13 +547,9 @@ export function ConversionAssistant() {
                   disabled={!!working}
                   onChange={(e) => {
                     const value = e.target.value;
-                    inputsRev.current++;
-                    setChoices((prev) => {
-                      const next = { ...prev, [l.key]: value };
-                      if (!value) delete next[l.key];
-                      return next;
-                    });
-                    setRehearsal(null);
+                    // Not a choice yet: the line gets the account once the window has made it.
+                    if (value === NEW_ACCOUNT) setAdding({ key: l.key, label: l.label });
+                    else choose(l.key, value);
                   }}
                   className="max-w-xs"
                 >
@@ -457,12 +559,34 @@ export function ConversionAssistant() {
                       {o.label}
                     </option>
                   ))}
+                  {/* Only for the chart in the company: with a lists file the chart exists only
+                      during the conversion, so an account added now would not be in it. */}
+                  {!questions && <option value={NEW_ACCOUNT}>Add it as a new account…</option>}
                 </Select>
               </li>
             ))}
           </ul>
+          {!questions && (
+            <p className="mt-2 text-xs text-navy/50">
+              No account fits? Choose &quot;Add it as a new account…&quot;: it goes into your chart of accounts now and the
+              line uses it.
+            </p>
+          )}
         </div>
       )}
+
+      {/* The account a Trial Balance line needs, set up in the company's chart (as Add Account on
+          the Chart of Accounts would), starting from the line's own number and name. */}
+      <AddAccountModal
+        open={!!adding}
+        initial={adding ? newAccountFromLine(adding.label) : undefined}
+        accounts={accountsList as unknown as Account[]}
+        onClose={() => setAdding(null)}
+        onCreated={(a) => {
+          setAccountsList((prev) => [...prev, a]);
+          if (adding) choose(adding.key, a.id);
+        }}
+      />
 
       <div className="space-y-3">
         <h3 className="font-semibold text-navy">{ask.lines.length ? '4' : '3'}. Rehearse, then convert</h3>

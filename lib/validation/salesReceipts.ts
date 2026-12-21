@@ -26,6 +26,9 @@ export const salesReceiptLineSchema = z.object({
   taxRateId: zUuid
     .nullish()
     .describe('Id of a sales tax item (sales tax list) that taxes this line instead of the receipt-level one.'),
+  jobId: zUuid
+    .nullish()
+    .describe("Id of a job (jobs list) of the receipt's customer; the line's income then counts toward that job in job profitability."),
   /** Advanced Inventory: site/bin/serial/lot the stock is sold from. */
   ...inventoryLineFields,
 });

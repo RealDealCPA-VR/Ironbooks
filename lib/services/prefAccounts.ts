@@ -106,12 +106,12 @@ export async function assertPreferenceAccount(
     throw validation(reason ? `${label}: ${reason}` : `${label} must be ${KIND_LABEL[kind]}.`);
   }
   if (kind === 'payroll_liability') {
-    // One account, one role (Company > System Accounts): payroll withholdings never go to the
+    // One account, one role (Setup > System Accounts): payroll withholdings never go to the
     // account chosen for Sales Tax Payable (or any other role but Payroll Liabilities).
     for (const [role, id] of await systemAccountIds(ctx)) {
       if (role !== 'payroll_liabilities' && id === row.id) {
         throw validation(
-          `${label}: that account is your ${ACCOUNT_ROLES[role].label} account (Company > System Accounts); choose a payroll liabilities account.`,
+          `${label}: that account is your ${ACCOUNT_ROLES[role].label} account (Setup > System Accounts); choose a payroll liabilities account.`,
         );
       }
     }

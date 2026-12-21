@@ -36,6 +36,7 @@ import {
   PageHeader,
   ConfirmDialog,
   EmptyState,
+  Modal,
   Spinner,
   toast,
 } from '@/components/ui';
@@ -75,6 +76,13 @@ interface EntitySource {
   rows: (data: unknown) => AnyRow[];
   /** Human label for a row (document number / name — never the UUID). */
   label: (row: AnyRow) => string;
+  /** Load the rows itself instead of GET `url` (a list joined with the names it points at). */
+  load?: () => Promise<unknown>;
+  /**
+   * Not a record list: the references documents were filed under (the API's free-form "Other").
+   * Shown in By record; the inbox cannot file to it (the server files only to real records).
+   */
+  freeForm?: boolean;
 }
 
 const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
@@ -85,6 +93,59 @@ function listRows(d: unknown): AnyRow[] {
   const o = (d ?? {}) as Record<string, unknown>;
   for (const k of ['rows', 'items', 'data', 'payments']) if (Array.isArray(o[k])) return o[k] as AnyRow[];
   return [];
+}
+
+/**
+ * Rows of `url`, each with `_name`: the display name of the record its `key` field points at (a
+ * vendor credit's vendor, a paycheck's employee). Without access to the names the rows still load.
+ */
+async function withNames(url: string, key: string, namesUrl: string, nameOf: (r: AnyRow) => string): Promise<AnyRow[]> {
+  const [data, names] = await Promise.all([api.get<unknown>(url), api.get<unknown>(namesUrl).catch(() => [])]);
+  const byId = new Map(listRows(names).map((n) => [str(n.id), nameOf(n)]));
+  return listRows(data).map((r) => ({ ...r, _name: byId.get(str(r[key])) ?? '' }));
+}
+
+const vendorName = (r: AnyRow) => str(r.displayName) || str(r.name);
+const employeeName = (r: AnyRow) => `${str(r.firstName)} ${str(r.lastName)}`.trim();
+
+/** A transaction picked by number, the vendor / employee it is for, and date. */
+function namedDocType(
+  value: string,
+  label: string,
+  url: string,
+  numberField: string,
+  name: { key: string; url: string; of: (r: AnyRow) => string },
+  dateField = 'date',
+): { value: string; label: string; source: EntitySource } {
+  return {
+    value,
+    label,
+    source: {
+      url,
+      load: () => withNames(url, name.key, name.url, name.of),
+      rows: listRows,
+      label: (r) => {
+        const n = str(r[numberField]);
+        const d = str(r[dateField]);
+        // Paychecks say isVoid, bill payments voidedAt, vendor credits status 'void'.
+        const isVoid = r.isVoid === true || Boolean(r.voidedAt) || r.status === 'void';
+        return `${label}${n ? ` #${n}` : ''}${r._name ? ` — ${str(r._name)}` : ''}${d ? ` — ${formatDate(d)}` : ''}${isVoid ? ' (void)' : ''}`;
+      },
+    },
+  };
+}
+
+/**
+ * Documents filed as "Other" (by the API, under a reference that is no record of a listed type):
+ * one choice per reference, named by its documents.
+ */
+function otherReferences(d: unknown): AnyRow[] {
+  const byRef = new Map<string, string[]>();
+  for (const doc of listRows(d)) {
+    const ref = str(doc.entityId);
+    if (ref) byRef.set(ref, [...(byRef.get(ref) ?? []), str(doc.filename)]);
+  }
+  return [...byRef].map(([id, files]) => ({ id, files }));
 }
 
 /** A transaction type picked by number and date (the first number field present wins). */
@@ -175,6 +236,11 @@ const ENTITY_TYPES: { value: string; label: string; source?: EntitySource }[] = 
   docType('estimate', 'Estimate', '/api/estimates', ['refNumber', 'estimateNumber']),
   docType('sales_order', 'Sales Order', '/api/sales-orders', ['refNumber', 'orderNumber']),
   docType('purchase_order', 'Purchase Order', '/api/purchase-orders', ['refNumber', 'poNumber']),
+  // Inactive vendors too: their credits and payments still need the vendor's name.
+  namedDocType('vendor_credit', 'Vendor Credit', '/api/vendor-credits', 'refNumber', { key: 'vendorId', url: '/api/vendors?includeInactive=true', of: vendorName }),
+  namedDocType('bill_payment', 'Bill Payment', '/api/bill-payments?limit=1000', 'reference', { key: 'vendorId', url: '/api/vendors?includeInactive=true', of: vendorName }),
+  // Gap audit F14-03: Receive Items has an attachment panel too.
+  namedDocType('item_receipt', 'Item Receipt', '/api/item-receipts', 'reference', { key: 'vendorId', url: '/api/vendors?includeInactive=true', of: vendorName }),
   docType('deposit', 'Deposit', '/api/deposits', []),
   docType('payment_received', 'Customer Payment', '/api/payments', ['reference', 'checkNumber']),
   {
@@ -182,10 +248,47 @@ const ENTITY_TYPES: { value: string; label: string; source?: EntitySource }[] = 
     label: 'Item',
     source: { url: '/api/items', rows: listRows, label: (r) => str(r.name) || 'Item' },
   },
-  // No list endpoint for these — the record reference comes from a deep link.
-  { value: 'paycheck', label: 'Paycheck' },
-  { value: 'other', label: 'Other' },
+  {
+    value: 'lead',
+    label: 'Lead',
+    source: {
+      url: '/api/leads?includeConverted=1',
+      rows: listRows,
+      label: (r) => `${str(r.name) || 'Lead'}${r.companyName ? ` (${str(r.companyName)})` : ''}`,
+    },
+  },
+  // Voided paychecks too: documents filed to one stay reachable.
+  namedDocType(
+    'paycheck',
+    'Paycheck',
+    '/api/payroll?includeVoided=true',
+    'checkNumber',
+    { key: 'employeeId', url: '/api/employees?includeInactive=true', of: employeeName },
+    'payDate',
+  ),
+  {
+    value: 'other',
+    label: 'Other',
+    source: {
+      url: '/api/attachments?all=1&entityType=other&limit=1000',
+      rows: otherReferences,
+      label: (r) => {
+        const files = (r.files as string[]) ?? [];
+        return `${files.slice(0, 2).join(', ') || 'Other'}${files.length > 2 ? ` and ${files.length - 2} more` : ''}`;
+      },
+      freeForm: true,
+    },
+  },
 ];
+
+/** Load a record type's pickable records (no UUIDs shown: each is labelled by the source). */
+async function loadRecordOptions(source: EntitySource): Promise<RecordOption[]> {
+  const data = source.load ? await source.load() : await api.get<unknown>(source.url);
+  return source
+    .rows(data)
+    .filter((r) => typeof r.id === 'string')
+    .map((r) => ({ id: r.id as string, label: source.label(r) }));
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -288,14 +391,9 @@ function ByRecordView() {
     (async () => {
       setRecordsLoading(true);
       try {
-        const data = await api.get<unknown>(source.url);
+        const options = await loadRecordOptions(source);
         if (cancelled) return;
-        setRecords(
-          source
-            .rows(data)
-            .filter((r) => typeof r.id === 'string')
-            .map((r) => ({ id: r.id as string, label: source.label(r) })),
-        );
+        setRecords(options);
       } catch (err) {
         if (!cancelled) {
           toast(err instanceof ApiError ? err.message : 'Failed to load records', 'danger');
@@ -431,13 +529,20 @@ function ByRecordView() {
                       value={entityId}
                       onChange={(e) => handleSelectRecord(e.target.value)}
                     >
-                      <option value="">— Pick a {typeConfig.label.toLowerCase()} —</option>
+                      <option value="">
+                        {typeConfig.source.freeForm ? '— Pick the documents —' : `— Pick a ${typeConfig.label.toLowerCase()} —`}
+                      </option>
                       {filteredRecords.map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.label}
                         </option>
                       ))}
                     </Select>
+                    {typeConfig.source.freeForm && records.length === 0 && (
+                      <p className="mt-1 text-xs text-navy/50">
+                        No documents are filed as Other. Documents in the inbox are filed to one of the record types above.
+                      </p>
+                    )}
                   </>
                 )}
               </div>
@@ -577,16 +682,9 @@ function useRecords(entityType: string) {
     if (!source) return;
     let cancelled = false;
     setLoading(true);
-    api
-      .get<unknown>(source.url)
-      .then((data) => {
-        if (cancelled) return;
-        setRecords(
-          source
-            .rows(data)
-            .filter((r) => typeof r.id === 'string')
-            .map((r) => ({ id: r.id as string, label: source.label(r) })),
-        );
+    loadRecordOptions(source)
+      .then((options) => {
+        if (!cancelled) setRecords(options);
       })
       .catch(() => {})
       .finally(() => !cancelled && setLoading(false));
@@ -598,7 +696,7 @@ function useRecords(entityType: string) {
 }
 
 function FileToRecord({ doc, onDone }: { doc: Attachment; onDone: () => void }) {
-  const filable = ENTITY_TYPES.filter((t) => t.source);
+  const filable = ENTITY_TYPES.filter((t) => t.source && !t.source.freeForm);
   const [type, setType] = useState(filable[0].value);
   const [recordId, setRecordId] = useState('');
   const { records, loading } = useRecords(type);
@@ -648,6 +746,10 @@ function InboxView() {
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  // The description dialog (window.prompt shows nothing in the desktop app).
+  const [describing, setDescribing] = useState<Attachment | null>(null);
+  const [descText, setDescText] = useState('');
+  const [savingDesc, setSavingDesc] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -685,14 +787,22 @@ function InboxView() {
     }
   }
 
-  async function describe(d: Attachment) {
-    const description = window.prompt('Description or keywords for this document', d.description ?? '');
-    if (description === null) return;
+  function describe(d: Attachment) {
+    setDescText(d.description ?? '');
+    setDescribing(d);
+  }
+
+  async function saveDescription() {
+    if (!describing) return;
+    setSavingDesc(true);
     try {
-      await api.patch(`/api/attachments/${d.id}`, { description });
+      await api.patch(`/api/attachments/${describing.id}`, { description: descText });
+      setDescribing(null);
       await load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not save the description', 'danger');
+    } finally {
+      setSavingDesc(false);
     }
   }
 
@@ -751,7 +861,7 @@ function InboxView() {
               {docs.map((d) => (
                 <Tr key={d.id}>
                   <Td>
-                    <button type="button" className="text-left font-semibold text-navy hover:text-electric" onClick={() => void describe(d)} title="Add a description">
+                    <button type="button" className="text-left font-semibold text-navy hover:text-electric" onClick={() => describe(d)} title="Add a description">
                       {d.filename}
                     </button>
                     {d.description && (
@@ -777,6 +887,34 @@ function InboxView() {
           </Table>
         )}
       </Card>
+
+      {/* Esc or Cancel closes it like a prompt would, without the "record your changes?" question. */}
+      <Modal open={describing !== null} onClose={() => setDescribing(null)} title="Describe this document" confirmChanges={false}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveDescription();
+          }}
+        >
+          <p className="mb-3 break-all text-sm text-navy/60">{describing?.filename}</p>
+          <Label htmlFor="doc-description">Description or keywords</Label>
+          <Input
+            id="doc-description"
+            value={descText}
+            maxLength={1000}
+            onChange={(e) => setDescText(e.target.value)}
+          />
+          <p className="mt-1 text-xs text-navy/50">The search in All documents finds the document by these words too.</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setDescribing(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={savingDesc}>
+              Save
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

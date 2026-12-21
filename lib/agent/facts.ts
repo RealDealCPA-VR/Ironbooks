@@ -23,7 +23,7 @@
 import Decimal from 'decimal.js';
 import type { FactsOf, OperationInput } from './contract';
 import { valuesAt } from './guards';
-import type { Operation, RequestFacts } from './operations/types';
+import type { ClassByInput, DryRunKind, Operation, RequestFacts, RiskClass } from './operations/types';
 
 /**
  * Body, path and answer fields that name a customer, vendor, employee or other name. A job is a
@@ -374,6 +374,56 @@ function confirmOf(operation: Pick<Operation, 'confirmFlags'>, input: OperationI
   return [...out];
 }
 
+/**
+ * The class a request's own input gives it (Operation.classByInput), or null for an operation
+ * without such a table. The value is read as the route reads it: a body field as it is, a query
+ * parameter's first value (searchParams.get). Only text compares, exactly as the route compares
+ * it; anything else (missing, another value, a number, a list) is the table's `otherwise`, which is
+ * what the route then does. Whether the class may be used is the policy's (requestBaseClass), and
+ * the route bridge runs a request that class makes a read on its read-only path (bridge.ts readsOnly).
+ */
+export function classForInput(operation: Pick<Operation, 'classByInput'>, input: OperationInput): RiskClass | null {
+  const t = operation.classByInput;
+  if (!t || typeof t !== 'object') return null;
+  const v = tableValue(t, input);
+  return v !== null ? t.classes[v] : t.otherwise;
+}
+
+/** The value of the table's field, when it is one the table names (classForInput's reading), else null. */
+function tableValue(t: ClassByInput, input: OperationInput): string | null {
+  const safeInput: OperationInput = isPlainObject(input) ? input : {};
+  let v: unknown;
+  if (t.from === 'body') {
+    v = isPlainObject(safeInput.body) ? safeInput.body[t.field] : undefined;
+  } else {
+    const q = isPlainObject(safeInput.query) ? safeInput.query[t.field] : undefined;
+    v = Array.isArray(q) ? q[0] : q;
+  }
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(t.classes, v) ? v : null;
+}
+
+const DRY_RUN_KINDS: readonly DryRunKind[] = ['transaction', 'preview', 'none'];
+const READ_INPUT_CLASSES: readonly RiskClass[] = ['read', 'read_sensitive'];
+
+/**
+ * How this one request is tried ahead and committed: the dry-run kind its own input names
+ * (ClassByInput.dryRuns, for a value the table names, read as classForInput reads it), else the
+ * operation's own. The bridge tries a request ahead, and commits it inside one transaction, by
+ * this kind (lib/agent/bridge.ts runOperation), and the door decides by the same kind whether it
+ * can see a request's real figures before it runs or asks (lib/agent/operate.ts), so the two never
+ * disagree. Any other value, a kind that is not one of the three, or a value whose class is a read
+ * (a read has no dry run) goes by the operation's own.
+ */
+export function dryRunForInput(operation: Pick<Operation, 'dryRun' | 'classByInput'>, input: OperationInput): DryRunKind {
+  const t = operation.classByInput;
+  if (!t || typeof t !== 'object' || !t.dryRuns || typeof t.dryRuns !== 'object') return operation.dryRun;
+  const v = tableValue(t, input);
+  if (v === null || !Object.prototype.hasOwnProperty.call(t.dryRuns, v)) return operation.dryRun;
+  const kind = t.dryRuns[v];
+  if (!kind || !DRY_RUN_KINDS.includes(kind) || READ_INPUT_CLASSES.includes(t.classes[v])) return operation.dryRun;
+  return kind;
+}
+
 export const factsOf: FactsOf = (operation, input, opts) => {
   const safeInput: OperationInput = isPlainObject(input) ? input : {};
   const answer = opts?.answer;
@@ -403,6 +453,8 @@ export const factsOf: FactsOf = (operation, input, opts) => {
     date,
     closedPeriod,
   };
+  const inputClass = classForInput(operation, safeInput);
+  if (inputClass !== null) facts.inputClass = inputClass;
   return facts;
 };
 

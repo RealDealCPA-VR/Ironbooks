@@ -12,13 +12,20 @@ Desktop replacement. It is large. Do not read it end to end: look things up.
   only those files.
 - **[docs/agents/kb.json](./docs/agents/kb.json)**: what each screen is for and how people use
   it, as data (`articles`, `screens`, `glossary`). Query it; do not load it whole.
-- **[ARCHITECTURE.md](./ARCHITECTURE.md)**: how each subsystem works, in fourteen sections. Read
-  the one section you need (the index lists them).
+- **[ARCHITECTURE.md](./ARCHITECTURE.md)**: how each subsystem works, in fifteen sections (the
+  fifteenth is agent access: the registry, approvals and the shell bridge). Read the one section
+  you need (the index lists them).
 
 ## Rules
 
 - Never write account balances directly. Post through `lib/services/posting.ts`.
-- Map every new API route in `lib/permissions/routes.ts`.
+- Map every new API route in `lib/permissions/routes.ts`, and name its activity (the row of the
+  role editor it needs) in `lib/permissions/routeActivities.ts`.
+- Classify every new API route + method for agents in `lib/agent/operations/classes/<bucket>.ts`
+  (the bucket is the first segment after `/api/`, see `classes/buckets.ts`), then run
+  `npm run agent:registry`. Do the same after changing a route's methods or the schema it
+  parses. `test/agentRegistry.test.ts` fails until both are done; ARCHITECTURE.md section 15
+  ("The registry, and how to class a new route") has the full checklist.
 - Write migrations by hand: the next `drizzle/00NN_*.sql` plus `drizzle/meta/_journal.json`. Do
   not run `drizzle-kit generate`.
 - Outbound network calls go through `lib/net/guard.ts` only.

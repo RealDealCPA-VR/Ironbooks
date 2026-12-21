@@ -13,6 +13,7 @@ import { expireOverdueEstimates } from '@/lib/services/estimateExpiry';
 import { companyToday } from '@/lib/services/salesDates';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
+import { parseDateInput } from '@/lib/validation/helpers';
 
 function errorResponse(err: unknown) {
   if (err instanceof ServiceError) {
@@ -35,9 +36,11 @@ export async function POST(req: NextRequest) {
 
     // Default: today's calendar day (company time zone). An estimate stays valid through its
     // expiration date: compared with this instant it was expired on that very day.
-    const asOf = body.asOf ? new Date(body.asOf) : await companyToday(ctx);
+    // parseDateInput: a day that does not exist ("2026-02-30") is refused. A bare `new Date`
+    // rolled it over to March 2 and expired estimates still valid on the day asked for.
+    const asOf = body.asOf ? (typeof body.asOf === 'string' ? parseDateInput(body.asOf) : null) : await companyToday(ctx);
 
-    if (isNaN(asOf.getTime())) {
+    if (!asOf) {
       return NextResponse.json(
         { error: 'Invalid asOf date.', code: 'VALIDATION' },
         { status: 400 },

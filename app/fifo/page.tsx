@@ -28,6 +28,12 @@ import {
   adjustmentPayload,
   type AdjustmentFieldValues,
 } from '@/components/InventoryAdjustmentFields';
+import {
+  InventoryLineFields,
+  inventoryLinePayload,
+  useAdvancedInventory,
+  type InvDetail,
+} from '@/components/inventory/AdvancedInventory';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -59,6 +65,9 @@ interface ItemOption {
   id: string;
   name: string;
   sku: string | null;
+  type?: string;
+  /** 'serial' / 'lot' items need their numbers on every receive and consume. */
+  trackingMode?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -124,6 +133,12 @@ export default function FifoPage() {
   const [consumeForm, setConsumeForm] = useState<ConsumeForm>(emptyConsume);
   const [consumeSaving, setConsumeSaving] = useState(false);
 
+  // Advanced Inventory: the site, bin, serial numbers or lot of the stock received or consumed.
+  // Without them a serial- or lot-tracked item was refused here, so it could not become FIFO.
+  const adv = useAdvancedInventory(true);
+  const [receiveInv, setReceiveInv] = useState<InvDetail>({});
+  const [consumeInv, setConsumeInv] = useState<InvDetail>({});
+
   // ---------------------------------------------------------------------------
   // Data fetching
   // ---------------------------------------------------------------------------
@@ -161,11 +176,14 @@ export default function FifoPage() {
   function openReceive() {
     setReceiveForm(emptyReceive());
     setReceiveAdj(EMPTY_ADJUSTMENT_FIELDS);
+    setReceiveInv({});
     setReceiveOpen(true);
   }
 
   function updateReceive(field: keyof ReceiveForm, value: string) {
     setReceiveForm((prev) => ({ ...prev, [field]: value }));
+    // Another item has other serial numbers and lots.
+    if (field === 'itemId') setReceiveInv((prev) => ({ siteId: prev.siteId }));
   }
 
   async function handleReceive() {
@@ -188,6 +206,7 @@ export default function FifoPage() {
         date: receiveForm.date,
         memo: receiveForm.memo || undefined,
         ...adjustmentPayload(receiveAdj),
+        ...inventoryLinePayload(receiveInv),
       });
       toast('Stock received and inventory layer recorded', 'success');
       setReceiveOpen(false);
@@ -205,11 +224,13 @@ export default function FifoPage() {
 
   function openConsume(itemId?: string) {
     setConsumeForm({ ...emptyConsume(), itemId: itemId ?? '' });
+    setConsumeInv({});
     setConsumeOpen(true);
   }
 
   function updateConsume(field: keyof ConsumeForm, value: string) {
     setConsumeForm((prev) => ({ ...prev, [field]: value }));
+    if (field === 'itemId') setConsumeInv((prev) => ({ siteId: prev.siteId }));
   }
 
   async function handleConsume() {
@@ -227,6 +248,7 @@ export default function FifoPage() {
         quantity: consumeForm.quantity,
         date: consumeForm.date,
         memo: consumeForm.memo || undefined,
+        ...inventoryLinePayload(consumeInv),
       });
       toast('Stock consumed and COGS posted', 'success');
       setConsumeOpen(false);
@@ -254,6 +276,12 @@ export default function FifoPage() {
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
+
+  /** The chosen item, for the site / serial / lot fields (the list holds inventory items only). */
+  const inventoryItem = (id: string) => {
+    const item = items.find((i) => i.id === id);
+    return item ? { ...item, type: item.type ?? 'inventory' } : undefined;
+  };
 
   const itemSelectOptions = items.map((i) => (
     <option key={i.id} value={i.id}>
@@ -470,6 +498,14 @@ export default function FifoPage() {
               onChange={(e) => updateReceive('memo', e.target.value)}
             />
           </div>
+          <InventoryLineFields
+            adv={adv}
+            item={inventoryItem(receiveForm.itemId)}
+            quantity={receiveForm.quantity}
+            direction="in"
+            value={receiveInv}
+            onChange={setReceiveInv}
+          />
           <InventoryAdjustmentFields value={receiveAdj} onChange={setReceiveAdj} idPrefix="receive-adj" />
           <p className="text-xs text-navy/50">
             Adds quantity &times; unit cost to inventory. The other side goes to the adjustment account
@@ -547,8 +583,17 @@ export default function FifoPage() {
               onChange={(e) => updateConsume('memo', e.target.value)}
             />
           </div>
+          <InventoryLineFields
+            adv={adv}
+            item={inventoryItem(consumeForm.itemId)}
+            quantity={consumeForm.quantity}
+            direction="out"
+            value={consumeInv}
+            onChange={setConsumeInv}
+          />
           <p className="text-xs text-navy/50">
-            Oldest cost layers are depleted first (FIFO). GL: Dr 5000 COGS / Cr 1300 Inventory.
+            Oldest cost layers are used first (FIFO). Their cost is posted to the item&apos;s cost of goods sold
+            account (Cost of Goods Sold when it has none) and taken out of its inventory asset account.
           </p>
         </form>
       </Modal>

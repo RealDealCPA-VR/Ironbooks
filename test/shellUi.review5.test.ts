@@ -10,10 +10,19 @@
  *  - Time Tracking dated new entries with the day the page was first loaded (stale after midnight).
  *  - Ctrl+N / Ctrl+S did nothing on Time Tracking, Mileage and in Add user (unrecognised labels).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createElement } from 'react';
+
+// Time Tracking and Mileage read ?focus from the URL (useSearchParams). Rendered here outside the
+// Next.js router there are no search params, so the hook would throw and their Suspense boundary
+// would render nothing: give them an empty URL.
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push() {}, replace() {}, refresh() {} }),
+  usePathname: () => '/',
+}));
 import { renderToStaticMarkup } from 'react-dom/server';
 import LoadFailed from '@/components/LoadFailed';
 import { pickShortcutButton, type ShortcutButton } from '@/lib/shortcuts';

@@ -27,6 +27,7 @@ import { type ServiceContext, inTransaction, notFound, validation, writeAudit } 
 import { loadBrand } from '../branding';
 import { getCompany } from '../company';
 import { arApReconciliation, previewOpenItems } from '../openItemsImport';
+import { fiscalYearStartFor } from '../reports';
 import { balancesOn, laterActivityWarning, previewTbOpening } from './trialBalanceOpening';
 import type { ConversionFile, ConversionPlan, ConversionStepResult } from './run';
 import { reportCardChecks, reportCardLaterCount } from './reportCardChecks';
@@ -175,6 +176,45 @@ async function openCount(ctx: ServiceContext, table: typeof invoices | typeof bi
 }
 
 /**
+ * A full-history conversion keeps every year's income and expenses on their own accounts, as
+ * Ironbooks does. QuickBooks' Trial Balance shows them for the fiscal year to date only, with the
+ * earlier years' net income in Retained Earnings, without posting anything (Ironbooks' own Balance
+ * Sheet folds them the same way: reports.ts). So a General Ledger of several years is compared
+ * with the books read that way, as the General Ledger import's own proof reads them
+ * (qbGlImport.ts, trialBalanceView). With nothing before the fiscal year it changes nothing.
+ *
+ * Retained Earnings is the equity account with that detail type or that name, the one the Trial
+ * Balance lists first. Without one the balances stay as they are, and any difference shows.
+ */
+async function asQuickBooksPrintsIt(
+  ctx: ServiceContext,
+  asOf: string,
+  held: Map<string, Decimal>,
+  chart: Array<{ id: string; name: string; type: string; subtype: string }>,
+  preview: { lines: Array<{ account: { id: string } | null }> },
+): Promise<Map<string, Decimal>> {
+  const fyStart = await fiscalYearStartFor(ctx, new Date(`${asOf}T00:00:00.000Z`));
+  const lastDayBefore = new Date(fyStart.getTime() - 86_400_000).toISOString().slice(0, 10);
+  const typeOf = new Map(chart.map((a) => [a.id, a.type]));
+  const isPnl = (id: string) => typeOf.get(id) === 'revenue' || typeOf.get(id) === 'expense';
+  const out = new Map(held);
+  let net = Money.zero();
+  for (const [id, bal] of await balancesOn(ctx, lastDayBefore)) {
+    if (!isPnl(id) || bal.isZero()) continue;
+    out.set(id, (out.get(id) ?? Money.zero()).minus(bal));
+    net = net.plus(bal);
+  }
+  if (net.isZero()) return out;
+  const onTb = new Set(preview.lines.map((l) => l.account?.id).filter((id): id is string => !!id));
+  const retained = chart
+    .filter((a) => a.type === 'equity' && (a.subtype === 'retained_earnings' || /^retained earnings$/i.test(a.name.trim())))
+    .sort((a, b) => Number(onTb.has(b.id)) - Number(onTb.has(a.id)))[0];
+  if (!retained) return held;
+  out.set(retained.id, (out.get(retained.id) ?? Money.zero()).plus(net));
+  return out;
+}
+
+/**
  * Compare the books with the QuickBooks files of a conversion. Reads only. Call it after the
  * steps ran (inside their transaction): before that every line shows a difference.
  */
@@ -186,18 +226,22 @@ export async function buildReportCard(
     const step = input.plan.steps.find((s) => s.key === key);
     return step ? (input.files.find((f) => f.name === step.file) ?? null) : null;
   };
-  const tbFile = fileOf('opening');
+  // Starting fresh the Trial Balance is a step (the opening entry); in a full history it is the
+  // check the General Ledger was proved against, among the plan's files.
+  const tbIdentified = input.plan.files.find((f) => f.kind === 'trial-balance' && !f.notUsed);
+  const tbFile = fileOf('opening') ?? (tbIdentified ? (input.files.find((f) => f.name === tbIdentified.name) ?? null) : null);
   if (!tbFile) throw validation('The report card needs the Trial Balance the conversion was made from.');
   const preview = await previewTbOpening(ctx, { file: tbFile, accounts: input.accounts });
   const asOf = preview.asOf;
   const differences: string[] = [];
 
   const chart = await ctx.db
-    .select({ id: accounts.id, code: accounts.code, name: accounts.name, subtype: accounts.subtype })
+    .select({ id: accounts.id, code: accounts.code, name: accounts.name, type: accounts.type, subtype: accounts.subtype })
     .from(accounts)
     .where(eq(accounts.companyId, ctx.companyId));
   const chartById = new Map(chart.map((a) => [a.id, a]));
-  const held = await balancesOn(ctx, asOf);
+  const ledger = await balancesOn(ctx, asOf);
+  const held = input.plan.path === 'full-history' ? await asQuickBooksPrintsIt(ctx, asOf, ledger, chart, preview) : ledger;
 
   // ---- Trial Balance, one line per Ironbooks account (several QuickBooks lines can share one) ----
   interface Group {
@@ -346,6 +390,27 @@ export async function buildReportCard(
     if (already.size) {
       const what = [...already].map(([entity, n]) => `${n} ${entity}${n === 1 ? '' : entity === 'class' ? 'es' : 's'}`).join(', ');
       skipped.push({ step: s.label, name: '', message: `Already in Ironbooks, so not added a second time: ${what}.` });
+    }
+    // A section of the lists file that Ironbooks reads but does not bring in (qbImport.ts
+    // IIF_LIST_REGISTRY: no table for it yet). Only the Import from QuickBooks screen named it, so
+    // a conversion dropped it without a word.
+    for (const d of s.lists?.deferred ?? []) {
+      skipped.push({
+        step: s.label,
+        name: d.label,
+        message: `Read from the file, not added: ${d.count} ${d.count === 1 ? 'row' : 'rows'}. ${d.note || 'Ironbooks does not bring this list over yet.'}`,
+      });
+    }
+    // Full history: what the General Ledger import wants noticed (an account number already taken,
+    // a sub-account put at the top level, …), and any transaction it could not rebuild.
+    for (const w of s.history?.warnings ?? []) skipped.push({ step: s.label, name: '', message: w });
+    const review = s.history?.review.length ?? 0;
+    if (review) {
+      skipped.push({
+        step: s.label,
+        name: '',
+        message: `${review} ${review === 1 ? 'transaction' : 'transactions'} of the General Ledger could not be rebuilt into a balanced entry and ${review === 1 ? 'was' : 'were'} not posted.`,
+      });
     }
     // The conversion went on although the documents total more than the Trial Balance holds
     // (run.ts, allowOverGl): say where the rest is. The amounts are in the A/R (A/P) checks above.

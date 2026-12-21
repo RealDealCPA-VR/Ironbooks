@@ -10,7 +10,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { routeError, requireJsonObject } from '@/lib/routeErrors';
-import { parseDateInput } from '@/lib/validation/helpers';
+import { bodyValidationError, parseDateInput } from '@/lib/validation/helpers';
+import { homeCurrencyAdjustmentSchema } from '@/lib/validation/currencies';
 import {
   createHomeCurrencyAdjustment,
   listHomeCurrencyAdjustments,
@@ -47,6 +48,10 @@ export async function POST(req: NextRequest) {
     if (body.rates != null && (typeof body.rates !== 'object' || Array.isArray(body.rates))) {
       return NextResponse.json({ error: 'rates must map currency codes to rates.', code: 'VALIDATION' }, { status: 400 });
     }
+    // The body as agents read it described (lib/validation/currencies.ts). The checks above answer
+    // first, and it refuses nothing they let through.
+    const checked = homeCurrencyAdjustmentSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
     const input = {
       date,
       rates: body.rates ?? undefined,

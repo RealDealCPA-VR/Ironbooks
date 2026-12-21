@@ -63,7 +63,9 @@ export const KB_ARTICLES: KbArticle[] = [
     summary:
       'Each company is one file, for example "Acme Plumbing.ironbooks", like a QuickBooks .QBW. Keep it wherever you like: this computer, a USB drive or the office file server.',
     steps: [
-      { text: 'Open it with File > Open or Restore Company… (Ctrl+O), from File > Open Previous Company, or by double-clicking the file.' },
+      // Ctrl+O opens a company only while none is open (electron/main.js buildStartMenu); with one
+      // open it copies a register transaction, as in QuickBooks.
+      { text: 'Open it with File > Open or Restore Company… (Ctrl+O while no company is open), from File > Open Previous Company, or by double-clicking the file.' },
       { text: 'Ironbooks saves your work into the file a few seconds after each change and when you close it. The title bar says Saved.' },
       { text: 'Everyone signs in with their own user name and password every time the file is opened. They are stored in the file, so they go wherever it goes.' },
       { text: 'Copy it, back it up or send it to your accountant like any other file, or use "Save a copy…".', link: L('Company File', '/company-file') },
@@ -149,6 +151,41 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Needs attention', '/attention'),
     asks: ['what should i do first', 'what needs my attention', 'daily routine', 'where do i start', 'what is waiting on me', 'to do today'],
     keywords: 'inbox alerts reminders overdue urgent home',
+  },
+  // Gap audit F48-12: the To Do list, Calendar and Reminders had no how-to.
+  {
+    id: 'to-do-list',
+    area: 'start',
+    title: 'How do I keep a to-do list and see it on a calendar?',
+    summary:
+      'The To Do list keeps the calls, emails, meetings and tasks you want to remember, about a customer, vendor, employee or lead if you like. The Calendar shows them by day, with what is due.',
+    steps: [
+      { text: 'Open To Do list and click "New to-do". Describe it, pick a due date and, if it is about someone, pick them under "About a…".', link: L('To Do list', '/todos?new=1') },
+      { text: 'Done? Click the tick (Mark done) on its row. "Show" lists the to-dos not done, done or inactive; "Only to-dos assigned to me" keeps just yours.' },
+      { text: 'Open Calendar for a day, week or month: what was entered, invoices and bills due, and to-dos. Click a day to see it, or click "Add to-do".', link: L('Calendar', '/calendar') },
+    ],
+    go: L('To Do list', '/todos'),
+    asks: ['add a to-do', 'to do list', 'make a task', 'follow up with a customer later', 'see my calendar', 'calendar view'],
+    keywords: 'todo task call meeting appointment follow up calendar schedule day week month',
+    notes: ['To-dos also show in Reminders ("Remind me on" puts one there from that day), and a lead\'s to-dos are on its page in the Lead Center.'],
+  },
+  {
+    id: 'reminders',
+    area: 'start',
+    title: 'How do I see reminders of what is due?',
+    summary:
+      'Reminders lists what needs doing soon: overdue invoices, bills to pay, checks to print, money to deposit, to-dos and more. You choose what it shows and how many days ahead it looks.',
+    steps: [
+      { text: 'Open Reminders and click a line to go straight to the screen that handles it.', link: L('Reminders', '/reminders') },
+      {
+        text: 'To change what is listed, click "Choose what to show" (Preferences > Reminders). For each kind pick Summary, Full list or "Don\'t remind me", and set its Days.',
+        link: L('Preferences', '/settings'),
+      },
+    ],
+    go: L('Reminders', '/reminders'),
+    asks: ['reminders', 'show reminders', 'turn off a reminder', 'change what reminders show', 'remind me about bills to pay'],
+    keywords: 'reminder due overdue alert checks to print deposit',
+    notes: ['Needs attention, on Home, is the shorter list of what is most urgent, with a button to act on each line.'],
   },
   {
     id: 'opening-balances',
@@ -295,7 +332,7 @@ export const KB_ARTICLES: KbArticle[] = [
     asks: ['email an invoice', 'print an invoice', 'send forms', 'email invoices to customers', 'set up email', 'print many invoices'],
     keywords: 'smtp mail send batch print queue',
     notes: [
-      'The name and address your forms are sent from, and "Bcc me", are in My Preferences.',
+      'The name and address your forms are sent from, and "Send me a copy (Bcc) of every form I email", are in My Preferences.',
       'One invoice to mail right now? "Save & Print" on the invoice saves it and opens it as a PDF to print. "PDF" on the invoice list opens one you saved earlier.',
     ],
   },
@@ -313,6 +350,41 @@ export const KB_ARTICLES: KbArticle[] = [
     asks: ['add a customer', 'new customer', 'add a client', 'create a job', 'customer job', 'import customers'],
     keywords: 'customer center client project',
     notes: ['You can also type a new name straight into an invoice and add it from there.'],
+  },
+  // Gap audit F48-12: the Lead Center and Letters & Labels had no how-to.
+  {
+    id: 'leads',
+    area: 'sales',
+    title: 'How do I track a lead and turn it into a customer?',
+    summary:
+      'The Lead Center keeps the people who might buy from you, with their contacts, notes, to-dos and how likely they are to buy. When one buys, make it a customer in one click.',
+    steps: [
+      { text: 'Open Leads and click "New lead". Enter the name, company, contacts and "How likely to buy" (Hot, Warm or Cold), and save.', link: L('Leads', '/leads') },
+      { text: 'Click a lead to see it. To plan a follow-up, type it under "Add a to-do", pick the Due date and click Add.' },
+      { text: 'They bought? Click "Convert to customer". The details and open to-dos move to the new customer.' },
+    ],
+    go: L('Leads', '/leads'),
+    asks: ['add a lead', 'track a prospect', 'convert a lead to a customer', 'lead center', 'potential customer'],
+    keywords: 'lead prospect pipeline hot warm cold convert',
+  },
+  {
+    id: 'letters-and-labels',
+    area: 'sales',
+    title: 'How do I print letters, mailing labels or envelopes?',
+    summary:
+      'Letters & Labels fills in a letter for each person you pick (customers, vendors, employees or leads) and prints the letters, Avery 5160 mailing labels or #10 envelopes.',
+    steps: [
+      {
+        text: 'Open Letters & Labels. Under "Send to" pick Customers, Vendors, Employees or Leads (customers can be only those overdue by at least so many days), and tick the people.',
+        link: L('Letters & Labels', '/letters'),
+      },
+      { text: 'Pick a Letter and type who it is "Signed by". Change the text if you like: its fill-in fields, such as the name and the overdue balance, are filled in for each person.' },
+      { text: 'Click Preview to check, then "Print letters". For labels or envelopes, click "Mailing labels (Avery 5160)" or "Envelopes (#10)".' },
+    ],
+    go: L('Letters & Labels', '/letters'),
+    asks: ['print mailing labels', 'print envelopes', 'write a letter to customers', 'collection letter', 'mail merge'],
+    keywords: 'letter label envelope avery mail merge collection',
+    notes: ['"Save as my template" keeps your changed letter for next time. The built-in letters cannot be renamed or deleted.'],
   },
   {
     id: 'batch-invoice',
@@ -342,6 +414,24 @@ export const KB_ARTICLES: KbArticle[] = [
     keywords: 'interest overdue penalty',
   },
   {
+    id: 'write-off-invoices',
+    area: 'sales',
+    title: 'How do I write off an invoice a customer will never pay?',
+    summary: 'Write Off Invoices clears the open balance of invoices that will never be paid to a bad debt expense account. Each write-off is a credit memo applied to the invoice, so the customer balance, A/R and your reports agree.',
+    steps: [
+      { text: 'Open Write Off Invoices (in the Accountant Center). Set "At least this many days past due" and, if you like, "Balance no more than", then click "Find invoices".', link: L('Write Off Invoices', '/accountant/write-off') },
+      { text: 'Tick the invoices to clear. Pick the "Write-off date" and the "Bad debt account" (an expense account), add a memo if you like, then click "Write off".' },
+      { text: 'Check the customer’s balance on the A/R Aging report.', link: L('A/R Aging', '/reports/ar-aging') },
+    ],
+    go: L('Write Off Invoices', '/accountant/write-off'),
+    asks: ['write off an invoice', 'bad debt', 'customer will never pay', 'write off bad debt', 'uncollectible invoice', 'clear small unpaid balances'],
+    keywords: 'write-off writeoff uncollectible bad debt expense credit memo',
+    notes: [
+      'If a customer pays after all, you can void the credit memo the write-off made.',
+      'Invoices in a foreign currency cannot be written off here.',
+    ],
+  },
+  {
     id: 'sales-tax',
     area: 'sales',
     title: 'How do I set up, charge and pay sales tax?',
@@ -349,7 +439,7 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Open Sales tax items and click "New sales tax item". Give it a name and a rate, and pick (or add) its tax agency.', link: L('Sales tax items', '/sales-tax-components') },
       { text: 'Charge it on invoices and sales receipts. The Sales Tax Liability report shows what you owe each agency.', link: L('Sales Tax Liability', '/reports/sales-tax') },
-      { text: 'To pay: open Pay Sales Tax, pick the bank account and the "show tax due through" date, tick the agencies and pay.', link: L('Pay Sales Tax', '/sales-tax') },
+      { text: 'To pay: open Pay Sales Tax, pick the bank account and the "Show sales tax due through" date, tick the agencies and pay.', link: L('Pay Sales Tax', '/sales-tax') },
     ],
     go: L('Pay Sales Tax', '/sales-tax'),
     asks: ['set up sales tax', 'charge sales tax', 'pay sales tax', 'sales tax rate', 'how much sales tax do i owe', 'add a tax rate'],
@@ -401,7 +491,7 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Pay later: open Enter Bills, click "New Bill", pick the vendor, the amount and what it was for.', link: L('Enter Bills', '/bills') },
       { text: 'Have the bill as a PDF or photo? Drag it onto the new bill (or click "Choose a file"). It is read on this computer, and by your AI when you have one set up, and fills in the vendor, bill #, dates and lines. Check them and save: the file is attached to the bill.' },
-      { text: 'When you pay: open Pay Bills, tick the bills, choose the bank account and payment date, then pay.', link: L('Pay Bills', '/pay-bills') },
+      { text: 'When you pay: open Pay Bills, pick the vendor (or All vendors to pay several vendors at once, one payment each), tick the bills, choose the bank account and payment date, then pay.', link: L('Pay Bills', '/pay-bills') },
       { text: 'Pay now (check, debit card or cash): use Write Checks instead.', link: L('Write Checks', '/expenses?new=1') },
     ],
     go: L('Enter Bills', '/bills'),
@@ -417,7 +507,7 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Open Write Checks (Ctrl+W).', link: L('Write Checks', '/expenses?new=1') },
       { text: 'Pick the bank account, the payee and the expense account, and enter the amount. The payee can be a vendor or someone on the Other Names list.' },
-      { text: 'Save. To print it later, mark it "to be printed" and use Print Checks.', link: L('Print Checks', '/print-checks') },
+      { text: 'Save. To print it later, tick "Print later" before you save, then use Print Checks.', link: L('Print Checks', '/print-checks') },
     ],
     go: L('Write Checks', '/expenses?new=1'),
     asks: ['write a check', 'record an expense', 'i spent money', 'bought something', 'paid for something', 'debit card purchase', 'record a purchase'],
@@ -444,17 +534,19 @@ export const KB_ARTICLES: KbArticle[] = [
     id: 'print-checks',
     area: 'purchases',
     title: 'How do I print checks?',
-    summary: 'Print Checks prints the checks you marked "to be printed" on your check stock: voucher, 3 per sheet or wallet.',
+    summary: 'Print Checks prints the checks you saved with "Print later" (or "To be printed" when paying bills, sales tax or payroll liabilities) on your check stock: voucher, 3 per sheet or wallet.',
     steps: [
       { text: 'Open Print Checks.', link: L('Print Checks', '/print-checks') },
       { text: 'First time: open Printer Setup and choose the check paper and check style, and where the check sits on the page.' },
       { text: 'Pick the Bank Account and the Next Check Number, tick the checks and print.' },
-      { text: 'Answer "Did checks print OK?" so the check numbers are recorded.' },
+      { text: 'Answer "Did check(s) print OK?" so the check numbers are recorded.' },
     ],
     go: L('Print Checks', '/print-checks'),
     asks: ['print checks', 'print a check', 'check printing alignment', 'checks print in the wrong place', 'print paychecks'],
     keywords: 'cheque stock voucher alignment printer',
-    notes: ['Paychecks and customer refund checks can be added to the same queue from this screen.'],
+    notes: [
+      'Paychecks run with "Print later" (on Run payroll or a single paycheck) are already in the queue. Other paychecks and customer refund checks can be added to it from this screen.',
+    ],
   },
   {
     id: 'vendor-credit',
@@ -471,18 +563,53 @@ export const KB_ARTICLES: KbArticle[] = [
     keywords: 'return credit supplier',
   },
   {
+    id: 'expense-reports',
+    area: 'purchases',
+    title: 'How do I pay an employee back for expenses?',
+    summary: 'Expense Reports records what an employee spent for the business and pays them back from a bank account.',
+    steps: [
+      {
+        text: 'Open Expense Reports and click "New Report". Pick the employee and add a line for each expense (account, date, what it was for, amount), then click "Create Report".',
+        link: L('Expense Reports', '/expense-reports'),
+      },
+      { text: 'Click Submit on the report. To pay it, click Reimburse, choose the bank account and the date, and click Reimburse in the window.' },
+      { text: 'A mistake before it is paid? Click Edit or Delete (Reject sends a submitted report back). After it is paid, click Void: the payment is reversed and the report stays on file.' },
+    ],
+    go: L('Expense Reports', '/expense-reports'),
+    asks: ['reimburse an employee', 'expense report', 'pay back an employee', 'employee paid with their own money', 'void an expense report'],
+    keywords: 'reimbursement employee expenses travel',
+  },
+  // Gap audit F48-12: Mileage had no how-to.
+  {
+    id: 'mileage',
+    area: 'purchases',
+    title: 'How do I track business mileage?',
+    summary:
+      'Mileage logs your business trips and adds up the deduction at the IRS business rate for each trip\'s date. Logging a trip does not change your books.',
+    steps: [
+      { text: 'Open Mileage and click "Log Miles". Enter the Date and Miles, and the Vehicle, Purpose, odometer readings and customer or job if you like.', link: L('Mileage', '/mileage') },
+      { text: 'Leave "Rate per Mile" blank for the IRS business rate on the trip\'s date, or type your own rate.' },
+      { text: 'To charge a customer for the trip, tick "Billable to customer" and pick the Item it is billed as. It then shows under "Add billable time & costs" on that customer\'s next invoice.' },
+    ],
+    go: L('Mileage', '/mileage'),
+    asks: ['track mileage', 'log miles', 'mileage deduction', 'bill a customer for mileage', 'vehicle mileage'],
+    keywords: 'miles mileage vehicle car trip odometer irs rate',
+    notes: ['The rate per mile is your deduction rate, not what the customer is charged: a billable trip is billed at its item\'s price per mile.'],
+  },
+  {
     id: 'purchase-orders',
     area: 'purchases',
     title: 'How do I order from a vendor and receive the items?',
     summary: 'A purchase order is an order you send a vendor. It does not change your books until the items arrive or the bill comes.',
     steps: [
-      { text: 'Open Purchase Orders and click "New Purchase Order". Pick the vendor and the items you are ordering.', link: L('Purchase Orders', '/purchase-orders') },
+      { text: 'Open Purchase Orders and click "New PO". Pick the vendor and the items you are ordering.', link: L('Purchase Orders', '/purchase-orders') },
       { text: 'Items arrived before the bill: open Receive Items, pick the vendor and the purchase order, and enter what arrived.', link: L('Receive Items', '/item-receipts') },
       { text: 'When the bill comes: open Bill for received items, pick the vendor and the item receipt, check the amounts and save.', link: L('Bill for received items', '/receive-bill') },
     ],
     go: L('Purchase Orders', '/purchase-orders'),
     asks: ['create a purchase order', 'order from a vendor', 'receive inventory', 'items arrived', 'po', 'receive items against a purchase order'],
     keywords: 'po item receipt stock arrived',
+    notes: ['Nothing more is coming? Click "Close" on the order\'s row. Closed one by mistake? Click "Reopen" on its row.'],
   },
   {
     id: 'capture-receipts',
@@ -524,12 +651,19 @@ export const KB_ARTICLES: KbArticle[] = [
       { text: 'Open the 1099 Worksheets and choose the Calendar Year.', link: L('1099 Worksheets', '/reports/1099') },
       { text: 'Under "Account-to-Box Mapping", choose which expense accounts count toward each box, then "Save Mapping".' },
       { text: 'Check the list. "Not on file" under Tax ID means the vendor still needs one. "Download CSV" exports the figures.' },
-      { text: '1099 E-File prepares the file for filing.', link: L('1099 E-File', '/reports/1099-efile') },
+      { text: '"Print" on a vendor opens its 1099-NEC as a PDF for your records; "Print all 1099-NEC" opens every vendor\'s, one page each.' },
+      {
+        text: 'The 1099 Data File downloads the 1099-NEC figures as a file to check, or to give to your accountant or filing service. It is not a file the IRS accepts as it is.',
+        link: L('1099 Data File', '/reports/1099-efile'),
+      },
     ],
     go: L('1099 Worksheets', '/reports/1099'),
     asks: ['prepare 1099s', '1099 for contractors', '1099 nec', '1099 misc', 'which vendors need a 1099', 'file 1099'],
     keywords: 'contractor nonemployee compensation tax id',
-    notes: ['Check the figures against current IRS rules before filing.'],
+    notes: [
+      'Money a vendor gave back in the year comes off their total: a deposit recorded as received from the vendor, or a vendor credit refunded to the bank.',
+      'Check the figures against current IRS rules before filing.',
+    ],
   },
 
   // -------------------------------------------------------------------------
@@ -542,7 +676,7 @@ export const KB_ARTICLES: KbArticle[] = [
     summary:
       'Import the statement file your bank gives you: PDF, a scan or phone photo, Excel, CSV, OFX or QBO. There is no bank login. Every row is checked against the statement’s balances before it is brought in.',
     steps: [
-      { text: 'Open Bank Feeds / Import and choose "Import a statement file", or drop the file onto the window. In the menu: File > Import Bank File….', link: L('Bank Feeds / Import', '/bank-feeds') },
+      { text: 'Open Bank Feeds / Import and choose "Import a statement file", then choose the file or drop it onto the Import Transactions box. In the menu: File > Import Bank File….', link: L('Bank Feeds / Import', '/bank-feeds') },
       { text: 'Choose the bank or credit card account the statement belongs to and check the rows that were read.' },
       { text: 'Import, then review each line.', link: L('Review bank transactions', '/bank-review') },
     ],
@@ -671,7 +805,7 @@ export const KB_ARTICLES: KbArticle[] = [
     summary: 'Bank accounts lists your bank and credit card accounts with their balances. Each one is also an account in the Chart of Accounts.',
     steps: [
       { text: 'Open Bank accounts and add a new account.', link: L('Bank accounts', '/banking') },
-      { text: 'Choose the right type: a checking or savings account is a Bank account, a card is a Credit Card account.' },
+      { text: 'Pick its account in the Chart of Accounts, shown with its type: a checking or savings account is a Bank account, a card is a Credit Card account. If it is not on the list, add it in the Chart of Accounts first.', link: L('Chart of Accounts', '/accounts') },
       { text: 'Enter its balance on your start date in the Setup Interview, or import its history.', link: L('Setup Interview', '/onboarding') },
     ],
     go: L('Bank accounts', '/banking'),
@@ -736,7 +870,7 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Chart of Accounts', '/accounts'),
     asks: ['add an account', 'new category', 'chart of accounts', 'add an expense account', 'rename an account', 'delete an account', 'account not found'],
     keywords: 'coa category account type sub-account',
-    notes: ['Any account picker also offers "Set Up" for a name it does not know, so you can add the account without leaving the form.'],
+    notes: ['On a check, bill, deposit or journal entry, type a name that is not in your chart in the Account column and leave the field: "Add Account" opens with that name filled in, so you can add the account without leaving the form.'],
   },
   {
     id: 'journal-entry',
@@ -749,11 +883,30 @@ export const KB_ARTICLES: KbArticle[] = [
       { text: 'Save. The form will not save until debits equal credits.' },
     ],
     go: L('New Journal Entry', '/journal?new=1'),
-    asks: ['make a journal entry', 'adjusting entry', 'general journal', 'move an amount between accounts', 'reclassify', 'record depreciation'],
+    asks: ['make a journal entry', 'adjusting entry', 'general journal', 'move an amount between accounts', 'record depreciation'],
     keywords: 'gje debit credit adjustment',
     notes: [
       'Not an accountant? Most things have their own screen (invoice, bill, check, transfer). Use those first.',
       'Ask AI can draft a journal entry for you to approve: ask it to "record…" and review the proposed entry.',
+      'Lines already posted to the wrong account or class? Reclassify Transactions moves them without a journal entry.',
+    ],
+  },
+  {
+    id: 'reclassify-transactions',
+    area: 'accounting',
+    title: 'How do I move many transactions to the right account or class?',
+    summary: 'Reclassify Transactions moves lines that were posted to the wrong account or class, many at a time. Amounts never change, so your books stay balanced.',
+    steps: [
+      { text: 'Open Reclassify Transactions (in the Accountant Center). Choose the "Account to look in" and the dates, then click "Show transactions".', link: L('Reclassify Transactions', '/accountant/reclassify') },
+      { text: 'Tick the lines that belong elsewhere. Choose "Change account to", and "Change class to" if you use classes, then click "Reclassify".' },
+      { text: 'The original invoice, bill, check or deposit is updated too, and each change is recorded in the Audit Trail.', link: L('Audit Trail', '/audit-trail') },
+    ],
+    go: L('Reclassify Transactions', '/accountant/reclassify'),
+    asks: ['reclassify', 'reclassify transactions', 'wrong account on many transactions', 'move transactions to another account', 'change the class on many transactions', 'recode expenses'],
+    keywords: 'reclass recode miscoded wrong category bulk account class',
+    notes: [
+      'Lines that come from an item keep the item’s account (you can still change their class): change the item’s account instead.',
+      'Accounts linked to bank, customer, vendor, inventory, sales tax or payroll records cannot be reclassified here. Edit the original transaction instead.',
     ],
   },
   {
@@ -779,13 +932,17 @@ export const KB_ARTICLES: KbArticle[] = [
     summary: 'Year-End Close moves the year’s net income into Retained Earnings with one closing entry.',
     steps: [
       { text: 'Finish and close the last month of the year first.', link: L('Close the month', '/month-end') },
-      { text: 'Open Year-End Close, enter the Fiscal Year and confirm.', link: L('Year-End Close', '/year-end') },
+      { text: 'Open Year-End Close, check the Fiscal Year (it starts at the most recent year that has ended; the years already closed are listed below it) and confirm.', link: L('Year-End Close', '/year-end') },
       { text: 'To reverse it, void the closing entry it created.' },
+      { text: 'To lock the year against changes, click "Set Closing Date…" on the same page. After a close the date starts at the year’s last day.' },
     ],
     go: L('Year-End Close', '/year-end'),
     asks: ['close the year', 'year end close', 'retained earnings', 'end of year', 'start a new fiscal year'],
     keywords: 'fiscal year closing entry',
-    notes: ['Reports work without this step: they show prior-year profit as Retained Earnings on their own. Ask your accountant whether they want the closing entry.'],
+    notes: [
+      'Reports work without this step: they show prior-year profit as Retained Earnings on their own. Ask your accountant whether they want the closing entry.',
+      'A fiscal year can be closed only after its last day has passed (Fiscal Year End is under Preferences > Accounting).',
+    ],
   },
   {
     id: 'accountants-copy',
@@ -865,11 +1022,35 @@ export const KB_ARTICLES: KbArticle[] = [
       { text: 'Open Fixed Assets and click "Add Asset". Enter the Asset Name, Cost, Salvage Value, Useful Life (months) and the Placed in Service date.', link: L('Fixed Assets', '/fixed-assets') },
       { text: 'Each period, click Depreciate on the asset, check the Monthly Amount and the Depreciation Date, then "Post Depreciation".' },
       { text: 'Schedule shows every period and which ones are posted.' },
+      { text: 'To correct an asset, click its pencil (Edit). Its cost, salvage value, useful life and in-service date can change only until depreciation is posted; after that, void its depreciation entries in Journal Entries first. When an asset is sold or scrapped, click Make Inactive: it leaves the list and takes no more depreciation, and nothing is posted. "Show inactive" lists it again.' },
     ],
     go: L('Fixed Assets', '/fixed-assets'),
     asks: ['track fixed assets', 'record depreciation', 'bought equipment', 'bought a vehicle', 'asset list'],
     keywords: 'depreciation equipment vehicle',
     notes: ['Depreciation here is straight-line: (Cost - Salvage) / Useful Life per month. For another method, post the journal entry your accountant gives you.'],
+  },
+  // Gap audit F57-07: nothing told people that each currency has one current rate, or what Home
+  // Currency Adjustment does (lib/services/exchangeRates.ts currencyRate, homeCurrencyAdjustment.ts).
+  {
+    id: 'multi-currency',
+    area: 'accounting',
+    title: 'How do I use more than one currency?',
+    summary: 'Turn on Multiple Currencies, list each currency with its rate to your home currency, then enter transactions in it. The books stay in your home currency, at each transaction’s own rate.',
+    steps: [
+      { text: 'In Preferences > Multiple Currencies, tick "I use more than one currency". Once there are foreign-currency transactions it cannot be turned off.', link: L('Preferences', '/settings') },
+      { text: 'Open Currencies and click "Add / Update Currency" for each currency: its code, its name and the "Rate to Base Currency", what 1 unit of it is worth in your home currency.', link: L('Currencies', '/currencies') },
+      { text: 'Give a vendor its Currency, or a bank or card account its currency on the Banking screen; on an invoice, type the Currency. A transaction saved without an exchange rate uses the rate on Currencies.' },
+      { text: 'When rates move, click "Home Currency Adjustment" on Currencies. Pick the date, check each rate, click "Calculate", then "Post adjustment".' },
+    ],
+    go: L('Currencies', '/currencies'),
+    asks: ['use more than one currency', 'foreign currency', 'exchange rate', 'home currency adjustment', 'invoice in euros', 'revalue foreign balances', 'multi-currency'],
+    keywords: 'multicurrency fx currencies euro cad gbp rate gain loss revaluation unrealized realized customer vendor',
+    notes: [
+      'Each currency has one current rate. Saving a new rate replaces the old one, and no history of rates by date is kept. A saved transaction keeps the rate it was saved with.',
+      'When a foreign invoice or bill is paid at another rate, the difference is posted to Exchange Gain/Loss.',
+      'Home Currency Adjustment posts the unrealized gain or loss on foreign bank and card accounts, customer and vendor balances and loans to Exchange Gain/Loss. The customer, vendor and loan part reverses the next day, so the gain or loss is counted once, when they are paid. A posted adjustment can be voided from the list on Currencies.',
+      'FX Adjustment posts one gain or loss against a single account. It cannot be used on Accounts Receivable or Payable: Home Currency Adjustment revalues those.',
+    ],
   },
 
   // -------------------------------------------------------------------------
@@ -903,12 +1084,15 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Open Run payroll and click "New Pay Run".', link: L('Run payroll', '/pay-runs') },
       { text: 'Enter the Pay Date and the Period Start and Period End, and pick the employees. "Pull time" brings in hours from Time Tracking.' },
-      { text: 'Check the paychecks, then click "Run Payroll".' },
+      { text: 'After your first pay run, "Next pay date" shows when the next one is due by your pay frequency (Preferences > Payroll & Employees), and "Use these dates" fills in its pay date and period.' },
+      { text: 'To take out a 401(k), health insurance or a garnishment, open "Deductions" on the employee\'s line and pick the payroll item. "Same as last paycheck" copies the ones from the last check.' },
+      { text: 'To print the paychecks on check stock, tick "Print paychecks later". They then wait in Print Checks, which assigns the check numbers.', link: L('Print Checks', '/print-checks') },
+      { text: 'Click "Preview taxes" to see each paycheck\'s taxes, deductions and net pay before anything is saved. Check them, then click "Run Payroll".' },
       { text: 'Print the checks or the pay stubs.', link: L('Pay Stubs', '/pay-stubs') },
     ],
     go: L('Run payroll', '/pay-runs'),
-    asks: ['run payroll', 'pay employees', 'create paychecks', 'do payroll', 'pay my staff', 'print pay stubs'],
-    keywords: 'paycheck pay run pay period',
+    asks: ['run payroll', 'pay employees', 'create paychecks', 'do payroll', 'pay my staff', 'print pay stubs', 'when is payroll due'],
+    keywords: 'paycheck pay run pay period deduction 401k garnishment health insurance schedule next pay date',
   },
   {
     id: 'pay-payroll-taxes',
@@ -917,7 +1101,7 @@ export const KB_ARTICLES: KbArticle[] = [
     summary: 'Pay payroll taxes records the payment of the taxes you withheld and owe to the government.',
     steps: [
       { text: 'Open Pay payroll taxes.', link: L('Pay payroll taxes', '/pay-liabilities') },
-      { text: 'Under "Pay Payroll Liabilities by Item", pick what you are paying, the Payment Date and the Payment Account, then "Record Payment".' },
+      { text: 'Under "Pay Payroll Liabilities by Item", tick what you are paying (the amounts owed through today), pick the Payment Date and the Payment Account, then "Pay Selected".' },
       { text: 'Make the actual payment to the agency yourself: Ironbooks records it, it does not send it.' },
     ],
     go: L('Pay payroll taxes', '/pay-liabilities'),
@@ -940,18 +1124,58 @@ export const KB_ARTICLES: KbArticle[] = [
     notes: ['Verify the figures against current regulations before filing.'],
   },
   {
+    id: 'employee-portal',
+    area: 'payroll',
+    title: 'How do employees see their pay stubs online?',
+    summary: 'The employee portal lets each employee sign in with their email and a password you set, to see their own pay stubs.',
+    steps: [
+      { text: 'Open Employees & payroll. Make sure the employee has an email address (Edit): it is their sign-in name.', link: L('Employees & payroll', '/employees') },
+      { text: 'Click "Portal" on the employee\'s row, type a password for them and click "Set Password".' },
+      { text: 'The same window shows the sign-in address (it ends in /portal/login). Click "Copy" and give it to the employee with their password.' },
+      { text: 'For employees to sign in from their own phone or computer, turn on multi-user hosting first; without it the address only works on this computer.', link: L('Multi-user', '/multi-user') },
+    ],
+    go: L('Employees & payroll', '/employees'),
+    asks: ['employee portal', 'employee self service', 'employees view their pay stubs', 'portal sign in address', 'give an employee access to pay stubs'],
+    keywords: 'portal self-service paystub pay stub login password employee access',
+    notes: [
+      '"Remove Access" in the same window ends the employee\'s portal access.',
+      'Preferences > Integrated Applications can turn the employee portal off for everyone.',
+      'The portal shows pay stubs only, no W-2 or other tax form: print the W-2s from Payroll Forms and give them to your employees yourself.',
+    ],
+  },
+  {
+    id: 'sick-vacation-leave',
+    area: 'payroll',
+    title: 'How do I track sick and vacation time?',
+    summary: 'Set how fast each employee earns sick and vacation hours, then pay the hours they take as Sick Pay or Vacation Pay: the balances go up with each paycheck and down by the hours taken.',
+    steps: [
+      { text: 'Open Employees & payroll and click "Edit" on the employee.', link: L('Employees & payroll', '/employees') },
+      { text: 'Under "Leave Accruals", enter the sick and vacation accrual rates, the starting balances and the date they are as of, then click "Save Accruals".' },
+      { text: 'When the employee takes time off, click "Paycheck" on their row and add a line of type Sick Pay or Vacation Pay with the hours taken. For a salaried employee, lower the Regular line by the same amount.' },
+      { text: 'Pay Stubs shows each employee\'s hours accrued, taken and left, and each pay stub prints the balances.', link: L('Pay Stubs', '/pay-stubs') },
+    ],
+    go: L('Employees & payroll', '/employees'),
+    asks: ['sick leave balance', 'vacation balance', 'paid time off', 'record vacation taken', 'pto accrual'],
+    keywords: 'sick vacation pto leave accrual accrue balance hours time off',
+    notes: [
+      'Hours on Sick Pay and Vacation Pay lines do not earn leave themselves. A pay run cannot add them: add them on the single paycheck, or later with Edit Paycheck.',
+    ],
+  },
+  {
     id: 'time-tracking',
     area: 'payroll',
     title: 'How do I track hours worked?',
     summary: 'Time Tracking records hours by employee, and by customer or job when you bill for time.',
     steps: [
-      { text: 'Open Time Tracking and click "Log Time". Pick the employee, the hours and, for billable work, the customer, service item and rate.', link: L('Time Tracking', '/time-tracking') },
+      { text: 'Open Time Tracking and click "Log Time". Pick the name (an employee, or a vendor or other name for a subcontractor), the hours and, for billable work, the customer or one of its jobs (Customer:Job), service item and rate.', link: L('Time Tracking', '/time-tracking') },
+      { text: 'To fix an entry, click Edit on its row.' },
       { text: 'To bill the customer: "Create Invoice from Billable Time" on the same screen.' },
       { text: 'To pay the hours: in a pay run, click "Pull time".', link: L('Run payroll', '/pay-runs') },
     ],
     go: L('Time Tracking', '/time-tracking'),
-    asks: ['track time', 'enter a timesheet', 'bill hours to a customer', 'employee hours', 'billable time'],
-    keywords: 'timesheet hours billable',
+    asks: ['track time', 'enter a timesheet', 'bill hours to a customer', 'employee hours', 'billable time', 'edit a time entry'],
+    keywords: 'timesheet hours billable job',
+    notes: ['Invoiced time cannot be edited or deleted until the invoice is voided. Time paid on a paycheck can be edited, but its employee, date and hours stay as paid until the paycheck is voided.'],
   },
 
   // -------------------------------------------------------------------------
@@ -965,7 +1189,8 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Open Items and click "Add Item".', link: L('Items', '/items') },
       { text: 'Choose the kind: Service, Inventory (a product you keep in stock), Non-Inventory, Bundle (group), Other Charge or Discount. Then enter the name, Sales Price and income account.' },
-      { text: 'Pick the item on invoices, sales receipts, purchase orders and bills.' },
+      { text: 'For a Bundle (group), create it, then add its parts in Build products: pick the bundle, click "Add Component" for each part with its quantity, then "Save BOM". Editing the bundle on the Item List shows its parts and "Add or change the parts".', link: L('Build products', '/assemblies') },
+      { text: 'Pick the item on invoices, sales receipts, purchase orders and bills. On a sales form a bundle becomes one line for each of its parts.' },
     ],
     go: L('Items', '/items'),
     asks: ['add an item', 'add a product', 'add a service', 'new item', 'set a price', 'item list'],
@@ -973,6 +1198,8 @@ export const KB_ARTICLES: KbArticle[] = [
     notes: [
       'You can also add a service or product without leaving an invoice, estimate, sales order, sales receipt or credit memo: click "New item" on the form, enter its price and click "Add item".',
       'On an invoice, estimate or sales order, typing a name that is not on your Item List offers to add it. On a sales receipt or credit memo, choose "+ Add a new item…" at the foot of the item list.',
+      'An inventory item is costed at average cost. To cost it first in, first out, choose FIFO under "Costing" when you enter its opening stock, or use "Receive Stock" on FIFO Inventory for an item you already have.',
+      'To bring back an item you deactivated, tick "Show inactive" on the Item List and click "Make Active" on its row.',
     ],
   },
   {
@@ -988,6 +1215,7 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Adjust inventory', '/inventory-ops'),
     asks: ['adjust inventory', 'inventory count', 'quantity on hand is wrong', 'physical inventory', 'write off inventory', 'stock adjustment'],
     keywords: 'count quantity on hand shrinkage value',
+    notes: ['A FIFO item is counted like any other: units short come out of its oldest cost layers, and units found are added as a new layer at its current FIFO cost.'],
   },
   {
     id: 'inventory-status',
@@ -1014,7 +1242,11 @@ export const KB_ARTICLES: KbArticle[] = [
     ],
     go: L('Build products', '/assemblies'),
     asks: ['build an assembly', 'bill of materials', 'manufacture a product', 'combine parts into a product', 'kit'],
-    keywords: 'assembly bom build manufacturing',
+    keywords: 'assembly bom build manufacturing build point',
+    notes: [
+      'FIFO items can be built and unbuilt too: a FIFO part is costed from its oldest cost layers, and a FIFO product gets a new cost layer worth what its parts cost.',
+      'To be reminded to build more, open the product on the Item List and fill in its Build Point (the Reorder Point field, named Build Point once the product has parts). Reminders lists it under Assemblies to Build when on hand falls to that number.',
+    ],
   },
   {
     id: 'customer-pricing',
@@ -1063,6 +1295,29 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Report Center', '/reports'),
     asks: ['find a report', 'where is the report', 'list of reports', 'custom report', 'save a report', 'memorize a report'],
     keywords: 'report center memorized builder',
+  },
+  {
+    // Gap audit F41-11: Scheduled Reports had no how-to of its own.
+    id: 'schedule-reports',
+    area: 'reports',
+    title: 'How do I get a report saved or emailed automatically?',
+    summary:
+      'Scheduled Reports runs a memorized report, or a whole group, every day, week or month and saves it as a CSV or Excel file on this computer. It can also email the files.',
+    steps: [
+      { text: 'Memorize the report first: open it, set it up and click Memorize. It is then listed under Saved reports.', link: L('Saved reports', '/reports/memorized') },
+      { text: 'Open Scheduled Reports and click "New schedule".', link: L('Scheduled Reports', '/reports/schedules') },
+      { text: 'Name it, pick the report or group under "What to run", then choose "How often", the "First run" date and the "File type".' },
+      { text: 'To email the files as well, type the addresses in "Email to", separated by commas. Then click "Save schedule".' },
+    ],
+    go: L('Scheduled Reports', '/reports/schedules'),
+    asks: ['schedule a report', 'email a report automatically', 'send a report every month', 'run a report automatically', 'scheduled reports'],
+    keywords: 'schedule automatic email export csv excel daily weekly monthly',
+    notes: [
+      'Due schedules run while the desktop app is open. "Run due reports now" runs them at once.',
+      'Emails go out with your Send Forms email settings. Without addresses in "Email to", the files stay on this computer.',
+      'Dates saved in the memorized report are used as they are each time it runs.',
+      'To rename a schedule or change how often it runs, its file type, its sub-folder or its next run, click the pencil on its row. The envelope changes who it emails.',
+    ],
   },
   {
     id: 'report-column-widths',
@@ -1157,7 +1412,12 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Back Up & Restore', '/backup'),
     asks: ['restore a backup', 'go back to yesterday', 'recover my books', 'restore my company file', 'undo everything since'],
     keywords: 'restore recover bka bkp previous version',
-    notes: ['Restoring replaces the current books with the backup. Anything entered since that backup is not in it.'],
+    notes: [
+      'Restoring replaces the current books with the backup. Anything entered since that backup is not in it.',
+      // The upload limit is MAX_REQUEST_BODY_MB (lib/net/requestBody.ts); the desktop shell names a
+      // larger file instead (up to 2 GB, lib/net/localFile.ts); restoring as a new file has no limit.
+      'Size limits: a backup file picked on the Back Up & Restore page can be up to 256 MB, and one from the Backup history up to 2 GB. For a larger backup use the desktop app: File > Open or Restore Company restores one of up to 2 GB "Into the Open Company", and one of any size "As a New Company File".',
+    ],
   },
   {
     id: 'move-to-another-computer',
@@ -1173,6 +1433,23 @@ export const KB_ARTICLES: KbArticle[] = [
     asks: ['move to a new computer', 'transfer my books to another pc', 'use ironbooks on two computers', 'new laptop', 'copy my company file'],
     keywords: 'migrate computer transfer copy file',
     notes: ['Two people at once? Do not pass copies back and forth: put the file on a shared drive or use multi-user mode.'],
+  },
+  // Gap audit F48-12: Attached documents (the Doc Center) had no how-to.
+  {
+    id: 'attach-documents',
+    area: 'file',
+    title: 'How do I keep documents with my records?',
+    summary:
+      'Attached documents (the Doc Center) keeps receipts, bills and other files with the invoice, bill, customer or other record they belong to.',
+    steps: [
+      { text: 'Open Attached documents. Drag files onto the Inbox, or click "Browse files". They wait there until you file them.', link: L('Attached documents', '/attachments') },
+      { text: 'On each file in the Inbox, pick the kind of record and the record, then click File.' },
+      { text: 'Find a file later under "All documents" (search by file name or description), or open "By record" to see and add the files of one record.' },
+    ],
+    go: L('Attached documents', '/attachments'),
+    asks: ['attach a document', 'doc center', 'attach a file to an invoice', 'where are my attachments', 'store documents'],
+    keywords: 'attachment document file pdf upload inbox',
+    notes: ['You can also drag a file onto a new invoice or bill: it is attached when you save.'],
   },
   {
     id: 'users-and-roles',
@@ -1233,7 +1510,7 @@ export const KB_ARTICLES: KbArticle[] = [
     go: L('Multi-user', '/multi-user'),
     asks: ['multi user', 'two people at the same time', 'share the company file', 'file is locked', 'someone else has the file open', 'work from another computer', 'file server'],
     keywords: 'multi-user network shared drive host lock',
-    notes: ['Working from outside the office: host over your Tailscale tailnet with "Host on Tailscale" on the Multi-user screen, and give the other person the connection code.'],
+    notes: ['Working from outside the office: host over your Tailscale tailnet with "Host on Tailscale" on the Multi-user screen. The screen then shows the address to give the other person, who enters it under File > Open company on host. (A connection code is only shown for hosting on your office network.)'],
   },
   {
     id: 'try-it-on-a-copy',
@@ -1243,12 +1520,13 @@ export const KB_ARTICLES: KbArticle[] = [
       'Yes. "Try it on a copy" opens Ironbooks on a throwaway copy of your whole company file (the sandbox). An orange SANDBOX bar shows on every page and anything you print is stamped SANDBOX.',
     steps: [
       { text: 'Click "Try it on a copy". The copy opens straight away.', link: L('Try it on a copy', '/sandbox') },
-      { text: 'Practice or test anything. Emails, bank feeds, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy.' },
+      { text: 'Practice or test anything. Emails, scheduled reports and automatic backups are off in the sandbox, so nothing leaves the copy.' },
+      { text: 'To practice the bank feed without a statement file: on Review bank transactions, pick a bank account with nothing to review and click "Load sample transactions" (it shows only in a practice copy). Eight made-up bank lines come in to review.', link: L('Review bank transactions', '/bank-review') },
       { text: 'When you are done: discard the sandbox (the copy is deleted) or keep it as a training file with a name you choose. Nothing is ever copied back into your real books.' },
     ],
     go: L('Try it on a copy', '/sandbox'),
-    asks: ['try it on a copy', 'practice', 'sandbox', 'test without changing my books', 'training file', 'try something safely', 'sample company'],
-    keywords: 'sandbox practice training test copy',
+    asks: ['try it on a copy', 'practice', 'sandbox', 'test without changing my books', 'training file', 'try something safely', 'sample company', 'sample bank transactions'],
+    keywords: 'sandbox practice training test copy sample bank feed',
   },
   {
     id: 'privacy-network',
@@ -1292,7 +1570,7 @@ export const KB_ARTICLES: KbArticle[] = [
     steps: [
       { text: 'Open AI & Automation (Company > AI & Automation).', link: L('AI & Automation', '/ai-settings') },
       { text: 'Free, on this computer: click "Set up free AI on this computer". On Windows Ironbooks installs Ollama, downloads a starter model and connects it.' },
-      { text: 'Your subscription: click "Continue with ChatGPT" and sign in in your browser. Then turn on "Allow cloud AI for this company".' },
+      { text: 'Your subscription: click "Continue with ChatGPT" and sign in in your browser. Signing in turns on "Allow cloud AI for this company" for you, and lets AI through Privacy & Network (unless the company is set to Offline).' },
       { text: 'Click "Test connection". Ask AI and the automatic suggestions now use your model.' },
     ],
     go: L('AI & Automation', '/ai-settings'),
@@ -1393,11 +1671,12 @@ export const KB_ARTICLES: KbArticle[] = [
     id: 'error-review',
     area: 'ai',
     title: 'How do I have my books checked for mistakes?',
-    summary: 'Error Review looks for unbalanced, duplicate and miscategorized entries and other common problems, and explains how to fix each one.',
+    summary: 'Error Review looks for unbalanced entries, possible duplicates, entries with no description or with zero-amount lines, and amounts far larger than usual for their account, and explains how to fix each one.',
     steps: [
       { text: 'Open Error Review.', link: L('Error Review', '/errors') },
       { text: 'Open an issue to read the Analysis, the "Steps to resolve" and the "Impact if unresolved".' },
       { text: 'Fix it where it says, or apply the suggested correction when one is offered.' },
+      { text: 'If a suggestion is wrong, click "Reject suggestion", then "Re-analyze" for a new one. If the issue is not a mistake (two real payments that only look alike), click "Not a problem": nothing is posted and Run Checks does not raise it again. An unbalanced entry cannot be dismissed.' },
     ],
     go: L('Error Review', '/errors'),
     asks: ['check my books for errors', 'find mistakes', 'review my books', 'duplicate transactions', 'something looks wrong', 'run checks'],
@@ -1430,13 +1709,13 @@ export const KB_ARTICLES: KbArticle[] = [
       'Start fresh from QuickBooks in one go: export four files from QuickBooks, drop them all on Migrate from QuickBooks, rehearse, then convert. Your lists, your balances on the day before you start, and every open invoice and unpaid bill come over.',
     steps: [
       { text: 'Open Migrate from QuickBooks (File > Migrate from QuickBooks…, or "Convert from QuickBooks…" on the start screen).', link: L('Migrate from QuickBooks', '/qb-import') },
-      { text: 'In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start, and the Open Invoices and Unpaid Bills reports for the same day.' },
+      { text: 'In QuickBooks, export what the checklist lists: your lists as one IIF file, the Trial Balance as of the day before you start (with every sub-account showing, not collapsed), and the Open Invoices and Unpaid Bills reports for the same day.' },
       { text: 'Drop all the files on the drop box, in any order. Each one is recognised and ticked off; a file exported the wrong way says how to export it again, and a file the conversion does not use is left out with the reason. A company with nothing open can drop its empty Open Invoices or Unpaid Bills report.' },
       { text: 'Click Rehearse: the whole conversion is done and thrown away, so you see exactly what will happen, with a report card that compares Ironbooks with QuickBooks to the penny. Then click Convert: it is all of it or none.' },
-      { text: 'If a Trial Balance line has no matching account, the screen lists it under "Choose an account for these Trial Balance lines". Pick an account for each line, then click Rehearse again.' },
+      { text: 'If a Trial Balance line has no matching account, the screen lists it under "Choose an account for these Trial Balance lines". Pick an account for each line, then click Rehearse again. Without a lists file, a line that fits no account can get one: choose "Add it as a new account…" and create it.' },
       { text: 'The report card is saved with the company. Open it, compare it with QuickBooks, type your name under "Reviewed by" and click "Sign off", then click "Print" or "Download PDF" for the client file.', link: L('Conversion Report Card', '/reports/conversion-report-card') },
-      { text: 'After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks.', link: L('Migrate from QuickBooks', '/qb-import') },
-      { text: 'Need every past transaction instead? Open "Import one file at a time (advanced)" and import the General Ledger history there.' },
+      { text: 'After converting, the screen lists what is left for you to do: sales tax, payroll, the inventory check, the 1099 totals when you start during the year, bank activity, the closing date and a backup, each with a link. Ironbooks ticks the ones it can see are done; tick the others yourself. The list stays at the top of Migrate from QuickBooks.', link: L('Migrate from QuickBooks', '/qb-import') },
+      { text: 'Need every past transaction instead? Choose "Full history" under "How much history do you want to bring?" and add the General Ledger and the Trial Balance as of its last day: every transaction comes over, checked against the Trial Balance. "Import one file at a time (advanced)" still imports a General Ledger on its own.' },
       { text: 'Payroll mid-year? Enter what was already paid this year in Payroll setup.', link: L('Payroll Setup', '/employees/setup') },
     ],
     go: L('Migrate from QuickBooks', '/qb-import'),
@@ -1455,14 +1734,16 @@ export const KB_ARTICLES: KbArticle[] = [
     title: 'Where is the QuickBooks screen I am used to?',
     summary: 'Every screen keeps its QuickBooks name for search, and the menus can show QuickBooks names. The QuickBooks keyboard shortcuts work too.',
     steps: [
-      { text: 'Press Ctrl+K, or use the menu search box, and type the QuickBooks name: "Write Checks", "Memorized Transactions", "Finance Charges".' },
+      { text: 'Press Ctrl+K, or use the menu search box, and type the QuickBooks name: "Write Checks", "Memorized Transactions", "Finance Charges".', link: L('QuickBooks names', '/help#qb-names') },
       { text: 'To have the menus use QuickBooks names, turn on "Use QuickBooks names in the menu" in My Preferences.', link: L('My Preferences', '/my-preferences') },
       { text: 'Press ? on any page for the shortcuts: Ctrl+W Write Checks, Ctrl+I Invoice, Ctrl+J Customer Center, Ctrl+A Chart of Accounts, Ctrl+R Register, Ctrl+F Find.' },
     ],
     go: L('My Preferences', '/my-preferences'),
     asks: ['where is the quickbooks screen', 'quickbooks names', 'quickbooks shortcuts', 'i am used to quickbooks', 'same as quickbooks'],
     keywords: 'qb names shortcuts centers',
-    notes: ['docs/guide/quickbooks-names.md lists every QuickBooks screen name beside its Ironbooks screen.'],
+    // Gap audit F21-12: this pointed at docs/guide/quickbooks-names.md, a file the installed app
+    // does not have. Help & Glossary now shows the same list (components/QuickBooksNames.tsx).
+    notes: ['Help & Glossary lists every QuickBooks screen name beside its Ironbooks screen, under "QuickBooks names" at the end of the page.'],
   },
   {
     id: 'export-data',
@@ -1488,16 +1769,38 @@ export const KB_ARTICLES: KbArticle[] = [
     title: 'How do I fix a mistake?',
     summary: 'Your books keep a permanent history, so mistakes are corrected rather than erased. Pick the case that fits.',
     steps: [
-      { text: 'Just saved it? Click Undo on the message that appears: it works for 30 seconds after a save, void or delete.' },
+      { text: 'Just saved it? Click Undo on the message that appears. It works for 30 seconds after you save, void or delete an invoice, sales receipt, credit memo, customer payment, deposit, bill, bill payment, check, cash or credit card expense, vendor credit, transfer, journal entry or expense report; after you save an estimate, or save or void a purchase order; and after you add, change or make inactive a customer, vendor, item or account.' },
       { text: 'Wrong amount, date, customer or account on an invoice, bill, check or receipt: open it from its list, change it and save. If it is linked to a payment or deposit, you may need to undo that first.' },
       { text: 'The transaction should never have happened: Void it. The amounts become zero but the record stays visible in the Audit Trail.', link: L('Audit Trail', '/audit-trail') },
       { text: 'A payment went to the wrong invoice: open Receive Payments, void the payment, then record it again against the right invoice.', link: L('Receive Payments', '/payments') },
-      { text: 'Money is in the wrong account: open the transaction and change the account, or for many at once use a journal entry.', link: L('Journal entries', '/journal') },
+      { text: 'Money is in the wrong account or class: open the transaction and change it, or for many at once use Reclassify Transactions.', link: L('Reclassify Transactions', '/accountant/reclassify') },
       { text: 'Not sure what went wrong? Error Review looks for duplicates, out-of-balance entries and other common problems.', link: L('Error Review', '/errors') },
     ],
     go: L('Find Transactions', '/find'),
     asks: ['fix a mistake', 'i made a mistake', 'undo a transaction', 'correct a transaction', 'wrong amount', 'delete a transaction', 'entered it wrong', 'void a check', 'void an invoice'],
     keywords: 'undo void delete correct edit',
+    notes: [
+      'Many to void or delete at once? Use Batch Delete/Void in the Accountant Center.',
+      'No Undo message means that change has no Undo: paychecks, payroll liability and sales tax payments, sales orders, item receipts, inventory adjustments and transfers, assembly builds, time entries, employees, classes, Reverse on a journal entry, and a few changes tied to other records (such as voiding an invoice made from a sales order). Change or void those by hand.',
+    ],
+  },
+  {
+    id: 'batch-void',
+    area: 'fixes',
+    title: 'How do I void or delete many transactions at once?',
+    summary: 'Batch Delete/Void voids or deletes many transactions in one step. Transactions that others depend on (for example an invoice with a payment applied), reconciled lines and closed periods are protected.',
+    steps: [
+      { text: 'Open Batch Delete/Void (in the Accountant Center). Pick the dates and the Type, then click "Show transactions".', link: L('Batch Delete/Void', '/accountant/batch-void') },
+      { text: 'Tick the transactions, choose the Action (Void, or "Delete (where allowed)") and click the button below the list. A transaction that cannot be changed shows the reason in the Result column.' },
+      { text: 'Deleted one by mistake? Tick it under "Deleted transactions you can restore" and click Restore.' },
+      { text: 'Each void and delete is listed on the Voided/Deleted Transactions report.', link: L('Voided/Deleted Transactions', '/reports/voided-deleted') },
+    ],
+    go: L('Batch Delete/Void', '/accountant/batch-void'),
+    asks: ['void many transactions', 'delete many transactions', 'batch void', 'batch delete', 'bulk void', 'restore a batch delete'],
+    keywords: 'batch bulk void delete restore many',
+    notes: [
+      'Voiding keeps the transaction on record with a zero amount. Delete works for General Journal entries you entered, estimates, sales orders and purchase orders (the "Can delete" column); void the others.',
+    ],
   },
   {
     id: 'closed-period',
@@ -1521,7 +1824,8 @@ export const KB_ARTICLES: KbArticle[] = [
     summary: 'Data Integrity proves that debits equal credits, the balance sheet balances and every account balance matches the ledger.',
     steps: [
       { text: 'Open Data Integrity. The checks run on their own.', link: L('Data Integrity', '/integrity') },
-      { text: 'If a check fails, click "Preview Rebuild" to see what would change, then "Rebuild".' },
+      { text: 'If a failed check shows "Preview Rebuild", click it to see what would change, then "Rebuild". The account balance, A/R and A/P checks can be rebuilt.' },
+      { text: 'The other checks (unbalanced entries, lines from another company, ledger guards) cannot be rebuilt: the failed check says what to do instead, such as reopening the company file or restoring a backup.' },
     ],
     go: L('Data Integrity', '/integrity'),
     asks: ['verify my data', 'rebuild data', 'is my file corrupt', 'check data integrity', 'books do not balance', 'balance sheet out of balance'],

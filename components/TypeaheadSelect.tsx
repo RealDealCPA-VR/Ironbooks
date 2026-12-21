@@ -10,16 +10,23 @@
  * aria-expanded="true", so useGridKeys and FormShortcuts leave Enter and the arrows to it; while
  * it is closed, Enter / Down / Up move between lines as before.
  *
- * Leaving the field with typed text keeps an exact match (a full name or an account number),
- * clears the choice when the text was erased, and otherwise puts the chosen entry's label back
- * (rules in resolveTypedChoice, lib/typeahead.ts).
+ * Leaving the field with typed text keeps an exact match (a full name or an account number) and
+ * clears the choice when the text was erased. Text that names nothing in the list CLEARS the
+ * choice too: the entry chosen before the user typed over it must never stay behind the new text
+ * (an invoice for a new customer used to be saved to the customer that was there before). Rules
+ * in choiceForTypedText, lib/typeahead.ts.
  *
- * With `onUnknown` (QuickBooks Quick Add on a form's name field): leaving the field with text that
- * names nothing in the list calls onUnknown(text) instead, so the form can offer to add the name.
+ * With `onUnknown` (QuickBooks Quick Add on a form's name field): that text is then handed to
+ * onUnknown(text), so the form can offer to add the name. If the user cancels, the field is empty
+ * and the form asks for a name, as it does for any empty field.
+ *
+ * Without `onUnknown` the field says why it went empty: a short message names the text that is
+ * not on the list. (It used to clear without a word, which reads as the entry having been taken.)
  */
 import * as React from 'react';
 import { Typeahead, type TypeaheadProps } from '@/components/Typeahead';
-import { type TypeaheadChoice, choiceForTypedText, choicesToOptions, labelForId, resolveTypedChoice } from '@/lib/typeahead';
+import { toast } from '@/components/ui';
+import { type TypeaheadChoice, choiceForTypedText, choicesToOptions, labelForId } from '@/lib/typeahead';
 
 export interface TypeaheadSelectProps extends Omit<TypeaheadProps, 'value' | 'onChange' | 'options' | 'onPick' | 'allowFreeText'> {
   /** Chosen id ('' = none). */
@@ -72,15 +79,18 @@ export const TypeaheadSelect = React.forwardRef<HTMLInputElement, TypeaheadSelec
         focused.current = false;
         if (dirty.current) {
           dirty.current = false;
-          if (onUnknown && text.trim() && choiceForTypedText(choices, text, value) === null) {
-            setText(label);
-            onUnknown(text.trim());
-            onBlur?.(e);
-            return;
+          const id = choiceForTypedText(choices, text, value);
+          if (id === null) {
+            // Not on the list: nothing is chosen now (never the entry that was there before).
+            setText('');
+            if (value !== '') onChange('');
+            const typed = text.trim();
+            if (onUnknown) onUnknown(typed);
+            else if (typed) toast(`"${typed}" is not on the list, so nothing is chosen. Pick an entry from the list.`, 'info');
+          } else {
+            setText(labelForId(choices, id));
+            if (id !== value) onChange(id);
           }
-          const id = resolveTypedChoice(choices, text, value);
-          setText(labelForId(choices, id));
-          if (id !== value) onChange(id);
         } else {
           setText(label);
         }

@@ -2,9 +2,11 @@
  * Fixed Assets service — QB Fixed Asset Manager equivalent.
  *
  * Supports:
- *  - listAssets      — list all fixed assets for the company
+ *  - listAssets      — list the company's active fixed assets (or all of them)
  *  - createAsset     — record a new fixed asset
  *  - getAsset        — fetch a single asset (with depreciation entry history)
+ *  - updateAsset     — edit an asset (figures only while no depreciation is posted)
+ *  - deactivateAsset / reactivateAsset — make an asset inactive (no more depreciation) or active
  *  - depreciationSchedule — compute the full straight-line schedule (no GL writes)
  *  - postDepreciation     — record one period of depreciation, write to GL
  *
@@ -31,6 +33,7 @@ import {
   writeAudit,
 } from './_base';
 import { postJournalEntry } from './posting';
+import { assertListDeleteAllowed } from './accountantCopy/guard';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -171,11 +174,16 @@ function addMonthsClampedUtc(date: Date, months: number): Date {
 // listAssets
 // ---------------------------------------------------------------------------
 
-export async function listAssets(ctx: ServiceContext) {
+/** Active assets, or every asset with `includeInactive` (the list's "Show inactive"). */
+export async function listAssets(ctx: ServiceContext, opts: { includeInactive?: boolean } = {}) {
   return ctx.db
     .select()
     .from(fixedAssets)
-    .where(eq(fixedAssets.companyId, ctx.companyId))
+    .where(
+      opts.includeInactive
+        ? eq(fixedAssets.companyId, ctx.companyId)
+        : and(eq(fixedAssets.companyId, ctx.companyId), eq(fixedAssets.isActive, true)),
+    )
     .orderBy(fixedAssets.createdAt);
 }
 
@@ -183,7 +191,8 @@ export async function listAssets(ctx: ServiceContext) {
 // createAsset
 // ---------------------------------------------------------------------------
 
-export async function createAsset(ctx: ServiceContext, input: CreateAssetInput) {
+/** Cost, salvage value and useful life of an asset, checked together (on create and on edit). */
+function checkFigures(input: { cost: string | number; salvageValue?: string | number | null; usefulLifeMonths: number }) {
   const cost = Money.round2(input.cost);
   if (cost.lessThanOrEqualTo(0)) throw validation('Asset cost must be positive.');
 
@@ -194,11 +203,19 @@ export async function createAsset(ctx: ServiceContext, input: CreateAssetInput) 
   if (!Number.isInteger(input.usefulLifeMonths) || input.usefulLifeMonths < 1) {
     throw validation('usefulLifeMonths must be a positive integer.');
   }
+  return { cost, salvage };
+}
 
-  // Optional account overrides: they must belong to this company and be of the kind they stand
-  // for (QB Fixed Asset Manager lists only expense accounts for depreciation expense and fixed /
-  // other asset accounts for the asset and its accumulated depreciation) — a bank or A/R account
-  // there would be credited or debited with every month's depreciation.
+/**
+ * Optional account overrides: they must belong to this company and be of the kind they stand
+ * for (QB Fixed Asset Manager lists only expense accounts for depreciation expense and fixed /
+ * other asset accounts for the asset and its accumulated depreciation) — a bank or A/R account
+ * there would be credited or debited with every month's depreciation.
+ */
+async function checkAccountOverrides(
+  ctx: ServiceContext,
+  input: Pick<CreateAssetInput, 'depreciationExpenseAccountId' | 'accumulatedDepreciationAccountId' | 'assetAccountId'>,
+) {
   const overrides: Array<{ id: string | null | undefined; label: string; ok: (a: { type: string; subtype: string }) => boolean }> = [
     { id: input.depreciationExpenseAccountId, label: 'The depreciation expense account', ok: (a) => a.type === 'expense' && a.subtype !== 'cost_of_goods_sold' },
     { id: input.accumulatedDepreciationAccountId, label: 'The accumulated depreciation account', ok: (a) => a.type === 'asset' && ACCUMULATED_DEPRECIATION.subtypes.includes(a.subtype) },
@@ -217,6 +234,11 @@ export async function createAsset(ctx: ServiceContext, input: CreateAssetInput) 
       );
     }
   }
+}
+
+export async function createAsset(ctx: ServiceContext, input: CreateAssetInput) {
+  const { cost, salvage } = checkFigures(input);
+  await checkAccountOverrides(ctx, input);
 
   const [asset] = await ctx.db
     .insert(fixedAssets)
@@ -274,6 +296,147 @@ export async function getAsset(ctx: ServiceContext, id: string) {
     .orderBy(depreciationEntries.date);
 
   return { ...asset, depreciationEntries: entries };
+}
+
+// ---------------------------------------------------------------------------
+// updateAsset / deactivateAsset / reactivateAsset
+// ---------------------------------------------------------------------------
+
+export interface UpdateAssetInput {
+  name?: string;
+  cost?: string | number;
+  salvageValue?: string | number | null;
+  usefulLifeMonths?: number;
+  placedInService?: Date;
+  depreciationExpenseAccountId?: string | null;
+  accumulatedDepreciationAccountId?: string | null;
+  assetAccountId?: string | null;
+}
+
+const ACCOUNT_KEYS = ['depreciationExpenseAccountId', 'accumulatedDepreciationAccountId', 'assetAccountId'] as const;
+
+/**
+ * Edit an asset (QB: Edit Fixed Asset Item). The name and the accounts can always change; a new
+ * account only steers depreciation posted from now on, entries already posted stay where they are.
+ * Cost, salvage value, useful life and the in-service date decide every period's amount, so they
+ * can change only while none of the asset's depreciation is posted: changed under posted periods,
+ * the books would hold amounts the schedule no longer shows. Voiding the posted depreciation
+ * entries (lib/services/journal.ts removeDepreciationForEntry) takes those periods off the asset,
+ * and the figures can then be corrected.
+ */
+export async function updateAsset(ctx: ServiceContext, id: string, input: UpdateAssetInput) {
+  return inTransaction(ctx, async (tx) => {
+    // Locked like postDepreciation, so a depreciation posted at the same moment can't slip in
+    // between the "nothing posted yet" check and the new figures.
+    const [asset] = await tx.db
+      .select()
+      .from(fixedAssets)
+      .where(and(eq(fixedAssets.companyId, tx.companyId), eq(fixedAssets.id, id)))
+      .for('update');
+    if (!asset) throw notFound('Fixed asset');
+
+    const patch: Partial<typeof fixedAssets.$inferInsert> = {};
+    if (input.name !== undefined) {
+      const name = input.name.trim();
+      if (!name) throw validation('Asset name is required.');
+      if (name !== asset.name) patch.name = name;
+    }
+
+    const { cost, salvage } = checkFigures({
+      cost: input.cost ?? asset.cost,
+      salvageValue: input.salvageValue !== undefined ? input.salvageValue : asset.salvageValue,
+      usefulLifeMonths: input.usefulLifeMonths ?? asset.usefulLifeMonths,
+    });
+    const placed = input.placedInService ?? new Date(asset.placedInService);
+    if (Number.isNaN(placed.getTime())) throw validation('The in-service date is not a valid date.');
+    if (!Money.eq(cost, asset.cost)) patch.cost = toAmountString(cost);
+    if (!Money.eq(salvage, asset.salvageValue)) patch.salvageValue = toAmountString(salvage);
+    if (input.usefulLifeMonths !== undefined && input.usefulLifeMonths !== asset.usefulLifeMonths) {
+      patch.usefulLifeMonths = input.usefulLifeMonths;
+    }
+    if (placed.getTime() !== new Date(asset.placedInService).getTime()) patch.placedInService = placed;
+
+    const figuresChanged = ['cost', 'salvageValue', 'usefulLifeMonths', 'placedInService'].some((k) => k in patch);
+    if (figuresChanged) {
+      const [posted] = await tx.db
+        .select({ id: depreciationEntries.id })
+        .from(depreciationEntries)
+        .where(and(eq(depreciationEntries.companyId, tx.companyId), eq(depreciationEntries.fixedAssetId, id)))
+        .limit(1);
+      if (posted) {
+        throw validation(
+          `Depreciation of "${asset.name}" has already been posted, so its cost, salvage value, useful life and in-service date can't change. ` +
+            'To correct them, void its depreciation entries in Journal Entries first. Its name and accounts can still be changed.',
+        );
+      }
+    }
+
+    const accountInput: Pick<UpdateAssetInput, (typeof ACCOUNT_KEYS)[number]> = {};
+    for (const k of ACCOUNT_KEYS) {
+      if (input[k] === undefined) continue;
+      const v = input[k] || null;
+      if (v !== asset[k]) {
+        accountInput[k] = v;
+        patch[k] = v;
+      }
+    }
+    await checkAccountOverrides(tx, accountInput);
+
+    // Nothing to change: a no-op save.
+    if (Object.keys(patch).length === 0) return asset;
+
+    const [updated] = await tx.db
+      .update(fixedAssets)
+      .set(patch)
+      .where(and(eq(fixedAssets.id, id), eq(fixedAssets.companyId, tx.companyId)))
+      .returning();
+
+    const oldValues: Record<string, unknown> = {};
+    for (const k of Object.keys(patch)) oldValues[k] = asset[k as keyof typeof asset];
+    await writeAudit(tx, { action: 'update', entityType: 'fixed_asset', entityId: id, oldValues, newValues: patch });
+    return updated;
+  });
+}
+
+/** Set an asset's isActive, audited as an update of it. */
+async function setAssetActive(ctx: ServiceContext, id: string, isActive: boolean) {
+  return inTransaction(ctx, async (tx) => {
+    const [asset] = await tx.db
+      .select()
+      .from(fixedAssets)
+      .where(and(eq(fixedAssets.companyId, tx.companyId), eq(fixedAssets.id, id)))
+      .for('update');
+    if (!asset) throw notFound('Fixed asset');
+    if (asset.isActive === isActive) return asset;
+    const [updated] = await tx.db
+      .update(fixedAssets)
+      .set({ isActive })
+      .where(and(eq(fixedAssets.id, id), eq(fixedAssets.companyId, tx.companyId)))
+      .returning();
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'fixed_asset',
+      entityId: id,
+      oldValues: { isActive: asset.isActive },
+      newValues: { isActive },
+    });
+    return updated;
+  });
+}
+
+/**
+ * Make an asset inactive (QB: Make Item Inactive on the Fixed Asset Item List), e.g. once it is
+ * sold or scrapped: it leaves the list and takes no more depreciation. Nothing is posted — its cost
+ * and the depreciation already posted stay in the ledger as they are.
+ */
+export async function deactivateAsset(ctx: ServiceContext, id: string) {
+  await assertListDeleteAllowed(ctx, 'delete', 'fixed assets'); // Accountant's Copy (I1)
+  return setAssetActive(ctx, id, false);
+}
+
+/** Make an inactive asset active again (the list's "Show inactive" view). */
+export async function reactivateAsset(ctx: ServiceContext, id: string) {
+  return setAssetActive(ctx, id, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -364,6 +527,10 @@ export async function postDepreciation(ctx: ServiceContext, input: PostDepreciat
       .where(and(eq(fixedAssets.companyId, tx.companyId), eq(fixedAssets.id, assetId)))
       .for('update');
     if (!asset) throw notFound('Fixed asset');
+    // An inactive asset was sold, scrapped or put aside: it takes no more depreciation.
+    if (!asset.isActive) {
+      throw validation(`"${asset.name}" is inactive, so no depreciation can be posted for it. Make it active again first.`);
+    }
 
     const cost = Money.of(asset.cost);
     const salvage = Money.of(asset.salvageValue);

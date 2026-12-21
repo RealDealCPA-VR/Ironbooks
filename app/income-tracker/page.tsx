@@ -56,6 +56,8 @@ interface Row {
   /** Cost rows: the bill or check the cost is on. */
   source?: 'bill' | 'expense';
   docId?: string | null;
+  /** Estimates and sales orders: the record's version, sent back so a stale row is not converted. */
+  version?: string;
 }
 
 interface Tracker {
@@ -185,7 +187,9 @@ export default function IncomeTrackerPage() {
   }
 
   async function run(action: 'email' | 'queue_print' | 'queue_email' | 'convert', only?: Row[]) {
-    const items = (only ?? picked).map((r) => ({ type: r.type, id: r.id }));
+    // The version each row was listed at: an estimate / sales order changed since is refused for
+    // that row (it says who changed it), not turned into an invoice the user has not seen.
+    const items = (only ?? picked).map((r) => ({ type: r.type, id: r.id, ...(r.version ? { version: r.version } : {}) }));
     if (items.length === 0) {
       toast('Select at least one row first.', 'danger');
       return;

@@ -1,5 +1,10 @@
 /**
  * GET /api/receiving/po/:id — ordered / received / billed per line of a purchase order.
+ *
+ *   Purchase Orders' Receive & Bill window calls it (gap audit F28-06) to show Received and Billed
+ *   apart: a line's quantityBilled (GET /api/purchase-orders/:id) also counts what an item receipt
+ *   received and nobody has billed yet. Agents read it too (agent operation receiving.po.get,
+ *   lib/agent/operations/classes/purchases.ts).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

@@ -25,6 +25,7 @@ import {
   updateTimeEntry,
   deleteTimeEntry,
   billTimeToInvoice,
+  markTimeEntriesPaidInPayroll,
 } from './timeTracking';
 
 const TEST_DIR = path.resolve(
@@ -183,6 +184,73 @@ describe('Time Tracking service (integration)', () => {
     await expect(
       deleteTimeEntry(ctx, '00000000-0000-0000-0000-000000000000'),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  // The "already paid?" check and the write are one transaction. They were not: an edit that
+  // read the entry just before a pay run tagged it wrote its description over the tag, so the
+  // same hours could be paid again; a delete removed time a paycheck had just paid.
+  /**
+   * A database handle on which a pay run tags the entry at the worst moment: after the edit or
+   * delete has read it, just before its own write. Only writes made outside a transaction go
+   * through here, which is the point: inside one, no pay run can get in between.
+   */
+  let timesPaid = 0;
+  const payOnce = async (entryId: string, paycheckId: string) => {
+    await markTimeEntriesPaidInPayroll(ctx, [entryId], paycheckId);
+    timesPaid += 1;
+  };
+  function withPayRunBeforeWrite(entryId: string, paycheckId: string): ServiceContext {
+    const payRun = () => payOnce(entryId, paycheckId);
+    const racing = new Proxy(db as object, {
+      get(target, prop) {
+        const real = target as unknown as DB;
+        if (prop === 'update') {
+          return (table: never) => ({
+            set: (patch: never) => ({
+              where: (cond: never) => ({
+                returning: async () => {
+                  await payRun();
+                  return real.update(table).set(patch).where(cond).returning();
+                },
+              }),
+            }),
+          });
+        }
+        if (prop === 'delete') {
+          return (table: never) => ({
+            where: async (cond: never) => {
+              await payRun();
+              return real.delete(table).where(cond);
+            },
+          });
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return { ...ctx, db: racing as unknown as DB };
+  }
+
+  it('an edit that crosses a pay run keeps the paid mark', async () => {
+    const paycheckId = '11111111-2222-4333-8444-555555555555';
+    const entry = await createTimeEntry(ctx, { customerId, date: new Date('2026-04-06'), hours: '8', billable: false, description: 'Framing' });
+    timesPaid = 0;
+    await updateTimeEntry(withPayRunBeforeWrite(entry.id, paycheckId), entry.id, { description: 'Framing, second floor' });
+    // The next pay run. If the edit wrote over the paid mark, this one pays the same hours again.
+    await payOnce(entry.id, '11111111-2222-4333-8444-777777777777').catch(() => undefined);
+    expect(timesPaid).toBe(1);
+    const [row] = await db.select().from(timeEntries).where(eq(timeEntries.id, entry.id));
+    expect(row.description).toMatch(/^Framing, second floor \[payroll:[0-9a-f-]+\]$/);
+  });
+
+  it('a delete that crosses a pay run does not remove paid time', async () => {
+    const paycheckId = '11111111-2222-4333-8444-666666666666';
+    const entry = await createTimeEntry(ctx, { customerId, date: new Date('2026-04-07'), hours: '8', billable: false, description: 'Trim' });
+    timesPaid = 0;
+    await deleteTimeEntry(withPayRunBeforeWrite(entry.id, paycheckId), entry.id);
+    // Deleted in one step: no pay run got to pay it on the way ("paid, and gone").
+    expect(timesPaid).toBe(0);
+    expect(await db.select().from(timeEntries).where(eq(timeEntries.id, entry.id))).toHaveLength(0);
   });
 
   // -------------------------------------------------------------------------

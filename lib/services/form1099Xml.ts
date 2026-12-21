@@ -1,14 +1,14 @@
 /**
- * 1099-NEC e-file XML generation.
+ * 1099-NEC data file (XML).
  *
  * generate1099NecFile — builds a well-formed XML document containing Form1099NEC records
  * for every is_1099 vendor at or above the 1099 threshold of NEC box 1 (per the 1099 account mapping) in the
  * requested calendar year.
  *
- * The XML is suitable for review and submission to the IRS FIRE (Filing Information
- * Returns Electronically) system, but transmission itself is out of scope for this
- * function. Callers are responsible for uploading the resulting file via the IRS FIRE
- * portal at https://fire.irs.gov.
+ * The XML is the app's own layout: for checking the figures, or for handing to an accountant
+ * or a filing service. It is NOT a file the IRS accepts as it is (the IRS's filing systems take
+ * their own formats), so no screen, comment or message may tell anyone to upload it to the IRS.
+ * Nothing is sent to the IRS from here.
  *
  * XML structure:
  *   <Form1099NECFile>
@@ -44,7 +44,7 @@ export interface Nec1099Recipient {
 /**
  * The vendors that get a 1099-NEC for `year`, with their box 1 amount: the 1099 worksheet's NEC
  * box 1 (it follows the 1099 account mapping, as QB's 1099 wizard does — rent mapped to MISC box 1
- * and payments on unmapped accounts are not nonemployee compensation), at or above the year's threshold ($600; $2,000 from 2026). With no
+ * and payments on unmapped accounts are not nonemployee compensation), at or above the year's threshold (lib/form1099Threshold.ts). With no
  * mapping every eligible payment counts toward box 1 (same as the worksheet). The e-file, the
  * NEC PDF and the e-file page all use this list, so they agree with the 1099 worksheet.
  */
@@ -127,14 +127,19 @@ export interface Generate1099NecFileOptions {
   year: number;
 }
 
+/** What the file says about itself, at its top (also what the screen says). */
+export const FORM_1099_FILE_NOTES = [
+  '1099-NEC figures from Ironbooks, for checking or for your accountant or filing service.',
+  'This file is NOT in a format the IRS accepts. Do not upload it to the IRS as it is.',
+] as const;
+
 /**
- * Generate a 1099-NEC XML e-file string for all eligible vendors in the given year.
+ * Generate the 1099-NEC data file (XML) for all eligible vendors in the given year.
  *
  * Uses nec1099Recipients (the 1099 worksheet's NEC box 1, at or above the year's threshold) to pick the payees.
  * Payer details are pulled from the active company record.
  *
- * Returns the XML as a UTF-8 string. To submit, upload this file to the IRS FIRE system
- * at https://fire.irs.gov using your TCC (Transmitter Control Code).
+ * Returns the XML as a UTF-8 string (see the note at the top: not a file to upload to the IRS).
  *
  * @throws {ServiceError} VALIDATION — if year is out of range.
  * @throws {ServiceError} NOT_FOUND  — if the company record is missing.
@@ -146,12 +151,12 @@ export async function generate1099NecFile(
   if (!Number.isInteger(year) || year < 1900 || year > 2100) {
     throw new ServiceError('VALIDATION', `Invalid year: ${year}`);
   }
-  // The e-file is the IRS copy: every recipient's FULL tax ID. A user whose role hides SSNs / tax
-  // IDs got a file with "***-**-6789" in it — a filing the IRS rejects. Refuse instead.
+  // The file carries every recipient's FULL tax ID (what a filing needs). A user whose role hides
+  // SSNs / tax IDs got a file with "***-**-6789" in it, useless to whoever files. Refuse instead.
   if (!hasFlag(ctx, 'sensitivePayroll')) {
     throw new ServiceError(
       'FORBIDDEN',
-      "Creating the 1099-NEC e-file needs the \"View sensitive payroll data (full SSNs)\" permission: the file must carry each recipient's full tax ID. Ask your administrator to create it, or to add that permission to your role.",
+      "Creating the 1099-NEC data file needs the \"View sensitive payroll data (full SSNs)\" permission: the file must carry each recipient's full tax ID. Ask your administrator to create it, or to add that permission to your role.",
     );
   }
 
@@ -175,8 +180,7 @@ export async function generate1099NecFile(
   const lines: string[] = [];
 
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
-  lines.push('<!-- 1099-NEC e-file data file for IRS FIRE submission -->');
-  lines.push('<!-- IMPORTANT: Transmission to IRS FIRE is external. Upload this file via https://fire.irs.gov -->');
+  lines.push(...FORM_1099_FILE_NOTES.map((n) => `<!-- ${n} -->`));
   lines.push('<Form1099NECFile>');
   lines.push(`  ${tag('TaxYear', String(year))}`);
   lines.push(`  ${tag('GeneratedAt', new Date().toISOString())}`);

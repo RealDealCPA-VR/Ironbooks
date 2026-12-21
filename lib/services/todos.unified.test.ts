@@ -17,7 +17,6 @@ import { createVendor } from './vendors';
 import { createLead, convertLeadToCustomer } from './leads';
 import { moveNotesAndTodos } from './lists/notes';
 import { createTodo, listTodos, parseTodoBody, updateTodo, deleteTodo, getTodo } from './todos';
-import * as listsTodos from './lists/todos';
 import { getReminders } from './reminders';
 import { getCalendar } from './calendar';
 import { getMyPreferences } from './preferences';
@@ -132,10 +131,10 @@ describe('migration 0039: one To Do store', () => {
     expect((await t.db.select({ id: todos.id }).from(todos)).length).toBe(after.length);
     expect((await t.db.select({ id: todoItems.id }).from(todoItems)).length).toBeGreaterThanOrEqual(3);
 
-    // The migrated rows are visible everywhere: To Do list, old Lists alias, old Calendar alias.
+    // The migrated rows are visible everywhere: the To Do list, with the old Lists field names too.
     const open = await listTodos(t.ctx);
     expect(open.find((r) => r.id === legacyOpen.id)?.entityName).toBe('Migrated Customer');
-    const viaLists = await listsTodos.listTodos(t.ctx, { status: 'all' });
+    const viaLists = await listTodos(t.ctx, { status: 'all' });
     expect(viaLists.map((r) => r.id)).toEqual(expect.arrayContaining([legacyOpen.id, legacyDone.id, legacyInactive.id]));
     const viaListsRow = viaLists.find((r) => r.id === legacyOpen.id)!;
     expect(viaListsRow).toMatchObject({ details: 'from Lists', type: 'fax', status: 'open' });
@@ -194,8 +193,8 @@ describe('the one To Do list', () => {
     const due = await createTodo(t.ctx, { title: 'Call supplier', dueDate: '2026-06-14', entityType: 'vendor', entityId: v.id });
     const later = await createTodo(t.ctx, { title: 'Plan the party', dueDate: '2026-09-01' });
     const early = await createTodo(t.ctx, { title: 'Start tax prep', dueDate: '2026-09-15', remindOn: '2026-06-10' });
-    // Created through the OLD Lists path: still lands in Reminders and on the Calendar.
-    const viaLists = await listsTodos.createTodo(t.ctx, { title: 'Fax the bank', dueDate: '2026-06-15T00:00:00.000Z', type: 'fax' });
+    // Created with the OLD Lists field names (as /api/todos reads them): still lands in Reminders and on the Calendar.
+    const viaLists = await createTodo(t.ctx, parseTodoBody({ title: 'Fax the bank', dueDate: '2026-06-15T00:00:00.000Z', type: 'fax' }));
 
     const r = await getReminders(t.ctx, { today: TODAY });
     const section = r.sections.find((s) => s.key === 'toDoNotes')!;

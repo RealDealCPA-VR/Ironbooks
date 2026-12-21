@@ -58,6 +58,7 @@ import BrandingCard from './BrandingCard';
 import FinanceChargePreference from './FinanceChargePreference';
 import { canDoActivity, useMe } from '@/lib/usePermissions';
 import { AppearanceControls } from '@/components/AppearancePicker';
+import { homeCurrencyOptions } from '@/lib/homeCurrencies';
 import {
   Badge,
   Button,
@@ -123,12 +124,14 @@ interface ClosingDateSettings {
   currentPasswordRequired?: boolean;
 }
 
+/** A user as GET /api/users lists them (lib/services/users.ts CompanyUser). */
 interface Member {
   userId: string;
-  email: string;
   name: string;
-  role: string;
+  login: string;
+  isActive: boolean;
   isOwner: boolean;
+  roles: { key: string; name: string }[];
 }
 
 interface Account {
@@ -143,15 +146,6 @@ interface Account {
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-const ROLES = [
-  { value: 'viewer', label: 'Viewer (read-only)' },
-  { value: 'accountant', label: 'Accountant' },
-  { value: 'admin', label: 'Admin' },
-  { value: 'owner', label: 'Owner' },
-];
-
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'MXN'];
 
 const TIMEZONES = [
   'America/New_York',
@@ -387,7 +381,6 @@ export default function SettingsPage() {
 
   // Users & roles
   const [members, setMembers] = useState<Member[]>([]);
-  const [savingRole, setSavingRole] = useState<string | null>(null);
 
   // Custom fields draft
   const [customFields, setCustomFields] = useState<CustomFieldsSetting>(emptyCustomFields());
@@ -526,18 +519,6 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleRoleChange(userId: string, role: string) {
-    setSavingRole(userId);
-    try {
-      const updated = await api.patch<Member>(`/api/users/${userId}`, { role });
-      setMembers((prev) => prev.map((m) => (m.userId === userId ? { ...m, role: updated.role } : m)));
-      toast('Role updated', 'success');
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Failed to update role', 'danger');
-    } finally {
-      setSavingRole(null);
-    }
-  }
 
   async function handleSaveCustomFields() {
     for (const { key, label } of CUSTOM_FIELD_ENTITIES) {
@@ -722,8 +703,9 @@ export default function SettingsPage() {
                       <div>
                         <Label htmlFor="currency">Currency</Label>
                         <Select id="currency" value={s.currency ?? 'USD'} onChange={(e) => patch({ currency: e.target.value })}>
-                          {CURRENCIES.map((c) => (
-                            <option key={c} value={c}>{c}</option>
+                          {/* The setup interview's list (lib/homeCurrencies.ts), plus the stored code if it is not on it. */}
+                          {homeCurrencyOptions(s.currency).map((c) => (
+                            <option key={c.value} value={c.value}>{c.label}</option>
                           ))}
                         </Select>
                       </div>
@@ -1097,12 +1079,21 @@ export default function SettingsPage() {
                   <Users className="h-5 w-5 text-electric" />
                   Users &amp; Roles
                 </h2>
-                <p className="text-sm text-navy/50 mb-6">
-                  Viewers are read-only across the whole app. Accountants can post transactions; admins can
-                  also manage users and settings.
+                {/* Read-only on purpose. This tab used to offer four fixed roles; picking one replaced
+                    every role the user had. Users and their roles are set up on the Users screen. */}
+                <p className="text-sm text-navy/50 mb-4">
+                  Who can sign in to this company and the roles each has. To add a user, change roles or reset a
+                  password, open Set Up Users and Roles.
                 </p>
+                <Link
+                  href="/users"
+                  className="mb-6 inline-flex items-center gap-2 rounded-lg bg-electric px-4 py-2 text-sm font-semibold text-white hover:bg-electric/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-electric"
+                >
+                  <Users className="h-4 w-4" />
+                  Set Up Users and Roles
+                </Link>
                 {members.length === 0 ? (
-                  <p className="text-sm text-navy/50">No members found.</p>
+                  <p className="text-sm text-navy/50">The users are listed on the Users screen.</p>
                 ) : (
                   <div className="flex flex-col gap-3">
                     {members.map((m) => (
@@ -1112,22 +1103,16 @@ export default function SettingsPage() {
                       >
                         <div className="min-w-0">
                           <div className="font-semibold text-sm text-navy truncate">{m.name}</div>
-                          <div className="text-xs text-navy/50 truncate">{m.email}</div>
+                          <div className="text-xs text-navy/50 truncate">{m.login}</div>
                         </div>
-                        {m.isOwner ? (
-                          <Badge>Owner</Badge>
-                        ) : (
-                          <Select
-                            value={m.role}
-                            disabled={savingRole === m.userId}
-                            onChange={(e) => handleRoleChange(m.userId, e.target.value)}
-                            className="w-48"
-                          >
-                            {ROLES.map((r) => (
-                              <option key={r.value} value={r.value}>{r.label}</option>
-                            ))}
-                          </Select>
-                        )}
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {m.isOwner && <Badge>Owner</Badge>}
+                          {!m.isActive && <Badge tone="warning">Inactive</Badge>}
+                          {m.roles.map((r) => (
+                            <Badge key={r.key} tone="info">{r.name}</Badge>
+                          ))}
+                          {m.roles.length === 0 && !m.isOwner && <span className="text-xs text-navy/50">No role</span>}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1188,7 +1173,13 @@ export default function SettingsPage() {
 
             {/* ── Categorized QB preferences (Company + My Preferences) ───────── */}
             {PANE_FOR_TAB[tab] && (
-              <PreferencePane categoryId={PANE_FOR_TAB[tab]!} accounts={accounts} exclude={LEGACY_PANE_KEYS} />
+              <PreferencePane
+                categoryId={PANE_FOR_TAB[tab]!}
+                accounts={accounts}
+                exclude={LEGACY_PANE_KEYS}
+                // A view-only role sees the company side read-only (PATCH /api/company needs modify).
+                canEditCompany={canDoActivity(me, 'company.preferences', 'modify')}
+              />
             )}
 
             {tab === 'templates' && (

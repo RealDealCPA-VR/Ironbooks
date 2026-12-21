@@ -319,14 +319,17 @@ describe('opening stock is average-cost by default (no FIFO layer)', () => {
     expect(revalue.status, JSON.stringify(revalue.data)).toBeLessThan(300);
   });
 
-  it("openingCosting: 'fifo' still opens a FIFO layer (and the average-cost count is refused)", async () => {
+  it("openingCosting: 'fifo' still opens a FIFO layer (and a count takes from it)", async () => {
     const r = await call(itemsPOST as Handler, 'POST', '/api/items', {
       name: 'Opening Fifo', type: 'inventory', assetAccountId: acct['1300'], openingQuantity: '10', openingUnitCost: '2', openingAsOf: '2026-03-01', openingCosting: 'fifo',
     });
     expect(r.status).toBe(201);
     const layers = await db.select().from(inventoryLayers).where(eq(inventoryLayers.itemId, r.data.item.id));
     expect(layers).toHaveLength(1);
+    // Gap audit F40-03: a FIFO item is counted through its layers (it used to be refused).
     const count = await call(physicalCountPOST as Handler, 'POST', '/api/inventory/physical-count', { itemId: r.data.item.id, countedQty: '9', date: '2026-03-06' });
-    expect(count.status).toBe(400);
+    expect(count.status, JSON.stringify(count.data)).toBeLessThan(300);
+    const after = await db.select().from(inventoryLayers).where(eq(inventoryLayers.itemId, r.data.item.id));
+    expect(after.map((l) => l.quantityRemaining)).toEqual(['9.0000']);
   });
 });

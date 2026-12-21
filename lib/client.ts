@@ -306,6 +306,7 @@ export const VERSIONED_RESOURCES = [
   'payroll',
   'employees',
   'accounts',
+  'expense-reports',
 ] as const;
 
 const VERSIONED_PATH = new RegExp(

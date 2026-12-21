@@ -52,8 +52,9 @@ import { createItemReceipt, updateItemReceipt } from './itemReceipts';
 import { enterBillForReceivedItems } from './receiving';
 import { allocateLandedCost } from './landedCost';
 import { upsertCurrency, setBaseCurrency } from './currencies';
-import { payCreditCard, payPayrollLiabilities, paySalesTax, paySalesTaxScreen } from './liabilityPayments';
-import { createTaxRate, updateTaxRate } from './salesTax';
+import { payCreditCard, payPayrollLiabilities, paySalesTaxScreen } from './liabilityPayments';
+import { createTaxAgency, createTaxRate, updateTaxRate } from './salesTax';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { setComponents } from './combinedTax';
 import { createVendorCredit, applyToBill, unapplyFromBill, refundVendorCredit, voidVendorCredit } from './vendorCredits';
 
@@ -253,9 +254,10 @@ describe('review5 purchases', { timeout: 120_000 }, () => {
       payPayrollLiabilities(ctx, { amount: '10.00', date: new Date('garbage'), paymentAccountId: acct['1000'] }),
       'VALIDATION',
     );
-    await expectCode(paySalesTax(ctx, { amount: 'abc', date: d('2026-03-05'), paymentAccountId: acct['1000'] }), 'VALIDATION');
+    const agencyId = (await createTaxAgency(ctx, { name: 'Review5 Tax Agency' })).id;
+    await expectCode(paySalesTaxForAgency(ctx, { agencyId, amount: 'abc', date: d('2026-03-05'), paymentAccountId: acct['1000'] }), 'VALIDATION');
     await expectCode(
-      paySalesTax(ctx, { amount: '10.00', date: new Date('garbage'), paymentAccountId: acct['1000'] }),
+      paySalesTaxForAgency(ctx, { agencyId, amount: '10.00', date: new Date('garbage'), paymentAccountId: acct['1000'] }),
       'VALIDATION',
     );
     await expectCode(

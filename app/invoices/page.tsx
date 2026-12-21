@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { createLatestGate } from '@/lib/latestRequest';
 import { FileText, Plus, Trash2, PlusCircle, MinusCircle, Download, Mail, Package, Pencil, Printer, Send } from 'lucide-react';
 import {
   AmountInput,
@@ -28,6 +29,7 @@ import { Help } from '@/components/Help';
 import { NameField } from '@/components/NameField';
 import { ItemQuickAddModal, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import { api } from '@/lib/client';
+import { memorizedInvoiceTemplate } from '@/lib/invoiceMemorize';
 import { useOpenParam } from '@/lib/useOpenParam';
 import { formatCurrency } from '@/lib/money';
 import { billableCostTotal, invoiceFormTotals, type LiveBillables } from '@/lib/invoiceLineMath';
@@ -55,6 +57,9 @@ import {
   useCreditLimitConfirm,
   useCustomerSalesDefaults,
   defaultShipToState,
+  type FormTemplateOption,
+  loadFormTemplates,
+  TemplateSelect,
 } from '@/components/sales/SalesExtras';
 import { useDocNumber } from '@/components/sales/DocNumberField';
 // wave2 prefs: Preferences-driven defaults/warnings, memorize (Ctrl+M), attachments
@@ -214,6 +219,8 @@ interface InvoiceDetail extends Invoice {
     estimateLineId?: string | null;
     /** Billable time & costs: the cost / time entry this line bills. */
     billableSource?: BillableSourceRef | null;
+    /** The line's service date (ISO timestamp; null = none). */
+    serviceDate?: string | null;
     itemName: string | null;
     itemType: ItemType | null;
     unitOfMeasure: string | null;
@@ -255,9 +262,13 @@ interface LineRow {
   /** Billable time & costs this row bills (kept through an edit; cleared when the item changes,
    *  and a deleted row puts the cost back on the Time/Costs list). */
   billableSource?: BillableSourceRef | null;
+  /** The day the line's work was done (QB "Serviced", YYYY-MM-DD; '' / absent = none). */
+  serviceDate?: string;
+  /** Set while this row's bundle is loading its parts: how the row is found again (expandBundle). */
+  expandingBundle?: string;
 }
 
-type BillableSourceRef = { kind: 'bill_line' | 'expense_line' | 'time_entry'; id: string };
+type BillableSourceRef = { kind: 'bill_line' | 'expense_line' | 'time_entry' | 'mileage_log'; id: string };
 
 /** Unbilled billable time & costs (GET /api/billables?customerId=). */
 interface BillableCost {
@@ -284,9 +295,22 @@ interface BillableTime {
   jobId: string | null;
 }
 
+/** A billable mileage trip (0102): billed as its item, miles x the item's price. */
+interface BillableTrip {
+  id: string;
+  date: string;
+  description: string | null;
+  miles: string;
+  itemName: string;
+  rate: string;
+  amount: string;
+}
+
 interface Billables {
   costs: BillableCost[];
   time: BillableTime[];
+  /** Missing from an older server: no trips. */
+  mileage?: BillableTrip[];
 }
 
 interface CustomFieldDef {
@@ -527,6 +551,7 @@ function InvoiceModal({
   const [billables, setBillables] = useState<Billables | null>(null);
   const [selectedCostIds, setSelectedCostIds] = useState<Set<string>>(new Set());
   const [selectedTimeIds, setSelectedTimeIds] = useState<Set<string>>(new Set());
+  const [selectedTripIds, setSelectedTripIds] = useState<Set<string>>(new Set());
   const [markupPercent, setMarkupPercent] = useState('');
   // Invoice # (pre-filled with the next number, editable; a duplicate asks to confirm).
   const invNumber = useDocNumber('invoice', open, editing ? (editing.refNumber || String(editing.invoiceNumber)) : null);
@@ -639,6 +664,7 @@ function InvoiceModal({
           rateManual: true,
           estimateLineId: l.estimateLineId ?? null,
           billableSource: l.billableSource ?? null,
+          serviceDate: l.serviceDate ? l.serviceDate.slice(0, 10) : '',
         })),
       );
       // Every line on one of this customer's jobs: the header shows "Customer:Job".
@@ -707,6 +733,7 @@ function InvoiceModal({
     setShowErrors(false);
     setSelectedCostIds(new Set());
     setSelectedTimeIds(new Set());
+    setSelectedTripIds(new Set());
     // Preferences > Time & Expenses: default markup on billable costs.
     setMarkupPercent(prefs.company.defaultMarkupPercent > 0 ? String(prefs.company.defaultMarkupPercent) : '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -827,6 +854,7 @@ function InvoiceModal({
       setBillables(null);
       setSelectedCostIds(new Set());
       setSelectedTimeIds(new Set());
+      setSelectedTripIds(new Set());
       return;
     }
     let cancelled = false;
@@ -838,6 +866,7 @@ function InvoiceModal({
             setBillables(b);
             setSelectedCostIds(new Set());
             setSelectedTimeIds(new Set());
+            setSelectedTripIds(new Set());
           }
         } catch {
           // Non-fatal — billables section just won't show.
@@ -938,12 +967,18 @@ function InvoiceModal({
 
   /** Expand a bundle item into its component lines (printed grouped under the bundle name). */
   async function expandBundle(idx: number, bundle: Item) {
+    // The parts arrive later, and lines can be added, removed or moved in the meantime: the row
+    // is marked now and found again by its mark, not by the line number it had when asked.
+    const mark = `${bundle.id}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, itemName: bundle.name, expandingBundle: mark } : l)));
+    const unmark = () => setLines((prev) => prev.map((l) => (l.expandingBundle === mark ? { ...l, expandingBundle: undefined } : l)));
     try {
       const res = await api.get<{ components: BundleComponent[] }>(
         `/api/items/${bundle.id}/components`,
       );
       const comps = res.components ?? [];
       if (comps.length === 0) {
+        unmark();
         toast(`Bundle "${bundle.name}" has no components yet — added as a plain line.`, 'info');
         return;
       }
@@ -965,12 +1000,16 @@ function InvoiceModal({
         discountPercent: false,
       }));
       setLines((prev) => {
+        const at = prev.findIndex((l) => l.expandingBundle === mark);
+        // The row was removed while its parts loaded: there is nothing to expand any more.
+        if (at < 0) return prev;
         const next = [...prev];
-        next.splice(idx, 1, ...componentLines);
+        next.splice(at, 1, ...componentLines);
         return next;
       });
       toast(`Expanded bundle "${bundle.name}" into ${comps.length} component line${comps.length !== 1 ? 's' : ''}.`, 'success');
     } catch {
+      unmark();
       toast('Failed to load bundle components — added as a plain line.', 'danger');
     }
   }
@@ -1112,6 +1151,15 @@ function InvoiceModal({
     });
   }
 
+  function toggleTrip(id: string) {
+    setSelectedTripIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   // Jobs available for the selected customer (plus unassigned jobs).
   const customerJobs = jobs.filter((j) => !j.customerId || j.customerId === customerId);
   const selectedRate = taxRates.find((t) => t.id === taxRateId);
@@ -1122,14 +1170,20 @@ function InvoiceModal({
 
   // Selected billables → extra (non-taxable) invoice lines. Markup applies to costs only, as its
   // own line per cost (lib/services/billables.ts), so each is rounded on its own.
+  const billableTrips = billables?.mileage ?? [];
   const selectedBillables: LiveBillables | null = billables
     ? {
         costs: billables.costs.filter((c) => selectedCostIds.has(c.id)),
-        time: billables.time.filter((t) => selectedTimeIds.has(t.id)),
+        // A trip is a line of miles x the item's price, rounded like time (hours x rate).
+        time: [
+          ...billables.time.filter((t) => selectedTimeIds.has(t.id)),
+          ...billableTrips.filter((m) => selectedTripIds.has(m.id)).map((m) => ({ hours: m.miles, rate: m.rate })),
+        ],
         markupPercent,
       }
     : null;
-  const hasBillablesSelected = selectedCostIds.size + selectedTimeIds.size > 0;
+  const selectedBillableCount = selectedCostIds.size + selectedTimeIds.size + selectedTripIds.size;
+  const hasBillablesSelected = selectedBillableCount > 0;
 
   const totals = computeTotals(
     // Each line is taxed as its Sales Tax Code says (a non-taxable customer: nothing is taxed).
@@ -1251,23 +1305,18 @@ function InvoiceModal({
     }
   }
 
-  async function handleSubmit(allowDuplicateNumber = false) {
-    setShowErrors(true);
-    const errs = validateForm();
-    if (hasErrors(errs)) {
-      focusFirstError('inv', errs);
-      return;
-    }
+  /** A filled-in line and its place on the form (the live amounts are kept by that place). */
+  type IndexedLine = { l: (typeof lines)[number]; idx: number };
+  /** The lines that carry anything. */
+  const filledLines = (): IndexedLine[] =>
+    lines.map((l, idx) => ({ l, idx })).filter(({ l }) => l.itemId || l.description || l.quantity || l.rate);
 
-    // Pair each line with its index so per-line live amounts stay aligned.
-    const indexed = lines
-      .map((l, idx) => ({ l, idx }))
-      .filter(({ l }) => l.itemId || l.description || l.quantity || l.rate);
-    if (indexed.length === 0 && !hasBillablesSelected) {
-      toast('Add at least one line item or select billables.', 'danger'); return;
-    }
-
-    const payload: Record<string, unknown> = {
+  /**
+   * The invoice as the form shows it, as the API takes it. Save sends it; Memorize stores the same
+   * thing less what belongs to one invoice only (lib/invoiceMemorize.ts), so the two never differ.
+   */
+  function buildBody(indexed: IndexedLine[]): Record<string, unknown> {
+    const body: Record<string, unknown> = {
       customerId,
       date,
       dueDate: dueDate || undefined,
@@ -1305,6 +1354,7 @@ function InvoiceModal({
             ...lineTaxPayload(l, taxCodes, customerTax),
             jobId: l.jobId || null,
             classId: l.classId || null,
+            serviceDate: l.serviceDate || null,
             ...(editing ? { estimateLineId: l.estimateLineId ?? null } : {}),
           };
         }
@@ -1317,6 +1367,8 @@ function InvoiceModal({
           ...lineTaxPayload(l, taxCodes, customerTax),
           jobId: l.jobId || null,
           classId: l.classId || null,
+          // QB "Serviced": the day the line's work was done (null = none).
+          serviceDate: l.serviceDate || null,
           // A line taxed by its own tax item keeps it (dropped, a memo edit re-taxed the line).
           ...(l.taxRateId ? { taxRateId: l.taxRateId } : {}),
           ...inventoryLinePayload(l.inv),
@@ -1326,6 +1378,24 @@ function InvoiceModal({
         };
       }),
     };
+    return body;
+  }
+
+  async function handleSubmit(allowDuplicateNumber = false) {
+    setShowErrors(true);
+    const errs = validateForm();
+    if (hasErrors(errs)) {
+      focusFirstError('inv', errs);
+      return;
+    }
+
+    // Pair each line with its index so per-line live amounts stay aligned.
+    const indexed = filledLines();
+    if (indexed.length === 0 && !hasBillablesSelected) {
+      toast('Add at least one line item or select billables.', 'danger'); return;
+    }
+
+    const payload = buildBody(indexed);
 
     if (!editing) payload.status = saveAsPending ? 'draft' : 'open';
     // Invoice # on new AND edited invoices (QB lets you retype it; a duplicate asks first).
@@ -1347,6 +1417,7 @@ function InvoiceModal({
           .filter((c) => c.source === 'expense' && selectedCostIds.has(c.id))
           .map((c) => c.id),
         timeEntryIds: billables.time.filter((t) => selectedTimeIds.has(t.id)).map((t) => t.id),
+        mileageLogIds: billableTrips.filter((m) => selectedTripIds.has(m.id)).map((m) => m.id),
         // Always the markup shown on the form: a cleared field is no markup. Leaving it out made
         // the server apply the Preferences default markup the user had just removed.
         markupPercent: markupPercent.trim() || '0',
@@ -1415,26 +1486,13 @@ function InvoiceModal({
             defaultName={customers.find((c) => c.id === customerId)?.displayName}
             getTemplate={() => {
               if (!customerId) return 'Pick a customer before memorizing.';
-              const rows = lines.filter((l) => (l.itemId || l.description) && lineKind(l) !== 'subtotal');
-              if (rows.length === 0) return 'Add at least one line before memorizing.';
-              return {
-                customerId,
-                date,
-                dueDate: dueDate || undefined,
-                taxRateId: taxRateId || null,
-                classId: classId || undefined,
-                memo: memo || undefined,
-                // Each entry keeps the Customer Message and every line's Sales Tax Code.
-                customerMessageId: customerMessagePayload(customerMessageId),
-                lines: rows.map((l) => ({
-                  itemId: l.itemId,
-                  description: l.description || null,
-                  quantity: l.quantity || '1',
-                  rate: l.rate || '0',
-                  ...lineTaxPayload(l, taxCodes, customerTax),
-                  jobId: l.jobId || null,
-                })),
-              };
+              const indexed = filledLines();
+              if (!indexed.some(({ l }) => (l.itemId || l.description) && lineKind(l) !== 'subtotal')) {
+                return 'Add at least one line before memorizing.';
+              }
+              // The whole invoice as Save would send it: header discount, terms, rep, currency,
+              // retainage, ship-to, subtotal and discount lines, each line's class and tax.
+              return memorizedInvoiceTemplate(buildBody(indexed));
             }}
           />
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -1701,8 +1759,8 @@ function InvoiceModal({
                 data-grid-row
                 className="px-3 py-2 border-b border-slate-100 last:border-b-0 space-y-2"
               >
-                {/* Row 1: item lookup + description + remove */}
-                <div className="grid grid-cols-[1fr_1.2fr_28px] gap-2 items-center">
+                {/* Row 1: item lookup + description + service date (QB "Serviced") + remove */}
+                <div className="grid grid-cols-[1fr_1.2fr_140px_28px] gap-2 items-center">
                   <Input
                     placeholder="Item (type to search)…"
                     list="inv-item-options"
@@ -1724,6 +1782,13 @@ function InvoiceModal({
                     placeholder="Description"
                     value={line.description}
                     onChange={(e) => updateLine(idx, { description: e.target.value })}
+                  />
+                  <DateInput
+                    aria-label={`Line ${idx + 1} service date`}
+                    title="Serviced: the day this line's work was done (optional)"
+                    value={line.serviceDate ?? ''}
+                    disabled={kind === 'subtotal'}
+                    onChange={(e) => updateLine(idx, { serviceDate: e.target.value })}
                   />
                   <button
                     type="button"
@@ -1841,7 +1906,7 @@ function InvoiceModal({
         </div>
 
         {/* Billable time & costs (create mode, customer selected, anything unbilled) */}
-        {!editing && billables && (billables.costs.length > 0 || billables.time.length > 0) && (
+        {!editing && billables && (billables.costs.length > 0 || billables.time.length > 0 || billableTrips.length > 0) && (
           <div>
             <div className="flex items-center justify-between mb-2">
               <Label className="mb-0">Add billable time &amp; costs</Label>
@@ -1903,11 +1968,33 @@ function InvoiceModal({
                   </span>
                 </label>
               ))}
+              {billableTrips.map((m) => (
+                <label
+                  key={m.id}
+                  className="flex items-center gap-2 px-3 py-2 text-xs cursor-pointer hover:bg-slate-50"
+                  data-billable-trip={m.id}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedTripIds.has(m.id)}
+                    onChange={() => toggleTrip(m.id)}
+                    className="accent-electric"
+                  />
+                  <Badge tone="info">Mileage</Badge>
+                  <span className="text-navy/50">{m.date ? formatDate(m.date) : ''}</span>
+                  <span className="flex-1 truncate text-navy/80">
+                    {m.description ?? 'Mileage'} ({Number(m.miles)} mi × {formatCurrency(m.rate)}, {m.itemName})
+                  </span>
+                  <span className="tabular-nums font-semibold text-navy/80">
+                    {formatCurrency(m.amount)}
+                  </span>
+                </label>
+              ))}
             </div>
             {hasBillablesSelected && (
               <p className="mt-1 text-xs text-navy/50">
-                {selectedCostIds.size + selectedTimeIds.size} billable item
-                {selectedCostIds.size + selectedTimeIds.size !== 1 ? 's' : ''} selected —{' '}
+                {selectedBillableCount} billable item
+                {selectedBillableCount !== 1 ? 's' : ''} selected —{' '}
                 {formatCurrency(billablesAmount.toFixed(2))} will be added to this invoice.
               </p>
             )}
@@ -2092,11 +2179,13 @@ function InvoiceModal({
 }
 
 /**
- * Open a saved invoice as a PDF in its own window (the viewer there prints it). False when the
- * window could not be opened (a browser that blocks pop-ups).
+ * Open a saved invoice as a PDF in its own window (the viewer there prints it), with the form
+ * template picked ('' or none = the invoice default template). False when the window could not be
+ * opened (a browser that blocks pop-ups).
  */
-function openInvoicePdf(id: string): boolean {
-  return window.open(`/api/invoices/${id}/pdf`, '_blank') !== null;
+function openInvoicePdf(id: string, templateId?: string): boolean {
+  const query = templateId ? `?templateId=${encodeURIComponent(templateId)}` : '';
+  return window.open(`/api/invoices/${id}/pdf${query}`, '_blank') !== null;
 }
 
 // ---------------------------------------------------------------------------
@@ -2135,9 +2224,36 @@ function InvoicesPageContent() {
 
   // Email state
   const [emailConfigured, setEmailConfigured] = useState(true);
+  /** Email is set up in the file, but its password was typed on another computer (F55-05). */
+  const [emailPasswordNotHere, setEmailPasswordNotHere] = useState(false);
   const [emailTarget, setEmailTarget] = useState<Invoice | null>(null);
   const [emailTo, setEmailTo] = useState('');
   const [emailing, setEmailing] = useState(false);
+
+  // Form templates (Templates): Print and Email offer the company's invoice templates (F36-06).
+  // null while loading; none means the invoice default (or the built-in layout) is all there is.
+  const [invoiceTemplates, setInvoiceTemplates] = useState<FormTemplateOption[] | null>(null);
+  const [templateId, setTemplateId] = useState('');
+  const [printTarget, setPrintTarget] = useState<Invoice | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadFormTemplates('invoice').then((rows) => {
+      if (live) setInvoiceTemplates(rows);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  /** PDF on a row: with no templates to choose from it opens at once (inside the click, so no pop-up blocker holds it back). */
+  function printInvoice(inv: Invoice) {
+    if (invoiceTemplates !== null && invoiceTemplates.length === 0) {
+      openInvoicePdf(inv.id);
+      return;
+    }
+    setTemplateId('');
+    setPrintTarget(inv);
+  }
 
   const customerMap = Object.fromEntries(customers.map((c) => [c.id, c.displayName]));
 
@@ -2148,7 +2264,7 @@ function InvoicesPageContent() {
         await Promise.all([
           api.get<Invoice[]>('/api/invoices'),
           api.get<Customer[]>('/api/customers'),
-          api.get<{ configured: boolean }>('/api/email/status'),
+          api.get<{ configured: boolean; passwordNotHere?: boolean }>('/api/email/status'),
           api.get<{ items: Item[] }>('/api/items'),
           // Inactive items too: an edited invoice still shows (and taxes at) its saved item.
           api.get<TaxRate[]>('/api/tax-rates?includeInactive=true'),
@@ -2158,6 +2274,7 @@ function InvoicesPageContent() {
       setInvoices(invList);
       setCustomers(custList);
       setEmailConfigured(emailStatus.configured);
+      setEmailPasswordNotHere(!emailStatus.configured && emailStatus.passwordNotHere === true);
       setItems(itemList.items ?? []);
       setTaxRates(rateList);
       setClasses(classList);
@@ -2208,15 +2325,21 @@ function InvoicesPageContent() {
   // QuickZoom from a report line (/reports/open → ?open=<id>): open that invoice.
   useOpenParam((id) => void handleEdit({ id } as Invoice), !loading);
 
+  // Opening one invoice and then another before the first has arrived: only the last one asked
+  // for fills the form (lib/latestRequest.ts). A slow answer for the first used to replace it.
+  const openGate = useRef(createLatestGate());
+
   async function handleEdit(inv: Invoice) {
+    const isLatest = openGate.current.begin();
     setLoadingEditId(inv.id);
     try {
       const detail = await api.get<InvoiceDetail>(`/api/invoices/${inv.id}`);
+      if (!isLatest()) return;
       setEditTarget(detail);
     } catch (err: unknown) {
-      toastError(err, 'Failed to load invoice.');
+      if (isLatest()) toastError(err, 'Failed to load invoice.');
     } finally {
-      setLoadingEditId(null);
+      if (isLatest()) setLoadingEditId(null);
     }
   }
 
@@ -2229,14 +2352,17 @@ function InvoicesPageContent() {
   const navPrev = editTarget ? (navIndex > 0 ? navOrder[navIndex - 1] : null) : navOrder[navOrder.length - 1] ?? null;
   const navNext = editTarget && navIndex >= 0 && navIndex < navOrder.length - 1 ? navOrder[navIndex + 1] : null;
   async function goToInvoice(inv: Invoice) {
+    const isLatest = openGate.current.begin();
+    setLoadingEditId(null);
     try {
       const detail = await api.get<InvoiceDetail>(`/api/invoices/${inv.id}`);
+      if (!isLatest()) return;
       setEditTarget(detail);
       setShowNew(false);
       setPrefill(null);
       setFormKey((k) => k + 1);
     } catch (err: unknown) {
-      toastError(err, 'Failed to load invoice.');
+      if (isLatest()) toastError(err, 'Failed to load invoice.');
     }
   }
 
@@ -2277,7 +2403,10 @@ function InvoicesPageContent() {
     if (!emailTarget) return;
     setEmailing(true);
     try {
-      await api.post(`/api/invoices/${emailTarget.id}/email`, emailTo ? { to: emailTo } : {});
+      const body: { to?: string; templateId?: string } = {};
+      if (emailTo) body.to = emailTo;
+      if (templateId) body.templateId = templateId;
+      await api.post(`/api/invoices/${emailTarget.id}/email`, body);
       toast(`Invoice #${emailTarget.refNumber || emailTarget.invoiceNumber} emailed successfully.`, 'success');
       setEmailTarget(null);
       setEmailTo('');
@@ -2418,7 +2547,7 @@ function InvoicesPageContent() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => openInvoicePdf(inv.id)}
+                        onClick={() => printInvoice(inv)}
                         title="Open as a PDF to print or save"
                       >
                         <Download className="h-3.5 w-3.5" /> PDF
@@ -2450,8 +2579,14 @@ function InvoicesPageContent() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => { setEmailTarget(inv); setEmailTo(''); }}
-                          title={emailConfigured ? 'Email invoice' : 'Email not configured'}
+                          onClick={() => { setEmailTarget(inv); setEmailTo(''); setTemplateId(''); }}
+                          title={
+                            emailConfigured
+                              ? 'Email invoice'
+                              : emailPasswordNotHere
+                                ? 'Type the mail password on this computer first'
+                                : 'Email not configured'
+                          }
                         >
                           <Mail className="h-3.5 w-3.5" /> Email
                         </Button>
@@ -2624,11 +2759,25 @@ function InvoicesPageContent() {
       >
         {!emailConfigured && (
           <div className="mb-4 rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800">
-            <strong>Email is not set up yet.</strong> Add your mail server under{' '}
-            <a href="/settings?tab=sendForms" className="font-semibold underline">
-              Preferences &gt; Send Forms
-            </a>{' '}
-            (or ask whoever may set up email), then send the invoice.
+            {emailPasswordNotHere ? (
+              // Set up on another computer (or a restored copy): only the password must be typed here.
+              <>
+                <strong>Type the mail password on this computer.</strong> The mail server is set up, but its
+                password is kept on the computer where it was typed. Type it once under{' '}
+                <a href="/settings?tab=sendForms" className="font-semibold underline">
+                  Preferences &gt; Send Forms
+                </a>{' '}
+                and save, then send the invoice.
+              </>
+            ) : (
+              <>
+                <strong>Email is not set up yet.</strong> Add your mail server under{' '}
+                <a href="/settings?tab=sendForms" className="font-semibold underline">
+                  Preferences &gt; Send Forms
+                </a>{' '}
+                (or ask whoever may set up email), then send the invoice.
+              </>
+            )}
           </div>
         )}
         <div>
@@ -2646,6 +2795,37 @@ function InvoicesPageContent() {
             The invoice PDF will be attached to the email.
           </p>
         </div>
+        {invoiceTemplates && invoiceTemplates.length > 0 && (
+          <div className="mt-3">
+            <TemplateSelect id="inv-email-tpl" templates={invoiceTemplates} value={templateId} onChange={setTemplateId} />
+          </div>
+        )}
+      </Modal>
+
+      {/* Print (PDF on a row) when the company has invoice templates: pick one, then open the PDF. */}
+      <Modal
+        open={!!printTarget}
+        onClose={() => setPrintTarget(null)}
+        title={`Print Invoice #${printTarget?.refNumber || printTarget?.invoiceNumber || ''}`}
+        confirmChanges={false}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPrintTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                if (printTarget) openInvoicePdf(printTarget.id, templateId);
+                setPrintTarget(null);
+              }}
+            >
+              <Printer className="h-4 w-4" /> Open to print
+            </Button>
+          </>
+        }
+      >
+        <TemplateSelect id="inv-print-tpl" templates={invoiceTemplates ?? []} value={templateId} onChange={setTemplateId} />
+        <p className="mt-2 text-xs text-navy/50">The invoice opens as a PDF to print or save.</p>
       </Modal>
       {postLimit.dialog}
     </main>

@@ -184,6 +184,21 @@ describe('integrity — Rebuild Data', () => {
     expect(again.fixed).toBe(0);
   });
 
+  it('document_balances: an open invoice for nothing is not reported (it was "expected paid")', async () => {
+    const [customer] = await db.insert(customers).values({ companyId: ctx.companyId, displayName: 'Zero Total Customer' }).returning();
+    const zero = { companyId: ctx.companyId, customerId: customer.id, date: new Date('2026-02-01'), subtotal: '0.00', total: '0.00', amountPaid: '0.00', balanceDue: '0.00' };
+    await db.insert(invoices).values([
+      { ...zero, invoiceNumber: 9101, status: 'open' },
+      { ...zero, invoiceNumber: 9102, status: 'paid' },
+      // Still caught: fully paid but left open.
+      { ...zero, invoiceNumber: 9103, status: 'open', subtotal: '50.00', total: '50.00', amountPaid: '50.00' },
+    ]);
+    const labels = (await previewRebuild(ctx, 'document_balances')).fixes.map((f) => f.label);
+    expect(labels).not.toContain('Invoice #9101');
+    expect(labels).not.toContain('Invoice #9102');
+    expect(labels).toContain('Invoice #9103');
+  });
+
   // -------------------------------------------------------------------------
   // item_quantities
   // -------------------------------------------------------------------------

@@ -115,22 +115,24 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // wave2 foundation: document numbering (next number for forms; starting numbers).
   '/api/doc-numbers': { GET: 'member', ...r('company', 'PUT') },
   '/api/custom-fields': r('lists', 'GET PATCH'),
-  '/api/custom-fields/values': r('lists', 'POST:modify'),
+  // A record's custom field values take that record's Modify right (Customer Center, Vendor
+  // Center, Items, Invoices), checked per record in lib/services/customFields.ts.
+  '/api/custom-fields/values': kind('member', 'POST'),
   '/api/currencies': r('lists', 'GET POST'),
   '/api/currencies/fx-adjustment': r('accounting', 'POST'),
   // p1 fx: Home Currency Adjustment (preview + post, list, void)
   '/api/currencies/home-currency-adjustment': r('accounting', 'GET POST'),
   '/api/currencies/home-currency-adjustment/[id]': r('accounting', 'GET DELETE'),
   '/api/budgets': r('company', 'GET POST'),
-  '/api/budgets/[id]': r('company', 'GET PATCH'),
+  '/api/budgets/[id]': r('company', 'GET PATCH PUT DELETE:modify'), // PUT rename, DELETE (gap F49-10; Budgets has only Create / Modify)
   '/api/budgets/[id]/vs-actual': r('reports_financial', 'GET'),
   // reports (H17): budget tools — create from actuals, copy & adjust, adjust row amounts.
   '/api/budgets/[id]/fill-from-actuals': r('company', 'POST:modify'),
   '/api/budgets/[id]/copy': r('company', 'POST:create'),
   '/api/budgets/[id]/adjust': r('company', 'POST:modify'),
   '/api/fiscal-periods': r('closing', 'GET POST:modify'),
-  '/api/fiscal-periods/[id]': r('closing', 'PATCH'),
-  '/api/year-end-close': r('closing', 'POST:modify'),
+  '/api/fiscal-periods/[id]': r('closing', 'PATCH DELETE:modify'), // DELETE removes a reopened period (Fiscal Periods has only Modify)
+  '/api/year-end-close': r('closing', 'GET POST:modify'),
   // month-end close wizard (lib/services/monthEndClose.ts): checklist + review progress are
   // Sensitive Accounting; the close itself sets the closing date; the PDF pack is a report print.
   '/api/month-end-close': r('accounting', 'GET'),
@@ -287,8 +289,9 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/transaction-log': r('reports_financial', 'GET'),
   '/api/transaction-log/verify': r('reports_financial', 'GET'),
   // reports: the filtered log as CSV, every record (streamed); the raw .bktlg + its verification
-  // report is a copy of part of the company file (file utility, like /api/portable).
-  '/api/transaction-log/export': r('reports_financial', 'GET'),
+  // report is a copy of part of the company file (file utility, like /api/portable). The CSV is a
+  // print of the Audit Trail & Transaction Log activity (gap audit F31-04).
+  '/api/transaction-log/export': r('reports_financial', 'GET:print'),
   '/api/transaction-log/download': r('file_utilities', 'GET:create'),
   '/api/qb-import/gl': r('file_utilities', 'GET POST'),
   // Conversion Assistant: Start fresh from QuickBooks in one go (plan / opening / rehearse / run).
@@ -300,13 +303,17 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // not File Utilities, which a Bookkeeper or the Banking role does not have (review round 5).
   '/api/import': r('banking', 'POST'),
   '/api/import/csv-preview': r('banking', 'POST'),
+  '/api/import/history': r('banking', 'GET'),
   '/api/import/extract': r('banking', 'POST'),
   '/api/import/statement-assist': r('banking', 'POST'),
   '/api/import/qb': r('file_utilities', 'POST'),
   '/api/import/rebuild': r('file_utilities', 'GET POST:modify'),
   '/api/qb-import': r('file_utilities', 'POST'),
   '/api/export/[list]': r('file_utilities', 'GET:print'),
-  '/api/export/reports': r('reports_financial', 'POST:print'),
+  // A report's Excel / PDF file, downloaded or emailed: the service asks for the Print right of the
+  // report the rows came from (lib/services/reportExport.ts), so an A/R Clerk can export A/R Aging.
+  '/api/export/reports': kind('member', 'POST'),
+  '/api/export/reports/email': kind('member', 'POST'),
   '/api/export/statements/batch': r('customers', 'GET:print'),
   '/api/export/statements/open-item': r('customers', 'GET:print'),
   '/api/export/statements/open-item/pdf': r('customers', 'GET:print'),
@@ -317,9 +324,9 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // wave2 foundation: income-tax form + account tax-line mapping.
   '/api/accounts/tax-lines': { ...r('lists', 'GET'), ...r('accounting', 'PUT') },
   '/api/classes': r('lists', 'GET POST'),
-  '/api/classes/[id]': r('lists', 'PATCH'),
+  '/api/classes/[id]': r('lists', 'PUT PATCH'), // PUT: rename / move / make active again (gap F48-04)
   '/api/locations': r('lists', 'GET POST'),
-  '/api/locations/[id]': r('lists', 'PATCH'),
+  '/api/locations/[id]': r('lists', 'PUT PATCH'), // PUT: rename / make active again (gap F48-04)
   '/api/items': r('lists', 'GET POST'),
   '/api/items/[id]': r('lists', 'GET PATCH DELETE'),
   '/api/items/[id]/components': r('lists', 'GET'),
@@ -359,7 +366,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/recurring/run': r('accounting', 'POST'),
   '/api/merge': r('lists', 'POST:delete'),
   '/api/fixed-assets': r('lists', 'GET POST'),
-  '/api/fixed-assets/[id]': { ...r('lists', 'GET'), ...r('accounting', 'POST') },
+  '/api/fixed-assets/[id]': { ...r('lists', 'GET PATCH DELETE'), ...r('accounting', 'POST') },
   // Wave-2 lists: simple QB lists (Other Names, Job Types, Terms, Ship Via, Payment Methods,
   // Customer Messages, Sales Tax Codes, Vehicles), To Do, Billing Rate Levels, U/M sets, item
   // tools. Notes are 'member' — the handler checks the area of the record the note is on.
@@ -419,6 +426,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/sales-receipts/[id]': r('customers', 'GET PUT PATCH DELETE'),
   '/api/payments': r('customers', 'GET POST'),
   '/api/payments/[id]': r('customers', 'GET POST:modify PUT PATCH DELETE'),
+  '/api/payments/[id]/adjacent': r('customers', 'GET'),
   '/api/credit-memos': r('customers', 'GET POST'),
   '/api/credit-memos/[id]': r('customers', 'GET POST:modify PUT PATCH DELETE'),
   '/api/finance-charges': r('customers', 'POST'),
@@ -473,7 +481,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/purchase-orders/[id]/pdf': r('vendors', 'GET:print'),
   '/api/purchase-orders/[id]/email': r('vendors', 'POST:print'), // prefsperms: email the P.O. to the vendor
   '/api/expense-reports': r('vendors', 'GET POST'),
-  '/api/expense-reports/[id]': r('vendors', 'GET POST:modify'),
+  '/api/expense-reports/[id]': r('vendors', 'GET POST:modify PATCH DELETE'), // PATCH changes, DELETE deletes / voids (gap F37-03)
   '/api/reports/1099/mapping': r('vendors', 'GET PATCH'),
   '/api/type-lists/vendor-assign': r('vendors', 'POST:modify'),
   // Enhanced receiving (team pricing): bill received items.
@@ -485,6 +493,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
 
   // ---- Banking ----
   '/api/bank-accounts': r('banking', 'GET POST'),
+  '/api/bank-accounts/[id]': r('banking', 'PATCH DELETE:modify'), // DELETE unlinks an unused link (gap F38-09; Bank Accounts has no Delete right)
   '/api/bank-transactions': r('banking', 'GET'),
   '/api/bank-transactions/[id]/matches': r('banking', 'GET'),
   '/api/bank-transactions/matches': r('banking', 'GET'), // banking r5: every line's candidates in one request
@@ -535,6 +544,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/loans': r('banking', 'GET POST'),
   '/api/loans/[id]': r('banking', 'GET PATCH DELETE'),
   '/api/loans/[id]/payments': r('banking', 'POST DELETE'), // p1 fx: DELETE voids a payment + its FX entry
+  '/api/loans/[id]/restore': r('banking', 'POST:delete'), // gap fix B031: undoes a Remove (DELETE /api/loans/[id]), same right
   '/api/loans/[id]/what-if': r('banking', 'POST:view'), // purchbank F1: What If Scenarios (nothing saved)
   '/api/loans/what-if': r('banking', 'POST:view'), // purchbank F1: evaluate a new loan (nothing saved)
   '/api/banking/account-currency': r('accounting', 'POST:modify'),
@@ -563,6 +573,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/errors': r('accounting', 'GET POST'),
   '/api/errors/[id]/analyze': r('accounting', 'POST'),
   '/api/errors/[id]/apply': r('accounting', 'POST:modify'),
+  '/api/errors/[id]/reject': r('accounting', 'POST:modify'),
+  '/api/errors/[id]/dismiss': r('accounting', 'POST:modify'),
   // AI assistant (team ai): answers come from read-only report tools; proposals are journal
   // entries that post only when approved, under the approver's own permissions.
   '/api/ai/assistant': r('reports_financial', 'POST:view'),
@@ -635,6 +647,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
 
   // ---- Sales tax ----
   '/api/tax-agencies': r('sales_tax', 'GET POST'),
+  '/api/tax-agencies/[id]': r('sales_tax', 'PATCH DELETE:modify'), // rename (gap F49-10), delete an unused agency (F13-03; Sales Tax Items & Agencies has only Create / Modify)
   '/api/tax-rates': r('sales_tax', 'GET POST'),
   '/api/tax-rates/[id]/components': r('sales_tax', 'GET PATCH'),
   '/api/tax-rates/[id]': r('sales_tax', 'PATCH'),
@@ -653,7 +666,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/time-entries': r('time', 'GET POST'),
   '/api/time-entries/[id]': r('time', 'PATCH DELETE'),
   '/api/mileage': r('time', 'GET POST'),
-  '/api/mileage/[id]': r('time', 'DELETE'),
+  '/api/mileage/[id]': r('time', 'PATCH DELETE'),
 
   // ---- Employees & payroll ----
   '/api/employees': r('payroll', 'GET POST'),
@@ -886,12 +899,10 @@ export const PAGE_AREAS: Record<string, Area | Area[]> = {
   '/reports/transaction-detail': 'reports_financial',
   '/reports/trial-balance': 'reports_financial',
   '/reports/sales-by-rep': 'reports_sales',
-  '/reports/statements': 'reports_sales',
+  '/reports/statements': ['reports_sales', 'customers'], // printing statements is a Customers activity (F31-07)
   '/reports/ar-aging': 'reports_sales',
   '/reports/ar-aging-detail': 'reports_sales',
   '/reports/collections': 'reports_sales',
-  '/reports/commissions': 'reports_sales',
-  '/reports/customer-statement': 'reports_sales',
   '/reports/open-invoices': 'reports_sales',
   '/reports/sales-by-customer': 'reports_sales',
   '/reports/sales-by-item': 'reports_sales',

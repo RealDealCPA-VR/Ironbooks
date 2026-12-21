@@ -11,7 +11,7 @@ the files it names.
 | Change a **screen** ("the Reconcile page", "Pay Bills") | [`code-map.md`](./code-map.md) | Search for the screen's name, QuickBooks name or path. It lists the page file, the API routes it calls and the service modules behind them. |
 | Know what a screen is **for**, or how people use it | [`../guide/screens.md`](../guide/screens.md), [`../guide/`](../guide/README.md) | One line per screen; how-to guides by area. |
 | The same product knowledge **as data** | [`kb.json`](./kb.json) | `articles[]`, `screens[]`, `glossary[]`. Query it; do not read it whole. |
-| Understand **how a subsystem works** and which rules it must keep | [`../../ARCHITECTURE.md`](../../ARCHITECTURE.md) | Fourteen sections by subsystem (table below). Read the one section you need. |
+| Understand **how a subsystem works** and which rules it must keep | [`../../ARCHITECTURE.md`](../../ARCHITECTURE.md) | Fifteen sections by subsystem (table below). Read the one section you need. |
 | Find a QuickBooks feature's status | [`../../PARITY.md`](../../PARITY.md) | Search for the QuickBooks name. |
 
 `code-map.md` and `kb.json` are generated (`npm run docs`), so they match the code they describe.
@@ -34,6 +34,7 @@ the files it names.
 | 12 | Sign-in, permissions, API surface, network policy | `lib/context.ts`, `lib/permissions/`, `lib/net/guard.ts` |
 | 13 | Transaction forms, centers, registers (UI) | `app/<screen>/page.tsx`, `components/` |
 | 14 | App shell, navigation, keyboard, reports UI | `components/AppShell.tsx`, `lib/nav.ts`, `lib/shortcuts.ts` |
+| 15 | Agent access: the registry, approvals, the shell bridge | `lib/agent/operate.ts`, `lib/agent/policy.ts`, `lib/agent/operations/registry.ts` |
 
 ## The shape of the code
 
@@ -69,13 +70,21 @@ A request always takes the same path, so you can follow any feature the same way
 | `lib/money.ts` | Decimal-safe money. Never use floating point for amounts |
 | `electron/` | Desktop shell: main process, menus, the company file, multi-user hosting |
 | `drizzle/` | Hand-written SQL migrations (`00NN_*.sql`) and `meta/_journal.json` |
-| `test/`, `lib/**/*.test.ts` | Vitest tests; `scripts/e2e*.mjs` drive the packaged app |
+| `test/`, `lib/**/*.test.ts` | Vitest tests. Screen tests are `test/dom/<name>.dom.tsx`, run in a hidden Electron window with real key presses (`test/domHarness.ts`) and registered by `test/<name>.dom.test.ts`; `scripts/e2e*.mjs` drive the packaged app |
 
 ## Rules that are easy to break
 
 - **Never write account balances directly.** Post through `lib/services/posting.ts`. The database
   rejects anything else.
-- **Map every new API route** in `lib/permissions/routes.ts`. A test fails if you forget.
+- **Map every new API route** in `lib/permissions/routes.ts` (its area and action), and name its
+  activity in `lib/permissions/routeActivities.ts`. A test fails if you forget either
+  (`lib/permissions/routes.test.ts`, `lib/permissions/activities.test.ts`).
+- **Classify every new API route for agents** and regenerate the operation registry: one entry
+  per route + method in `lib/agent/operations/classes/<bucket>.ts` (the bucket is the first
+  segment after `/api/`, see `classes/buckets.ts`), then `npm run agent:registry`. Run it again
+  after changing a route's methods or the schema it parses. `test/agentRegistry.test.ts` fails
+  until both are done (an unclassified route runs for an agent only with an Admin's approval).
+  The full checklist is ARCHITECTURE.md section 15, "The registry, and how to class a new route".
 - **Migrations are written by hand**: the next `drizzle/00NN_*.sql` plus an entry in
   `drizzle/meta/_journal.json`. Do not run `drizzle-kit generate`. A company file opened by a
   build with a newer migration is refused by older builds, so test migrations on a copy of a
@@ -91,7 +100,9 @@ A request always takes the same path, so you can follow any feature the same way
 ## Adding or changing a screen: the checklist
 
 1. Page: `app/<screen>/page.tsx`. Menu entry: `lib/nav.ts`. Page help: `lib/pageHelp.ts`.
-2. API: `app/api/<name>/route.ts`, mapped in `lib/permissions/routes.ts`.
+2. API: `app/api/<name>/route.ts`, mapped in `lib/permissions/routes.ts` and
+   `lib/permissions/routeActivities.ts`, classified in `lib/agent/operations/classes/<bucket>.ts`,
+   then `npm run agent:registry`.
 3. Rules: a service in `lib/services/`, with a test beside it.
 4. Help: an article in `lib/kb/articles.ts` if it is a task people ask about. Quote buttons as
    the screen shows them. Ask AI and the Help page pick it up with no further wiring.
@@ -115,7 +126,7 @@ npx vitest run --maxWorkers=4
 npm run build
 ```
 
-The full test run is long (about 850 files). Run the tests beside what you changed first, then
+The full test run is long (more than 1,200 files, about an hour). Run the tests beside what you changed first, then
 the full run before you call the work done. Tests run in the `America/New_York` time zone
 (`vitest.config.ts`).
 

@@ -52,8 +52,11 @@ describe('the proxy secret in the shell', () => {
   it('is never logged, and only ever sent to the app server on this computer', () => {
     const uses = [...main.split('\n'), ...hostingSrc.split('\n')].filter((l) => /proxySecret\(\)|\bstamp\b|launchProxySecret/.test(l) && !/^\s*(\/\/|\*)/.test(l));
     for (const l of uses) expect(l, l).not.toMatch(/console\.|log\(/);
-    // The proxy's only outgoing request is to 127.0.0.1.
-    expect(hostingSrc.match(/http\.request\(/g)).toHaveLength(1);
-    expect(hostingSrc).toMatch(/http\.request\(\s*\{ host: '127\.0\.0\.1', port: upstreamPort,/);
+    // The proxy's outgoing requests (the forwarded request, and the sign-in question asked before a
+    // large body goes on) all go to the app server on 127.0.0.1.
+    const requests = hostingSrc.match(/http\.request\(/g) ?? [];
+    expect(requests.length).toBeGreaterThanOrEqual(1);
+    expect(hostingSrc.match(/http\.request\(\s*\{ host: '127\.0\.0\.1', port: upstreamPort,/g) ?? []).toHaveLength(requests.length);
+    expect(hostingSrc).not.toMatch(/https\.request\(|\bfetch\(/);
   });
 });

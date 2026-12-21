@@ -70,6 +70,29 @@ export async function closePeriod(
         `That period overlaps the closed period ${day(overlap.start)} to ${day(overlap.end)}. Close only the days after it, or reopen it first.`,
       );
     }
+    // The same dates as a period that was reopened: close that one again ("Close again" on its
+    // row). A second row for the same days used to be added, and the open one stayed in the list.
+    const reopened = (
+      await tx.db
+        .select({ id: fiscalPeriods.id, start: fiscalPeriods.periodStart, end: fiscalPeriods.periodEnd })
+        .from(fiscalPeriods)
+        .where(and(eq(fiscalPeriods.companyId, tx.companyId), eq(fiscalPeriods.isClosed, false)))
+    ).find((p) => day(p.start) === day(input.periodStart) && day(p.end) === day(input.periodEnd));
+    if (reopened) {
+      const [again] = await tx.db
+        .update(fiscalPeriods)
+        .set({ isClosed: true, closedAt: new Date(), closedBy: tx.userId })
+        .where(and(eq(fiscalPeriods.id, reopened.id), eq(fiscalPeriods.companyId, tx.companyId)))
+        .returning();
+      await writeAudit(tx, {
+        action: 'update',
+        entityType: 'fiscal_period',
+        entityId: again.id,
+        oldValues: { isClosed: false },
+        newValues: { periodStart: again.periodStart, periodEnd: again.periodEnd, isClosed: true },
+      });
+      return again;
+    }
     const [row] = await tx.db
       .insert(fiscalPeriods)
       .values({
@@ -111,6 +134,36 @@ export async function reopenPeriod(ctx: ServiceContext, id: string) {
     newValues: { isClosed: false },
   });
   return row;
+}
+
+/**
+ * Remove a period that was reopened and is not wanted any more (an open period locks nothing; it
+ * only stays in the list). A closed period has to be reopened first, so lifting its lock is always
+ * recorded as a reopen.
+ */
+export async function removePeriod(ctx: ServiceContext, id: string) {
+  assertWrite(ctx); // reject viewers before the delete (writeAudit runs after it)
+  return inTransaction(ctx, async (tx) => {
+    const [existing] = await tx.db
+      .select()
+      .from(fiscalPeriods)
+      .where(and(eq(fiscalPeriods.id, id), eq(fiscalPeriods.companyId, tx.companyId)));
+    if (!existing) throw notFound('Fiscal period');
+    if (existing.isClosed) throw validation('This period is closed. Reopen it before removing it.');
+    // Conditional on still being open, so a "Close again" at the same moment is not undone.
+    const [gone] = await tx.db
+      .delete(fiscalPeriods)
+      .where(and(eq(fiscalPeriods.id, id), eq(fiscalPeriods.companyId, tx.companyId), eq(fiscalPeriods.isClosed, false)))
+      .returning({ id: fiscalPeriods.id });
+    if (!gone) throw new ServiceError('CONFLICT', 'This period was closed again by another request. Reload and try again.');
+    await writeAudit(tx, {
+      action: 'delete',
+      entityType: 'fiscal_period',
+      entityId: id,
+      oldValues: { periodStart: existing.periodStart, periodEnd: existing.periodEnd, isClosed: false },
+    });
+    return { id, deleted: true };
+  });
 }
 
 /** Result of assertPeriodOpen: set when the closing-date password override was what let it pass. */

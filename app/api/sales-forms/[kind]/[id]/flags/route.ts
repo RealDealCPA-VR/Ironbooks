@@ -1,6 +1,10 @@
 /**
  * PATCH /api/sales-forms/:kind/:id/flags — set "to be printed" / "to be emailed" (wave2 sales C7).
  * Body: { toBePrinted?: boolean, toBeEmailed?: boolean }.
+ *
+ * Print & Send Forms calls it for "Remove from list" (QB's Remove: the form leaves the queue
+ * without being sent or printed; gap audit F36-10). The forms themselves save their marks with the
+ * form. Agents call it too (agent operation sales-forms.flags.update).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

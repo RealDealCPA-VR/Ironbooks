@@ -108,11 +108,22 @@ export interface CreatePurchaseOrderInput {
    * On an edit, undefined keeps the saved one.
    */
   shipToCustomerId?: string | null;
+  /** 0106: how the vendor ships (the template's Ship Via field). On an edit, undefined keeps the saved one. */
+  shipVia?: string | null;
+  /** 0106: the F.O.B. point (the template's F.O.B. field). On an edit, undefined keeps the saved one. */
+  fob?: string | null;
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** Ship Via / F.O.B. as stored: trimmed, blank = none, at most 100 characters (varchar(100)). */
+function poShippingText(value: string | null | undefined, label: string): string | null {
+  const text = (value ?? '').trim();
+  if (text.length > 100) throw validation(`${label} can be at most 100 characters.`);
+  return text || null;
+}
 
 // ---------------------------------------------------------------------------
 // createPurchaseOrder
@@ -279,6 +290,8 @@ export async function createPurchaseOrder(
   const itemText = await assertPoLineRefsOwned(ctx, input.lines);
   const dims = await resolvePoLineDims(ctx, input.lines);
   const ship = await resolvePoShipTo(ctx, input);
+  const shipVia = poShippingText(input.shipVia, 'Ship Via');
+  const fob = poShippingText(input.fob, 'F.O.B.');
 
   // Compute per-line amounts using safe decimal math.
   type ComputedLine = {
@@ -345,6 +358,8 @@ export async function createPurchaseOrder(
         memo: input.memo ?? null,
         shipTo: ship.shipTo,
         shipToCustomerId: ship.shipToCustomerId,
+        shipVia,
+        fob,
       })
       .returning();
 
@@ -368,7 +383,15 @@ export async function createPurchaseOrder(
       action: 'create',
       entityType: 'purchase_order',
       entityId: po.id,
-      newValues: { poNumber, vendorId: input.vendorId, total: totalStr, shipTo: ship.shipTo, shipToCustomerId: ship.shipToCustomerId },
+      newValues: {
+        poNumber,
+        vendorId: input.vendorId,
+        total: totalStr,
+        shipTo: ship.shipTo,
+        shipToCustomerId: ship.shipToCustomerId,
+        ...(shipVia ? { shipVia } : {}),
+        ...(fob ? { fob } : {}),
+      },
     });
 
     return { ...po, lines: computedLines };
@@ -463,6 +486,9 @@ export async function updatePurchaseOrder(ctx: ServiceContext, id: string, input
       input.refNumber, { allowDuplicate: input.allowDuplicateNumber === true },
     );
     const ship = await resolvePoShipTo(tx, input, po);
+    // Left out = kept (as Ship To): a client that does not know the fields keeps what was typed.
+    const shipVia = input.shipVia === undefined ? po.shipVia : poShippingText(input.shipVia, 'Ship Via');
+    const fob = input.fob === undefined ? po.fob : poShippingText(input.fob, 'F.O.B.');
     const oldLines = await tx.db
       .select()
       .from(purchaseOrderLines)
@@ -562,6 +588,8 @@ export async function updatePurchaseOrder(ctx: ServiceContext, id: string, input
         status,
         shipTo: ship.shipTo,
         shipToCustomerId: ship.shipToCustomerId,
+        shipVia,
+        fob,
         ...(renum ? { refNumber: renum.refNumber, poNumber: renum.number } : {}),
       })
       .where(eq(purchaseOrders.id, id))
@@ -581,6 +609,8 @@ export async function updatePurchaseOrder(ctx: ServiceContext, id: string, input
         status: po.status,
         shipTo: po.shipTo,
         shipToCustomerId: po.shipToCustomerId,
+        shipVia: po.shipVia,
+        fob: po.fob,
         lines: oldLines.map((l) => ({
           id: l.id,
           itemId: l.itemId,
@@ -603,6 +633,8 @@ export async function updatePurchaseOrder(ctx: ServiceContext, id: string, input
         status,
         shipTo: ship.shipTo,
         shipToCustomerId: ship.shipToCustomerId,
+        shipVia,
+        fob,
         lines: computed,
       },
     });
@@ -713,6 +745,31 @@ async function updateStatusInTx(ctx: ServiceContext, id: string, status: 'open' 
   });
 
   return updated;
+}
+
+/**
+ * Reopen a purchase order closed by hand (the Reopen button; clearing QB's Closed checkbox): it
+ * goes back to open or partly received, as its lines show. Only a closed P.O. is reopened here —
+ * updateStatus('open') also brings back a void one, which only Undo of the void may do — and one
+ * closed because everything on it was billed stays closed (updateStatus refuses it).
+ */
+export async function reopenPurchaseOrder(ctx: ServiceContext, id: string) {
+  return inTransaction(ctx, async (tx) => {
+    const [po] = await tx.db
+      .select({ status: purchaseOrders.status })
+      .from(purchaseOrders)
+      .where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.companyId, tx.companyId)));
+    if (!po) throw notFound('Purchase order');
+    if (po.status !== 'closed') {
+      throw new ServiceError(
+        'CONFLICT',
+        po.status === 'void'
+          ? 'This purchase order is void, so it cannot be reopened.'
+          : 'This purchase order is not closed, so there is nothing to reopen.',
+      );
+    }
+    return updateStatusInTx(tx, id, 'open');
+  });
 }
 
 // ---------------------------------------------------------------------------

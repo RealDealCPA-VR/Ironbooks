@@ -6,6 +6,11 @@
  *
  * Returns a classified Balance Sheet with Current / Non-Current sub-sections
  * for assets and Current / Long-Term for liabilities.
+ *
+ * No screen calls this route (gap audit F19-12): the Balance Sheet screens (this one's page
+ * included) run the standard report balance-sheet (StdReportView). It stays for agents (agent
+ * operation reports.balance-sheet-classified), always on accrual basis;
+ * legacyReportRoutes.gf-B072.test.ts keeps its numbers equal to that report's.
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

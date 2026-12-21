@@ -17,6 +17,7 @@
  * payment checks this service answers with pass the memo through checkMemoFor, so a caller without
  * "view full account numbers" sees only its last 4 digits (plan 5.9, D6).
  */
+import { stripLineDetail } from '@/lib/payrollLineNames';
 import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { isBankAccount, isCreditCardAccount } from '@/lib/accountTypes';
@@ -146,7 +147,7 @@ export async function payrollLiabilityAccountIds(ctx: ServiceContext): Promise<s
 
 /** Strip a "(…)" suffix ("State Withholding (CA)" → "State Withholding"), as the balances report does. */
 function liabilityBaseName(name: string): string {
-  return name.replace(/\s*\(.*\)\s*$/, '').trim().toLowerCase();
+  return stripLineDetail(name).toLowerCase();
 }
 
 /**
@@ -410,10 +411,10 @@ export interface SalesTaxPaymentResult {
  *   Dr 2200 Sales Tax Payable   amount
  *   Cr <bank account>           amount
  * Always 2200, the account every invoice / sales receipt / credit memo credits its tax to (QB keeps
- * all sales tax in one Sales Tax Payable account). An agency's own liabilityAccountId (API-only, no
- * screen sets it) is not used for posting: debiting it while the sales sat in 2200 drove it negative
- * and left 2200 overstated. The sales tax ledger still reads that account, so payments posted there
- * earlier keep counting for the agency.
+ * all sales tax in one Sales Tax Payable account). An agency's own liabilityAccountId (Edit on an
+ * agency, Sales Tax Items list) is not used for posting: debiting it while the sales sat in 2200
+ * drove it negative and left 2200 overstated. The sales tax ledger still reads that account, so
+ * payments posted there earlier keep counting for the agency.
  * The journal entry keeps sourceRef "tax_agency:<agencyId>" (the sales tax ledger attributes the
  * payment to the agency through it) and the check number as its reference, so the check shows in
  * the bank register, Check Detail and Missing Checks. The payment_checks row carries the payee
@@ -503,81 +504,9 @@ export async function paySalesTaxAgencies(
   });
 }
 
-export interface PaySalesTaxInput {
-  /** Amount to remit to the tax agency. Must be > 0. */
-  amount: number | string;
-  /** Payment date. */
-  date: Date;
-  /** Bank account the Sales Tax Payment check is written on. */
-  paymentAccountId: string;
-  /** Tax agency being paid (the check's payee). */
-  agencyId?: string | null;
-  /** Optional memo on the check. */
-  memo?: string | null;
-  checkNumber?: string | null;
-  toPrint?: boolean;
-  allowDuplicateNumber?: boolean;
-}
-
-/**
- * Pay one tax agency (single-check form of paySalesTaxAgencies). Returns the posted journal
- * entry. Without an agency the check debits 2200 Sales Tax Payable and is payable to
- * "Sales Tax" (the amount shows as unattributed in the sales tax liability views).
- */
-export async function paySalesTax(ctx: ServiceContext, input: PaySalesTaxInput) {
-  const amt = parsePaymentAmount(input.amount);
-  assertPaymentDate(input.date);
-  assertTextFields(input, ['memo', 'checkNumber']);
-  if (!amt.greaterThan(0)) {
-    throw validation('Payment amount must be greater than zero.');
-  }
-  if (input.agencyId && UUID_RE.test(input.agencyId)) {
-    const res = await paySalesTaxAgencies(ctx, {
-      date: input.date,
-      paymentAccountId: input.paymentAccountId,
-      payments: [{ agencyId: input.agencyId, amount: input.amount }],
-      memo: input.memo,
-      checkNumber: input.checkNumber,
-      toPrint: input.toPrint,
-      allowDuplicateNumber: input.allowDuplicateNumber,
-    });
-    const [entry] = await ctx.db.select().from(journalEntries).where(eq(journalEntries.id, res.checks[0].entryId));
-    return entry;
-  }
-  await assertPayFromBank(ctx, input.paymentAccountId, 'Sales tax');
-  const salesTaxAccountId = await accountIdByCode(ctx, CODE_SALES_TAX_PAYABLE);
-  const amtStr = toAmountString(amt);
-  const toPrint = Boolean(input.toPrint);
-  return inTransaction(ctx, async (tx) => {
-    const reference = await resolveCheckNumber(tx, {
-      paymentAccountId: input.paymentAccountId,
-      toPrint,
-      number: input.checkNumber,
-      allowDuplicateNumber: input.allowDuplicateNumber,
-    });
-    const entry = await postJournalEntry(tx, {
-      date: input.date,
-      description: input.memo?.trim() || 'Pay Sales Tax',
-      reference,
-      lines: [
-        { accountId: salesTaxAccountId, debit: amtStr },
-        { accountId: input.paymentAccountId, credit: amtStr },
-      ],
-    });
-    await insertPaymentCheck(tx, {
-      kind: 'sales_tax',
-      payeeName: 'Sales Tax',
-      paymentAccountId: input.paymentAccountId,
-      date: input.date,
-      amount: amtStr,
-      reference,
-      toPrint,
-      memo: input.memo?.trim() || null,
-      postedEntryId: entry.id,
-    });
-    return entry;
-  });
-}
+// The single-payment paySalesTax (which could also write a check to no agency) was removed in the
+// gap audit of 2026-12-20 (F34-03): nothing in the app called it. Pay Sales Tax pays agencies
+// through paySalesTaxAgencies; agency-less checks written by older versions are still read.
 
 export interface PaymentCheckListRow extends PaymentCheckRow {
   paymentAccountName: string | null;
@@ -874,6 +803,14 @@ export interface PayPayrollLiabilitiesInput {
   /** "To be printed": the check waits in Print Checks. */
   toPrint?: boolean;
   allowDuplicateNumber?: boolean;
+  /**
+   * false: refuse (CONFLICT, details.overpayment) a payment that is more than its liability
+   * account shows owed, which is what paying the same liability twice looks like (a lump-sum
+   * check, then a by-item check for the same taxes). true: the person was warned and records it
+   * anyway (a deposit made ahead of the paychecks). The two routes always send one or the other;
+   * left out (callers inside the app, such as an import), nothing is checked.
+   */
+  allowOverpayment?: boolean;
 }
 
 /**
@@ -937,6 +874,40 @@ async function postLiabilityPayment(
 }
 
 /**
+ * Refuse a payment that pays more than a liability account shows owed, unless the caller said
+ * that is intended (PayPayrollLiabilitiesInput.allowOverpayment). Nothing stopped a liability
+ * from being paid twice before: the second check simply took the account below zero.
+ */
+async function assertNotOverpaying(
+  ctx: ServiceContext,
+  input: PayPayrollLiabilitiesInput,
+  lines: Array<{ accountId: string; debit: string }>,
+) {
+  if (input.allowOverpayment !== false) return;
+  const paying = new Map<string, ReturnType<typeof Money.zero>>();
+  for (const l of lines) paying.set(l.accountId, (paying.get(l.accountId) ?? Money.zero()).plus(Money.of(l.debit)));
+  const over: Array<{ accountId: string; account: string; owed: string; paying: string }> = [];
+  for (const [accountId, amount] of paying) {
+    const owed = Money.of(await creditBalance(ctx, accountId));
+    if (!amount.greaterThan(owed)) continue;
+    const [a] = await ctx.db
+      .select({ name: accounts.name })
+      .from(accounts)
+      .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.id, accountId)));
+    over.push({ accountId, account: a?.name ?? 'the liability account', owed: toAmountString(owed), paying: toAmountString(amount) });
+  }
+  if (!over.length) return;
+  const first = over[0];
+  const owes = Money.of(first.owed).greaterThan(0) ? `shows ${first.owed} owed` : 'shows nothing owed';
+  const more = over.length > 1 ? `, and ${over.length - 1} more account${over.length > 2 ? 's are' : ' is'} overpaid the same way` : '';
+  throw new ServiceError(
+    'CONFLICT',
+    `This pays ${first.paying} toward ${first.account}, which ${owes}${more}. A liability that an earlier check already paid would be paid twice. Record it anyway only when that is intended, such as a deposit made ahead of the paychecks.`,
+    { overpayment: true, accounts: over },
+  );
+}
+
+/**
  * Pay payroll liabilities:
  *   Dr 2300 Payroll Liabilities  <amount>      (one line per item when itemized)
  *   Cr <paymentAccountId>        <total>
@@ -989,6 +960,8 @@ export async function payPayrollLiabilities(
       );
     }
 
+    await assertNotOverpaying(ctx, input, debitLines);
+
     const description = input.memo?.trim()
       ? input.memo.trim()
       : `Pay Payroll Liabilities — ${items.length} item${items.length === 1 ? '' : 's'}`;
@@ -1014,6 +987,7 @@ export async function payPayrollLiabilities(
   }
 
   const amtStr = toAmountString(amt);
+  await assertNotOverpaying(ctx, input, [{ accountId: payrollAccountId, debit: amtStr }]);
   const description = input.memo?.trim() ? input.memo.trim() : 'Pay Payroll Liabilities';
 
   return postLiabilityPayment(
@@ -1133,15 +1107,6 @@ export async function payCreditCard(ctx: ServiceContext, input: PayCreditCardInp
 }
 
 /**
- * Current credit balance of account 2200 (Sales Tax Payable).
- * A positive number means the company owes that amount in sales tax.
- */
-export async function salesTaxDue(ctx: ServiceContext): Promise<string> {
-  const accountId = await accountIdByCode(ctx, CODE_SALES_TAX_PAYABLE);
-  return creditBalance(ctx, accountId);
-}
-
-/**
  * Current credit balance of the payroll liability accounts (2300, the Preferences payroll
  * liabilities account and every payroll item's liability account — wherever paychecks credit).
  * A positive number means the company owes that amount in payroll taxes/withholdings.
@@ -1160,7 +1125,11 @@ export interface AgencyLiabilityRow {
   /** null = tax that cannot be tied to an agency (no rate/agency, or recorded outside sales tax). */
   agencyId: string | null;
   agencyName: string | null;
-  /** The agency's dedicated liability account (payments post here when set; else 2200). */
+  /**
+   * The agency's own liability account, if one is set (Edit on an agency, Sales Tax Items list, or
+   * the API). Payments never post there (always 2200 Sales Tax Payable); the sales tax ledger
+   * counts the account's activity as sales tax liability, and the report links to it.
+   */
   liabilityAccountId: string | null;
   /** Owed before the range (all earlier activity). '0.00' when no `from`. */
   openingBalance: string;
@@ -1194,6 +1163,10 @@ export interface SalesTaxLiabilityByAgencyResult {
  * Sales Tax Adjustments ("sales_tax_adj:<id>") and lines linked by Fix Incorrectly Recorded Sales
  * Tax. Voided documents drop out automatically, and Σ balance equals the GL balance exactly.
  * Activity that cannot be attributed shows in the null-agency row.
+ * No screen calls it any more: Pay Sales Tax reads paySalesTaxScreen (GET /api/sales-tax/pay) and
+ * the Sales Tax Liability report is reportsSalesTax.ts. It stays as GET
+ * /api/pay-liabilities/sales-tax, which agent access reads, and must give the same figures as that
+ * report (legacyReports.gf-B040.test.ts).
  */
 export async function salesTaxLiabilityByAgency(
   ctx: ServiceContext,
@@ -1268,17 +1241,22 @@ export async function paySalesTaxScreen(
   }
   const due = await salesTaxDueThrough(ctx, { dueThrough, basis });
   const agencyRows = await ctx.db
-    .select({ id: taxAgencies.id, name: taxAgencies.name, vendorId: vendors.id, displayName: vendors.displayName, printOnCheckAs: vendors.printOnCheckAs })
+    .select({ id: taxAgencies.id, name: taxAgencies.name, isActive: taxAgencies.isActive, vendorId: vendors.id, displayName: vendors.displayName, printOnCheckAs: vendors.printOnCheckAs })
     .from(taxAgencies)
     .leftJoin(vendors, eq(taxAgencies.vendorId, vendors.id))
     .where(eq(taxAgencies.companyId, ctx.companyId));
   const byId = new Map(agencyRows.map((a) => [a.id, a] as const));
+  // An inactive agency (gap F13-03) is left out while nothing is owed to it and nothing was settled
+  // after the date; one that is still owed stays, so the tax can be paid.
+  const quiet = (r: (typeof due.rows)[number]) =>
+    [r.owedThrough, r.settledLater, r.amountDue].every((v) => Money.of(v).isZero());
+  const shown = due.rows.filter((r) => !(r.agencyId && byId.get(r.agencyId)?.isActive === false && quiet(r)));
   return {
     basis,
     frequency,
     defaultDueThrough,
     dueThrough: due.dueThrough,
-    rows: due.rows.map((r) => {
+    rows: shown.map((r) => {
       const a = r.agencyId ? byId.get(r.agencyId) : undefined;
       return {
         ...r,

@@ -1,6 +1,9 @@
 /**
  * GET  /api/backup  — download a .bka backup of the active company data dir.
- * POST /api/backup  — restore from a .bka file (raw bytes in request body).
+ * POST /api/backup  — restore from a .bka file (raw bytes in request body). A backup chosen in the
+ *                     desktop app's File menu is named instead, by the shell's signed ticket
+ *                     (x-ironbooks-local-file, lib/net/localFile.ts), and read from disk: a backup
+ *                     larger than one request may carry restores too (up to 2 GB).
  *
  * SECURITY: middleware excludes /api from the session check, so both handlers
  * must fail closed themselves via getServerContext() (FORBIDDEN → 403) before
@@ -21,6 +24,7 @@
  * is rolled back. No process restart is required.
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { readUploadOrLocalFile } from '@/lib/net/localFile';
 import { getServerContext } from '@/lib/context';
 import { getCompany } from '@/lib/services/company';
 import { createBackup, restoreBackup } from '@/lib/services/backup';
@@ -115,7 +119,9 @@ async function handlePost(req: NextRequest) {
     await requireFileAdmin(ctx);
     await assertExclusiveAccess(ctx, 'Restore', { scope: 'file' });
 
-    const arrayBuffer = await req.arrayBuffer();
+    // A file cut off on its way here says so, not "damaged" (lib/net/requestBody.ts); one the shell
+    // names is read from disk (lib/net/localFile.ts).
+    const arrayBuffer = await readUploadOrLocalFile(req, 'backup');
     if (!arrayBuffer.byteLength) {
       return NextResponse.json({ error: 'Request body is empty.' }, { status: 400 });
     }

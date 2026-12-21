@@ -28,7 +28,7 @@ import {
 } from '@/lib/services/estimates';
 import { routeErrorWithWarnings } from '@/lib/salesRouteErrors';
 import { ServiceError } from '@/lib/services/_base';
-import { bodyValidationError, zodErrorBody } from '@/lib/validation/helpers';
+import { bodyValidationError, parseDateInput, zodErrorBody } from '@/lib/validation/helpers';
 import { createEstimateSchema, estimateActionSchema } from '@/lib/validation/estimates';
 import { requireJsonObject } from '@/lib/routeErrors';
 
@@ -122,8 +122,10 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
           { status: 400 },
         );
       }
-      const date = body.date ? new Date(body.date) : null;
-      if (date && isNaN(date.getTime())) {
+      // parseDateInput: a day that does not exist ("2026-02-30") is refused. A bare `new Date`
+      // rolled it over to March 2, and read a number as milliseconds since 1970.
+      const date = body.date ? (typeof body.date === 'string' ? parseDateInput(body.date) : null) : null;
+      if (body.date && !date) {
         return NextResponse.json({ error: 'Invalid invoice date.', code: 'VALIDATION' }, { status: 400 });
       }
       checkActionBody(body);

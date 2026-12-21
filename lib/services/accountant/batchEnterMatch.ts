@@ -151,11 +151,6 @@ export function closestMatcher(labels: string[]): (query: string) => string | nu
   };
 }
 
-/** Best near match among labels: prefix/contains first, then a small edit distance. */
-export function closestLabel(query: string, labels: string[]): string | null {
-  return closestMatcher(labels)(query);
-}
-
 /**
  * Build the matchers for a company's lists. Every lookup (`account`, `customer`, `vendor`,
  * `className`, `suggest`) is memoized per input for the life of the matchers: the grid re-checks
@@ -709,15 +704,6 @@ export function resolveBatchRows(input: ResolveBatchInput, M: BatchMatchers, opt
     jobs.push({ rows: g.idx, errors, warnings, doc });
   }
   return jobs;
-}
-
-/** Per-grid-row messages from resolved jobs (a journal job's messages go on each of its rows). */
-export function messagesByRow(jobs: ResolvedBatchJob[]): Map<number, { errors: string[]; warnings: string[] }> {
-  const out = new Map<number, { errors: string[]; warnings: string[] }>();
-  for (const j of jobs) {
-    for (const i of j.rows) out.set(i, { errors: j.errors, warnings: j.warnings });
-  }
-  return out;
 }
 
 /**

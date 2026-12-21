@@ -1,8 +1,8 @@
 /**
  * POST /api/import/qb
  *
- * Import QuickBooks data into the active company — the COMPLETE list import surface
- * (supersedes /api/qb-import, which only handled IIF lists + customer/vendor CSV).
+ * Import QuickBooks data into the active company — the COMPLETE list import surface. The older
+ * address POST /api/qb-import (kept for agents) runs this same handler (gap audit F43-09).
  *
  * Body (JSON):
  *   {

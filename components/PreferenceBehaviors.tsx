@@ -136,7 +136,30 @@ export default function PreferenceBehaviors() {
 
   // ---- Enter moves between fields; automatic decimal point ----
   React.useEffect(() => {
+    const typed = new WeakSet<HTMLInputElement>();
+    /** "Automatically place the decimal point" on an amount the user typed: 1234 becomes 12.34. */
+    function placeDecimal(el: HTMLInputElement | null) {
+      if (!ref.current.my.autoDecimalPoint) return;
+      if (!el || el.tagName !== 'INPUT' || el.inputMode !== 'decimal' || !typed.has(el)) return;
+      typed.delete(el);
+      const money = isMoneyField({
+        placeholder: el.placeholder,
+        name: el.name,
+        id: el.id,
+        ariaLabel: el.getAttribute('aria-label'),
+        // The field's own <label>: "Interest rate (% per year)" says what an id like "ln-rate" does not.
+        labelText: Array.from(el.labels ?? [], (l) => l.textContent ?? '').join(' '),
+        notMoney: el.hasAttribute('data-not-money'),
+      });
+      if (!money) return;
+      const next = autoDecimal(el.value);
+      if (next !== el.value) setNativeValue(el, next);
+    }
     function onKeyDown(e: KeyboardEvent) {
+      // Enter can record the form while the cursor is still in the amount (a register line, a
+      // form's default button): the decimal point goes in now, before anything is saved. Leaving
+      // the field does the same, but Enter does not leave it.
+      if (e.key === 'Enter' && !e.isComposing) placeDecimal(e.target as HTMLInputElement | null);
       if (!ref.current.my.enterMovesBetweenFields) return;
       if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
       const el = e.target as HTMLElement | null;
@@ -153,19 +176,12 @@ export default function PreferenceBehaviors() {
       next?.focus();
       if (next instanceof HTMLInputElement && next.type !== 'checkbox' && next.type !== 'radio') next.select?.();
     }
-    const typed = new WeakSet<HTMLInputElement>();
     function onInput(e: Event) {
       const el = e.target as HTMLInputElement;
       if (e.isTrusted && el?.tagName === 'INPUT') typed.add(el);
     }
     function onFocusOut(e: FocusEvent) {
-      if (!ref.current.my.autoDecimalPoint) return;
-      const el = e.target as HTMLInputElement | null;
-      if (!el || el.tagName !== 'INPUT' || el.inputMode !== 'decimal' || !typed.has(el)) return;
-      typed.delete(el);
-      if (!isMoneyField({ placeholder: el.placeholder, name: el.name, id: el.id, ariaLabel: el.getAttribute('aria-label') })) return;
-      const next = autoDecimal(el.value);
-      if (next !== el.value) setNativeValue(el, next);
+      placeDecimal(e.target as HTMLInputElement | null);
     }
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('input', onInput, true);

@@ -1,8 +1,9 @@
 /**
- * Conversion Assistant, phase 3: plan and run a whole "Start fresh" conversion from the files the
- * person dropped (_vr_tmp/CONVERSION-ASSISTANT-PLAN.md).
+ * Conversion Assistant, phase 3: plan and run a whole conversion from the files the person
+ * dropped (_vr_tmp/CONVERSION-ASSISTANT-PLAN.md). The person first picks how much history to
+ * bring (ConversionPath): "Start fresh" on a date, or "Full history" from the General Ledger.
  *
- *   planConversion(files)        what each file is (identify.ts) and the steps, in order, with
+ *   planConversion(files, path)  what each file is (identify.ts) and the steps, in order, with
  *                                anything missing or wrong. Writes nothing.
  *   runConversion(ctx, files)    every step inside ONE database transaction: all of it or none.
  *                                `rehearse: true` does the complete conversion and rolls it back,
@@ -17,6 +18,12 @@
  * balances the Trial Balance brought instead of adding to them (and `allowOverGl: true`: a report
  * that totals more than the Trial Balance's A/R or A/P goes on, and the report card shows it).
  *
+ * Full history, in order: the same lists IIF → every transaction of the General Ledger
+ * (qbGlImport.ts, the importer of the advanced screens, with the Trial Balance and any Account
+ * Listing as its references: it proves every account against them or saves nothing) → open
+ * invoices → unpaid bills, offset against the A/R and A/P the ledger brought, as above. The Trial
+ * Balance, as of the ledger's last day, is needed: it is what the report card compares with.
+ *
  * Last, still inside the transaction, the report card (reportCard.ts) compares the books with the
  * QuickBooks files. A rehearsal returns it; a real run also saves it with the run
  * (conversion_runs), so the proof stays with the company.
@@ -30,18 +37,25 @@ import { systemAccountIdOrNull } from '../accountRoles';
 import { withImportLock } from '../importLock';
 import { importIIF, type ImportCounts, type ImportIifOptions, type ImportIssue } from '../qbImport';
 import { importOpenItems, type OpenItemsResult } from '../openItemsImport';
+import { runGlImport, type GlImportResult } from '../qbGlImport';
+import { dayBefore } from '../qbGlParse';
 import { identifyFiles, QB_EXPORT_PATHS, type ConversionFileKind, type IdentifiedFile } from './identify';
 import { accountChoices, previewTbOpening, runTbOpening, type AccountChoice, type TbOpeningResult } from './trialBalanceOpening';
 import { buildReportCard, overGlNote, saveConversionRun, type ReportCard } from './reportCard';
 
-export type ConversionPath = 'start-fresh';
+/**
+ * How much history the conversion brings, chosen first. 'start-fresh': the balances on one day
+ * from the Trial Balance. 'full-history': every transaction from the General Ledger.
+ */
+export type ConversionPath = 'start-fresh' | 'full-history';
+export const CONVERSION_PATHS: readonly ConversionPath[] = ['start-fresh', 'full-history'];
 
 export interface ConversionFile {
   name: string;
   bytes: Uint8Array;
 }
 
-export type ConversionStepKey = 'lists' | 'opening' | 'open-invoices' | 'unpaid-bills';
+export type ConversionStepKey = 'lists' | 'opening' | 'history' | 'open-invoices' | 'unpaid-bills';
 
 export interface ConversionStep {
   key: ConversionStepKey;
@@ -53,7 +67,10 @@ export interface ConversionPlan {
   path: ConversionPath;
   files: IdentifiedFile[];
   steps: ConversionStep[];
-  /** The day the opening balances are dated (the Trial Balance's "As of"); Ironbooks starts the day after. */
+  /**
+   * The day the books are converted to, and Ironbooks starts the day after: the Trial Balance's
+   * "As of" (start fresh), or the General Ledger's last day (full history).
+   */
   balancesAsOf: string | null;
   /** Anything that stops the conversion, each with what to do. */
   problems: string[];
@@ -68,6 +85,8 @@ export interface ConversionStepResult {
   summary: string;
   lists?: ImportCounts;
   opening?: TbOpeningResult;
+  /** Full history: what the General Ledger import did, with its proof. */
+  history?: GlImportResult;
   openItems?: OpenItemsResult;
 }
 
@@ -93,22 +112,32 @@ export interface ConversionQuestions {
   accounts: AccountChoice[];
 }
 
-/** The questions carried by a conversion error's details, if any. */
-export function conversionQuestions(details: unknown): ConversionQuestions | null {
-  const q = (details as { questions?: ConversionQuestions } | null | undefined)?.questions;
-  return q && Array.isArray(q.unmatched) && Array.isArray(q.accounts) ? q : null;
-}
-
-const STEP_OF: Partial<Record<ConversionFileKind, { key: ConversionStepKey; label: string }>> = {
+type StepOf = Partial<Record<ConversionFileKind, { key: ConversionStepKey; label: string }>>;
+const SHARED_STEPS: StepOf = {
   'iif-lists': { key: 'lists', label: 'Chart of accounts and lists' },
-  'trial-balance': { key: 'opening', label: 'Opening balances from the Trial Balance' },
   'open-invoices': { key: 'open-invoices', label: 'Open invoices' },
   'unpaid-bills': { key: 'unpaid-bills', label: 'Unpaid bills' },
 };
-const ORDER: ConversionStepKey[] = ['lists', 'opening', 'open-invoices', 'unpaid-bills'];
+/**
+ * The file each step is made from, per path. In a full history the Trial Balance (and an Account
+ * Listing) is no step of its own: the General Ledger import checks against it, and so does the
+ * report card.
+ */
+const STEP_OF: Record<ConversionPath, StepOf> = {
+  'start-fresh': { ...SHARED_STEPS, 'trial-balance': { key: 'opening', label: 'Opening balances from the Trial Balance' } },
+  'full-history': { ...SHARED_STEPS, 'general-ledger': { key: 'history', label: 'Every transaction from the General Ledger' } },
+};
+const ORDER: ConversionStepKey[] = ['lists', 'opening', 'history', 'open-invoices', 'unpaid-bills'];
+
+/** What the General Ledger import offers when it refuses, and the assistant does not: where to find it. */
+const ADVANCED_GL =
+  'The assistant makes neither choice for you: to look at each difference, move it to QB Import Suspense or keep entries already in the books, ' +
+  'import the General Ledger under "Import one file at a time (advanced)" instead.';
 
 /** What the files are and the steps they make, in order. Writes nothing. */
 export async function planConversion(files: ConversionFile[], path: ConversionPath = 'start-fresh'): Promise<ConversionPlan> {
+  if (!CONVERSION_PATHS.includes(path)) throw validation('Choose how much history to bring: Start fresh or Full history.');
+  const full = path === 'full-history';
   // Every step finds its file by name: with two files of one name, both steps got the first one.
   // (The assistant's screen replaces a file dropped again under the same name, so this is a
   // request made some other way.)
@@ -126,13 +155,16 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
   // Said once, by the Account Listing's note or by the closing note on a missing lists IIF.
   let chartNoted = false;
   for (const f of identified) {
-    // A General Ledger or an Account Listing is recognised but not used: what is wrong with its
-    // export cannot stop the conversion, so it is not shown as a problem.
-    if (f.kind === 'general-ledger' || f.kind === 'account-list') {
+    // Starting fresh, a General Ledger or an Account Listing is recognised but not used: what is
+    // wrong with its export cannot stop the conversion, so it is not shown as a problem. In a full
+    // history both are used: the ledger is the history, the Account Listing gives each account's type.
+    if (!full && (f.kind === 'general-ledger' || f.kind === 'account-list')) {
       f.problems = [];
       f.notUsed = true;
       if (f.kind === 'general-ledger') {
-        notes.push(`${f.name}: a General Ledger is not needed to start fresh (the Trial Balance brings the balances); it is left out.`);
+        notes.push(
+          `${f.name}: a General Ledger is not needed to start fresh (the Trial Balance brings the balances); it is left out. To bring every transaction instead, choose Full history.`,
+        );
       } else if (hasChart) {
         notes.push(`${f.name}: an Account Listing is not needed when the lists IIF has the chart of accounts; it is left out.`);
       } else if (!chartNoted) {
@@ -156,7 +188,9 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
       continue;
     }
     for (const p of f.problems) problems.push(`${f.name}: ${p}`);
-    const step = STEP_OF[f.kind];
+    // What identify.ts noticed and does not stop the conversion (a Trial Balance that looks collapsed).
+    for (const n of f.notes ?? []) notes.push(`${f.name}: ${n}`);
+    const step = STEP_OF[path][f.kind];
     if (!step) continue;
     if (steps.some((s) => s.key === step.key)) {
       problems.push(`Two files are both "${step.label}" (${steps.find((s) => s.key === step.key)!.file} and ${f.name}). Keep one.`);
@@ -165,6 +199,8 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
     steps.push({ ...step, file: f.name });
   }
   steps.sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key));
+
+  if (full) return planFullHistory({ path, files: identified, steps, balancesAsOf: null, problems, notes });
 
   const tb = identified.find((f) => f.kind === 'trial-balance');
   const balancesAsOf = tb?.dates.asOf ?? null;
@@ -192,6 +228,55 @@ export async function planConversion(files: ConversionFile[], path: ConversionPa
     notes.push('No Unpaid Bills report: any A/P balance comes in as one total, without the bills behind it.');
   }
   return { path, files: identified, steps, balancesAsOf, problems, notes };
+}
+
+/**
+ * The rest of a full-history plan: the General Ledger is the history, and the Trial Balance as of
+ * its last day is the check (the import proves every account against it, and the report card
+ * compares with it). The open invoices and bills are as of that same day.
+ */
+function planFullHistory(plan: ConversionPlan): ConversionPlan {
+  const { files, steps, problems, notes } = plan;
+  const gl = files.find((f) => f.kind === 'general-ledger');
+  const tbs = files.filter((f) => f.kind === 'trial-balance');
+  const tb = tbs[0];
+  const end = gl?.dates.end ?? null;
+  if (!gl) {
+    problems.push(
+      `Add the General Ledger with every transaction to bring (${QB_EXPORT_PATHS['general-ledger']}; Dates: from the first day to keep to your last day in QuickBooks; accrual basis).`,
+    );
+  }
+  if (!tb) {
+    problems.push(
+      `Add the Trial Balance as of the General Ledger's last day${end ? ` (${end})` : ''} (${QB_EXPORT_PATHS['trial-balance']}): every balance the General Ledger brings is checked against it.`,
+    );
+  } else if (tbs.length > 1) {
+    problems.push(`Two files are both a Trial Balance (${tbs.map((f) => f.name).join(' and ')}). Keep the one as of the General Ledger's last day.`);
+  } else if (end && tb.dates.asOf && tb.dates.asOf !== end) {
+    problems.push(`${tb.name} is as of ${tb.dates.asOf}, and the General Ledger ends on ${end}. Export the Trial Balance as of ${end}.`);
+  }
+  const hasChart = files.some((f) => f.kind === 'iif-lists' && f.iifSections?.includes('ACCNT'));
+  if (!hasChart) {
+    const listing = files.some((f) => f.kind === 'account-list');
+    notes.push(
+      `No lists IIF with the chart of accounts: each account of the General Ledger is matched to the chart already in this company file, and the ones it does not have are added${
+        listing ? ', with the type the Account Listing gives' : `, with the type worked out from the ledger (add the Account Listing, ${QB_EXPORT_PATHS['account-list']}, for the exact types)`
+      }.`,
+    );
+  }
+  for (const kind of ['open-invoices', 'unpaid-bills'] as const) {
+    const f = files.find((x) => x.kind === kind);
+    if (f && end && f.dates.asOf && f.dates.asOf !== end) {
+      problems.push(`${f.name} is as of ${f.dates.asOf}, and the General Ledger ends on ${end}. Export it as of ${end}.`);
+    }
+  }
+  if (gl && !files.some((f) => f.kind === 'open-invoices')) {
+    notes.push('No Open Invoices report: the A/R balance comes from the General Ledger, without the open invoices behind it.');
+  }
+  if (gl && !files.some((f) => f.kind === 'unpaid-bills')) {
+    notes.push('No Unpaid Bills report: the A/P balance comes from the General Ledger, without the bills behind it.');
+  }
+  return { ...plan, balancesAsOf: end };
 }
 
 class Rehearsal extends Error {
@@ -239,9 +324,10 @@ const isStockNote = (i: ImportIssue) => i.entity === 'item' && i.reason === 'not
  * The IIF import says, account by account, that the balance in the file was not posted, and to
  * import the file again with "Post account balances from this file" ticked. Inside a conversion
  * that is one line per balance-sheet account of advice nobody can follow, and wrong: the Trial
- * Balance brings the balances. One line says so instead; the same for the items' stock.
+ * Balance (in a full history, the General Ledger) brings the balances. One line says so instead;
+ * the same for the items' stock.
  */
-function tidyListsNotes(lists: ImportCounts): { stockItems: string[] } {
+function tidyListsNotes(lists: ImportCounts, path: ConversionPath): { stockItems: string[] } {
   // Items whose stock came in without a journal entry: all of them, with postOpeningStock: false.
   const stock = lists.openingStock?.unposted ?? 0;
   const stockItems = lists.issues.filter(isStockNote).map((i) => i.name);
@@ -251,7 +337,7 @@ function tidyListsNotes(lists: ImportCounts): { stockItems: string[] } {
       entity: 'list',
       name: 'Account balances',
       reason: 'note',
-      message: 'The account balances in this file are not used: the Trial Balance brings every account balance.',
+      message: `The account balances in this file are not used: the ${path === 'full-history' ? 'General Ledger' : 'Trial Balance'} brings every account balance.`,
     });
   }
   if (stock) {
@@ -366,7 +452,7 @@ export async function runConversion(
         // QuickBooks writes IIF in the Windows code page, not UTF-8: decoded as the import screens
         // do (lib/textDecode.ts), or every accented name ("Société") arrives as "�".
         const lists = await importIIF(tx, decodeText(file.bytes), listsOptions(plan.balancesAsOf));
-        stockItems = tidyListsNotes(lists).stockItems;
+        stockItems = tidyListsNotes(lists, plan.path).stockItems;
         if (lists.transactions) listsPosted = { file: step.file, transactions: lists.transactions };
         // Accounts the file has that the books already had (a new company's starter accounts)
         // are part of the chart that came over: count them, and say how many were new.
@@ -405,6 +491,36 @@ export async function runConversion(
           opening,
           summary: opening.posted ? `${count(opening.preview.toPost, 'account balance')} as of ${opening.preview.asOf}` : 'Already in the books: nothing to post',
         });
+      } else if (step.key === 'history') {
+        // The importer of the advanced screens, as it is: accounts the chart has (the lists step
+        // just brought it) are posted to, the others are added; every transaction is rebuilt and
+        // posted; then every account is proved against the ledger's own ending balances and the
+        // Trial Balance (its references), or it saves nothing. It takes the import lock and opens
+        // its own transaction: both are this conversion's already (importLock.ts, a savepoint).
+        const refs = plan.files.filter((f) => (f.kind === 'trial-balance' || f.kind === 'account-list') && !f.notUsed).map((f) => fileOf(f.name));
+        const history = await runGlImport(tx, {
+          file: { name: file.name, data: b64(file.bytes) },
+          references: refs.map((r) => ({ name: r.name, data: b64(r.bytes) })),
+        });
+        // What the import refuses it gives back with ok: false and nothing saved: stop the whole
+        // conversion with its words. Its ways on (move the difference to suspense, keep entries
+        // already in the books) are choices of the advanced screen, so say where they are.
+        if (!history.ok) throw validation(`${step.file}: ${history.message} ${ADVANCED_GL}`);
+        const lists = out.find((s) => s.lists)?.lists;
+        const tbFile = refs.find((r) => plan.files.find((f) => f.name === r.name)?.kind === 'trial-balance');
+        if (lists && tbFile) await stockAgainstTrialBalance(tx, lists, await previewTbOpening(tx, { file: tbFile }), stockItems);
+        const c = history.counts;
+        // A ledger "as of" a day (no From date) starts at the first transaction: no start to name.
+        const start = plan.files.find((f) => f.name === step.file)?.dates.start;
+        out.push({
+          ...base,
+          history,
+          summary: `${count(c.entriesPosted, 'transaction')} ${start ? `from ${start} to` : 'through'} ${history.proof.asOf}${
+            c.entriesAlreadyImported ? `, ${c.entriesAlreadyImported} already in the books` : ''
+          }${c.accountsCreated ? `, ${count(c.accountsCreated, 'account')} added` : ''}${
+            c.openingEntryPosted && start ? `, and the balances of ${dayBefore(start)} they start from` : ''
+          }`,
+        });
       } else {
         const side = step.key === 'open-invoices' ? 'ar' : 'ap';
         // QuickBooks' report has nothing open: nothing to bring. It stays a step so the report card
@@ -438,7 +554,11 @@ export async function runConversion(
     const saved = await withImportLock(ctx, () =>
       inTransaction(ctx, async (tx) => {
         const steps = await work(tx);
-        const card = await buildReportCard(tx, { files, plan, steps, accounts: opts.accounts });
+        // Choices of account for Trial Balance lines belong to a start fresh, which posts the Trial
+        // Balance line by line. In a full history the General Ledger import made the chart, so the
+        // card matches the lines to it: a choice left over from a start fresh (the screen keeps it
+        // when the person switches) would put a line on another account and show a false difference.
+        const card = await buildReportCard(tx, { files, plan, steps, accounts: plan.path === 'full-history' ? undefined : opts.accounts });
         if (opts.rehearse) {
           // A rehearsal never commits, and the ledger's own checks (every entry balanced, nothing
           // on a non-posting account: drizzle/0017, 0025) wait for the commit. Make them now, so a

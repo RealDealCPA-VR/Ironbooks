@@ -207,10 +207,17 @@ export function parseAmount(v: string): string | null {
     negative = true;
     s = s.slice(1, -1);
   }
-  s = s.replace(/[$,\s]/g, '');
+  s = s.replace(/[$\s]/g, '');
   if (s.startsWith('-')) {
     negative = !negative;
     s = s.slice(1);
+  }
+  // A comma is a thousands separator only: "1,234.50". Every comma used to be dropped, so
+  // "12,50" (a decimal comma, or a slip) was saved as 1250. Now it is not a number, and the row
+  // says so.
+  if (s.includes(',')) {
+    if (!/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) return null;
+    s = s.replace(/,/g, '');
   }
   if (!/^\d+(\.\d+)?$/.test(s) && !/^\.\d+$/.test(s)) return null;
   if (s.startsWith('.')) s = '0' + s;

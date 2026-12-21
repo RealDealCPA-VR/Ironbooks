@@ -306,6 +306,9 @@ export const BUILTIN_ROLES: RoleDefinition[] = [
     permissions: {
       customers: NO_DELETE,
       lists: VIEW,
+      // The invoice and sales receipt screens read the sales tax items to tax a sale (as the A/R
+      // Clerk's do); without this the whole screen failed to load for this role.
+      sales_tax: VIEW,
       inventory: VIEW,
       time: ['view', 'create'],
       ...reports(VIEW_PRINT, ['reports_sales']),

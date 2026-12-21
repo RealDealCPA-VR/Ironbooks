@@ -266,6 +266,8 @@ const NOT_CARRIED = new Set([
   'invoice_write_off', 'employee', 'job', 'location', 'sales_rep', 'bank_account',
   'payroll_item', 'tax_rate', 'tax_agency', 'price_level', 'fixed_asset', 'company', 'company_settings', 'fiscal_period',
   'working_tb_note',
+  // Review List Changes marks (listChanges.ts): the gate lets them be saved here, but they stay here.
+  'list_change_review',
 ]);
 
 /** One line of the accountant's "changes so far" list. */
@@ -658,6 +660,13 @@ export async function accountantChanges(ctx: ServiceContext): Promise<Accountant
         // Workpaper references / notes are the accountant's own working papers.
         warnings.push(
           `${n} Working Trial Balance workpaper reference(s) / note(s) were saved in this copy. They are not sent back to your client: keep them with your working papers, or put what your client needs in the note of this changes file. (Adjusting entries made from the Working Trial Balance are sent back.)`,
+        );
+        continue;
+      }
+      if (t === 'list_change_review') {
+        // The marks are on the client's audit trail rows, which the changes file does not touch.
+        warnings.push(
+          `Review List Changes marks (reviewed / not reviewed) were saved ${n} time(s) in this copy. They are not sent back to your client: in their file those list changes stay marked as they were. If it matters, say which ones you reviewed in the note of this changes file.`,
         );
         continue;
       }

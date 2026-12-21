@@ -15,8 +15,9 @@
  *    connection is let go quickly), printing from a hidden window, the desktop notice.
  *  - lib/agent/shell.ts: the server's side over that endpoint (an answer that does not check out is
  *    never "done", and there is no way to take one unchecked), files.save (an exclusive create; a
- *    disk error in plain words, no path), the print handler of the effects outbox. No secret the
- *    approver typed ever comes back in an answer.
+ *    disk error in plain words, no path). No secret the approver typed ever comes back in an
+ *    answer. Printing is the operation shell.print.file only: the effects outbox has no print path
+ *    (gap audit F54-09).
  *  - electron/companySession.js: agents' staged files in a working copy are a cache entry, go a
  *    day after a crash left them, and are cleared when the company file opens and closes; those a
  *    company folder kept in the app data folder are cleared on quit and at start (marked ones only).
@@ -48,10 +49,8 @@ import { SHELL_OPERATIONS } from '@/lib/agent/operations/shell';
 import {
   AGENT_OUTBOX_NAME,
   defaultAgentFolders,
-  installShellPrinting,
   isBroadPersonalFolder,
   isDriveOrShareRoot,
-  printThroughShell,
   runShellOperation,
   sendShellLine,
   SHELL_DOCUMENTS_ENV,
@@ -60,7 +59,8 @@ import {
   shellAvailable,
 } from '@/lib/agent/shell';
 import { showAgentRequestNotice } from '@/lib/desktop/agentNotice';
-import { effects, setPrintHandler } from '@/lib/effects';
+import * as agentShellServer from '@/lib/agent/shell';
+import { effects } from '@/lib/effects';
 import thisComputerShares from '@/lib/agent/thisComputerShares.json';
 
 const mocks = vi.hoisted(() => ({
@@ -68,7 +68,6 @@ const mocks = vi.hoisted(() => ({
   staged: new Map<string, { file: { fileId: string; name: string; type: string; size: number }; bytes: Uint8Array }>(),
   /** Staged files kept for a person only (a whole copy of the company file): only the save reads them. */
   personOnly: new Set<string>(),
-  scope: undefined as unknown,
 }));
 
 // Other units' modules: replaced here, as the contract describes them.
@@ -98,7 +97,6 @@ vi.mock('@/lib/agent/files', async (orig) => ({
     return ok && fs.existsSync(folder) ? path.resolve(folder) : null;
   }),
 }));
-vi.mock('@/lib/serviceScope', () => ({ currentServiceScope: () => mocks.scope }));
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const agentShell = require('../electron/agentShell.js');
@@ -1358,7 +1356,6 @@ describe('the endpoint and the server’s side of it', () => {
     process.env[SHELL_DOCUMENTS_ENV] = path.dirname(ALLOWED);
   });
   afterAll(async () => {
-    setPrintHandler(null);
     await endpoint.close();
     for (const [k, v] of [[SHELL_ENDPOINT_ENV, saved.endpoint], [SHELL_KEY_ENV, saved.key], [SHELL_DOCUMENTS_ENV, saved.docs]] as const) {
       if (v === undefined) delete process.env[k];
@@ -1368,7 +1365,6 @@ describe('the endpoint and the server’s side of it', () => {
   beforeEach(() => {
     ran.length = 0;
     mocks.folders = [];
-    mocks.scope = undefined;
   });
 
   const run = (id: string, input: Record<string, unknown>, answers: Record<string, unknown> = {}, secrets: Record<string, string> = {}, who = approver) =>
@@ -1740,16 +1736,14 @@ describe('the endpoint and the server’s side of it', () => {
     }
   });
 
-  it('the effects outbox prints through the shell, for the agent of the open scope, with an approval', async () => {
-    const fileId = 'f'.repeat(32);
-    expect(installShellPrinting()).toBe(true);
-    await expect(effects.print({ fileId })).rejects.toThrow(/whose file/);
-    mocks.scope = { ctx: { companyId: COMPANY, agent: { id: AGENT, name: 'Bot', mode: 'post' }, approval: { approvedBy: null, requestId: 'r1', grantId: null } } };
-    await expect(printThroughShell({ fileId, printer: null, copies: 1, name: null })).rejects.toThrow(/approval/);
-    mocks.scope = { ctx: { companyId: COMPANY, agent: { id: AGENT, name: 'Bot', mode: 'post' }, approval: { approvedBy: PERSON, requestId: 'r1', grantId: null } } };
-    // Two jobs of one approved run: each gets its own ticket.
-    expect((await effects.print({ fileId, copies: 2 })).printed).toBe(true);
-    expect((await effects.print({ fileId })).printed).toBe(true);
+  it('printing is the request shell.print.file only: no route can print through the effects outbox (gap audit F54-09)', () => {
+    // The outbox print path had no caller: every print an agent makes is a request of its own, which
+    // a person approves with the PDF and the printer on the card (the test above).
+    expect('print' in effects).toBe(false);
+    expect(Object.keys(effects).sort()).toEqual(['email', 'network', 'writeFile']);
+    expect(agentShellServer).not.toHaveProperty('installShellPrinting');
+    expect(agentShellServer).not.toHaveProperty('printThroughShell');
+    expect(SHELL_OPERATIONS.filter((d) => d.class === 'print').map((d) => d.id)).toEqual(['shell.print.file']);
   });
 
   it('without the desktop shell an electron operation says so; an unreachable shell is not answering', async () => {

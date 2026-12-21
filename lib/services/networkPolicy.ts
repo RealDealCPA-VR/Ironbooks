@@ -7,7 +7,7 @@
  */
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { companies } from '@/lib/db/schema';
+import { aiSettings, companies } from '@/lib/db/schema';
 import {
   DEFAULT_NETWORK_POLICY,
   NETWORK_MODES,
@@ -56,6 +56,75 @@ export const networkPolicySchema = z.object({
 });
 export type NetworkPolicyInput = z.infer<typeof networkPolicySchema>;
 
+// ── Cloud AI turned on for a ChatGPT sign-in that never finished ─────────────────────────────
+//
+// "Continue with ChatGPT" (lib/services/chatgptSignIn.ts) turns cloud AI on before the browser
+// opens, and gives it back when the sign-in fails or is cancelled. That undo ran only in the
+// running program: quit while the browser was open and cloud AI stayed allowed, with no ChatGPT
+// connection to use it, for any other cloud provider the company had set up and switched off.
+//
+// So the sign-in leaves a note of what the switch was before (SIGN_IN_CLOUD_UNDO_KEY in
+// companies.settings, next to the policy). While the note is there, no sign-in is waiting in this
+// program and no ChatGPT connection exists, the policy READS as it was before the sign-in. Nothing
+// is written on a read. The note is removed when the sign-in ends either way, and by the next
+// save of the policy. It can only ever turn cloud AI off, never on.
+
+export const SIGN_IN_CLOUD_UNDO_KEY = 'chatgptSignInCloudUndo';
+
+interface SignInCloudUndo {
+  ai: boolean;
+  mode: NetworkPolicy['mode'];
+}
+
+function readSignInUndo(raw: unknown): SignInCloudUndo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const v = raw as Record<string, unknown>;
+  if (typeof v.ai !== 'boolean' || typeof v.mode !== 'string' || !(NETWORK_MODES as readonly string[]).includes(v.mode)) return null;
+  return { ai: v.ai, mode: v.mode as NetworkPolicy['mode'] };
+}
+
+/** A sign-in of this company is waiting on the browser in this program (chatgptSignIn.ts keeps the list). */
+function signInWaiting(companyId: string): boolean {
+  const map = (globalThis as unknown as { __ibChatGptAttempts?: Map<string, { companyId: string; result: { status: string } }> })
+    .__ibChatGptAttempts;
+  if (!map) return false;
+  for (const a of map.values()) if (a.companyId === companyId && a.result.status === 'pending') return true;
+  return false;
+}
+
+async function hasChatGptConnection(ctx: Pick<ServiceContext, 'db' | 'companyId'>): Promise<boolean> {
+  const [row] = await ctx.db.select({ providers: aiSettings.providers }).from(aiSettings).where(eq(aiSettings.companyId, ctx.companyId));
+  const list = row?.providers as unknown;
+  return Array.isArray(list) && list.some((p) => (p as { kind?: unknown } | null)?.kind === 'chatgpt');
+}
+
+/** The policy as it was before the sign-in turned cloud AI on (the same rule as its own undo). */
+function withoutSignInCloud(policy: NetworkPolicy, undo: SignInCloudUndo): NetworkPolicy {
+  const cloudOptIn = { ...policy.cloudOptIn, ai: Boolean(policy.cloudOptIn.ai) && undo.ai };
+  const otherCloud = Object.entries(cloudOptIn).some(([k, v]) => k !== 'updates' && v);
+  const mode = policy.mode === 'allow-cloud' && undo.mode !== 'allow-cloud' && !otherCloud ? undo.mode : policy.mode;
+  return { ...policy, mode, cloudOptIn };
+}
+
+/** Note what cloud AI was before a sign-in turned it on (the sign-in, right after it did). */
+export async function markSignInCloudUndo(ctx: Pick<ServiceContext, 'db' | 'companyId'>, before: NetworkPolicy): Promise<void> {
+  const note: SignInCloudUndo = { ai: Boolean(before.cloudOptIn.ai), mode: before.mode };
+  await ctx.db
+    .update(companies)
+    .set({
+      settings: sql`coalesce(${companies.settings}, '{}'::jsonb) || jsonb_build_object(${SIGN_IN_CLOUD_UNDO_KEY}::text, ${JSON.stringify(note)}::jsonb)`,
+    })
+    .where(eq(companies.id, ctx.companyId));
+}
+
+/** Remove the note: the sign-in ended (connected, or its undo ran). */
+export async function clearSignInCloudUndo(ctx: Pick<ServiceContext, 'db' | 'companyId'>): Promise<void> {
+  await ctx.db
+    .update(companies)
+    .set({ settings: sql`coalesce(${companies.settings}, '{}'::jsonb) - ${SIGN_IN_CLOUD_UNDO_KEY}::text` })
+    .where(eq(companies.id, ctx.companyId));
+}
+
 /** The active company's policy (defaults when never configured: tailnet-only, no cloud, update checks on). */
 export async function getNetworkPolicy(ctx: Pick<ServiceContext, 'db' | 'companyId'>): Promise<NetworkPolicy> {
   const [row] = await ctx.db
@@ -63,7 +132,11 @@ export async function getNetworkPolicy(ctx: Pick<ServiceContext, 'db' | 'company
     .from(companies)
     .where(eq(companies.id, ctx.companyId));
   if (!row) return normalizePolicy(DEFAULT_NETWORK_POLICY);
-  return readStored((row.settings as Record<string, unknown> | null)?.[SETTINGS_KEY]);
+  const settings = (row.settings as Record<string, unknown> | null) ?? {};
+  const policy = readStored(settings[SETTINGS_KEY]);
+  const undo = readSignInUndo(settings[SIGN_IN_CLOUD_UNDO_KEY]);
+  if (!undo || signInWaiting(ctx.companyId) || (await hasChatGptConnection(ctx))) return policy;
+  return withoutSignInCloud(policy, undo);
 }
 
 /** Owner/admin only (trusted internal contexts without a role pass). */
@@ -126,10 +199,16 @@ export async function setNetworkPolicy(ctx: ServiceContext, input: unknown): Pro
     const stored = { ...next, rev: POLICY_REV };
     // Merge only this key in SQL: writing back the whole object read above could undo a
     // concurrent closing date, password policy or file lock (prefsperms review P2).
+    // A save is the person's choice, so a note left by an unfinished ChatGPT sign-in goes with it
+    // (it would otherwise keep reading their cloud AI as off). While a sign-in is waiting on the
+    // browser the note stays: it is what undoes that sign-in if the app quits.
+    const kept = signInWaiting(tx.companyId)
+      ? sql`coalesce(${companies.settings}, '{}'::jsonb)`
+      : sql`(coalesce(${companies.settings}, '{}'::jsonb) - ${SIGN_IN_CLOUD_UNDO_KEY}::text)`;
     await tx.db
       .update(companies)
       .set({
-        settings: sql`coalesce(${companies.settings}, '{}'::jsonb) || jsonb_build_object(${SETTINGS_KEY}::text, ${JSON.stringify(stored)}::jsonb)`,
+        settings: sql`${kept} || jsonb_build_object(${SETTINGS_KEY}::text, ${JSON.stringify(stored)}::jsonb)`,
         updatedAt: new Date(),
       })
       .where(eq(companies.id, tx.companyId));

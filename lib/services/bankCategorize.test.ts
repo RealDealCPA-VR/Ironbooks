@@ -349,4 +349,95 @@ describe('Bank categorize service', () => {
     const tb = await trialBalance(ctx);
     expect(Math.abs(parseFloat(tb.totalDebit) - parseFloat(tb.totalCredit))).toBeLessThan(0.005);
   });
+
+  // -------------------------------------------------------------------------
+  // A line excluded in another window while this one was categorizing it
+  // -------------------------------------------------------------------------
+
+  it('a line excluded between the read and the write is not categorized as well', async () => {
+    const [line] = await db
+      .insert(bankTransactions)
+      .values({ companyId: ctx.companyId, bankAccountId, date: new Date('2025-04-01'), description: 'Personal charge', amount: '-75.00', matched: false })
+      .returning();
+    // The other window's Exclude lands after categorize has read the line (open) and just before
+    // it marks it matched. It runs on the same connection, so it is part of what the write sees.
+    let excludedMeanwhile = false;
+    const racing = new Proxy(db as object, {
+      get(target, prop) {
+        const real = target as unknown as DB;
+        if (prop !== 'transaction') {
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        return (fn: (tx: DB) => Promise<unknown>) =>
+          real.transaction(async (tx) => {
+            const inner = tx as unknown as DB;
+            const txProxy = new Proxy(inner as object, {
+              get(t, p) {
+                if (p === 'update') {
+                  return (table: never) => {
+                    if ((table as unknown) !== bankTransactions) return inner.update(table);
+                    return {
+                      set: (patch: never) => ({
+                        where: (cond: never) => ({
+                          returning: async () => {
+                            if (!excludedMeanwhile) {
+                              excludedMeanwhile = true;
+                              await inner.update(bankTransactions).set({ excluded: true }).where(eq(bankTransactions.id, line.id));
+                            }
+                            return inner.update(table).set(patch).where(cond).returning();
+                          },
+                        }),
+                      }),
+                    };
+                  };
+                }
+                const value = Reflect.get(t, p);
+                return typeof value === 'function' ? value.bind(t) : value;
+              },
+            });
+            return fn(txProxy as unknown as DB);
+          });
+      },
+    });
+    const err = await categorize({ ...ctx, db: racing as unknown as DB }, { bankTransactionId: line.id, accountId: expenseId }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(excludedMeanwhile).toBe(true);
+    // Refused, and nothing of it stays: it used to succeed and leave the line excluded AND posted.
+    expect(err).toBeInstanceOf(ServiceError);
+    expect((err as ServiceError).code).toBe('CONFLICT');
+    expect((err as ServiceError).message).toMatch(/excluded/i);
+    const [after] = await db.select().from(bankTransactions).where(eq(bankTransactions.id, line.id));
+    expect(after.matched).toBe(false);
+    expect(after.matchedEntryId).toBeNull();
+    expect((await trialBalance(ctx)).balanced).toBe(true);
+  });
+
+  it('a rule does not post on its own to an account that was made inactive', async () => {
+    const [streaming] = await db
+      .insert(accounts)
+      .values({ companyId: ctx.companyId, code: '6400', name: 'Streaming', type: 'expense', subtype: 'operating_expenses' })
+      .returning();
+    const [line] = await db
+      .insert(bankTransactions)
+      .values({ companyId: ctx.companyId, bankAccountId, date: new Date('2025-05-02'), description: 'netflix.com', amount: '-15.49', matched: false })
+      .returning();
+    await createRule(ctx, { name: 'Netflix', matchField: 'description', matchOperator: 'contains', matchValue: 'netflix', setAccountId: streaming.id, priority: 4 });
+    await bulkApplyRules(ctx, bankAccountId);
+    const read = async () => (await db.select().from(bankTransactions).where(eq(bankTransactions.id, line.id)))[0];
+    expect((await read()).suggestedAccountId).toBe(streaming.id);
+
+    // The account is made inactive: the rule's line waits in review, suggestion kept.
+    await db.update(accounts).set({ isActive: false }).where(eq(accounts.id, streaming.id));
+    await categorizeSuggested(ctx, bankAccountId);
+    expect((await read()).matched).toBe(false);
+    expect((await read()).suggestedAccountId).toBe(streaming.id);
+
+    // Active again: it posts.
+    await db.update(accounts).set({ isActive: true }).where(eq(accounts.id, streaming.id));
+    await categorizeSuggested(ctx, bankAccountId);
+    expect((await read()).matched).toBe(true);
+  });
 });

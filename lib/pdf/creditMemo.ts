@@ -25,6 +25,8 @@ export interface CreditMemoPdfData {
     /** Portion refunded by check. */
     refunded?: string | number | null;
     memo?: string | null;
+    /** The customer's P.O. number (the template's P.O. Number field). */
+    poNumber?: string | null;
   };
   lines: SalesFormPdfLine[];
   /** salesar (B8): the memo's Customer Message. */
@@ -42,7 +44,7 @@ export async function renderCreditMemoPdf(data: CreditMemoPdfData, template?: Pd
         formType: 'credit_memo',
         company: data.company,
         currency: data.currency ?? undefined,
-        fields: { number: m.number, date: m.date },
+        fields: { number: m.number, date: m.date, poNumber: m.poNumber ?? null },
         parties: { billTo: [data.customerName, ...(data.billToLines ?? [])] },
         lines: data.lines.map((l) => ({ ...l, description: l.description || '—' })),
         totals: [
@@ -78,5 +80,7 @@ export async function renderCreditMemoPdf(data: CreditMemoPdfData, template?: Pd
     totals,
     message: data.customerMessage ?? null,
     note: data.memo.memo ? `Memo: ${data.memo.memo}` : null,
+    // The customer's P.O. number prints in the shipping band's P.O. NO. column.
+    shipping: data.memo.poNumber ? { poNumber: data.memo.poNumber } : null,
   });
 }

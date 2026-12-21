@@ -27,7 +27,7 @@ import { createInvoice } from './invoices';
 import { createCreditMemo, applyToInvoice, listCreditApplications, unapplyCreditApplication } from './creditMemos';
 import { receivePayment, recordBouncedCheck } from './payments';
 import { billRetainage } from './retainage';
-import { paySalesTax } from './liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { salesTaxLiabilityReport, salesTaxRevenueSummary } from './accountant/salesTaxLedger';
 import { allocate } from '@/lib/money';
 
@@ -231,7 +231,7 @@ describe('review4 sales tax', { timeout: 120_000 }, () => {
     await createInvoice(ctx, { customerId: c, date: d('2026-09-02'), taxRateId: combined, lines: [{ description: 'Goods', quantity: 1, rate: '1000' }] });
     const r = await salesTaxLiabilityReport(ctx, { to: new Date('2026-09-30T23:59:59.999Z') });
     const stateOwed = r.agencies.find((a) => a.agencyId === state)!.balance;
-    await paySalesTax(ctx, { amount: stateOwed, date: d('2026-09-20'), paymentAccountId: acct['1000'], agencyId: state });
+    await paySalesTaxForAgency(ctx, { amount: stateOwed, date: d('2026-09-20'), paymentAccountId: acct['1000'], agencyId: state });
     const after = await salesTaxLiabilityReport(ctx, { to: new Date('2026-09-30T23:59:59.999Z') });
     expect(after.agencies.find((a) => a.agencyId === state)!.balance).toBe('0.00');
     const [a2210] = await db.select().from(accounts).where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, '2210')));

@@ -181,7 +181,9 @@ describe('a protected company file is portable to a fresh install', () => {
     expect(format.isSealedManifest(m)).toBe(true);
     expect(m).toMatchObject({ formatVersion: 2, companyName: 'Marigold Bakery', fileId: 'fid-portable' });
     expect(m.encryption.slots.length).toBe(3);
-    expect(JSON.stringify(m)).not.toMatch(/pat/i); // no user names
+    // No user names. Whole words only: the key slots are random base64, where the three letters
+    // "pat" turn up by chance now and then (this failed about one full run in thirty).
+    expect(JSON.stringify(m)).not.toMatch(/\bPat( Owner)?\b(?![A-Za-z0-9+/=])/); // no user names
     const raw = fs.readFileSync(FILE);
     expect(raw.includes(Buffer.from(CUSTOMER))).toBe(false);
     expect(raw.includes(Buffer.from('Zebulon'))).toBe(false);

@@ -72,5 +72,11 @@ export const createCustomerSchema = customerFieldsSchema.extend({
 });
 export type CreateCustomerBody = z.infer<typeof createCustomerSchema>;
 
-export const updateCustomerSchema = customerFieldsSchema.partial();
+export const updateCustomerSchema = customerFieldsSchema.partial().extend({
+  /** Only `true`: making a customer inactive is the DELETE (it needs the right to delete). */
+  isActive: z
+    .literal(true)
+    .optional()
+    .describe('Send true to make an inactive customer active again. To make a customer inactive, use DELETE instead.'),
+});
 export type UpdateCustomerBody = z.infer<typeof updateCustomerSchema>;

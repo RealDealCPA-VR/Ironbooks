@@ -10,6 +10,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Camera, CheckCircle2, FileUp, Receipt, XCircle } from 'lucide-react';
 
+/** The file kinds the "Choose photos or PDFs" picker offers: the ones read on the computer. */
+const PHONE_PICKER_ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
+
 interface Status {
   companyName: string;
   expiresAt: string;
@@ -141,10 +144,13 @@ export default function MobileReceiptUploadPage() {
               aria-label="Take a photo of a receipt"
               onChange={(e) => send(e.target.files)}
             />
+            {/* No image/heic or image/heif here (gap audit F44-09): a HEIC photo is only stored,
+                not read, and Safari on an iPhone hands the page a JPEG copy of a library photo
+                when the page does not ask for HEIC, so the receipt arrives readable. */}
             <input
               ref={pickRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"
+              accept={PHONE_PICKER_ACCEPT}
               multiple
               className="sr-only"
               aria-label="Choose receipt photos or PDF files"

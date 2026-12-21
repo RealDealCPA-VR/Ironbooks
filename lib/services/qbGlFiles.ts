@@ -694,18 +694,31 @@ function placeLine(line: PdfLine, header: PdfItem[]): GridRow {
     const s = it.str.trim();
     if (!s) continue;
     current = it;
-    if (it.x < firstLeft - 2) {
-      put(0, s);
-      if (indent === undefined) indent = it.x;
-      continue;
-    }
+    // Amounts first, by their right edge: when the first column header is itself an amount
+    // column (a Trial Balance's "Debit", printed right-aligned over its figures), a figure wider
+    // than the header starts left of it, and the label test below took it for part of the
+    // account's name ("Checking 1,000.00" with the Debit column empty). Text at the far left
+    // never ends inside the amount columns, so labels are unaffected.
     if (numericCols.length && AMOUNT_TEXT.test(plainAmountText(s)) && it.right > numericZoneLeft) {
       // Amount columns are right-aligned: nearest header right edge wins.
       let best = numericCols[0];
       for (const c of numericCols) {
         if (Math.abs(c.h.right - it.right) < Math.abs(best.h.right - it.right)) best = c;
       }
-      put(best.i + 1, s);
+      // A right-aligned figure never starts past the right edge of its own header. A number that
+      // does, under a text header after it, belongs to that column: an Account Listing's
+      // "Accnt. #" (10100) beside "Balance Total" was read as part of the balance, and an open
+      // invoices report with an Amount column put the Open Balance figure under Amount too.
+      const inTextColumnAfter =
+        it.x >= best.h.right && header.some((h, i) => i > best.i && !NUMERIC_HEADERS.has(h.str.trim().toLowerCase()) && bounds[i] <= it.x + 0.5);
+      if (!inTextColumnAfter) {
+        put(best.i + 1, s);
+        continue;
+      }
+    }
+    if (it.x < firstLeft - 2) {
+      put(0, s);
+      if (indent === undefined) indent = it.x;
       continue;
     }
     // Text columns are left-aligned: the last header starting at/before the item.

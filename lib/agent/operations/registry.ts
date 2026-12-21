@@ -39,6 +39,7 @@ import {
   operationKey,
   type Availability,
   type BodyKind,
+  type ClassByInput,
   type ClassificationMap,
   type DryRunKind,
   type EffectKind,
@@ -206,6 +207,35 @@ function frozen<T>(list: readonly T[] | undefined): T[] {
   return Object.freeze([...(list ?? [])]) as T[];
 }
 
+const DRY_RUN_KINDS: readonly DryRunKind[] = ['transaction', 'preview', 'none'];
+
+/**
+ * The dry-run kinds a table names per value (ClassByInput.dryRuns), only those that may stand: a
+ * value the table classes, not as a read (a read has no dry run), and a kind that is one of the
+ * three. Anything else is left out, so that request goes by the operation's own dryRun (fail
+ * closed); classes/check.ts names it as a problem.
+ */
+function usableDryRuns(t: ClassByInput): Record<string, DryRunKind> | null {
+  if (!t.dryRuns || typeof t.dryRuns !== 'object') return null;
+  const out: Record<string, DryRunKind> = {};
+  for (const [value, kind] of Object.entries(t.dryRuns)) {
+    if (!Object.prototype.hasOwnProperty.call(t.classes, value) || READ_CLASSES.includes(t.classes[value])) continue;
+    if (kind && DRY_RUN_KINDS.includes(kind)) out[value] = kind;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function frozenClassByInput(t: ClassByInput): ClassByInput {
+  const dryRuns = usableDryRuns(t);
+  return Object.freeze({
+    from: t.from,
+    field: t.field,
+    classes: Object.freeze({ ...t.classes }),
+    otherwise: t.otherwise,
+    ...(dryRuns ? { dryRuns: Object.freeze(dryRuns) } : {}),
+  });
+}
+
 function makeOperation(
   id: string,
   method: HttpMethod,
@@ -231,6 +261,8 @@ function makeOperation(
     activity: area ? activityForRoute(pattern, method, area) : null,
     classified: !!c,
     class: cls,
+    // A frozen copy, as the rule above: what lowers a request's class must not be changed by a caller.
+    ...(c?.classByInput ? { classByInput: frozenClassByInput(c.classByInput) } : {}),
     describe: c?.describe ?? `Use ${method} ${pattern}`,
     availability: c?.availability ?? 'agent',
     why: c?.why ?? null,
@@ -248,6 +280,7 @@ function makeOperation(
     effects: frozen(c?.effects),
     countField: c?.countField ?? null,
     amountField: c?.amountField ?? null,
+    ...(c?.mayPost === true ? { mayPost: true } : {}),
     alwaysAsk: c?.alwaysAsk ?? false,
     bodySchema: c?.bodySchema ?? gen?.bodySchema ?? null,
     ...(gen?.bodyFields?.length ? { bodyFields: frozen(gen.bodyFields) } : {}),

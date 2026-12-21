@@ -3,7 +3,9 @@
  *                                     ({ status: 'done' | 'skipped', at, ... } or null).
  * POST /api/company/setup-interview — apply the EasyStep interview answers to the active company
  *                                     (lib/services/setupInterview.ts), or { skip: true } to
- *                                     record "Skip for now".
+ *                                     record "Skip for now". With { preview: true } beside the
+ *                                     answers it saves nothing and answers { summary, accounts }:
+ *                                     what Finish would save (the review screen).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
@@ -11,6 +13,7 @@ import { routeError } from '@/lib/routeErrors';
 import {
   applySetupInterview,
   getSetupInterview,
+  previewSetupInterview,
   setupInterviewSchema,
   skipSetupInterview,
 } from '@/lib/services/setupInterview';
@@ -34,6 +37,10 @@ export async function POST(req: NextRequest) {
     }
     const parsed = setupInterviewSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
+    // The review screen: what Finish would save to this company, nothing changed.
+    if (parsed.data.preview === true) {
+      return NextResponse.json(await previewSetupInterview(ctx, parsed.data));
+    }
     const result = await applySetupInterview(ctx, parsed.data);
     return NextResponse.json({
       summary: result.plan.summary,

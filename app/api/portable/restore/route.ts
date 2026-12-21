@@ -12,6 +12,10 @@
  *               from the restored folder — written by this server, so the books of a protected
  *               file are written encrypted with the key that travelled inside the portable file.
  *
+ * Instead of the bytes, the desktop shell names the file on this computer with a signed ticket
+ * (x-ironbooks-local-file, lib/net/localFile.ts): a portable file larger than one request may carry
+ * (MAX_REQUEST_BODY_MB) opens that way, up to 2 GB.
+ *
  * A portable file protected with a PASSWORD (filecrypto) needs it: header x-ironbooks-password
  * (base64url of its UTF-8 bytes — lib/net/archiveCredentials.ts), never in the URL. Without it
  * (or with a wrong one) the answer is 403 with details.passwordRequired (details.wrongPassword);
@@ -32,6 +36,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { readUploadOrLocalFile } from '@/lib/net/localFile';
 import { getServerContext } from '@/lib/context';
 import { resolveDataDir, withDamagedFileAccess } from '@/lib/db';
 import {
@@ -90,7 +95,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const arrayBuffer = await req.arrayBuffer();
+    // A file cut off on its way here says so, not "damaged" (lib/net/requestBody.ts); one the shell
+    // names is read from disk (lib/net/localFile.ts).
+    const arrayBuffer = await readUploadOrLocalFile(req, 'company file');
     if (!arrayBuffer.byteLength) {
       return NextResponse.json({ error: 'Request body is empty.', code: 'VALIDATION' }, { status: 400 });
     }

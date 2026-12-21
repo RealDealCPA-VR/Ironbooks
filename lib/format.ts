@@ -55,16 +55,3 @@ export function formatShortDate(value: string | Date | null | undefined): string
   const d = toDisplayDate(value);
   return d ? format(d, 'M/d/yyyy') : '—';
 }
-
-/**
- * Locale-formatted date with custom Intl options (e.g. { month: 'short', day: 'numeric',
- * year: 'numeric' }), same calendar-day handling. Em dash for null/empty/invalid input.
- */
-export function formatDateWith(
-  value: string | Date | null | undefined,
-  options: Intl.DateTimeFormatOptions,
-  locale = 'en-US',
-): string {
-  const d = toDisplayDate(value);
-  return d ? d.toLocaleDateString(locale, options) : '—';
-}

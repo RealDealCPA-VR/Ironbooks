@@ -20,7 +20,7 @@ import { translatePgErrors } from './pgErrors';
 import { installDriverErrors } from './driverErrors';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ServiceError } from '@/lib/services/errors';
-import { OPEN_BLOCKING, checkLedgerHealth, ensureLedgerGuards, type LedgerProblem } from './ledgerGuards';
+import { OPEN_BLOCKING, checkLedgerHealth, ensureLedgerGuards, neutralizeServerConfig, type LedgerProblem } from './ledgerGuards';
 import { CompanyFileInUseError, acquireDirLock, assertDirLockHeld, releaseDirLock } from './dirLock';
 import { refreshPlannerStats } from './plannerStats';
 import { assertNotSealed } from './sealed';
@@ -376,6 +376,9 @@ export function openDb(dataDir?: string): DbHandle {
   // every query, so bad input answers 4xx instead of 500 (lib/db/pgErrors.ts).
   let client: PGlite;
   try {
+    // The database reads its settings files from the folder as it starts, and a company file from
+    // someone else brings its own: keep only the ones initdb writes (lib/db/ledgerGuards.ts).
+    neutralizeServerConfig(dir);
     client = translatePgErrors(new PGlite(dir));
   } catch (err) {
     releaseDirLock(dir);
@@ -400,9 +403,9 @@ export function openDb(dataDir?: string): DbHandle {
     // every DB-stamped time came back hours early (and a day early just after midnight).
     // PGlite is a single session, so this holds for every query on the handle.
     await client.exec("SET TIME ZONE 'UTC'");
-    // Only migrate if a migrations folder has been generated. In early dev before
-    // `db:generate`, callers can use db:push instead. An installed app (BKA_MIGRATIONS_DIR set)
-    // without its migrations is broken: refuse, rather than run unmigrated / unguarded books.
+    // The migrations are the hand-written drizzle/NNNN_*.sql files (AGENTS.md), which a checkout
+    // always has. An installed app (BKA_MIGRATIONS_DIR set) without its migrations is broken:
+    // refuse, rather than run unmigrated / unguarded books.
     if (!fs.existsSync(MIGRATIONS_FOLDER) && process.env.BKA_MIGRATIONS_DIR) {
       throw new Error(`Ironbooks is missing its database upgrade files (${MIGRATIONS_FOLDER}). Reinstall Ironbooks.`);
     }

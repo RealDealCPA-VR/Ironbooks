@@ -52,9 +52,18 @@ async function handlePost(req: NextRequest) {
   }
 
   const status = await getFileLockStatus(db);
+  const origin = originFromHeaders(req.headers);
   // For "Forgot the file password?": an encrypted file is opened with its recovery key; any other
-  // file by an Admin signing in (/api/unlock/admin).
-  const recovery = status.enabled ? (sealed === 'key' || (await readProtection(db)) ? 'recovery-key' : 'admin') : undefined;
+  // file by an Admin signing in (/api/unlock/admin). Both only work on the computer that has the
+  // file open, so a teammate connected over the network is told to ask there ('host') instead of
+  // being offered a form that always ends in a refusal.
+  const recovery = status.enabled
+    ? origin.remote
+      ? 'host'
+      : sealed === 'key' || (await readProtection(db))
+        ? 'recovery-key'
+        : 'admin'
+    : undefined;
   // The unlock screen asks with an EMPTY password every time it loads (a file without a password
   // opens straight through). On a protected file that probe is not a guess: answer "protected"
   // without counting it, or a few page loads would lock the person out before they typed anything.
@@ -63,7 +72,6 @@ async function handlePost(req: NextRequest) {
   }
   // File-password guessing is rate-limited like sign-in (the file password is one shared secret,
   // so the "account" key is the file itself).
-  const origin = originFromHeaders(req.headers);
   const limiter = loginLimiter();
   const keys = attemptKeys('unlock', status.enabled ? 'file' : null, origin.addr);
   const weights = { [keys[keys.length - 1]]: GLOBAL_KEY_WEIGHT };

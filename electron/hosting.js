@@ -28,6 +28,10 @@
 //  - a request naming a host this proxy does not serve is refused (DNS rebinding);
 //  - connections from public internet addresses are dropped, and one device cannot hold more
 //    than a handful of the connection slots or keep a silent connection open;
+//  - a device that has not signed in cannot make the app server hold a large request body in
+//    memory: a body over 1 MB goes on only once the app server says the device has signed in (or,
+//    on the phone receipt link, that the link is good), and one over the app server's own limit
+//    is refused (BODY_LIMITS, uploadCheck);
 //  - redirects the app server aims at itself (http://localhost:<port>/unlock) are moved onto
 //    the address the teammate used (hostingCore.rewriteUpstreamLocation).
 //
@@ -72,7 +76,8 @@ const STRIP_REQUEST_HEADERS = [
 /**
  * Connection limits for every listener. Timeouts only cover what a well-behaved client finishes
  * at once: the request headers (and, over HTTPS, the TLS handshake before them). Request bodies
- * stream straight through to the app server (createProxyHandler pipes them), so a long backup or
+ * stream straight through to the app server (createProxyHandler pipes them, after the size and
+ * sign-in check of BODY_LIMITS), so a long backup or
  * receipt upload is bounded only by requestTimeout, as before; an idle keep-alive connection
  * between requests is Node's keepAliveTimeout, also as before.
  */
@@ -91,6 +96,138 @@ const LIMITS = {
 };
 
 const REFUSED_HOST_MESSAGE = 'This address is not served by the Ironbooks host. Use the address shown on the computer that has the company file open.';
+
+/**
+ * Request body sizes. Next.js copies a request body into memory, up to its own limit, before
+ * middleware.ts or any route has looked at who sent it (next.config.js
+ * middlewareClientMaxBodySize). So the proxy decides before it forwards a byte of a body:
+ *  - `max`: the most one request may carry, the app server's own limit (lib/net/requestBody.ts
+ *    MAX_REQUEST_BODY_BYTES; test/hostingBodyLimit.test.ts keeps the two equal). A larger body
+ *    would only arrive cut off, so it is refused at once.
+ *  - `unchecked`: the most a device may send before it has signed in. Every route that works
+ *    without a sign-in takes a small form (sign-in, unlock, password reset); the phone receipt
+ *    link takes a photo, and its link is checked instead (uploadCheck). A larger body, or one of
+ *    unknown length, goes on only once the app server says the device may send it.
+ */
+const BODY_LIMITS = {
+  max: 256 * 1024 * 1024,
+  unchecked: 1024 * 1024,
+};
+/** How long the app server has to say whether a device may send a large body. */
+const UPLOAD_CHECK_TIMEOUT_MS = 15_000;
+/** The phone receipt link's upload route (app/api/receipts/mobile/[token]): its token is the credential. */
+const PHONE_LINK_ROUTE = /^\/api\/receipts\/mobile\/[^/]+\/?$/;
+const JSON_TYPE = 'application/json; charset=utf-8';
+const NOT_RESPONDING = { ok: false, status: 502, type: 'text/plain; charset=utf-8', body: 'The Ironbooks host is not responding.' };
+/** What the app server itself answers a request with no valid sign-in (lib/context.ts; lib/client.ts isAuthError). */
+const SIGN_IN_FIRST = { ok: false, status: 403, type: JSON_TYPE, body: JSON.stringify({ error: 'Authentication required.', code: 'FORBIDDEN' }) };
+const COULD_NOT_CHECK = {
+  ok: false,
+  status: 503,
+  type: JSON_TYPE,
+  body: JSON.stringify({ error: 'The Ironbooks host could not check this sign-in just now. Try again in a moment.', code: 'INTERNAL' }),
+};
+
+/** What the request's headers say about its body: { bytes } when it has a length, { unknown: true } when it is chunked. */
+function declaredBody(headers) {
+  if (headers['transfer-encoding']) return { unknown: true };
+  const given = headers['content-length'];
+  if (given === undefined) return { bytes: 0 };
+  const n = Number(given);
+  return Number.isSafeInteger(n) && n >= 0 ? { bytes: n } : { unknown: true };
+}
+
+/** Too large to forward. The connection closes after it: the rest of such a body is not worth reading. */
+function tooLargeAnswer(max) {
+  const mb = Math.floor(max / (1024 * 1024));
+  return {
+    ok: false,
+    status: 413,
+    close: true,
+    type: JSON_TYPE,
+    body: JSON.stringify({
+      error:
+        `This is over ${mb} MB, more than the Ironbooks host accepts. ` +
+        'On the computer that holds the company file, open a large file in Ironbooks with File > Open or Restore Company instead.',
+      code: 'VALIDATION',
+    }),
+  };
+}
+
+/**
+ * Answer with the proxy's own words (or the app server's, relayed) and read the unsent body away
+ * without keeping it. The connection stays open while it is read, so the device (a browser still
+ * sending its upload) gets the answer rather than a dropped connection, unless `answer.close`.
+ */
+function answerInstead(req, res, answer) {
+  const headers = { 'content-type': answer.type, 'cache-control': 'no-store' };
+  if (answer.close) headers.connection = 'close';
+  if (answer.retryAfter) headers['retry-after'] = answer.retryAfter;
+  res.writeHead(answer.status, headers);
+  res.end(answer.body);
+  req.resume();
+}
+
+/**
+ * Ask the app server whether the device sending `req` may send a large body: it has signed in
+ * (GET /api/auth/me names a user), or, on the phone receipt link, the link is good (GET of the same
+ * link answers 200; otherwise its answer, such as "this link has expired", is what the phone gets).
+ * The question carries the same sanitized headers as the request (`headers`), never its body.
+ * Resolves { ok: true } or the answer to give instead.
+ */
+function uploadCheck(upstreamPort, req, headers) {
+  const pathname = String(req.url || '/').split('?')[0];
+  const phoneLink = PHONE_LINK_ROUTE.test(pathname);
+  const probe = { ...headers, accept: 'application/json' };
+  for (const h of ['content-length', 'transfer-encoding', 'content-type', 'expect', 'accept-encoding']) delete probe[h];
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (v) => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
+    const ask = http.request(
+      { host: '127.0.0.1', port: upstreamPort, method: 'GET', path: phoneLink ? pathname : '/api/auth/me', headers: probe },
+      (up) => {
+        const chunks = [];
+        let size = 0;
+        up.on('data', (c) => {
+          if (size > 64 * 1024) return;
+          chunks.push(c);
+          size += c.length;
+        });
+        up.on('error', () => settle(NOT_RESPONDING));
+        up.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (phoneLink) {
+            if (up.statusCode === 200) return settle({ ok: true });
+            return settle({
+              ok: false,
+              status: up.statusCode || 502,
+              type: up.headers['content-type'] || JSON_TYPE,
+              body: text,
+              retryAfter: up.headers['retry-after'],
+            });
+          }
+          // Any other answer is the app server failing, not a device that has not signed in: it
+          // must not send a teammate who has to the sign-in page.
+          if (up.statusCode !== 200) return settle(COULD_NOT_CHECK);
+          let user;
+          try {
+            user = JSON.parse(text);
+          } catch {
+            return settle(COULD_NOT_CHECK);
+          }
+          settle(user && typeof user === 'object' && user.id ? { ok: true } : SIGN_IN_FIRST);
+        });
+      },
+    );
+    ask.setTimeout(UPLOAD_CHECK_TIMEOUT_MS, () => ask.destroy(new Error('timed out')));
+    ask.on('error', () => settle(NOT_RESPONDING));
+    ask.end();
+  });
+}
 
 let launchProxySecret = null;
 /**
@@ -269,8 +406,11 @@ async function obtainTlsCert(certDir, log, dnsName, { protect = null, runCert = 
  * a request naming a host the proxy does not serve is answered 421 and never forwarded. With
  * `proxySecret` (this launch's, see proxySecret()), every forwarded request carries it; without
  * one, requests are forwarded as before (the app server then expects none).
+ * A request body over `bodyLimits.unchecked`, or of unknown length, is held (unread) until the app
+ * server says the device may send it (uploadCheck); one over `bodyLimits.max` is refused at once
+ * (BODY_LIMITS; tests pass smaller ones).
  */
-function createProxyHandler(upstreamPort, { secure, servesHost = null, onForward = null, proxySecret: stamp = null }) {
+function createProxyHandler(upstreamPort, { secure, servesHost = null, onForward = null, proxySecret: stamp = null, bodyLimits = BODY_LIMITS }) {
   return (req, res) => {
     if (servesHost && !servesHost(req)) {
       res.writeHead(421, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' });
@@ -299,28 +439,67 @@ function createProxyHandler(upstreamPort, { secure, servesHost = null, onForward
     headers['x-forwarded-proto'] = secure ? 'https' : 'http';
     if (req.headers.host) headers['x-forwarded-host'] = req.headers.host;
 
-    const upstream = http.request(
-      { host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers },
-      (up) => {
-        const outHeaders = { ...up.headers };
-        // The app server never answers with request headers; should anything ever echo this one
-        // back, it still does not reach the teammate.
-        delete outHeaders[core.PROXY_SECRET_HEADER];
-        if (outHeaders.location) {
-          outHeaders.location = core.rewriteUpstreamLocation(outHeaders.location, upstreamPort, {
-            secure,
-            host: req.headers.host,
-          });
-        }
-        res.writeHead(up.statusCode || 502, outHeaders);
-        up.pipe(res);
-      },
-    );
-    upstream.on('error', () => {
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
-      res.end('The Ironbooks host is not responding.');
-    });
-    req.pipe(upstream);
+    // `counted`: a body of unknown length, stopped once it passes bodyLimits.max.
+    const forward = (counted) => {
+      let refused = false;
+      const upstream = http.request(
+        { host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers },
+        (up) => {
+          const outHeaders = { ...up.headers };
+          // The app server never answers with request headers; should anything ever echo this one
+          // back, it still does not reach the teammate.
+          delete outHeaders[core.PROXY_SECRET_HEADER];
+          if (outHeaders.location) {
+            outHeaders.location = core.rewriteUpstreamLocation(outHeaders.location, upstreamPort, {
+              secure,
+              host: req.headers.host,
+            });
+          }
+          res.writeHead(up.statusCode || 502, outHeaders);
+          up.pipe(res);
+        },
+      );
+      upstream.on('error', () => {
+        if (refused) return;
+        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+        res.end('The Ironbooks host is not responding.');
+      });
+      if (counted) {
+        let seen = 0;
+        req.on('data', (chunk) => {
+          seen += chunk.length;
+          if (refused || seen <= bodyLimits.max) return;
+          refused = true;
+          req.unpipe(upstream);
+          upstream.destroy();
+          if (res.headersSent) res.destroy();
+          else answerInstead(req, res, tooLargeAnswer(bodyLimits.max));
+        });
+      }
+      req.pipe(upstream);
+    };
+
+    const body = declaredBody(req.headers);
+    if (!body.unknown && body.bytes > bodyLimits.max) {
+      answerInstead(req, res, tooLargeAnswer(bodyLimits.max));
+      return;
+    }
+    if (!body.unknown && body.bytes <= bodyLimits.unchecked) {
+      forward(false);
+      return;
+    }
+    // A large body (or one of unknown length) stays unread, in the connection, while the app server
+    // is asked about the device sending it: nothing of it reaches the app server, which would copy
+    // it into memory before any sign-in check, unless the device may send it.
+    uploadCheck(upstreamPort, req, headers)
+      .then((verdict) => {
+        if (req.destroyed || req.socket.destroyed) return;
+        if (verdict.ok) forward(Boolean(body.unknown));
+        else answerInstead(req, res, verdict);
+      })
+      .catch(() => {
+        if (!res.headersSent) answerInstead(req, res, NOT_RESPONDING);
+      });
   };
 }
 
@@ -616,4 +795,5 @@ module.exports = {
   openListeners,
   refreshLanListeners,
   LIMITS,
+  BODY_LIMITS,
 };

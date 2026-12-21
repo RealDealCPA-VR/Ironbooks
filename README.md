@@ -9,7 +9,7 @@
 **QuickBooks Desktop Enterprise power. Your machine. Your AI. No subscription. Ever.**
 
 ![license](https://img.shields.io/badge/license-MIT-green)
-![tests](https://img.shields.io/badge/tests-9%2C100%2B%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-13%2C300%2B%20passing-brightgreen)
 ![signed](https://img.shields.io/badge/Windows%20installer-signed-success)
 ![local-first](https://img.shields.io/badge/data-100%25%20local-success)
 ![AI](https://img.shields.io/badge/AI-local%20first-purple)
@@ -39,7 +39,7 @@ on file. Nothing leaves your computer unless you switch it on.
 <td align="center" width="25%"><h3>$0</h3>No seats, no tiers,<br>no renewal date</td>
 <td align="center" width="25%"><h3>1 file</h3>Your whole company,<br>yours to copy and keep</td>
 <td align="center" width="25%"><h3>0 clouds</h3>Works with the<br>network cable unplugged</td>
-<td align="center" width="25%"><h3>9,100+</h3>Automated tests guarding<br>every dollar</td>
+<td align="center" width="25%"><h3>13,300+</h3>Automated tests guarding<br>every dollar</td>
 </tr>
 </table>
 
@@ -130,7 +130,7 @@ transfers · no bank connection, ever
 
 ### 📦 Inventory
 FIFO & average cost · assemblies · landed cost · sites & transfers ·
-units of measure · reorder points · **Inventory Center**
+units of measure (forms take the base unit) · reorder points · **Inventory Center**
 
 ### 👥 Payroll (after-the-fact)
 Social Security wage base & withholding **by year** · mid-year YTD setup ·
@@ -177,7 +177,10 @@ transactions · reminders · calendar · Lead Center · Doc Center · letters & 
 - **Errors that come with a Fix button.** "Debits are $40 more than credits. Add $40 to line 3?"
 - **Numbers that explain themselves.** Hover to see what a figure is made of, click to drill
   down, and ask **"Why did this number change?"**
-- **Undo for 30 seconds** after any save, void or delete. Everyone needs it once.
+- **Undo for 30 seconds** after you save, void or delete an invoice, sales receipt, credit memo,
+  customer payment, deposit, bill, bill payment, check, card charge, vendor credit, transfer,
+  journal entry or expense report, save an estimate or purchase order, or add, change or make
+  inactive a customer, vendor, item or account. Everyone needs it once.
 
 **The busywork does itself**
 - **Bank statements with no bank connection.** PDF, scan, phone photo, Excel or CSV. Offline OCR
@@ -244,7 +247,7 @@ starts from the other end: the model comes to your books.
 |---|:---:|---|
 | This computer (Ollama, LM Studio, any OpenAI-compatible server) | ✅ | Nothing |
 | Your LAN or **Tailscale tailnet** | ✅ | Nothing beyond your own network |
-| A cloud provider | Opt-in per company | Only the prompt, with **SSNs, TINs and account numbers redacted** |
+| A cloud provider | Opt-in per company | The question and the figures from your books it needs (report and ledger results, the lines it categorizes or reviews), with **names, SSNs, TINs and account numbers redacted**. Never the company file |
 
 **Bring your own AI. No API key needed.** Company > AI & Automation offers two choices up front:
 
@@ -262,7 +265,8 @@ OpenAI-compatible server) are available with an API key, billed by the service p
 
 What it does for you: learns how you categorize, drafts journal entries for **your approval**,
 picks an account for a payee it has never seen and says why, and reviews the books for
-unbalanced, duplicate or miscategorized entries. **It suggests. You decide.**
+unbalanced or duplicate entries, missing descriptions and unusually large amounts. **It
+suggests. You decide.**
 [`PRIVACY.md`](./PRIVACY.md) lists exactly what can leave the machine, and the switch for each.
 
 **Bring your own agent, too.** An Admin can let an outside AI agent (Claude Code, Claude Desktop,
@@ -297,19 +301,22 @@ Found a weakness? Please report it privately: [`SECURITY.md`](./SECURITY.md).
 
 **Just want to use it?**
 [Download the Windows installer](https://github.com/RealDealCPA-VR/Ironbooks/releases/latest)
-(`Ironbooks-Setup-x.y.z.exe`, or the portable `Ironbooks-x.y.z.exe` that needs no install). It
-keeps itself up to date, and asks before it does. Then follow
+(`Ironbooks-Setup-x.y.z.exe`, or the portable `Ironbooks-x.y.z.exe` that needs no install). The
+installed app keeps itself up to date, and asks before it does; the portable file is not updated in
+place, so download the new one to move to a new version. Then follow
 [**Start here**](./docs/START-HERE.md): open a company, connect your AI, first week. More in
 [`INSTALL.md`](./INSTALL.md).
 
-**Build it yourself** (also the route for macOS and Linux today):
+**Build it yourself** (also the route for macOS and Linux today: only Windows builds are released
+and tested, so a Mac or Linux build is untested and does not update itself; see
+[`INSTALL.md`](./INSTALL.md#macos-and-linux-build-it-yourself)):
 
 ```bash
 npm install --legacy-peer-deps
 
 npm run dev            # web/dev mode → http://localhost:3000
 npm run electron:dev   # desktop shell (with `npm run dev` running in another terminal)
-npm run desktop:dist   # build installers for Windows / macOS / Linux
+npm run desktop:dist   # build installers in release/ for the system you run it on
 ```
 
 More: [`docs/agents`](./docs/agents/README.md) (where things live) · [`DESKTOP.md`](./DESKTOP.md) ·
@@ -333,7 +340,7 @@ straight to the screen.
 Because it does.
 
 ```bash
-npm test          # 850 files · 9,100+ tests: unit, integration, adversarial
+npm test          # 1,200+ files · 13,300+ tests: unit, integration, adversarial
 npm run typecheck # tsc --noEmit
 npm run build     # Next standalone production build
 ```
@@ -341,7 +348,8 @@ npm run build     # Next standalone production build
 Every feature area was built by a **doer**, attacked by an **independent adversarial tester** and
 signed off by a **reviewer**. The tests prove that the trial balance and balance sheet stay
 balanced and each subledger matches its control account after every operation. They also cover
-closing-date rules, permissions, rollback and hostile files. End-to-end tests drive the packaged
+closing-date rules, permissions, rollback and hostile files. Screen tests run the real screens in a
+hidden Electron window and press real keys. End-to-end tests drive the packaged
 app itself, single-user and multi-user. On a busy machine, run `npx vitest run --maxWorkers=3`.
 
 ## 🏗 Under the hood

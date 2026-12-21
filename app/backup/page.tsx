@@ -18,6 +18,7 @@ import { BackupCenter, type BackupHistoryRow } from '@/components/BackupCenter';
 import { BackupPreviewModal, type BackupPreviewDto } from '@/components/BackupPreviewModal';
 import { notifyBackupChanged } from '@/components/BackupStatus';
 import { CredentialsModal, credentialHeaders, type ArchiveCredentialsInput } from '@/components/FileProtection';
+import { LOCAL_FILE_HEADER, MAX_REQUEST_BODY_BYTES, tooLargeToSendText } from '@/lib/net/requestBody';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -84,8 +85,21 @@ async function downloadResponse(res: Response, fallbackName: string) {
 
 interface PendingBackupBridge {
   backup?: {
-    takePending?: (token: string) => Promise<{ name: string; data?: ArrayBuffer; error?: string } | null>;
+    takePending?: (token: string) => Promise<{ name: string; ticket?: string; data?: ArrayBuffer; error?: string } | null>;
   };
+}
+
+/**
+ * A backup to restore: a file picked on this page (its bytes are sent), or one the desktop shell
+ * names by a ticket, which this computer's server reads from disk (lib/net/localFile.ts) — so a
+ * backup larger than one request may carry restores too.
+ */
+type BackupSource = File | { name: string; ticket: string };
+
+/** What a preview or restore request carries for the backup. */
+async function backupRequestParts(source: BackupSource): Promise<{ body?: ArrayBuffer; headers: Record<string, string> }> {
+  if (source instanceof File) return { body: await source.arrayBuffer(), headers: { 'Content-Type': 'application/octet-stream' } };
+  return { headers: { [LOCAL_FILE_HEADER]: source.ticket } };
 }
 
 /**
@@ -93,7 +107,7 @@ interface PendingBackupBridge {
  * while a company is open): the desktop shell hands it over once, for the token in ?restore=, and
  * it goes through the same preview and confirmation as a file picked on this page.
  */
-function PendingBackupRestore({ onFile }: { onFile: (file: File) => void }) {
+function PendingBackupRestore({ onFile }: { onFile: (source: BackupSource) => void }) {
   const token = useSearchParams().get('restore');
   useEffect(() => {
     if (!token) return;
@@ -102,11 +116,13 @@ function PendingBackupRestore({ onFile }: { onFile: (file: File) => void }) {
     take(token)
       .then((r) => {
         if (!r) return; // already taken (the token works once)
-        if (r.error || !r.data) {
+        if (r.error || !(r.ticket || r.data)) {
           toast(r.error ?? 'The backup file could not be read.', 'danger');
           return;
         }
-        onFile(new File([r.data], r.name));
+        // The installed app names the file (any size up to 2 GB); a development build hands over
+        // its bytes (`next dev` cannot check a ticket).
+        onFile(r.ticket ? { name: r.name, ticket: r.ticket } : new File([r.data!], r.name));
       })
       .catch(() => toast('The backup file could not be read.', 'danger'));
   }, [token, onFile]);
@@ -161,7 +177,7 @@ export default function BackupPage() {
 
   // ---- Full restore: preview (look inside the backup) then confirm ----
   const [restoreModalOpen, setRestoreModalOpen] = useState(false);
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingFile, setPendingFile] = useState<BackupSource | null>(null);
   const [pendingVersion, setPendingVersion] = useState<BackupHistoryRow | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [preview, setPreview] = useState<BackupPreviewDto | null>(null);
@@ -333,17 +349,26 @@ export default function BackupPage() {
   }
 
   // A backup file to restore (picked here, or handed over by the desktop shell): preview first.
-  const startFromFile = useCallback((file: File) => {
-    setPendingFile(file);
+  const startFromFile = useCallback((source: BackupSource) => {
+    setPendingFile(source);
     setPendingVersion(null);
     credsRef.current = null;
+    // Picked here and larger than one request may carry: it would arrive cut off, so say how to
+    // open it instead of sending it.
+    if (source instanceof File && source.size > MAX_REQUEST_BODY_BYTES) {
+      setPreview(null);
+      setPreviewLoading(false);
+      setRestoreModalOpen(true);
+      setPreviewError(tooLargeToSendText('backup'));
+      return;
+    }
     void startPreview(async () => {
-      const body = await file.arrayBuffer();
+      const { body, headers } = await backupRequestParts(source);
       return withCredentials((h) =>
         fetch('/api/backups/preview', {
           method: 'POST',
           body,
-          headers: { 'Content-Type': 'application/octet-stream', ...h },
+          headers: { ...headers, ...h },
         }),
       );
     });
@@ -367,11 +392,16 @@ export default function BackupPage() {
 
   async function handleRestoreConfirm() {
     if (!pendingFile && !pendingVersion) return;
+    if (!pendingVersion && pendingFile instanceof File && pendingFile.size > MAX_REQUEST_BODY_BYTES) {
+      toast(tooLargeToSendText('backup'), 'danger');
+      return;
+    }
     setRestoring(true);
     try {
       // Same restore path as always (integrity checks, safety copy, single-user mode); a version
-      // from the history is read by the server from its own backup folder.
-      const fileBody = pendingVersion ? null : await pendingFile!.arrayBuffer();
+      // from the history is read by the server from its own backup folder, and a backup the desktop
+      // shell named from this computer's disk.
+      const file = pendingVersion ? null : await backupRequestParts(pendingFile!);
       const res = await withCredentials((h) =>
         pendingVersion
           ? fetch('/api/backups/restore', {
@@ -381,8 +411,8 @@ export default function BackupPage() {
             })
           : fetch('/api/backup', {
               method: 'POST',
-              body: fileBody,
-              headers: { 'Content-Type': 'application/octet-stream', ...h },
+              body: file!.body,
+              headers: { ...file!.headers, ...h },
             }),
       );
 
@@ -474,7 +504,21 @@ export default function BackupPage() {
     if (!archiveToRestore || archiveConfirmText !== 'RESTORE') return;
     setRestoringArchive(true);
     try {
-      const result = await api.post<{ notices?: string[] }>('/api/condense/archives', { id: archiveToRestore.id });
+      // An archive copy written before a restore brought in another company file's key is
+      // protected with that file's passwords: ask for them, as the other restores here do.
+      credsRef.current = null;
+      const res = await withCredentials((h) =>
+        fetch('/api/condense/archives', {
+          method: 'POST',
+          body: JSON.stringify({ id: archiveToRestore.id }),
+          headers: { 'Content-Type': 'application/json', ...h },
+        }),
+      );
+      const result = (await res.json().catch(() => ({}))) as { error?: string; notices?: string[] };
+      if (!res.ok) {
+        toast(result?.error ?? 'The archive copy could not be restored.', 'danger');
+        return;
+      }
       toast(
         `Archive copy from ${new Date(archiveToRestore.createdAt).toLocaleDateString('en-US')} restored — ` +
           'the full transaction detail is back. Reloading…',
@@ -484,8 +528,8 @@ export default function BackupPage() {
       setArchiveToRestore(null);
       setArchiveConfirmText('');
       setTimeout(() => window.location.reload(), 1200);
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'The archive copy could not be restored.', 'danger');
+    } catch {
+      toast('The archive copy could not be restored.', 'danger');
     } finally {
       setRestoringArchive(false);
     }
@@ -500,21 +544,6 @@ export default function BackupPage() {
       <Suspense fallback={null}>
         <PendingBackupRestore onFile={startFromFile} />
       </Suspense>
-      <CredentialsModal
-        open={Boolean(credPrompt)}
-        mode="credentials"
-        title="Protected backup"
-        message={credPrompt?.message ?? ''}
-        error={credPrompt?.error}
-        onSubmit={(c) => {
-          credPrompt?.resolve(c);
-          setCredPrompt(null);
-        }}
-        onCancel={() => {
-          credPrompt?.resolve(null);
-          setCredPrompt(null);
-        }}
-      />
       <main className="min-h-screen bg-offwhite p-8 font-sans">
         <PageHeader title="Backup & Restore" icon={ArchiveRestore} />
 
@@ -946,6 +975,24 @@ export default function BackupPage() {
           </div>
         </Modal>
       </main>
+      {/* After every other window on the page: it opens over the restore or archive confirmation
+          that asked for it, and dialogs of the same layer paint in page order, so placed first it
+          was hidden beneath that window. */}
+      <CredentialsModal
+        open={Boolean(credPrompt)}
+        mode="credentials"
+        title="Protected backup"
+        message={credPrompt?.message ?? ''}
+        error={credPrompt?.error}
+        onSubmit={(c) => {
+          credPrompt?.resolve(c);
+          setCredPrompt(null);
+        }}
+        onCancel={() => {
+          credPrompt?.resolve(null);
+          setCredPrompt(null);
+        }}
+      />
     </>
   );
 }

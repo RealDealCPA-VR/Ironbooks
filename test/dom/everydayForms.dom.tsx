@@ -13,7 +13,7 @@ import DepositsPage from '@/app/deposits/page';
 import CreditMemosPage from '@/app/credit-memos/page';
 import SalesReceiptsPage from '@/app/sales-receipts/page';
 import { Toaster } from '@/components/ui';
-import { $, button, check, click, domTest, equal, mount, press, runDomTests, settle, stubFetch, textOf, unmount, until, type FetchCall } from './kit';
+import { $, $$, button, check, click, domTest, equal, mount, press, runDomTests, settle, stubFetch, textOf, unmount, until, type FetchCall } from './kit';
 import { atLocalTime } from './clock';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -169,6 +169,162 @@ domTest('Invoice: a new date moves the terms due date; an Item not on the list i
   });
 });
 
+domTest('Invoice: a bundle expands on its own line even when a line above it was removed while it loaded', async () => {
+  const BUNDLE = id(201);
+  const invoice = {
+    id: INV,
+    invoiceNumber: 1001,
+    refNumber: '1001',
+    customerId: CUST,
+    date: '2026-11-16T00:00:00.000Z',
+    dueDate: '2026-12-16T00:00:00.000Z',
+    terms: 'Net 30',
+    total: '150.00',
+    balanceDue: '150.00',
+    status: 'open',
+  };
+  const line = (n: number, itemId: string | null, name: string, rate: string) => ({
+    id: id(n),
+    itemId,
+    itemName: itemId ? name : '',
+    itemType: itemId ? 'service' : null,
+    unitOfMeasure: null,
+    description: name,
+    quantity: '1',
+    rate,
+    taxable: false,
+    jobId: null,
+  });
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  stubFetch({
+    'GET /api/invoices': [invoice],
+    [`GET /api/invoices/${INV}`]: {
+      ...invoice,
+      taxRateId: null,
+      classId: null,
+      discount: '0',
+      discountType: null,
+      currency: null,
+      exchangeRate: null,
+      memo: null,
+      customFields: null,
+      lines: [line(100, ITEM, 'Consulting', '100'), line(101, null, 'Travel', '50')],
+    },
+    // The bundle's parts arrive late: the list of lines changes in the meantime.
+    [`GET /api/items/${BUNDLE}/components`]: async () => {
+      await gate;
+      return {
+        components: [
+          { componentItemId: id(202), name: 'Hammer', type: 'non_inventory', unitOfMeasure: null, description: 'Hammer', quantity: '1', salesPrice: '20', taxable: false },
+          { componentItemId: id(203), name: 'Nails', type: 'non_inventory', unitOfMeasure: null, description: 'Nails', quantity: '2', salesPrice: '5', taxable: false },
+        ],
+      };
+    },
+    'GET /api/customers': customers,
+    'GET /api/email/status': { configured: false },
+    'GET /api/items': { items: [...items, { id: BUNDLE, name: 'Starter Kit', type: 'bundle', salesPrice: null, taxable: false, isActive: true }] },
+    'GET /api/tax-rates': [],
+    'GET /api/classes': [],
+    'GET /api/jobs': [],
+    'GET /api/terms/compute': termsCompute,
+    'GET /api/preferences': { company: {}, my: {} },
+  });
+  await mount(
+    <>
+      <InvoicesPage />
+      <Toaster />
+    </>,
+  );
+  await click(await until(() => button(/Edit/, document.querySelector('table') ?? document), 'the row Edit button'), 'Edit invoice');
+  await until(() => textOf().includes('Edit Invoice #1001'), 'the invoice opens');
+  // The Item box of each line, top to bottom (a blank line may follow the last one).
+  const lineItems = () =>
+    $$<HTMLInputElement>('input[aria-label]', dialog() ?? document)
+      .filter((f) => /^Line \d+ item$/.test(f.getAttribute('aria-label') ?? ''))
+      .map((f) => f.value);
+  await until(() => lineItems()[0] === 'Consulting', 'the saved lines');
+
+  // Line 2 becomes a bundle; before its parts arrive, line 1 is removed.
+  await setField(field('Line 2 item'), 'Starter Kit', 'the bundle on line 2');
+  await click($('[aria-label="Remove line"]', dialog() ?? document), 'Remove line 1');
+  await until(() => !lineItems().includes('Consulting'), 'line 1 removed');
+  release();
+  await until(() => lineItems().includes('Nails'), 'the bundle parts');
+  // The bundle's own line (now the first) became its parts. With the line number remembered
+  // from before the removal, the parts went in one line lower and the bundle line stayed.
+  equal(JSON.stringify(lineItems().slice(0, 2)), JSON.stringify(['Hammer', 'Nails']), 'the first lines after the bundle expanded');
+  check(!lineItems().includes('Starter Kit'), 'no bundle line is left');
+  await unmount();
+});
+
+domTest('Invoice: a slow answer for an invoice opened first does not replace the one opened after it', async () => {
+  const OTHER = id(301);
+  const listed = (invId: string, n: number) => ({
+    id: invId,
+    invoiceNumber: n,
+    refNumber: String(n),
+    customerId: CUST,
+    date: '2026-11-16T00:00:00.000Z',
+    dueDate: '2026-12-16T00:00:00.000Z',
+    terms: 'Net 30',
+    total: '100.00',
+    balanceDue: '100.00',
+    status: 'open',
+  });
+  const detail = (invId: string, n: number) => ({
+    ...listed(invId, n),
+    taxRateId: null,
+    classId: null,
+    discount: '0',
+    discountType: null,
+    currency: null,
+    exchangeRate: null,
+    memo: null,
+    customFields: null,
+    lines: [
+      { id: id(n), itemId: ITEM, itemName: 'Consulting', itemType: 'service', unitOfMeasure: null, description: 'Consulting', quantity: '1', rate: '100', taxable: false, jobId: null },
+    ],
+  });
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  stubFetch({
+    'GET /api/invoices': [listed(INV, 1001), listed(OTHER, 1002)],
+    // Invoice 1001 answers late, after 1002 was asked for and shown.
+    [`GET /api/invoices/${INV}`]: async () => {
+      await gate;
+      return detail(INV, 1001);
+    },
+    [`GET /api/invoices/${OTHER}`]: detail(OTHER, 1002),
+    'GET /api/customers': customers,
+    'GET /api/email/status': { configured: false },
+    'GET /api/items': { items },
+    'GET /api/tax-rates': [],
+    'GET /api/classes': [],
+    'GET /api/jobs': [],
+    'GET /api/terms/compute': termsCompute,
+    'GET /api/preferences': { company: {}, my: {} },
+  });
+  await mount(
+    <>
+      <InvoicesPage />
+      <Toaster />
+    </>,
+  );
+  const editOf = (n: number) => {
+    const row = $$('table tbody tr').find((r) => textOf(r).includes(String(n)));
+    return row ? button(/Edit/, row) : null;
+  };
+  await click(await until(() => editOf(1001), 'the Edit button of 1001'), 'Edit 1001');
+  await click(await until(() => editOf(1002), 'the Edit button of 1002'), 'Edit 1002');
+  await until(() => textOf().includes('Edit Invoice #1002'), 'invoice 1002 opens');
+  release();
+  await settle(300);
+  check(textOf().includes('Edit Invoice #1002'), 'still invoice 1002');
+  check(!textOf().includes('Edit Invoice #1001'), 'the late answer for 1001 did not take the form over');
+  await unmount();
+});
+
 // ---------------------------------------------------------------------------
 // Enter Bills
 // ---------------------------------------------------------------------------
@@ -226,6 +382,75 @@ domTest('Bill: Enter on the last line adds a blank line, and the bill still save
     equal((body(patch).lines as unknown[]).length, 1, 'the blank line is not sent');
     await unmount();
   });
+});
+
+domTest('Bill: Void says so when a line was already billed to a customer', async () => {
+  const bill = (billId: string, billNumber: string) => ({
+    id: billId,
+    vendorId: VENDOR,
+    billNumber,
+    date: '2026-11-10T00:00:00.000Z',
+    dueDate: null,
+    total: '1200.00',
+    amountPaid: '0',
+    amountCredited: '0',
+    balanceDue: '1200.00',
+    status: 'open',
+    memo: null,
+    terms: null,
+    classId: null,
+  });
+  const PLAIN = id(401);
+  const line = (n: number, billedInvoiceId: string | null) => ({
+    id: id(n),
+    accountId: RENT,
+    itemId: null,
+    description: 'Materials',
+    quantity: '1',
+    amount: '600.00',
+    classId: null,
+    customerId: billedInvoiceId ? CUST : null,
+    jobId: null,
+    billedInvoiceId,
+  });
+  stubFetch({
+    'GET /api/bills': [bill(BILL, 'B-1'), bill(PLAIN, 'B-2')],
+    [`GET /api/bills/${BILL}`]: { ...bill(BILL, 'B-1'), lines: [line(410, INV), line(411, INV)] },
+    [`GET /api/bills/${PLAIN}`]: { ...bill(PLAIN, 'B-2'), lines: [line(412, null)] },
+    'GET /api/vendors': [{ id: VENDOR, displayName: 'Landlord LLC', isActive: true }],
+    'GET /api/accounts': [
+      { id: BANK, code: '1000', name: 'Checking', type: 'asset', subtype: 'checking', isActive: true },
+      { id: RENT, code: '6100', name: 'Rent', type: 'expense', subtype: 'operating_expenses', isActive: true },
+    ],
+    'GET /api/items': { items: [] },
+    'GET /api/classes': [],
+    'GET /api/preferences': { company: {}, my: {} },
+  });
+  await mount(
+    <>
+      <BillsPage />
+      <Toaster />
+    </>,
+  );
+  const voidOf = (number: string) => {
+    const row = $$('table tbody tr').find((r) => textOf(r).includes(number));
+    return row ? button('Void', row) : null;
+  };
+  const question = () => $$('[role="dialog"], [role="alertdialog"]').find((d) => textOf(d).includes('Void bill')) ?? null;
+
+  await click(await until(() => voidOf('B-1'), 'the Void button of B-1'), 'Void B-1');
+  const asked = await until(question, 'the Void question');
+  await until(() => textOf(asked).includes('2 lines of this bill were already billed to a customer on an invoice'), 'the billed-lines warning');
+  check(textOf(asked).includes('Voiding the bill does not change that invoice'), 'it says the invoice stays');
+  await click(button('Cancel', asked), 'Cancel');
+
+  // A bill with nothing billed: the plain question.
+  await click(await until(() => voidOf('B-2'), 'the Void button of B-2'), 'Void B-2');
+  const plain = await until(question, 'the Void question again');
+  await settle(200);
+  check(textOf(plain).includes('#B-2'), 'the question is about B-2');
+  check(!textOf(plain).includes('already billed to a customer'), 'no warning for a bill with nothing billed');
+  await unmount();
 });
 
 // ---------------------------------------------------------------------------

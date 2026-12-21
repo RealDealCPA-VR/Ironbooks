@@ -1,6 +1,9 @@
 /**
- * GET  /api/tax-agencies  — list sales-tax agencies
+ * GET  /api/tax-agencies  — list sales-tax agencies, inactive ones too (isActive false; pick-lists
+ *                           leave those out themselves)
  * POST /api/tax-agencies  — create an agency ({name, liabilityAccountId?})
+ * Renaming, the liability account and inactive are PATCH /api/tax-agencies/:id; deleting an
+ * unused agency is DELETE there.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

@@ -19,7 +19,7 @@
  */
 import { and, eq, inArray } from 'drizzle-orm';
 import type Decimal from 'decimal.js';
-import { bills, customers, invoices, paymentsReceived } from '@/lib/db/schema';
+import { bills, creditMemos, customers, invoices, paymentsReceived } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
 import type { CellValue, StdColumn, StdReport, StdRow } from '@/lib/reports/types';
 import type { ReportParams } from '@/lib/validation/reports';
@@ -29,6 +29,7 @@ import { getPreferences } from './company';
 import { apAgingDetail, arAgingDetail, type AgingDetailRow } from './reportsExtra';
 import { customerNames, dayStr, entryIdsForSourceRefs, fmtDay, resolveAsOf, stdHref } from './reportEngine';
 import { nameTypeFilter } from './reportTypeFilters';
+import { classFilterSet } from './classTree';
 
 const amt = (v: Decimal) => toAmountString(v);
 const DAY_MS = 86_400_000;
@@ -175,7 +176,21 @@ export async function openItems(
       }
     }
   }
-  if (p.classId) rows = rows.filter((r) => extra.get(r.docId)?.classId === p.classId);
+  // A credit memo has a class of its own. Only invoices and bills were looked up, so with a Class
+  // filter every credit memo fell out and the class's customers showed as owing more than they do.
+  // (A payment or a vendor credit carries no class: those still drop out under a Class filter.)
+  const memoIds = side === 'ar' ? rows.filter((r) => r.docType === 'credit_memo').map((r) => r.docId) : [];
+  for (let i = 0; i < memoIds.length; i += 2000) {
+    for (const d of await ctx.db
+      .select({ id: creditMemos.id, classId: creditMemos.classId })
+      .from(creditMemos)
+      .where(and(eq(creditMemos.companyId, ctx.companyId), inArray(creditMemos.id, memoIds.slice(i, i + 2000))))) {
+      extra.set(d.id, { terms: null, po: null, classId: d.classId });
+    }
+  }
+  // A class takes in its subclasses (QB), as the ledger reports do.
+  const inClass = await classFilterSet(ctx, p.classId);
+  if (inClass) rows = rows.filter((r) => inClass.has(extra.get(r.docId)?.classId ?? ''));
 
   // QuickZoom: the posted entry of each document.
   const refs = rows.map((r) => (SOURCE_PREFIX[r.docType] ? `${SOURCE_PREFIX[r.docType]}:${r.docId}` : ''));

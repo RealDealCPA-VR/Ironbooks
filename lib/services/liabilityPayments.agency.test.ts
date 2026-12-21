@@ -3,7 +3,7 @@
  *
  *  - salesTaxLiabilityByAgency allocates collected invoice tax to agencies via
  *    combined-rate components and nets payments stamped "tax_agency:<id>".
- *  - paySalesTax always debits 2200 Sales Tax Payable, where the sales credited the tax — also
+ *  - Pay Sales Tax always debits 2200 Sales Tax Payable, where the sales credited the tax — also
  *    for an agency with its own liabilityAccountId (review4: debiting that account left it
  *    negative and 2200 overstated, since invoices never post there).
  *  - createTaxAgency rejects viewer contexts without persisting a row, and
@@ -26,7 +26,8 @@ import { createAccount } from './accounts';
 import { trialBalance } from './reports';
 import { createTaxAgency, createTaxRate } from './salesTax';
 import { setComponents } from './combinedTax';
-import { paySalesTax, salesTaxLiabilityByAgency } from './liabilityPayments';
+import { salesTaxLiabilityByAgency } from './liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { createInvoice } from './invoices';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-liability-agency');
@@ -110,8 +111,8 @@ describe('Pay Sales Tax — per-agency liability tracking', () => {
     expect(city.liabilityAccountId).toBeNull();
   });
 
-  it('paySalesTax debits 2200 (where the tax was credited) even when the agency has its own account', async () => {
-    const entry = await paySalesTax(ctx, {
+  it('Pay Sales Tax debits 2200 (where the tax was credited) even when the agency has its own account', async () => {
+    const entry = await paySalesTaxForAgency(ctx, {
       amount: '40.00',
       date: new Date('2026-04-20T12:00:00.000Z'),
       paymentAccountId: acct['1000'],
@@ -133,7 +134,7 @@ describe('Pay Sales Tax — per-agency liability tracking', () => {
   });
 
   it('falls back to 2200 for agencies without a liability account', async () => {
-    const entry = await paySalesTax(ctx, {
+    const entry = await paySalesTaxForAgency(ctx, {
       amount: '20.00',
       date: new Date('2026-04-21T12:00:00.000Z'),
       paymentAccountId: acct['1000'],

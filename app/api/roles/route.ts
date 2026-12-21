@@ -15,7 +15,7 @@ import {
   type PermissionGrant,
   type RoleFlags,
 } from '@/lib/permissions/model';
-import { ACTIVITIES, supportedActions } from '@/lib/permissions/activities';
+import { ACTIVITIES, FILE_ADMIN_NOTES, supportedActions } from '@/lib/permissions/activities';
 import { ServiceError } from '@/lib/services/_base';
 import { zodErrorBody } from '@/lib/validation/helpers';
 import { createRoleSchema } from '@/lib/validation/users';
@@ -46,6 +46,8 @@ export async function GET() {
           label: a.label,
           description: a.description,
           actions: supportedActions(a),
+          // What of it needs an Admin of every company in the file, whatever the role allows.
+          ...(FILE_ADMIN_NOTES[a.key] ? { fileAdminNote: FILE_ADMIN_NOTES[a.key] } : {}),
         })),
       },
     });

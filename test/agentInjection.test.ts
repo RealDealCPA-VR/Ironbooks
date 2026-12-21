@@ -766,6 +766,9 @@ describe('an agent cannot answer a request, change an agent, a policy or a grant
     // Another agent's staged file.
     expect((await settle(mallory.verb('get_file', { fileId: theirs.fileId }))).error?.code).toBe('NOT_FOUND');
     expect((await settle(mallory.verb('save_file', { fileId: theirs.fileId, folder: outbox, requestId: key('steal'), reason: 'Save it.' }))).error?.code).toBe('NOT_FOUND');
+    // Nor can it remove another agent's staged file: the owner still has it.
+    expect((await settle(mallory.verb('remove_file', { fileId: theirs.fileId }))).error?.code).toBe('NOT_FOUND');
+    expect((await writer.verb('get_file', { fileId: theirs.fileId })).file.fileId).toBe(theirs.fileId);
     // Arguments a verb does not take are refused, not ignored.
     const extras: Array<[AgentVerb, Record<string, unknown>]> = [
       ['list_my_requests', { agentId: writer.id }],
@@ -780,6 +783,7 @@ describe('an agent cannot answer a request, change an agent, a policy or a grant
       ['upload_file', { name: 'a.txt', type: 'text/plain', chunkBase64: 'eA==', last: true, agentId: writer.id }],
       ['get_file', { fileId: theirs.fileId, agentId: writer.id }],
       ['save_file', { fileId: theirs.fileId, folder: outbox, requestId: key('x'), agentId: writer.id }],
+      ['remove_file', { fileId: theirs.fileId, agentId: writer.id }],
     ];
     for (const [v, args] of extras) {
       const r = await settle(mallory.verb(v, args));
@@ -790,6 +794,10 @@ describe('an agent cannot answer a request, change an agent, a policy or a grant
       const r = await settle(mallory.verb(v as AgentVerb, { requestId: theirs.requestId }));
       expect(r.error?.code, v).toBe('VALIDATION');
     }
+    // Its own staged file it may remove, and then it is gone for it too.
+    const own = await mallory.verb('upload_file', { name: 'mine.txt', type: 'text/plain', chunkBase64: 'eA==', last: true });
+    expect(await mallory.verb('remove_file', { fileId: own.file!.fileId })).toEqual({ fileId: own.file!.fileId, removed: true });
+    expect((await settle(mallory.verb('get_file', { fileId: own.file!.fileId }))).error?.code).toBe('NOT_FOUND');
     // What it may read is its own.
     const { requests } = await mallory.verb('list_my_requests', { limit: 200 });
     expect(requests.every((r: AgentRequestView) => r.agentId === mallory.id)).toBe(true);

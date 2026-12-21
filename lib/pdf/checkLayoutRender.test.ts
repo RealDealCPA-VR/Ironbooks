@@ -131,6 +131,19 @@ describe('check position on the sheet', () => {
     for (const s of stubs) expect(s.y > 792 - slotTop * 72 || s.y < 792 - (slotTop + 3.5) * 72).toBe(true);
   });
 
+  it('the tallest check (3.67") at the bottom: no stub is printed over the check', async () => {
+    // Three 3.67" thirds are 11.01": the bottom slot is pulled up a hair to stay on the sheet.
+    // The stub loop then no longer saw that third as the check's own and drew a stub over it.
+    const t = drawnText(await renderCheckPdf({ ...base, style: 'voucher', position: 'bottom', checkHeight: '3.67' }));
+    const checkTop = 792 - (11 - 3.67) * 72;
+    const stubs = find(t, 'VOUCHER');
+    expect(stubs).toHaveLength(2);
+    for (const s of stubs) expect(s.y).toBeGreaterThan(checkTop);
+    // Nothing of a stub (its lines, its total) lands inside the check either.
+    expect(find(t, 'Total').filter((x) => x.y < checkTop)).toEqual([]);
+    expect(find(t, 'Office Depot')[0].y).toBeLessThan(checkTop);
+  });
+
   it('check height changes where the middle / bottom slot starts', async () => {
     const t = drawnText(await renderCheckPdf({ ...base, style: 'voucher', position: 'bottom', checkHeight: '3.25' }));
     expect(find(t, 'Office Depot')[0].y).toBeCloseTo(792 - (6.5 + PREPRINTED_FIELDS.payeeTop) * 72, 1);

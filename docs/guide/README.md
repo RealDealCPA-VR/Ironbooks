@@ -18,6 +18,8 @@ Install, make or open a company, find your way around.
 - [Where are all the other screens? (Simple and All menus)](./getting-started.md#simple-advanced-menu)
 - [How do I turn a feature on or off (payroll, inventory, sales tax…)?](./getting-started.md#turn-features-on)
 - [What should I work on first each day?](./getting-started.md#what-to-do-first)
+- [How do I keep a to-do list and see it on a calendar?](./getting-started.md#to-do-list)
+- [How do I see reminders of what is due?](./getting-started.md#reminders)
 - [How do I enter opening balances?](./getting-started.md#opening-balances)
 
 ## [Customers & sales](./customers-and-sales.md)
@@ -33,8 +35,11 @@ Invoices, payments, estimates, statements, sales tax.
 - [How do I send a customer a statement?](./customers-and-sales.md#customer-statement)
 - [How do I email or print invoices and other forms?](./customers-and-sales.md#email-print-forms)
 - [How do I add a customer or a job?](./customers-and-sales.md#add-customer)
+- [How do I track a lead and turn it into a customer?](./customers-and-sales.md#leads)
+- [How do I print letters, mailing labels or envelopes?](./customers-and-sales.md#letters-and-labels)
 - [How do I invoice many customers the same thing?](./customers-and-sales.md#batch-invoice)
 - [How do I charge late fees or interest?](./customers-and-sales.md#late-fees)
+- [How do I write off an invoice a customer will never pay?](./customers-and-sales.md#write-off-invoices)
 - [How do I set up, charge and pay sales tax?](./customers-and-sales.md#sales-tax)
 - [How do I put my logo and branding on invoices, statements and reports?](./customers-and-sales.md#invoice-template)
 
@@ -47,6 +52,8 @@ Bills, checks, purchase orders, receipts, 1099s.
 - [How do I record credit card charges?](./vendors-and-purchases.md#credit-card-charges)
 - [How do I print checks?](./vendors-and-purchases.md#print-checks)
 - [How do I record a credit or refund from a vendor?](./vendors-and-purchases.md#vendor-credit)
+- [How do I pay an employee back for expenses?](./vendors-and-purchases.md#expense-reports)
+- [How do I track business mileage?](./vendors-and-purchases.md#mileage)
 - [How do I order from a vendor and receive the items?](./vendors-and-purchases.md#purchase-orders)
 - [How do I turn a receipt photo into an expense?](./vendors-and-purchases.md#capture-receipts)
 - [How do I add a vendor?](./vendors-and-purchases.md#add-vendor)
@@ -75,6 +82,7 @@ Accounts, journal entries, closing, your accountant.
 
 - [How do I add or change an account (category)?](./accounting-and-closing.md#chart-of-accounts)
 - [How do I make a journal entry?](./accounting-and-closing.md#journal-entry)
+- [How do I move many transactions to the right account or class?](./accounting-and-closing.md#reclassify-transactions)
 - [How do I close the month?](./accounting-and-closing.md#close-month)
 - [How do I close the year?](./accounting-and-closing.md#close-year)
 - [How do I send my books to my accountant?](./accounting-and-closing.md#accountants-copy)
@@ -83,6 +91,7 @@ Accounts, journal entries, closing, your accountant.
 - [How do I make a transaction repeat (rent, subscriptions)?](./accounting-and-closing.md#recurring-transactions)
 - [How do I see who changed or deleted something?](./accounting-and-closing.md#audit-trail)
 - [How do I track equipment and depreciation?](./accounting-and-closing.md#fixed-assets)
+- [How do I use more than one currency?](./accounting-and-closing.md#multi-currency)
 
 ## [Employees & payroll](./employees-and-payroll.md)
 
@@ -92,6 +101,8 @@ Set up payroll, pay employees, pay payroll taxes.
 - [How do I pay my employees?](./employees-and-payroll.md#run-payroll)
 - [How do I pay payroll taxes?](./employees-and-payroll.md#pay-payroll-taxes)
 - [Where do I get W-2, 941 and 940 figures?](./employees-and-payroll.md#payroll-forms)
+- [How do employees see their pay stubs online?](./employees-and-payroll.md#employee-portal)
+- [How do I track sick and vacation time?](./employees-and-payroll.md#sick-vacation-leave)
 - [How do I track hours worked?](./employees-and-payroll.md#time-tracking)
 
 ## [Items & inventory](./items-and-inventory.md)
@@ -110,6 +121,7 @@ Profit & Loss, Balance Sheet, aging, finding transactions.
 
 - [How do I see whether I made money?](./reports.md#profit-and-loss)
 - [Where is the report I need?](./reports.md#find-a-report)
+- [How do I get a report saved or emailed automatically?](./reports.md#schedule-reports)
 - [How do I make a report column wider or narrower?](./reports.md#report-column-widths)
 - [How do I find a transaction?](./reports.md#find-transaction)
 - [How do I see what I owe vendors?](./reports.md#bills-i-owe)
@@ -122,6 +134,7 @@ The file, backups, passwords, users, multi-user.
 - [How do I back up my books?](./company-file-backup-users.md#back-up)
 - [How do I restore a backup?](./company-file-backup-users.md#restore-backup)
 - [How do I move my books to another computer?](./company-file-backup-users.md#move-to-another-computer)
+- [How do I keep documents with my records?](./company-file-backup-users.md#attach-documents)
 - [How do I add a user and limit what they can do?](./company-file-backup-users.md#users-and-roles)
 - [How do I protect my company file with a password?](./company-file-backup-users.md#protect-file)
 - [I forgot my password. How do I get back in?](./company-file-backup-users.md#forgot-password)
@@ -155,6 +168,7 @@ Move your books over and find the screens you know.
 Correct a mistake, undo, void, locked dates, check the data.
 
 - [How do I fix a mistake?](./fixing-things.md#fix-a-mistake)
+- [How do I void or delete many transactions at once?](./fixing-things.md#batch-void)
 - [Why can’t I change a transaction with an old date?](./fixing-things.md#closed-period)
 - [How do I check that my data is sound?](./fixing-things.md#data-integrity)
 - [How do I merge duplicate customers, vendors or accounts?](./fixing-things.md#merge-duplicates)

@@ -180,3 +180,25 @@ export function invoiceFormTotals(input: InvoiceFormTotalsInput): InvoiceFormTot
   if (balanceDue.lessThan(0)) balanceDue = Money.zero();
   return { ...live, subtotal, billables, discount, tax, total, retainage, dueNow, balanceDue };
 }
+
+/**
+ * The percent an invoice's percent discount was entered as. Only the dollar amount is stored
+ * (round2(subtotal × percent / 100), the percent itself rounded to 2 places), so this finds the
+ * simplest percent — whole, then 1 decimal, then 2 — that gives back exactly that dollar amount
+ * (null when none does; the invoice then travels as a dollar discount).
+ */
+export function discountPercentOf(subtotal: unknown, discount: unknown): string | null {
+  const s = Money.of(String(subtotal ?? '0'));
+  const d = Money.of(String(discount ?? '0'));
+  if (!s.greaterThan(0) || !d.greaterThan(0)) return null;
+  const exact = d.dividedBy(s).times(100);
+  const gives = (p: ReturnType<typeof Money.of>) => Money.round2(Money.mul(s, Money.div(p, 100))).equals(d);
+  for (const places of [0, 1, 2]) {
+    const step = Money.of(1).dividedBy(10 ** places);
+    const mid = exact.toDecimalPlaces(places);
+    for (const p of [mid, mid.minus(step), mid.plus(step)]) {
+      if (p.greaterThan(0) && !p.greaterThan(100) && gives(p)) return p.toFixed(places);
+    }
+  }
+  return null;
+}

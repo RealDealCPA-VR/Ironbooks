@@ -3,7 +3,11 @@
  *
  * A set has a base unit (inventory is always counted in it) and related units, each with a
  * factor = base units per one of that unit (e.g. "Case" = 12 "Each"). Default purchase / sales /
- * shipping units preselect the unit on POs, sales forms and packing slips.
+ * shipping units are stored with the set, for POs, sales forms and packing slips to preselect.
+ *
+ * NOT WIRED YET (gap audit F11-01): no document line has a unit column, so nothing calls the
+ * conversion below and every line quantity is in the base unit; /lists/uom says so. Lines need a
+ * `unit` and a frozen `unit_factor` (a migration) before a form can take a unit.
  *
  * Integration hook for the document teams: a line entered in unit U converts to base quantity
  * `qty × factor(U)` via `toBaseQuantity(ctx, itemId, qty, unit)` BEFORE it touches inventory
@@ -15,7 +19,6 @@ import Decimal from 'decimal.js';
 import { items, uomSetUnits, uomSets } from '@/lib/db/schema';
 import { uomSetSchema } from '@/lib/validation/lists';
 import { type ServiceContext, inTransaction, notFound, validation, writeAudit } from '../_base';
-import { isReferenced } from './references';
 import { assertListDeleteAllowed } from '../accountantCopy/guard';
 
 function parseOrThrow<T>(r: { success: true; data: T } | { success: false; error: { issues: Array<{ path: (string | number)[]; message: string }> } }): T {
@@ -189,9 +192,4 @@ export async function itemUomSet(ctx: ServiceContext, itemId: string): Promise<U
 /** Quantity in the item's base unit for a line entered in `unit` (4dp string). */
 export async function toBaseQuantity(ctx: ServiceContext, itemId: string, qty: Decimal.Value, unit: string | null | undefined): Promise<string> {
   return convertToBase(await itemUomSet(ctx, itemId), qty, unit);
-}
-
-/** Is the set used by anything (for Clean Up)? */
-export async function uomSetInUse(ctx: ServiceContext, id: string): Promise<boolean> {
-  return isReferenced(ctx, 'uom_sets', id);
 }

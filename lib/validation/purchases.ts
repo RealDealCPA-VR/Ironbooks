@@ -75,6 +75,9 @@ export const loanSchema = z.object({
     .describe('A loan already in progress: due date of that next payment, YYYY-MM-DD; leave out to work it out from firstPaymentDate. On an edit, leave out to keep it.'),
 });
 
+/** POST /api/loans/:id/restore — put a removed loan back on the Loan Manager. It takes no fields. */
+export const loanRestoreSchema = z.object({});
+
 /** POST /api/loans/:id/what-if — QB Loan Manager "What If Scenarios" (nothing is saved). */
 export const loanWhatIfSchema = z.object({
   annualRate: zDecimal.nullish(),
@@ -234,14 +237,6 @@ export const accountCurrencySchema = z.object({
     .max(3)
     .nullish()
     .describe('3-letter code of a currency in the currency list, such as "EUR"; leave out or null for the home currency.'),
-});
-
-export const updateTransferBodySchema = z.object({
-  date: zDate,
-  fromAccountId: zUuid,
-  toAccountId: zUuid,
-  amount: zMoney,
-  memo: z.string().nullish(),
 });
 
 /**

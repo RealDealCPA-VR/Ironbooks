@@ -11,12 +11,13 @@
  * layout with sub-account roll-up is the standard engine's Profit & Loss with basis=cash
  * (reportsStandard.ts profitAndLossReport); this function is the flat API shape.
  */
-import { and, eq, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, lte, sql } from 'drizzle-orm';
 import { accounts, journalEntries, journalEntryLines } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
 import type { ServiceContext } from './_base';
 import { notFiscalCloseEntry, profitAndLoss, type ReportLine } from './reports';
 import { cashActivityRows, cashBasisLedger, endOfUtcDay } from './cashBasisLedger';
+import { classWithSubclasses } from './classTree';
 
 export interface ProfitAndLossCashBasis {
   basis: 'cash';
@@ -52,7 +53,9 @@ export async function profitAndLossCashBasis(
   const conds = [eq(journalEntries.companyId, ctx.companyId), eq(journalEntries.status, 'posted'), notFiscalCloseEntry()];
   if (range?.from) conds.push(sql`${journalEntries.date} >= ${range.from}`);
   if (toEnd) conds.push(lte(journalEntries.date, toEnd));
-  if (opts?.classId) conds.push(eq(journalEntryLines.classId, opts.classId));
+  // A class takes in its subclasses (QB), as the accrual P&L above does.
+  const classIds = opts?.classId ? await classWithSubclasses(ctx, opts.classId) : null;
+  if (classIds) conds.push(inArray(journalEntryLines.classId, classIds));
   const posted = await ctx.db
     .select({
       accountId: journalEntryLines.accountId,
@@ -63,7 +66,12 @@ export async function profitAndLossCashBasis(
     .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
     .where(and(...conds))
     .groupBy(journalEntryLines.accountId);
-  const adj = cashActivityRows(adjustments, { from: range?.from, to: toEnd, classId: opts?.classId }, 'none');
+  const inClass = classIds ? new Set(classIds) : null;
+  const adj = cashActivityRows(
+    inClass ? adjustments.filter((a) => !!a.classId && inClass.has(a.classId)) : adjustments,
+    { from: range?.from, to: toEnd },
+    'none',
+  );
 
   const meta = new Map(
     (

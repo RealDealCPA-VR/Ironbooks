@@ -206,18 +206,24 @@ describe('state withholding figures not yet confirmed — tester re-test', () =>
     const ga25 = pure('GA', 2025);
     expect(ga25.amount).toBe('79.85');
     expect(unconfirmed(ga25.notes)).toBe(false);
-    expect(unconfirmed(pure('NY', 2026).notes)).toBe(false);
-    // CA has no 2026 table: 2026 uses the unconfirmed 2025 figures, so it carries the note too.
-    expect(unconfirmed(pure('CA', 2026).notes)).toBe(true);
-    expect(unconfirmed(pure('GA', 2026, { filingStatus: 'single', exempt: true }).notes)).toBe(false);
+    // CA 2026 has its own table, checked against EDD's 2026 Method B.
+    expect(pure('CA', 2026).tableYear).toBe(2026);
+    expect(unconfirmed(pure('CA', 2026).notes)).toBe(false);
+    expect(unconfirmed(pure('NY', 2026, { filingStatus: 'single', exempt: true }).notes)).toBe(false);
     expect(unconfirmed(pure('TX', 2025).notes)).toBe(false);
   });
 
-  it('a year past the last table falls back to an unconfirmed table and says both things', () => {
-    const r = pure('GA', 2027);
-    expect(r.tableYear).toBe(2026);
-    expect(r.notes.some((n) => /2027/.test(n))).toBe(true);
+  it('a year without its own table that falls back to an unconfirmed table says both things', () => {
+    const r = pure('NY', 2024);
+    expect(r.tableYear).toBe(2025);
+    expect(r.notes.some((n) => /2024/.test(n))).toBe(true);
     expect(unconfirmed(r.notes)).toBe(true);
+    // New York 2027 (NYS-50-T-NYS (1/27)) is confirmed, so a 2028 check gets only the "not in
+    // this version" note.
+    const r28 = pure('NY', 2028);
+    expect(r28.tableYear).toBe(2027);
+    expect(r28.notes.some((n) => /2028/.test(n))).toBe(true);
+    expect(unconfirmed(r28.notes)).toBe(false);
   });
 
   it('the note reaches the paycheck preview', async () => {
@@ -229,10 +235,21 @@ describe('state withholding figures not yet confirmed — tester re-test', () =>
       address: { line1: '1 Main', city: 'Atlanta', state: 'GA', zip: '30301' },
       w4: { formYear: 2020, filingStatus: 'single', stateW4: { filingStatus: 'single' } },
     });
+    // Georgia 2026 was checked against the state's 2026 guide on 2026-12-20: no note.
     const pv26 = await previewPaycheck(ctx, { employeeId: e.id, payDate: d('2026-04-03'), grossPay: '2000.00', periodsPerYear: 26 });
-    expect(unconfirmed(pv26.notes)).toBe(true);
+    expect(unconfirmed(pv26.notes)).toBe(false);
     expect(pv26.lines.some((l) => l.taxTracking === 'state_withholding')).toBe(true);
     const pv25 = await previewPaycheck(ctx, { employeeId: e.id, payDate: d('2025-04-04'), grossPay: '2000.00', periodsPerYear: 26 });
     expect(unconfirmed(pv25.notes)).toBe(false);
+    // New York 2025 is still unconfirmed, and its check says so; 2026 was checked on 2026-12-20.
+    const n = await createEmployee(ctx, { firstName: 'Nia', lastName: 'York', payType: 'salary', payRate: '52000' });
+    await updateEmployee(ctx, n.id, {
+      address: { line1: '1 Main', city: 'Albany', state: 'NY', zip: '12207' },
+      w4: { formYear: 2020, filingStatus: 'single', stateW4: { filingStatus: 'single' } },
+    });
+    const pvNy = await previewPaycheck(ctx, { employeeId: n.id, payDate: d('2025-04-04'), grossPay: '2000.00', periodsPerYear: 26 });
+    expect(unconfirmed(pvNy.notes)).toBe(true);
+    const pvNy26 = await previewPaycheck(ctx, { employeeId: n.id, payDate: d('2026-04-03'), grossPay: '2000.00', periodsPerYear: 26 });
+    expect(unconfirmed(pvNy26.notes)).toBe(false);
   });
 });

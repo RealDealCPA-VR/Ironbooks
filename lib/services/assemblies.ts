@@ -21,9 +21,11 @@
  *   - unbuildAssembly distributes the assembly's removed value back to the
  *     components (instead of restoring them at their possibly-drifted current
  *     averageCost) — see unbuildAssembly's doc comment.
- *   - FIFO-tracked items (any item with inventoryLayers rows) are rejected by
- *     build/unbuild, since this module's averageCost math never touches
- *     layers; route those items through fifo.ts instead.
+ *   - FIFO-tracked items (any item with inventoryLayers rows) are built through their layers
+ *     (fifo.ts): a FIFO component's units leave its oldest layers at their cost
+ *     (takeFromLayers), and a FIFO item receiving units (the assembly on a build, a component on
+ *     an unbuild) gets a new layer worth exactly the value moved (insertLayersWorth, tagged
+ *     assembly_build:<id> / assembly_unbuild:<id>). Average-cost items keep the average math.
  */
 import { systemAccountId } from './accountRoles';
 import { randomUUID } from 'node:crypto';
@@ -39,14 +41,16 @@ import {
   writeAudit,
 } from './_base';
 import {
-  assertNotFifoTracked,
   bookValueRelief,
+  fifoUnitCost,
   inventoryDate,
   inventoryNumber,
+  isFifoTracked,
   sellOutRelief,
   todayCalendarDay,
   valueRemainderAfter,
 } from './inventory';
+import { insertLayersWorth, takeFromLayers } from './fifo';
 import { postJournalEntry } from './posting';
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { type InventoryLineDetail, type MovementRequest, recordMovements } from './inventorySites';
@@ -416,11 +420,13 @@ export async function getBom(ctx: ServiceContext, assemblyItemId: string): Promi
  * For each BOM component:
  *   - Requires quantityOnHand >= quantity * componentQty
  *   - Reduces component quantityOnHand by quantity * componentQty
- *   - Adds the component's value moved (book value before minus after) to the running total
+ *   - Adds the component's value moved (book value before minus after; a FIFO component: the
+ *     cost of the oldest layers the units leave) to the running total
  *
  * Updates assembly item:
  *   - Increases quantityOnHand by `quantity`
- *   - Sets averageCost = totalComponentCost / quantity  (weighted into existing stock)
+ *   - Sets averageCost = totalComponentCost / quantity  (weighted into existing stock); a FIFO
+ *     assembly gets a new layer worth totalComponentCost instead
  *
  * GL: one entry per component, Dr the assembly's inventory asset account / Cr the
  * component's (see postValueMove), so every asset account keeps the value of its items.
@@ -464,12 +470,13 @@ async function buildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Promis
     throw validation('Assembly has no bill of materials. Add components before building.');
   }
 
-  // Builds are an average-cost operation: components are consumed at
-  // averageCost and layers are never touched. Refuse FIFO-tracked items
-  // (assembly and components alike), matching adjustInventory/recordCOGS.
-  await assertNotFifoTracked(ctx, input.assemblyItemId);
+  // FIFO items (any cost layer) are built through their layers: a FIFO component's units leave its
+  // oldest layers, at their cost, and a FIFO assembly receives the build as a new layer worth what
+  // its components cost. Average-cost items keep the average-cost math below.
+  const assemblyFifo = await isFifoTracked(ctx, input.assemblyItemId);
+  const fifoComponents = new Set<string>();
   for (const bomLine of bom) {
-    await assertNotFifoTracked(ctx, bomLine.componentItemId);
+    if (await isFifoTracked(ctx, bomLine.componentItemId)) fifoComponents.add(bomLine.componentItemId);
   }
 
   // Load all component items with a single query
@@ -498,6 +505,9 @@ async function buildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Promis
       );
     }
 
+    // A FIFO component's cost is what its oldest layers give up, taken in the transaction below.
+    if (fifoComponents.has(comp.id)) continue;
+
     // Value leaving the component: its book value before minus after (cent-exact, telescoping —
     // the same rule as COGS), so the GL entry and the item valuation move by the same amount.
     // Using the last units also takes the component's value remainder (0061), like a sell-out.
@@ -510,11 +520,19 @@ async function buildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Promis
   }
 
   return inTransaction(ctx, async (tx) => {
+    const buildId = randomUUID();
+    const buildDate = input.date ?? todayCalendarDay();
     // Reduce each component's quantityOnHand
     for (const bomLine of bom) {
       const comp = componentMap.get(bomLine.componentItemId)!;
       const consumed = q4(buildQty.times(Money.of(bomLine.quantity)));
       const newQty = Money.of(comp.quantityOnHand ?? '0').minus(consumed);
+      // FIFO component: the units leave its oldest layers, and what they cost is what moves.
+      const drawn = fifoComponents.has(comp.id) ? await takeFromLayers(tx, comp.id, consumed) : null;
+      if (drawn) {
+        compCosts.set(comp.id, drawn.cost);
+        totalCost = totalCost.plus(drawn.cost);
+      }
 
       await tx.db
         .update(items)
@@ -536,6 +554,7 @@ async function buildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Promis
         newValues: {
           quantityOnHand: newQty.toFixed(4),
           reason: `assembly_build:${input.assemblyItemId}`,
+          ...(drawn ? { buildId, totalCost: toAmountString(drawn.cost), layers: drawn.layers } : {}),
         },
       });
     }
@@ -545,20 +564,37 @@ async function buildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Promis
     const existingAvgCost = Money.of(assembly.averageCost ?? '0');
     const existingValue = Money.round2(existingQty.times(existingAvgCost));
     const newAssemblyQty = existingQty.plus(buildQty);
-    const newAssemblyAvgCost = newAssemblyQty.isZero()
+    let newAssemblyAvgCost = newAssemblyQty.isZero()
       ? Money.zero()
       : existingValue.plus(totalCost).dividedBy(newAssemblyQty);
 
-    await tx.db
-      .update(items)
-      .set({
-        quantityOnHand: newAssemblyQty.toFixed(4),
-        averageCost: newAssemblyAvgCost.toFixed(4),
-        // The cents the 4dp average cannot represent of the build's value stay on record (0061).
-        ...valueRemainderAfter(assembly, existingQty, newAssemblyQty, newAssemblyAvgCost, totalCost),
-        updatedAt: new Date(),
-      })
-      .where(eq(items.id, input.assemblyItemId));
+    if (assemblyFifo) {
+      // FIFO assembly: the finished units are a new layer worth exactly what the components gave
+      // up (the value the entries below move onto its account); its average cost is not used.
+      await insertLayersWorth(tx, {
+        itemId: input.assemblyItemId,
+        date: buildDate,
+        qty: buildQty,
+        value: totalCost,
+        sourceRef: `assembly_build:${buildId}`,
+      });
+      await tx.db
+        .update(items)
+        .set({ quantityOnHand: newAssemblyQty.toFixed(4), updatedAt: new Date() })
+        .where(eq(items.id, input.assemblyItemId));
+      newAssemblyAvgCost = (await fifoUnitCost(tx, input.assemblyItemId)) ?? Money.zero();
+    } else {
+      await tx.db
+        .update(items)
+        .set({
+          quantityOnHand: newAssemblyQty.toFixed(4),
+          averageCost: newAssemblyAvgCost.toFixed(4),
+          // The cents the 4dp average cannot represent of the build's value stay on record (0061).
+          ...valueRemainderAfter(assembly, existingQty, newAssemblyQty, newAssemblyAvgCost, totalCost),
+          updatedAt: new Date(),
+        })
+        .where(eq(items.id, input.assemblyItemId));
+    }
 
     await writeAudit(tx, {
       action: 'update',
@@ -577,8 +613,6 @@ async function buildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Promis
     });
 
     // GL: each component's value moves to the assembly's inventory asset account.
-    const buildId = randomUUID();
-    const buildDate = input.date ?? todayCalendarDay();
     for (const bomLine of bom) {
       const comp = componentMap.get(bomLine.componentItemId)!;
       await postValueMove(tx, {
@@ -631,6 +665,8 @@ async function buildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Promis
  * unit cost. Total item-level inventory value is therefore conserved exactly,
  * and the per-component entries (Dr component account / Cr assembly account) keep each
  * inventory asset account tied to its items even when component costs have drifted.
+ * A FIFO assembly gives up the cost of its oldest layers instead of its average, and a FIFO
+ * component takes its share back as a new layer (its current-cost share uses its FIFO unit cost).
  */
 export async function unbuildAssembly(
   ctx: ServiceContext,
@@ -671,11 +707,12 @@ async function unbuildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Prom
     throw validation('Assembly has no bill of materials.');
   }
 
-  // Same average-cost guard as buildAssembly: FIFO-tracked items must go
-  // through the FIFO endpoints, not item-level averageCost math.
-  await assertNotFifoTracked(ctx, input.assemblyItemId);
+  // As for builds, FIFO items (any cost layer) go through their layers: the finished units leave a
+  // FIFO assembly's oldest layers, and a FIFO component gets its share back as a new layer.
+  const assemblyFifo = await isFifoTracked(ctx, input.assemblyItemId);
+  const fifoComponents = new Set<string>();
   for (const bomLine of bom) {
-    await assertNotFifoTracked(ctx, bomLine.componentItemId);
+    if (await isFifoTracked(ctx, bomLine.componentItemId)) fifoComponents.add(bomLine.componentItemId);
   }
 
   const componentIds = bom.map((b) => b.componentItemId);
@@ -690,24 +727,28 @@ async function unbuildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Prom
   // inventory value is conserved without a GL posting.
   // Cent-exact book value before minus after (the same telescoping rule as COGS).
   // Unbuilding the last units also takes the assembly's value remainder (0061), like a sell-out.
-  const assemblySellOut = sellOutRelief(
-    assembly,
-    currentAssemblyQty.minus(unbuildQty),
-    bookValueRelief(currentAssemblyQty, currentAssemblyQty.minus(unbuildQty), Money.of(assembly.averageCost ?? '0')),
-  );
-  const removedValue = assemblySellOut.relief;
+  // A FIFO assembly's value comes from its layers instead (in the transaction below).
+  const assemblySellOut = assemblyFifo
+    ? { relief: Money.zero(), remainderRelieved: false }
+    : sellOutRelief(
+        assembly,
+        currentAssemblyQty.minus(unbuildQty),
+        bookValueRelief(currentAssemblyQty, currentAssemblyQty.minus(unbuildQty), Money.of(assembly.averageCost ?? '0')),
+      );
+  let removedValue = assemblySellOut.relief;
 
   // Distribute removedValue across components proportionally to their
-  // current-cost share; if every component carries a $0 averageCost,
-  // fall back to a quantity-based split.
-  const returnLines = bom.map((bomLine) => {
+  // current-cost share; if every component carries a $0 cost,
+  // fall back to a quantity-based split. A FIFO component's current cost is its FIFO unit cost.
+  const returnLines: Array<{ comp: (typeof componentRows)[number]; returned: ReturnType<typeof Money.zero>; currentValue: ReturnType<typeof Money.zero> }> = [];
+  for (const bomLine of bom) {
     const comp = componentMap.get(bomLine.componentItemId);
     if (!comp) throw notFound(`Component item ${bomLine.componentItemId}`);
     assertInventoryType(comp, 'component');
     const returned = q4(unbuildQty.times(Money.of(bomLine.quantity)));
-    const currentValue = returned.times(Money.of(comp.averageCost ?? '0'));
-    return { comp, returned, currentValue };
-  });
+    const unitCost = (fifoComponents.has(comp.id) ? await fifoUnitCost(ctx, comp.id) : null) ?? Money.of(comp.averageCost ?? '0');
+    returnLines.push({ comp, returned, currentValue: returned.times(unitCost) });
+  }
 
   const totalCurrentValue = returnLines.reduce(
     (sum, l) => sum.plus(l.currentValue),
@@ -718,19 +759,23 @@ async function unbuildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Prom
     Money.zero(),
   );
 
-  // Penny-exact split of the removed value (current-cost shares, else returned quantities).
-  const parts = allocate(
-    removedValue,
-    returnLines.map((l) =>
-      totalCurrentValue.greaterThan(0) ? l.currentValue : totalReturnedQty.greaterThan(0) ? l.returned : Money.of(1),
-    ),
-  );
-
   return inTransaction(ctx, async (tx) => {
     const unbuildId = randomUUID();
     const unbuildDate = input.date ?? todayCalendarDay();
+    // FIFO assembly: the units taken apart leave its oldest layers; what they cost is what returns.
+    const drawn = assemblyFifo ? await takeFromLayers(tx, input.assemblyItemId, unbuildQty) : null;
+    if (drawn) removedValue = drawn.cost;
+
+    // Penny-exact split of the removed value (current-cost shares, else returned quantities).
+    const parts = allocate(
+      removedValue,
+      returnLines.map((l) =>
+        totalCurrentValue.greaterThan(0) ? l.currentValue : totalReturnedQty.greaterThan(0) ? l.returned : Money.of(1),
+      ),
+    );
+
     // Restore each component's quantityOnHand, weighting the returned value
-    // share into the component's averageCost.
+    // share into the component's averageCost (a FIFO component: a new layer worth that share).
     for (const [idx, line] of returnLines.entries()) {
       const { comp, returned } = line;
       const valueReturned = parts[idx];
@@ -738,20 +783,40 @@ async function unbuildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Prom
       const oldQty = Money.of(comp.quantityOnHand ?? '0');
       const oldValue = Money.round2(oldQty.times(Money.of(comp.averageCost ?? '0')));
       const newQty = oldQty.plus(returned);
-      const newAvgCost = newQty.isZero()
-        ? Money.zero()
-        : oldValue.plus(valueReturned).dividedBy(newQty);
+      const compFifo = fifoComponents.has(comp.id);
+      const newAvgCost = compFifo
+        ? Money.of(comp.averageCost ?? '0')
+        : newQty.isZero()
+          ? Money.zero()
+          : oldValue.plus(valueReturned).dividedBy(newQty);
 
-      await tx.db
-        .update(items)
-        .set({
-          quantityOnHand: newQty.toFixed(4),
-          averageCost: newAvgCost.toFixed(4),
-          // The cents the 4dp average cannot represent of the returned value stay on record (0061).
-          ...valueRemainderAfter(comp, oldQty, newQty, newAvgCost, valueReturned),
-          updatedAt: new Date(),
-        })
-        .where(eq(items.id, comp.id));
+      if (compFifo) {
+        // The returned units come back as a layer dated the unbuild, worth exactly their share.
+        if (returned.greaterThan(0)) {
+          await insertLayersWorth(tx, {
+            itemId: comp.id,
+            date: unbuildDate,
+            qty: returned,
+            value: valueReturned,
+            sourceRef: `assembly_unbuild:${unbuildId}`,
+          });
+        }
+        await tx.db
+          .update(items)
+          .set({ quantityOnHand: newQty.toFixed(4), updatedAt: new Date() })
+          .where(eq(items.id, comp.id));
+      } else {
+        await tx.db
+          .update(items)
+          .set({
+            quantityOnHand: newQty.toFixed(4),
+            averageCost: newAvgCost.toFixed(4),
+            // The cents the 4dp average cannot represent of the returned value stay on record (0061).
+            ...valueRemainderAfter(comp, oldQty, newQty, newAvgCost, valueReturned),
+            updatedAt: new Date(),
+          })
+          .where(eq(items.id, comp.id));
+      }
 
       await writeAudit(tx, {
         action: 'update',
@@ -812,6 +877,7 @@ async function unbuildAssemblyInTx(ctx: ServiceContext, input: BuildInput): Prom
       newValues: {
         quantityOnHand: newAssemblyQty.toFixed(4),
         quantityUnbuilt: unbuildQty.toFixed(4),
+        ...(drawn ? { unbuildId, totalCost: toAmountString(drawn.cost), layers: drawn.layers } : {}),
       },
     });
 
@@ -1080,8 +1146,8 @@ async function finalizePendingBuildInTx(
   }
 
   return inTransaction(ctx, async (tx) => {
-    // buildAssembly re-validates stock inside the same transaction (and rejects
-    // FIFO-tracked items); any failure rolls the status update back too.
+    // buildAssembly re-validates stock inside the same transaction (FIFO items through their
+    // layers); any failure rolls the status update back too.
     const build = await buildAssembly(tx, {
       ...opts,
       assemblyItemId: row.assemblyItemId,

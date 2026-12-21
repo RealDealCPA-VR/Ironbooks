@@ -10,6 +10,10 @@
  *     Dr 1300 Inventory Asset                 delta * averageCost
  *     Cr Adjustment Account                   delta * averageCost
  *
+ * FIFO items (any cost layer) post the same two lines, valued through the layers: a shortage at
+ * the cost of the oldest layers it empties, an overage at the item's current FIFO unit cost
+ * (inventory.fifoUnitCost), added as a new layer dated the count.
+ *
  * The Adjustment Account is the user's pick, defaulting to "Inventory Adjustments" (the same
  * default as inventory.adjustInventory / fifo.ts), with optional Class and Customer:Job on the
  * adjustment line.
@@ -42,9 +46,10 @@ import {
 import {
   type AdjustmentDimensions,
   adjustmentPostingFields,
-  assertNotFifoTracked,
   bookValueRelief,
   fifoLayerValue,
+  fifoUnitCost,
+  isFifoTracked,
   inventoryDate,
   inventoryNumber,
   resolveAdjustmentAccount,
@@ -54,6 +59,7 @@ import {
   zeroValueAdjustment,
 } from './inventory';
 import { postJournalEntry } from './posting';
+import { insertLayersWorth, takeFromLayers } from './fifo';
 import { assertDefaultSiteQuantities } from './inventorySites';
 
 // ---------------------------------------------------------------------------
@@ -345,14 +351,17 @@ async function physicalCountInTx(
   const item = await loadInventoryItem(ctx, input.itemId);
 
   // Defense-in-depth: the API route already guards via assertPhysicalCountable,
-  // but protect direct programmatic callers too. Physical counts are an
-  // average-cost operation on stock-tracked items only.
+  // but protect direct programmatic callers too. Physical counts are for stock-tracked items only.
   if (item.type !== 'inventory') {
     throw validation(
       `Physical counts can only be recorded for inventory-type items; "${item.name}" is type "${item.type}".`,
     );
   }
-  await assertNotFifoTracked(ctx, item.id);
+  // A FIFO item (any cost layer) is counted through its layers, so its layers, quantity and
+  // inventory account keep agreeing: a shortfall leaves its oldest layers first (as a sale does)
+  // and what was found becomes a new layer at its current FIFO unit cost (as an average-cost
+  // count values found units at the average cost).
+  const fifo = await isFifoTracked(ctx, item.id);
   // Advanced Inventory: serial/lot-tracked units need their identity captured — count them
   // through a site adjustment (Inventory Sites › Adjust Quantity) instead.
   if (item.trackingMode && item.trackingMode !== 'none') {
@@ -393,11 +402,17 @@ async function physicalCountInTx(
 
   // Book value before minus after (telescopes: counting to zero clears the item's value exactly);
   // counting to zero also takes the value remainder the GL still carries (0061), like a sell-out.
-  const atBook = bookValueRelief(currentQty, newQty, avgCost);
-  const sellOut = delta.isNegative() ? sellOutRelief(item, newQty, atBook) : { relief: atBook, remainderRelieved: false };
-  const glAmount = sellOut.relief.abs();
+  // A FIFO item's value comes from its layers instead (in the transaction below).
+  const atBook = fifo ? Money.zero() : bookValueRelief(currentQty, newQty, avgCost);
+  const sellOut = !fifo && delta.isNegative() ? sellOutRelief(item, newQty, atBook) : { relief: atBook, remainderRelieved: false };
+  const foundUnitCost = fifo && delta.greaterThan(0) ? ((await fifoUnitCost(ctx, item.id)) ?? Money.zero()) : null;
+  let glAmount = foundUnitCost ? Money.round2(delta.times(foundUnitCost)) : sellOut.relief.abs();
 
   return inTransaction(ctx, async (tx) => {
+    // FIFO shortfall: the units counted missing leave the oldest layers; their cost is what moves.
+    const drawn = fifo && delta.isNegative() ? await takeFromLayers(tx, item.id, delta.abs()) : null;
+    if (drawn) glAmount = drawn.cost;
+
     // Resolve the inventory asset account
     const inventoryAccountId = item.assetAccountId ?? (await accountIdByCode(tx, '1300'));
 
@@ -451,6 +466,11 @@ async function physicalCountInTx(
           sourceRef: `item:${input.itemId}`,
         });
 
+    // FIFO overage: the units found become a layer dated the count, worth exactly what was posted.
+    if (fifo && delta.greaterThan(0)) {
+      await insertLayersWorth(tx, { itemId: input.itemId, date: input.date, qty: delta, value: glAmount });
+    }
+
     // Apply the count's difference to today's quantity (= the counted quantity when nothing
     // dated after the count moved the item).
     await tx.db
@@ -476,6 +496,7 @@ async function physicalCountInTx(
         quantityAtCountDate: qtyAtDate.toFixed(4),
         physicalCountDate: input.date.toISOString(),
         postedEntryId: entry?.id ?? null,
+        ...(fifo ? { costing: 'fifo', ...(drawn ? { layers: drawn.layers } : { unitCost: (foundUnitCost ?? Money.zero()).toFixed(4) }) } : {}),
       },
     });
 
@@ -714,9 +735,8 @@ export interface WorksheetRow {
   quantityOnHand: string;
   averageCost: string;
   /**
-   * FIFO-tracked items cannot be counted through physicalCount (the guard in
-   * inventory.assertNotFifoTracked); the worksheet flags them so the count
-   * grid can disable entry with a clear note.
+   * The item is costed FIFO (it has cost layers). It is counted like any other item; the count
+   * grid says so, because a difference is valued through the layers (see physicalCount).
    */
   fifoTracked: boolean;
 }
@@ -773,8 +793,8 @@ export interface BatchCountResult {
 
 /**
  * Apply a batch of physical counts. Each entry goes through `physicalCount`
- * (which posts the shrinkage/overage GL per item). Items the guard rejects —
- * FIFO-tracked items and non-inventory types — are reported in `skipped` with
+ * (which posts the shrinkage/overage GL per item; FIFO items through their layers). Items the
+ * guard rejects — non-inventory types, serial/lot-tracked items — are reported in `skipped` with
  * the guard's message instead of failing the whole batch.
  */
 export async function batchPhysicalCount(

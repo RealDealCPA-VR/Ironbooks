@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { MAIL_LINK_PROPS } from '@/lib/mailLink';
 import { BadgePercent, Pencil, UserX, Plus, BarChart2, Link2 } from 'lucide-react';
 import {
   Button,
@@ -51,9 +52,25 @@ interface CommissionRow {
   commission: string;
 }
 
+interface SalesWithoutRep {
+  count: number;
+  total: string;
+}
+
 interface CommissionReport {
   rows: CommissionRow[];
   totals: { salesTotal: string; commission: string };
+  /** Sales receipts and credit memos in the dates: they carry no rep, so no rep's figures include them. */
+  notCounted?: { salesReceipts: SalesWithoutRep; creditMemos: SalesWithoutRep };
+}
+
+/** "2 sales receipts ($500.00) and 1 credit memo ($150.00)", or null when there are none. */
+function notCountedText(n: CommissionReport['notCounted']): string | null {
+  if (!n) return null;
+  const part = (s: SalesWithoutRep, one: string, many: string) =>
+    s.count > 0 ? `${s.count} ${s.count === 1 ? one : many} (${formatCurrency(s.total)})` : null;
+  const parts = [part(n.salesReceipts, 'sales receipt', 'sales receipts'), part(n.creditMemos, 'credit memo', 'credit memos')].filter(Boolean);
+  return parts.length ? parts.join(' and ') : null;
 }
 
 interface RepFormState {
@@ -400,7 +417,7 @@ export default function SalesRepsPage() {
                   <Td className="font-semibold text-navy">{r.name}</Td>
                   <Td className="text-navy/70">
                     {r.email ? (
-                      <a href={`mailto:${r.email}`} className="text-electric hover:underline">
+                      <a href={`mailto:${r.email}`} {...MAIL_LINK_PROPS} className="text-electric hover:underline">
                         {r.email}
                       </a>
                     ) : (
@@ -454,6 +471,10 @@ export default function SalesRepsPage() {
           Commission Report
         </h2>
         <Card className="p-6">
+          <p className="mb-4 text-xs text-navy/60">
+            Commission is figured on invoices only. Sales receipts and credit memos carry no sales rep, so a cash
+            sale earns no commission and a return on a credit memo does not reduce it.
+          </p>
           <div className="flex flex-wrap items-end gap-4 mb-6">
             <div>
               <Label htmlFor="report-from">From</Label>
@@ -527,6 +548,11 @@ export default function SalesRepsPage() {
                     </tfoot>
                   </Table>
                 </>
+              )}
+              {notCountedText(report.notCounted) && (
+                <p className="mt-4 text-sm text-navy/70" data-not-counted="">
+                  Not in these figures: {notCountedText(report.notCounted)} in these dates.
+                </p>
               )}
             </>
           )}

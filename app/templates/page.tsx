@@ -30,6 +30,7 @@ import {
   FORM_TYPE_LABELS,
   defaultDesign,
   normalizeDesign,
+  notRecordedYet,
   type FormDesign,
   type FormType,
 } from '@/lib/pdf/design';
@@ -45,6 +46,15 @@ interface TemplateRow {
 }
 
 const BUILTIN_ID = 'builtin';
+
+/** Under a field or column the form does not record yet (NOT_RECORDED_YET in lib/pdf/design.ts). */
+function NotRecordedNote() {
+  return (
+    <p className="mt-0.5 text-xs text-navy/50" data-not-recorded="">
+      This form does not record it yet, so it prints nothing.
+    </p>
+  );
+}
 
 export default function TemplatesPage() {
   const [formType, setFormType] = useState<FormType>('invoice');
@@ -451,6 +461,7 @@ export default function TemplatesPage() {
                           value={design.fields[k]?.label ?? ''}
                           onChange={(e) => patch({ fields: { ...design.fields, [k]: { ...design.fields[k], label: e.target.value } } })}
                         />
+                        {notRecordedYet(formType, k) && <NotRecordedNote />}
                       </td>
                     </tr>
                   ))}
@@ -487,6 +498,7 @@ export default function TemplatesPage() {
                           value={c.label}
                           onChange={(e) => setDesign((d) => ({ ...d, columns: d.columns.map((x) => (x.key === c.key ? { ...x, label: e.target.value } : x)) }))}
                         />
+                        {notRecordedYet(formType, c.key) && <NotRecordedNote />}
                       </td>
                       <td className="w-20 py-1.5 pr-2">
                         <Input

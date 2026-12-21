@@ -5,7 +5,8 @@
  *  - Spin up a throwaway PGlite dir under .bookkeeper-data/test-liability-payments
  *  - Seed user + company + accounts (1000 Checking, 2200 Sales Tax Payable, 2300 Payroll Liabilities)
  *  - Accrue a tax payable via a balanced JE (e.g. from a sale that collected sales tax)
- *  - Pay part of it via paySalesTax, assert 2200 reduced + trial balance balanced
+ *  - Pay part of it via Pay Sales Tax (paySalesTaxAgencies, one agency), assert 2200 reduced +
+ *    trial balance balanced
  *  - Mirror for payroll liabilities
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -19,11 +20,11 @@ import { postJournalEntry } from './posting';
 import { trialBalance } from './reports';
 import { createTaxAgency } from './salesTax';
 import {
-  paySalesTax,
   payPayrollLiabilities,
-  salesTaxDue,
   payrollLiabilitiesDue,
 } from './liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
+import { Money } from '@/lib/money';
 
 const TEST_DIR = path.resolve(
   process.cwd(),
@@ -36,6 +37,14 @@ let db: DB;
 
 // Account IDs keyed by code
 const acct: Record<string, string> = {};
+// The agency the sales tax is paid to (the app pays sales tax only to an agency).
+let agencyId: string;
+
+/** What 2200 Sales Tax Payable owes (its credit balance), read from the trial balance. */
+async function salesTaxDue(c: ServiceContext): Promise<string> {
+  const row = (await trialBalance(c)).rows.find((r) => r.code === '2200');
+  return Money.sub(row?.credit ?? '0', row?.debit ?? '0').toFixed(2);
+}
 
 describe('Liability Payments — end-to-end', () => {
   // ── setup ──────────────────────────────────────────────────────────────────
@@ -69,6 +78,7 @@ describe('Liability Payments — end-to-end', () => {
       });
       acct[code] = row.id;
     }
+    agencyId = (await createTaxAgency(ctx, { name: 'State Tax Board' })).id;
 
     // ── Accrue sales tax payable ──────────────────────────────────────────────
     // Simulate collecting $100 in sales tax from a customer invoice:
@@ -107,9 +117,9 @@ describe('Liability Payments — end-to-end', () => {
     fs.rmSync(TEST_DIR, { recursive: true, force: true });
   });
 
-  // ── salesTaxDue ─────────────────────────────────────────────────────────────
+  // ── Sales Tax Payable ───────────────────────────────────────────────────────
 
-  it('salesTaxDue returns the correct accrued credit balance', async () => {
+  it('2200 Sales Tax Payable holds the accrued credit balance', async () => {
     const due = await salesTaxDue(ctx);
     expect(due).toBe('100.00');
   });
@@ -121,11 +131,12 @@ describe('Liability Payments — end-to-end', () => {
     expect(due).toBe('400.00');
   });
 
-  // ── paySalesTax validations ─────────────────────────────────────────────────
+  // ── Pay Sales Tax validations ───────────────────────────────────────────────
 
-  it('paySalesTax rejects amount <= 0', async () => {
+  it('Pay Sales Tax rejects amount <= 0', async () => {
     await expect(
-      paySalesTax(ctx, {
+      paySalesTaxForAgency(ctx, {
+        agencyId,
         amount: 0,
         date: new Date('2025-04-01'),
         paymentAccountId: acct['1000'],
@@ -133,7 +144,8 @@ describe('Liability Payments — end-to-end', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION' });
 
     await expect(
-      paySalesTax(ctx, {
+      paySalesTaxForAgency(ctx, {
+        agencyId,
         amount: -50,
         date: new Date('2025-04-01'),
         paymentAccountId: acct['1000'],
@@ -141,11 +153,12 @@ describe('Liability Payments — end-to-end', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 
-  // ── paySalesTax happy path ──────────────────────────────────────────────────
+  // ── Pay Sales Tax happy path ────────────────────────────────────────────────
 
-  it('paySalesTax partial payment reduces 2200 and keeps trial balance balanced', async () => {
+  it('Pay Sales Tax partial payment reduces 2200 and keeps trial balance balanced', async () => {
     // Pay $60 of the $100 owed
-    const entry = await paySalesTax(ctx, {
+    const entry = await paySalesTaxForAgency(ctx, {
+      agencyId,
       amount: '60.00',
       date: new Date('2025-04-01'),
       paymentAccountId: acct['1000'],
@@ -164,13 +177,13 @@ describe('Liability Payments — end-to-end', () => {
     expect(tb.balanced).toBe(true);
   });
 
-  it('paySalesTax second payment clears remaining 2200 balance', async () => {
+  it('Pay Sales Tax second payment clears remaining 2200 balance', async () => {
     // Pay the remaining $40
-    await paySalesTax(ctx, {
+    await paySalesTaxForAgency(ctx, {
       amount: '40.00',
       date: new Date('2025-04-15'),
       paymentAccountId: acct['1000'],
-      agencyId: 'agency-abc',
+      agencyId,
     });
 
     const remaining = await salesTaxDue(ctx);
@@ -227,12 +240,12 @@ describe('Liability Payments — end-to-end', () => {
     expect(tb.balanced).toBe(true);
   });
 
-  // ── paySalesTax GL memo uses the agency display name, never its UUID ───────
+  // ── Pay Sales Tax GL memo uses the agency display name, never its UUID ─────
 
-  it('paySalesTax interpolates the agency display name into the description', async () => {
+  it('Pay Sales Tax interpolates the agency display name into the description', async () => {
     const agency = await createTaxAgency(ctx, { name: 'CA Dept of Tax & Fee Admin' });
 
-    const entry = await paySalesTax(ctx, {
+    const entry = await paySalesTaxForAgency(ctx, {
       amount: '10.00',
       date: new Date('2025-05-01'),
       paymentAccountId: acct['1000'],

@@ -19,7 +19,7 @@ import { trialBalance } from './reports';
 import { createSalesReceipt, voidSalesReceipt } from './salesReceipts';
 import { createCreditMemo, refundCreditMemo, updateCreditMemo } from './creditMemos';
 import { createDeposit, getDeposit, voidDeposit, listUndepositedPayments } from './deposits';
-import { createInvoice, voidInvoice } from './invoices';
+import { createInvoice, updateInvoice, voidInvoice } from './invoices';
 import { createTimeEntry } from './timeTracking';
 import { createInvoiceWithBillables, listUnbilled } from './billables';
 import { assessFinanceCharges } from './financeCharges';
@@ -205,6 +205,34 @@ describe('review2 sales', () => {
     expect(copy.total).toBe('40.00');
     expect(copy.lines.some((l) => l.description === `invoicePayment:${inv.id}`)).toBe(true);
     expect((await listUndepositedPayments(ctx)).some((i) => i.id === inv.id)).toBe(false);
+    expect((await trialBalance(ctx)).balanced).toBe(true);
+  });
+
+  it('an invoice whose payment was deposited cannot be re-dated past the deposit', async () => {
+    const input = {
+      customerId,
+      date: new Date('2026-09-01'),
+      lines: [
+        { description: 'Work', quantity: 1, rate: 100, taxable: false },
+        { itemId: paymentItemId, description: 'Paid at counter', quantity: 1, rate: 30, taxable: false },
+      ],
+    };
+    const inv = await createInvoice(ctx, input as never);
+    await createDeposit(ctx, { depositAccountId: acct['1000'], date: new Date('2026-09-03'), invoicePaymentIds: [inv.id] });
+
+    // Dated after the deposit: the bank would have the money two days before it was received.
+    await expect(updateInvoice(ctx, inv.id, { ...input, date: new Date('2026-09-05') } as never)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringMatching(/deposited on 2026-09-03.*cannot be dated after/),
+    });
+    const [kept] = await db.select().from(invoices).where(eq(invoices.id, inv.id));
+    expect(new Date(kept.date).toISOString().slice(0, 10)).toBe('2026-09-01');
+
+    // On or before the deposit's day: allowed.
+    await updateInvoice(ctx, inv.id, { ...input, date: new Date('2026-09-03') } as never);
+    await updateInvoice(ctx, inv.id, { ...input, date: new Date('2026-08-30') } as never);
+    const [moved] = await db.select().from(invoices).where(eq(invoices.id, inv.id));
+    expect(new Date(moved.date).toISOString().slice(0, 10)).toBe('2026-08-30');
     expect((await trialBalance(ctx)).balanced).toBe(true);
   });
 });

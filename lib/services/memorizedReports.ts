@@ -20,17 +20,19 @@ import { resolveDataDir } from '@/lib/db';
 import { effects, type EffectStatus } from '@/lib/effects';
 import { buildXlsx, buildXlsxWorkbook } from '@/lib/export/xlsx';
 import { localDateISO } from '@/lib/dates';
-import { reportToCsv, reportToTable, type StdReport } from '@/lib/reports/types';
-import { type ServiceContext, notFound, validation, writeAudit, inTransaction } from './_base';
+import { collapseReportRows, collapsibleRowIds, reportToCsv, reportToTable, type StdReport } from '@/lib/reports/types';
+import { exportNotes } from '@/lib/reports/exportNotes';
+import { type ServiceContext, ServiceError, notFound, validation, writeAudit, inTransaction } from './_base';
 import { runStandardReport, standardReportEntry } from './reportRegistry';
 import { runReport, type ReportConfig } from './reportBuilder';
 import { requireActivity, requirePermission, resolveAccess } from './access';
 import { reportActivity } from '@/lib/reports/catalog';
+import { mayCopyReportInBrowser } from '@/lib/reports/exportRight';
 import { requireAnyReportAccess } from './reportsAccess';
 import { assertNotSandbox } from './sandboxState';
 import { internetHeldHere } from '@/lib/net/fileTrust';
 import { sendMail } from './email';
-import { SEND_JUST_THE_ADDRESSES, isEmailAddress, isPlainAddress } from './emailSettings';
+import { SEND_JUST_THE_ADDRESSES, isEmailAddress, isPlainAddress, senderMergeFields } from './emailSettings';
 import { getCompany, getPreferences } from './company';
 import { fillMergeFields } from '@/lib/preferences';
 import { can, canActivity, type Area, type EffectiveAccess } from '@/lib/permissions/model';
@@ -224,12 +226,19 @@ async function runMemorizedRow(
   const cfg = row.config ?? {};
   const params = (cfg.params && typeof cfg.params === 'object' ? cfg.params : cfg) as Record<string, unknown>;
   const report = await runStandardReport(ctx, row.reportType, params, { now: opts.now });
-  const display = (cfg.display ?? {}) as { title?: string; subtitle?: string; hiddenColumns?: unknown };
+  const display = (cfg.display ?? {}) as { title?: unknown; subtitle?: unknown; hiddenColumns?: unknown; collapsed?: unknown };
   // The columns hidden when it was memorized stay hidden in a scheduled / batch export (the
   // first, label column always shows).
   const hidden = new Set(Array.isArray(display.hiddenColumns) ? display.hiddenColumns.filter((x): x is string => typeof x === 'string') : []);
   const columns = hidden.size ? report.columns.filter((c, i) => i === 0 || !hidden.has(c.key)) : report.columns;
-  return { ...report, columns, title: display.title?.trim() || row.name || report.title, subtitle: display.subtitle?.trim() || report.subtitle };
+  // Memorized with its rows collapsed: the files are collapsed too, as the report opens on screen
+  // (StdReportView collapses every heading then). Its number format is the screen's and the PDF's:
+  // the CSV and Excel files a schedule or batch makes keep plain amounts a spreadsheet can add up.
+  const shaped = display.collapsed === true ? collapseReportRows(report, collapsibleRowIds(report)) : report;
+  // A report memorized before its display options were checked (lib/validation/reports.ts
+  // reportDisplaySchema) may hold a title that is not text: it is left out, not a failed run.
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  return { ...shaped, columns, title: text(display.title) || row.name || report.title, subtitle: text(display.subtitle) || report.subtitle };
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +313,57 @@ function canRunReportTypes(access: EffectiveAccess | undefined, types: string[])
     if (t === 'custom') return canActivity(access, 'reports_financial.custom', 'view');
     return can(access, area, 'view'); // an area with no catalog entry: the whole area (fail closed)
   });
+}
+
+/**
+ * May `access` take this report out of the app the way a schedule does? A schedule's files and
+ * emails are copies of the report, so they need the report's Print right (gap audit F31-04: unticking
+ * it in the role editor left Scheduled Reports copying the report every day). Only a Print box the
+ * role editor shows for the report takes it away (mayCopyReportInBrowser, lib/reports/exportRight.ts):
+ * a report whose activity has none (Sales Tax Reports, Time) keeps its schedules for whoever views it,
+ * as before, in every format, so no built-in role loses one. A Report Builder report is named by its
+ * page. Report types no longer in the catalog can't run (and expose no data), so they don't block.
+ * Undefined access = trusted context.
+ */
+function mayCopyScheduledReport(access: EffectiveAccess | undefined, reportType: string): boolean {
+  if (!access) return true;
+  if (typeof reportType !== 'string' || !areaForReportType(reportType)) return true;
+  return mayCopyReportInBrowser(access, reportType === 'custom' ? '/reports/builder' : reportType);
+}
+
+/** Why a scheduled report the role may view is not saved or sent: it may not print or export it. */
+export const SCHEDULE_NO_PRINT_MESSAGE = 'Your role cannot print or export this report. It stays due and will run for someone who can.';
+/** The same for the timer's run, which runs with the access of the person who set the schedule up. */
+export const SCHEDULE_CREATOR_NO_PRINT_MESSAGE = 'The person who set up this schedule cannot print or export this report.';
+
+/**
+ * Setting a schedule up, or adding its recipients, needs the Print right of every report it runs
+ * (mayCopyScheduledReport), as the run will: otherwise it is refused at once rather than saved to
+ * fail or wait on every run.
+ */
+async function requireScheduleCopyRight(
+  ctx: ServiceContext,
+  target: { memorizedReportId?: string | null; groupId?: string | null },
+): Promise<void> {
+  if (!ctx.access) return;
+  const where = target.memorizedReportId
+    ? eq(memorizedReports.id, target.memorizedReportId)
+    : target.groupId
+      ? eq(memorizedReports.groupId, target.groupId)
+      : null;
+  if (!where) return;
+  const rows = await ctx.db
+    .select({ name: memorizedReports.name, reportType: memorizedReports.reportType })
+    .from(memorizedReports)
+    .where(and(eq(memorizedReports.companyId, ctx.companyId), where))
+    .orderBy(asc(memorizedReports.name));
+  const refused = rows.filter((r) => !mayCopyScheduledReport(ctx.access, r.reportType));
+  if (refused.length) {
+    throw new ServiceError(
+      'FORBIDDEN',
+      `Your role cannot print or export ${refused.map((r) => `"${r.name}"`).join(', ')}, so a schedule cannot save or send ${refused.length === 1 ? 'it' : 'them'}. Ask your administrator for access.`,
+    );
+  }
 }
 
 export async function renameMemorizedGroup(ctx: ServiceContext, id: string, input: { name: string }) {
@@ -400,7 +460,8 @@ export function reportsToWorkbook(reports: StdReport[]): Buffer {
       let n = 2;
       while (used.has(sheet.toLowerCase())) sheet = `${sheet.slice(0, 25)} ${n++}`;
       used.add(sheet.toLowerCase());
-      return { sheetName: sheet, title: r.title, subtitle: r.subtitle, columns: t.columns, rows: t.rows };
+      // With its notes ("Only the first 50,000 lines were included"), as the screen shows them.
+      return { sheetName: sheet, title: r.title, subtitle: r.subtitle, columns: t.columns, rows: t.rows, notes: exportNotes(r.notes) };
     }),
   );
 }
@@ -637,12 +698,6 @@ async function schedulesWaitingForAPerson(
   return waiting;
 }
 
-/** Email wording of a scheduled report (Send Forms "report" template when the company has one). */
-const DEFAULT_REPORT_EMAIL = {
-  subject: '{{report.name}} — {{date}} from {{company.name}}',
-  body: 'Hello,\n\nAttached: {{report.list}}.\n\nThis report was sent by a schedule in {{company.name}} ({{schedule.frequency}}).\n\n{{company.name}}',
-};
-
 async function emailScheduledReport(
   ctx: ServiceContext,
   schedule: { name: string; frequency: string; emailTo: string },
@@ -650,21 +705,23 @@ async function emailScheduledReport(
   reportNames: string[],
   stamp: string,
 ): Promise<void> {
-  const [company, prefs] = await Promise.all([getCompany(ctx), getPreferences(ctx)]);
-  // The Send Forms preferences may carry a "report" template (prefsperms); else the default.
-  const tpl = (prefs.sendForms as unknown as Record<string, { subject?: string; body?: string } | undefined>).report;
+  const [company, prefs, sender] = await Promise.all([getCompany(ctx), getPreferences(ctx), senderMergeFields(ctx)]);
+  // Its wording is the "Scheduled Report" template of Preferences > Send Forms (the default until
+  // the company changes it; lib/preferences.ts DEFAULT_SEND_FORMS.report).
+  const tpl = prefs.sendForms.report;
   const merge = {
     'report.name': schedule.name,
     'report.list': reportNames.join(', '),
     'company.name': company?.name ?? '',
     date: stamp,
     'schedule.frequency': schedule.frequency === 'daily' ? 'every day' : schedule.frequency === 'weekly' ? 'every week' : 'every month',
+    ...sender,
   };
   await sendMail(
     {
       to: schedule.emailTo,
-      subject: fillMergeFields(tpl?.subject || DEFAULT_REPORT_EMAIL.subject, merge),
-      text: fillMergeFields(tpl?.body || DEFAULT_REPORT_EMAIL.body, merge),
+      subject: fillMergeFields(tpl.subject, merge).trim() || schedule.name,
+      text: fillMergeFields(tpl.body, merge),
       attachments,
     },
     ctx,
@@ -722,6 +779,8 @@ export async function createReportSchedule(
       if (area) requireReportView(ctx, t, area);
     }
   }
+  // Its files are copies of the reports: they need each report's Print right, as the run does.
+  await requireScheduleCopyRight(ctx, input);
   // The first run is at the start (local midnight) of the start date on this computer's calendar:
   // 06:00 UTC was the previous evening west of UTC, so a schedule set to start on the 1st ran on
   // the last day of the month before and its "Last month" exported the wrong month.
@@ -753,10 +812,25 @@ export async function createReportSchedule(
 export async function updateReportSchedule(
   ctx: ServiceContext,
   id: string,
-  patch: { name?: string; frequency?: ScheduleFrequency; isActive?: boolean; format?: 'csv' | 'xlsx'; emailTo?: string | null },
+  patch: {
+    name?: string;
+    frequency?: ScheduleFrequency;
+    isActive?: boolean;
+    format?: 'csv' | 'xlsx';
+    emailTo?: string | null;
+    /** Sub-folder of the export folder; '' or null = the default ("Scheduled"). */
+    folder?: string | null;
+    /** The next run (YYYY-MM-DD, local midnight, as the first run of a new schedule). */
+    nextRunDate?: string;
+  },
 ) {
   requireActivity(ctx, 'file_utilities.schedules', 'modify');
   const emailTo = patch.emailTo !== undefined ? normalizeRecipients(patch.emailTo, ctx) : undefined;
+  // Gap audit F41-10: an edit can move the next run (the Edit window of Scheduled Reports, through
+  // PATCH /api/report-schedules/:id). It starts at local midnight of that day, as a new schedule's
+  // first run does (createReportSchedule).
+  const nextRunAt = patch.nextRunDate !== undefined ? localMidnight(patch.nextRunDate) : undefined;
+  if (nextRunAt && Number.isNaN(nextRunAt.getTime())) throw validation('Invalid next run date.');
   const [before] = await ctx.db.select().from(reportSchedules).where(and(eq(reportSchedules.id, id), eq(reportSchedules.companyId, ctx.companyId)));
   if (!before) throw notFound('Report schedule');
   // The unattended run uses its creator's access and mails the reports to these addresses: only
@@ -766,12 +840,19 @@ export async function updateReportSchedule(
       const area = typeof t === 'string' ? areaForReportType(t) : undefined;
       if (area) requireReportView(ctx, t, area);
     }
+    // Emailing a report is exporting it: each one's Print right too.
+    await requireScheduleCopyRight(ctx, before);
   }
   // Monthly schedules run on an anchor day of month. Keep it when frequency is unchanged (and set);
-  // otherwise derive it from the next scheduled run so a switch to monthly doesn't drift.
+  // otherwise derive it from the next scheduled run so a switch to monthly doesn't drift. A next
+  // run chosen by hand is the new anchor, as a new schedule's start date is.
   const frequency = patch.frequency ?? before.frequency;
-  const anchorDay =
-    frequency === before.frequency && before.anchorDay ? before.anchorDay : new Date(before.nextRunAt).getDate();
+  const anchorDay = nextRunAt
+    ? nextRunAt.getDate()
+    : frequency === before.frequency && before.anchorDay
+      ? before.anchorDay
+      : new Date(before.nextRunAt).getDate();
+  const folder = patch.folder !== undefined ? patch.folder?.trim() || null : before.folder;
   // A person saving the recipients (the page's recipients Save) has looked at who the schedule
   // emails: that confirms it, and lets one an agent set up or changed run (runDueSchedules). Pausing
   // or resuming it does not, and nothing an agent does ever confirms.
@@ -786,6 +867,7 @@ export async function updateReportSchedule(
         const area = typeof t === 'string' ? areaForReportType(t) : undefined;
         if (area) requireReportView(ctx, t, area);
       }
+      await requireScheduleCopyRight(tx, before);
       // Made under an agent's standing permission, it has no creator, and a schedule without one
       // runs with the timer's full access. It runs with this person's access from now on.
       createdBy ??= ctx.userId;
@@ -798,6 +880,8 @@ export async function updateReportSchedule(
         anchorDay,
         isActive: patch.isActive ?? before.isActive,
         format: patch.format ?? before.format,
+        folder,
+        ...(nextRunAt ? { nextRunAt } : {}),
         ...(emailTo !== undefined ? { emailTo } : {}),
         ...(createdBy !== before.createdBy ? { createdBy } : {}),
       })
@@ -809,12 +893,23 @@ export async function updateReportSchedule(
       action: 'update',
       entityType: 'report_schedule',
       entityId: id,
-      oldValues: { name: before.name, frequency: before.frequency, isActive: before.isActive, emailTo: before.emailTo },
+      oldValues: {
+        name: before.name,
+        frequency: before.frequency,
+        isActive: before.isActive,
+        emailTo: before.emailTo,
+        format: before.format,
+        folder: before.folder,
+        nextRunAt: before.nextRunAt,
+      },
       newValues: {
         name: row.name,
         frequency: row.frequency,
         isActive: row.isActive,
         emailTo: row.emailTo,
+        format: row.format,
+        folder: row.folder,
+        nextRunAt: row.nextRunAt,
         ...(confirms ? { recipientsConfirmed: true } : {}),
         ...(createdBy !== before.createdBy ? { createdBy } : {}),
       },
@@ -864,6 +959,10 @@ export const SCHEDULE_HELD_MESSAGE =
  *  - A signed-in user ("Run due reports now"): that user's access. A schedule that would run a
  *    report the user can't view is skipped and left due (not marked failed, nextRunAt unchanged),
  *    so the timer or its owner still runs it and that period's export is not lost.
+ * Either way the files are copies of the reports, so each report also needs its Print right
+ * (mayCopyScheduledReport, gap audit F31-04): a signed-in user without it is skipped the same way;
+ * on the timer a report its creator may view but not print or export is left out with the reason,
+ * as one the creator may not view is, and the run is partial or failed.
  *
  * In a company file this computer has not approved (lib/net/fileTrust.ts: it came from another
  * computer), a schedule that emails is held: its recipients were chosen wherever the file came
@@ -914,15 +1013,18 @@ export async function runDueSchedules(
       results.push({ scheduleId: s.id, name: s.name, status: 'held', files: [], message: AGENT_SCHEDULE_HELD_MESSAGE });
       continue;
     }
-    if (ctx.access && !canRunReportTypes(ctx.access, await scheduleReportTypes(ctx, s))) {
-      results.push({
-        scheduleId: s.id,
-        name: s.name,
-        status: 'skipped',
-        files: [],
-        message: 'You do not have permission to run this report. It stays due and will run for someone who can.',
-      });
-      continue;
+    if (ctx.access) {
+      const types = await scheduleReportTypes(ctx, s);
+      // Viewing every report is not enough: its files are copies, so each one's Print right too.
+      const refusal = !canRunReportTypes(ctx.access, types)
+        ? 'You do not have permission to run this report. It stays due and will run for someone who can.'
+        : types.every((t) => mayCopyScheduledReport(ctx.access, t))
+          ? null
+          : SCHEDULE_NO_PRINT_MESSAGE;
+      if (refusal) {
+        results.push({ scheduleId: s.id, name: s.name, status: 'skipped', files: [], message: refusal });
+        continue;
+      }
     }
     if (s.emailTo && (heldHere ??= await internetHeldHere(ctx.db))) {
       // Recorded once, and again when the stored reason is another one (an agent hold a person
@@ -961,9 +1063,26 @@ export async function runDueSchedules(
         runCtx = { ...ctx, access };
       }
       // Relative dates resolve on the run's own moment (`now`), like the export's date stamp.
-      const processed = s.groupId
+      let processed = s.groupId
         ? await processMultipleReports(runCtx, { groupId: s.groupId }, { now })
         : await processMultipleReports(runCtx, { ids: [s.memorizedReportId!] }, { now });
+      const runAccess = runCtx.access;
+      if (runAccess && processed.length) {
+        // A report the run's access may view but not print or export is left out, as one it may
+        // not view is (the creator's access on the timer; the signed-in person's was checked above).
+        const typeOf = new Map(
+          (
+            await ctx.db
+              .select({ id: memorizedReports.id, reportType: memorizedReports.reportType })
+              .from(memorizedReports)
+              .where(and(eq(memorizedReports.companyId, ctx.companyId), inArray(memorizedReports.id, processed.map((p) => p.id))))
+          ).map((r) => [r.id, r.reportType]),
+        );
+        const noPrint = ctx.access ? 'Your role cannot print or export this report.' : SCHEDULE_CREATOR_NO_PRINT_MESSAGE;
+        processed = processed.map((p) =>
+          p.report && !mayCopyScheduledReport(runAccess, typeOf.get(p.id) ?? '') ? { id: p.id, name: p.name, error: noPrint } : p,
+        );
+      }
       const ok = processed.filter((p) => p.report);
       const failed = processed.filter((p) => p.error);
       if (processed.length === 0) throw new Error('The memorized report or group no longer exists.');
@@ -974,7 +1093,11 @@ export async function runDueSchedules(
       reportNames = ok.map((p) => p.name);
       if (s.format === 'xlsx' && ok.length) {
         const name = `${safeSegment(s.name, 'Reports')} ${stamp}.xlsx`;
-        const content = ok.length === 1 ? buildXlsx({ sheetName: ok[0].report!.title.slice(0, 28), title: ok[0].report!.title, subtitle: ok[0].report!.subtitle, ...reportToTable(ok[0].report!) }) : reportsToWorkbook(ok.map((p) => p.report!));
+        const one = ok[0].report!;
+        const content =
+          ok.length === 1
+            ? buildXlsx({ sheetName: one.title.slice(0, 28), title: one.title, subtitle: one.subtitle, ...reportToTable(one), notes: exportNotes(one.notes) })
+            : reportsToWorkbook(ok.map((p) => p.report!));
         const saved = await saveExport(dir, name, content);
         if (saved.status !== 'done') outcome = saved.status;
         files.push(saved.file);

@@ -82,6 +82,22 @@ describe('proactive rules from bank review choices', () => {
     expect(await rulesFor('SHELL OIL')).toHaveLength(1);
   });
 
+  it('a line that names no payee (a check, a transfer, a deposit) is never turned into a rule', async () => {
+    for (const [text, amount] of [
+      ['CHECK 1234', '-900.00'],
+      ['CHECK # 1235', '-75.00'],
+      ['ONLINE TRANSFER TO XXXX4455', '-500.00'],
+      ['ATM WITHDRAWAL 04/03', '-60.00'],
+      ['DEPOSIT', '250.00'],
+    ] as const) {
+      const t = await feed(text, amount);
+      await categorize(ctx, { bankTransactionId: t, accountId: amount.startsWith('-') ? office : sales });
+      expect(await learnRuleFromChoice(ctx, t), text).toBeNull();
+    }
+    expect(await rulesFor('CHECK')).toHaveLength(0);
+    expect(await rulesFor('DEPOSIT')).toHaveLength(0);
+  });
+
   it('a different choice for the same payee moves the learned rule to the new account', async () => {
     const t = await feed('PURCHASE AUTHORIZED ON 05/09 SHELL OIL 11111 AUSTIN TX CARD 1234', '-12.00', '2025-05-09');
     await categorize(ctx, { bankTransactionId: t, accountId: meals });

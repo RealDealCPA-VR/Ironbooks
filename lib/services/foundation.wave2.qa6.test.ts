@@ -9,7 +9,8 @@
  *   - Receive Payments "Deposit to" account,
  *   - Sales Receipt "Deposit to" account and line accounts,
  *   - Bill expense-line accounts,
- *   - Pay Sales Tax with no agency (posts with no sourceRef),
+ *   - Pay Sales Tax paid from a non-bank account (it named no agency then and posted with no
+ *     sourceRef; that form was removed in the gap audit of 2026-12-20, so it pays an agency now),
  * plus the account-structure rules (type change with history, sub-account type on update) and
  * positive controls so the new rules do not over-block legitimate QB workflows.
  *
@@ -35,7 +36,8 @@ import { createExpense } from './expenses';
 import { receivePayment } from './payments';
 import { createSalesReceipt } from './salesReceipts';
 import { createBill } from './bills';
-import { paySalesTax } from './liabilityPayments';
+import { createTaxAgency } from './salesTax';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-wave2-foundation-qa6');
 
@@ -200,16 +202,19 @@ describe('QA6: customer/vendor documents cannot put unnamed amounts on A/R or A/
     expect(await tbBalanced()).toBe(true);
   });
 
-  it('Pay Sales Tax (no agency, so no sourceRef) paid "from" A/R keeps A/R aging == GL', async () => {
+  // The no-agency Pay Sales Tax (no sourceRef) was removed (gap audit F34-03): the app pays an agency.
+  it('Pay Sales Tax paid "from" A/R keeps A/R aging == GL', async () => {
+    const agencyId = (await createTaxAgency(ctx, { name: 'QA6 Agency AR' })).id;
     const g0 = await arGap();
-    await attempt(() => paySalesTax(ctx, { amount: '25.00', date: DAY, paymentAccountId: code['1200'] }));
+    await attempt(() => paySalesTaxForAgency(ctx, { agencyId, amount: '25.00', date: DAY, paymentAccountId: code['1200'] }));
     expect(await arGap()).toBeCloseTo(g0, 2);
     expect(await tbBalanced()).toBe(true);
   });
 
-  it('Pay Sales Tax (no agency) paid "from" A/P keeps A/P aging == GL', async () => {
+  it('Pay Sales Tax paid "from" A/P keeps A/P aging == GL', async () => {
+    const agencyId = (await createTaxAgency(ctx, { name: 'QA6 Agency AP' })).id;
     const g0 = await apGap();
-    await attempt(() => paySalesTax(ctx, { amount: '15.00', date: DAY, paymentAccountId: code['2000'] }));
+    await attempt(() => paySalesTaxForAgency(ctx, { agencyId, amount: '15.00', date: DAY, paymentAccountId: code['2000'] }));
     expect(await apGap()).toBeCloseTo(g0, 2);
     expect(await tbBalanced()).toBe(true);
   });

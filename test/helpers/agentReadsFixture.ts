@@ -711,6 +711,7 @@ const TABLE_OF: Record<string, string> = {
   'items.get': 'items',
   'items.components': 'items',
   'payments.get': 'payments_received',
+  'payments.adjacent': 'payments_received',
   'recurring.get': 'recurring_templates',
   'sales-receipts.get': 'sales_receipts',
   'transfers.get': 'transfers',

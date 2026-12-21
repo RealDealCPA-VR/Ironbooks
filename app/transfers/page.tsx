@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { ArrowLeftRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
+  AmountInput,
   Button,
   Card,
   EmptyState,
@@ -111,7 +112,10 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
     if (!fromAccountId) { toast('Please select a From account.', 'danger'); return; }
     if (!toAccountId) { toast('Please select a To account.', 'danger'); return; }
     if (fromAccountId === toAccountId) { toast('From and To accounts must be different.', 'danger'); return; }
-    if (!amount || parseFloat(amount) <= 0) { toast('Amount must be greater than zero.', 'danger'); return; }
+    // The amount fields take QuickMath and text, so anything that is not a number is refused here.
+    if (!(Number(amount) > 0)) { toast('Amount must be greater than zero.', 'danger'); return; }
+    if (crossCurrency && toAmount.trim() && !(Number(toAmount) > 0)) { toast('The amount received must be a number greater than zero.', 'danger'); return; }
+    if ((crossCurrency || sameForeign) && homeAmount.trim() && !(Number(homeAmount) > 0)) { toast('The home-currency value must be a number greater than zero.', 'danger'); return; }
     if (!date) { toast('Please enter a date.', 'danger'); return; }
 
     setSaving(true);
@@ -165,7 +169,7 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
             getTemplate={() => {
               if (!fromAccountId || !toAccountId) return 'Pick both accounts before memorizing.';
               if (fromAccountId === toAccountId) return 'From and To accounts must be different.';
-              if (!amount || parseFloat(amount) <= 0) return 'Enter an amount before memorizing.';
+              if (!(Number(amount) > 0)) return 'Enter an amount before memorizing.';
               return { fromAccountId, toAccountId, amount, date, memo: memo || null };
             }}
           />
@@ -226,11 +230,8 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
         {/* Amount */}
         <div>
           <Label htmlFor="tr-amount" required>Amount{fromCur ? ` (${fromCur})` : crossCurrency ? ' (home currency)' : ''}</Label>
-          <Input
+          <AmountInput
             id="tr-amount"
-            type="number"
-            min="0.01"
-            step="0.01"
             placeholder="0.00"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
@@ -242,7 +243,7 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label htmlFor="tr-to-amount" required>Amount received ({toCur ?? 'home currency'})</Label>
-              <Input id="tr-to-amount" type="number" min="0.01" step="0.01" value={toAmount} onChange={(e) => setToAmount(e.target.value)} />
+              <AmountInput id="tr-to-amount" value={toAmount} onChange={(e) => setToAmount(e.target.value)} />
             </div>
             <div>
               <Label htmlFor="tr-rate">or rate (1 {fromCur ?? 'home'} = ? {toCur ?? 'home'})</Label>
@@ -259,7 +260,7 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
         {(crossCurrency || sameForeign) && (
           <div>
             <Label htmlFor="tr-home">Home-currency value (optional)</Label>
-            <Input id="tr-home" type="number" min="0.01" step="0.01" placeholder="Calculated for you" value={homeAmount} onChange={(e) => setHomeAmount(e.target.value)} />
+            <AmountInput id="tr-home" placeholder="Calculated for you" value={homeAmount} onChange={(e) => setHomeAmount(e.target.value)} />
             <p className="text-xs text-navy/40 mt-1">Both accounts record this home value; leave blank to calculate it from the amounts.</p>
           </div>
         )}

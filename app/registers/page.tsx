@@ -73,7 +73,9 @@ export default function RegistersIndexPage() {
     try {
       const { account, action } = pending;
       if (action === 'delete') {
-        await api.del(`/api/accounts/${account.id}?permanent=1`);
+        // Deleted for good (the box says it cannot be undone): no Undo toast, which could only
+        // offer to make a row that no longer exists active again.
+        await api.del(`/api/accounts/${account.id}?permanent=1`, { noUndo: true });
         toast(`${account.name} was deleted.`, 'success');
       } else {
         await api.del(`/api/accounts/${account.id}`);

@@ -380,16 +380,19 @@ export function useCreditLimitConfirm() {
   return { run, dialog };
 }
 
-interface FormTemplateOption {
+export interface FormTemplateOption {
   id: string;
   name: string;
   isDefault: boolean;
   isActive: boolean;
 }
 
-/** Active form templates per form type, fetched once per page load (shared by every row's buttons). */
+/**
+ * Active form templates per form type, fetched once per page load (shared by every row's buttons;
+ * the invoice list's Print and Email use it too). None when the list cannot be read.
+ */
 const templateCache = new Map<SalesFormKind, Promise<FormTemplateOption[]>>();
-function loadFormTemplates(kind: SalesFormKind): Promise<FormTemplateOption[]> {
+export function loadFormTemplates(kind: SalesFormKind): Promise<FormTemplateOption[]> {
   let p = templateCache.get(kind);
   if (!p) {
     p = api
@@ -409,7 +412,7 @@ function pdfUrl(kind: SalesFormKind, id: string, templateId: string) {
 }
 
 /** Template picker: '' = the form's default template (or the built-in layout when none is set). */
-function TemplateSelect({
+export function TemplateSelect({
   id,
   templates,
   value,
@@ -443,6 +446,7 @@ function TemplateSelect({
 /**
  * Print (opens the PDF) + Email (asks for the address) buttons for a saved sales form. Both use
  * the form's default template; when the company has templates for this form, the user can pick one.
+ * `canEmail={false}` leaves only Print (a voided form prints marked VOID but is not emailed).
  */
 export function FormSendButtons({
   kind,
@@ -450,12 +454,14 @@ export function FormSendButtons({
   defaultEmail,
   size = 'sm',
   onSent,
+  canEmail = true,
 }: {
   kind: SalesFormKind;
   id: string;
   defaultEmail?: string | null;
   size?: 'sm' | 'md';
   onSent?: () => void;
+  canEmail?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [to, setTo] = React.useState(defaultEmail ?? '');
@@ -525,19 +531,21 @@ export function FormSendButtons({
       >
         <Printer className="h-4 w-4" />
       </Button>
-      <Button
-        variant="ghost"
-        size={size}
-        title="Email"
-        aria-label="Email this form"
-        onClick={() => {
-          setTo(defaultEmail ?? '');
-          setOpen(true);
-          void refreshTemplates();
-        }}
-      >
-        <Mail className="h-4 w-4" />
-      </Button>
+      {canEmail && (
+        <Button
+          variant="ghost"
+          size={size}
+          title="Email"
+          aria-label="Email this form"
+          onClick={() => {
+            setTo(defaultEmail ?? '');
+            setOpen(true);
+            void refreshTemplates();
+          }}
+        >
+          <Mail className="h-4 w-4" />
+        </Button>
+      )}
       <Modal
         open={printOpen}
         onClose={() => setPrintOpen(false)}

@@ -33,6 +33,41 @@ export const createAssetSchema = z.object({
 });
 export type CreateAssetBody = z.infer<typeof createAssetSchema>;
 
+/** PATCH /api/fixed-assets/:id — mirrors UpdateAssetInput; only the fields sent change. */
+export const updateAssetSchema = z.object({
+  name: z.string().trim().min(1, 'name is required').optional().describe('New name of the asset; leave out to keep it.'),
+  cost: zMoney
+    .optional()
+    .describe('New cost as decimal text above zero; leave out to keep it. Refused once depreciation of the asset is posted.'),
+  salvageValue: zMoney
+    .nullish()
+    .describe('New salvage value as decimal text below cost (null for "0.00"); leave out to keep it. Refused once depreciation is posted.'),
+  usefulLifeMonths: z.coerce
+    .number({ invalid_type_error: 'usefulLifeMonths must be a number' })
+    .int('usefulLifeMonths must be an integer')
+    .positive('usefulLifeMonths must be positive')
+    .optional()
+    .describe('New useful life in whole months; leave out to keep it. Refused once depreciation is posted.'),
+  placedInService: zDate
+    .optional()
+    .describe('New in-service date, YYYY-MM-DD; leave out to keep it. Refused once depreciation is posted.'),
+  depreciationExpenseAccountId: zUuid
+    .nullish()
+    .describe('Id of the expense account later depreciation posts to (null for Depreciation Expense, 6800); leave out to keep it.'),
+  accumulatedDepreciationAccountId: zUuid
+    .nullish()
+    .describe('Id of the account later depreciation is credited to (null for Accumulated Depreciation, 1590); leave out to keep it.'),
+  assetAccountId: zUuid
+    .nullish()
+    .describe('Id of the fixed asset account the asset is kept in, for reference (null for none); leave out to keep it.'),
+  /** Only `true`: making an asset inactive is the DELETE (it needs the right to delete). */
+  isActive: z
+    .literal(true)
+    .optional()
+    .describe('Send true to make an inactive asset active again. To make an asset inactive, use DELETE instead.'),
+});
+export type UpdateAssetBody = z.infer<typeof updateAssetSchema>;
+
 /** POST /api/fixed-assets/:id — { action: 'depreciate', date }. */
 export const fixedAssetActionSchema = z.discriminatedUnion('action', [
   z.object({

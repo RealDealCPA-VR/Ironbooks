@@ -17,11 +17,15 @@ export const accountSubtypeEnum = pgEnum('account_subtype', [
 ]);
 export const journalEntryStatusEnum = pgEnum('journal_entry_status', ['draft', 'posted', 'void']);
 export const userRoleEnum = pgEnum('user_role', ['owner', 'admin', 'accountant', 'viewer']);
-export const fileTypeEnum = pgEnum('file_type', ['qbo', 'qbx', 'iif', 'ofx', 'csv']);
+// 0110 dropped 'qbx' and 'iif': no bank file import ever stored them (lib/services/import.ts).
+export const fileTypeEnum = pgEnum('file_type', ['qbo', 'ofx', 'csv']);
 export const importStatusEnum = pgEnum('import_status', ['pending', 'processing', 'completed', 'failed']);
 export const errorSeverityEnum = pgEnum('error_severity', ['low', 'medium', 'high', 'critical']);
+// Error Review (lib/services/errorDetection.ts) produces only duplicate, unbalanced, missing_field
+// and unusual_pattern. The other three were planned rules that were never built; they stay in the
+// type because Postgres cannot drop an enum value without rebuilding the type in every company file.
 export const errorTypeEnum = pgEnum('error_type', [
-  'duplicate', 'unbalanced', 'miscategorized', 'missing_field', 
+  'duplicate', 'unbalanced', 'miscategorized', 'missing_field',
   'date_inconsistency', 'unusual_pattern', 'account_mismatch'
 ]);
 export const correctionStatusEnum = pgEnum('correction_status', ['pending', 'approved', 'rejected', 'applied']);
@@ -188,6 +192,8 @@ export const reconciliations = pgTable('reconciliations', {
   agentId: uuid('agent_id'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   completedAt: timestamp('completed_at'),
+  /** Record-locking version (0101; bumped by trigger bka_version_reconciliations). */
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 // Reconciliation Items
@@ -543,6 +549,8 @@ export const taxAgencies = pgTable('tax_agencies', {
   liabilityAccountId: uuid('liability_account_id').references(() => accounts.id),
   /** p1 purchases: the vendor Sales Tax Payment checks are written to (QB agencies are vendors). */
   vendorId: uuid('vendor_id').references((): any => vendors.id),
+  /** 0103: false = inactive (left out of the agency pick-lists; its history stays). */
+  isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -583,8 +591,12 @@ export const estimates = pgTable('estimates', {
   toBePrinted: boolean('to_be_printed').notNull().default(false),
   toBeEmailed: boolean('to_be_emailed').notNull().default(false),
   lastEmailedAt: timestamp('last_emailed_at'),
-  /** salesar (0080): Customer Message list entry printed at the foot of the form (B8). */
+  /** salesar (0082): Customer Message list entry printed at the foot of the form (B8). */
   customerMessageId: uuid('customer_message_id').references((): any => customerMessages.id),
+  /** The sales rep (the template's Rep field); copied to the invoice made from the estimate (0104). */
+  salesRepId: uuid('sales_rep_id').references((): any => salesReps.id),
+  /** The job (the template's Project field); copied to the invoice made from the estimate (0104). */
+  jobId: uuid('job_id').references((): any => jobs.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -595,6 +607,9 @@ export const estimateLines = pgTable('estimate_lines', {
   itemId: uuid('item_id').references(() => items.id),
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   rate: decimal('rate', { precision: 15, scale: 4 }).notNull().default('0'),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   taxable: boolean('taxable').notNull().default(true),
@@ -606,7 +621,7 @@ export const estimateLines = pgTable('estimate_lines', {
   /** fix/sales (0036): billed before per-line links existed (backfill); new billing is linked. */
   priorQtyInvoiced: decimal('prior_qty_invoiced', { precision: 15, scale: 4 }).notNull().default('0'),
   priorAmountInvoiced: decimal('prior_amount_invoiced', { precision: 15, scale: 2 }).notNull().default('0'),
-  /** salesar (0080): the line's Sales Tax Code (B9); `taxable` follows it. */
+  /** salesar (0082): the line's Sales Tax Code (B9); `taxable` follows it. */
   salesTaxCodeId: uuid('sales_tax_code_id').references((): any => salesTaxCodes.id),
 });
 
@@ -658,7 +673,7 @@ export const invoices = pgTable('invoices', {
   lastEmailedAt: timestamp('last_emailed_at'),
   /** wave2 sales (C5): a customer-register statement charge (single line, appears on statements/aging). */
   isStatementCharge: boolean('is_statement_charge').notNull().default(false),
-  /** salesar (0080): Customer Message list entry printed at the foot of the form (B8). */
+  /** salesar (0082): Customer Message list entry printed at the foot of the form (B8). */
   customerMessageId: uuid('customer_message_id').references((): any => customerMessages.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -671,6 +686,9 @@ export const invoiceLines = pgTable('invoice_lines', {
   accountId: uuid('account_id').references(() => accounts.id), // income account
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   rate: decimal('rate', { precision: 15, scale: 4 }).notNull().default('0'),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   taxable: boolean('taxable').notNull().default(true),
@@ -683,9 +701,11 @@ export const invoiceLines = pgTable('invoice_lines', {
   /** fix/sales (0036): the estimate line this line bills (progress invoicing / conversion). */
   estimateLineId: uuid('estimate_line_id'),
   /** r5 sales (0064): the billable cost / time this line bills (released when an edit drops it). */
-  billableSource: jsonb('billable_source').$type<{ kind: 'bill_line' | 'expense_line' | 'time_entry'; id: string }>(),
-  /** salesar (0080): the line's Sales Tax Code (B9); `taxable` follows it. */
+  billableSource: jsonb('billable_source').$type<{ kind: 'bill_line' | 'expense_line' | 'time_entry' | 'mileage_log'; id: string }>(),
+  /** salesar (0082): the line's Sales Tax Code (B9); `taxable` follows it. */
   salesTaxCodeId: uuid('sales_tax_code_id').references((): any => salesTaxCodes.id),
+  /** The day the line's service was done (the template's Serviced column; 0107). */
+  serviceDate: timestamp('service_date'),
 });
 
 // ---- Payments received (A/R) ----
@@ -697,7 +717,7 @@ export const paymentsReceived = pgTable('payments_received', {
   customerId: uuid('customer_id').references(() => customers.id).notNull(),
   date: timestamp('date').notNull(),
   method: paymentMethodEnum('method').notNull().default('check'),
-  /** salesar (0080): Payment Method list entry (B7); `method` keeps its type. */
+  /** salesar (0082): Payment Method list entry (B7); `method` keeps its type. */
   paymentMethodId: uuid('payment_method_id').references((): any => paymentMethods.id),
   reference: varchar('reference', { length: 100 }),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull(),
@@ -735,7 +755,7 @@ export const salesReceipts = pgTable('sales_receipts', {
   /** Review loop 4: the per-line tax item rates charged, {taxRateId: rate} (0091). */
   lineTaxRates: jsonb('line_tax_rates').$type<Record<string, string>>(),
   method: paymentMethodEnum('method').notNull().default('cash'),
-  /** salesar (0080): Payment Method list entry (B7); `method` keeps its type. */
+  /** salesar (0082): Payment Method list entry (B7); `method` keeps its type. */
   paymentMethodId: uuid('payment_method_id').references((): any => paymentMethods.id),
   reference: varchar('reference', { length: 100 }),
   status: docStatusEnum('status').notNull().default('paid'),
@@ -756,7 +776,7 @@ export const salesReceipts = pgTable('sales_receipts', {
   toBePrinted: boolean('to_be_printed').notNull().default(false),
   toBeEmailed: boolean('to_be_emailed').notNull().default(false),
   lastEmailedAt: timestamp('last_emailed_at'),
-  /** salesar (0080): Customer Message list entry printed at the foot of the form (B8). */
+  /** salesar (0082): Customer Message list entry printed at the foot of the form (B8). */
   customerMessageId: uuid('customer_message_id').references((): any => customerMessages.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -768,6 +788,9 @@ export const salesReceiptLines = pgTable('sales_receipt_lines', {
   accountId: uuid('account_id').references(() => accounts.id), // income account
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   rate: decimal('rate', { precision: 15, scale: 4 }).notNull().default('0'),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   taxable: boolean('taxable').notNull().default(true),
@@ -777,7 +800,7 @@ export const salesReceiptLines = pgTable('sales_receipt_lines', {
   lineOrder: integer('line_order').notNull().default(0),
   /** Advanced pricing: which price rule/level priced this line (lib/services/pricing.ts). */
   pricing: jsonb('pricing').$type<Record<string, unknown>>(),
-  /** salesar (0080): the line's Sales Tax Code (B9); `taxable` follows it. */
+  /** salesar (0082): the line's Sales Tax Code (B9); `taxable` follows it. */
   salesTaxCodeId: uuid('sales_tax_code_id').references((): any => salesTaxCodes.id),
 });
 
@@ -826,6 +849,9 @@ export const billLines = pgTable('bill_lines', {
   itemId: uuid('item_id').references(() => items.id),
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   classId: uuid('class_id').references(() => classes.id),
   customerId: uuid('customer_id').references(() => customers.id), // billable
@@ -909,6 +935,9 @@ export const expenseLines = pgTable('expense_lines', {
   /** wave2 purchases: Items tab on Write Checks / CC charges. */
   itemId: uuid('item_id').references(() => items.id),
   quantity: decimal('quantity', { precision: 15, scale: 4 }),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   unitCost: decimal('unit_cost', { precision: 15, scale: 4 }),
 }, (t) => [
   index('expense_lines_expense_idx').on(t.expenseId),
@@ -949,6 +978,12 @@ export const bankTransactions = pgTable('bank_transactions', {
   date: timestamp('date').notNull(),
   description: text('description'),
   payee: varchar('payee', { length: 255 }),
+  /**
+   * The payee exactly as the bank file gave it (0111). payee may be a bank rule's rename; this is
+   * never changed after import, and rules match on it as well as on payee. NULL on lines staged
+   * before 0111.
+   */
+  bankPayee: varchar('bank_payee', { length: 255 }),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull(),
   matched: boolean('matched').notNull().default(false),
   matchedEntryId: uuid('matched_entry_id').references(() => journalEntries.id),
@@ -956,6 +991,8 @@ export const bankTransactions = pgTable('bank_transactions', {
   excluded: boolean('excluded').notNull().default(false),
   suggestedAccountId: uuid('suggested_account_id').references(() => accounts.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  /** Record-locking version (0101; bumped by trigger bka_version_bank_transactions). */
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 export const transactionRules = pgTable('transaction_rules', {
@@ -1250,11 +1287,13 @@ export const creditMemos = pgTable('credit_memos', {
   toBePrinted: boolean('to_be_printed').notNull().default(false),
   toBeEmailed: boolean('to_be_emailed').notNull().default(false),
   lastEmailedAt: timestamp('last_emailed_at'),
-  /** salesar (0080): class and Customer:Job of the memo (lines without their own take these). */
+  /** salesar (0082): class and Customer:Job of the memo (lines without their own take these). */
   classId: uuid('class_id').references(() => classes.id),
   jobId: uuid('job_id').references((): any => jobs.id),
-  /** salesar (0080): Customer Message list entry printed at the foot of the form (B8). */
+  /** salesar (0082): Customer Message list entry printed at the foot of the form (B8). */
   customerMessageId: uuid('customer_message_id').references((): any => customerMessages.id),
+  /** The customer's P.O. number (the template's P.O. Number field; 0105). */
+  poNumber: varchar('po_number', { length: 100 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -1265,6 +1304,9 @@ export const creditMemoLines = pgTable('credit_memo_lines', {
   accountId: uuid('account_id').references(() => accounts.id),
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   rate: decimal('rate', { precision: 15, scale: 4 }).notNull().default('0'),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   lineOrder: integer('line_order').notNull().default(0),
@@ -1273,10 +1315,10 @@ export const creditMemoLines = pgTable('credit_memo_lines', {
   restock: boolean('restock').notNull().default(true),
   /** drizzle/0055 (B12): which price rule/level priced this line (lib/services/pricing.ts). */
   pricing: jsonb('pricing').$type<Record<string, unknown>>(),
-  /** salesar (0080): class and Customer:Job of the line (job costing, P&L by class). */
+  /** salesar (0082): class and Customer:Job of the line (job costing, P&L by class). */
   classId: uuid('class_id').references(() => classes.id),
   jobId: uuid('job_id').references((): any => jobs.id),
-  /** salesar (0080): the line's Sales Tax Code (B9); `taxable` follows it. */
+  /** salesar (0082): the line's Sales Tax Code (B9); `taxable` follows it. */
   salesTaxCodeId: uuid('sales_tax_code_id').references((): any => salesTaxCodes.id),
 });
 
@@ -1316,6 +1358,9 @@ export const vendorCreditLines = pgTable('vendor_credit_lines', {
   /** p1 purchases: Items tab (returned items), Class and Customer:Job. */
   itemId: uuid('item_id').references(() => items.id),
   quantity: decimal('quantity', { precision: 15, scale: 4 }),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   unitCost: decimal('unit_cost', { precision: 15, scale: 4 }),
   /** Inventory returns: the stock's cost taken out of inventory (home currency). */
   costAmount: decimal('cost_amount', { precision: 15, scale: 2 }),
@@ -1353,7 +1398,7 @@ export const salesOrders = pgTable('sales_orders', {
   toBePrinted: boolean('to_be_printed').notNull().default(false),
   toBeEmailed: boolean('to_be_emailed').notNull().default(false),
   lastEmailedAt: timestamp('last_emailed_at'),
-  /** salesar (0080): Customer Message list entry printed at the foot of the form (B8). */
+  /** salesar (0082): Customer Message list entry printed at the foot of the form (B8). */
   customerMessageId: uuid('customer_message_id').references((): any => customerMessages.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -1364,6 +1409,9 @@ export const salesOrderLines = pgTable('sales_order_lines', {
   itemId: uuid('item_id').references(() => items.id),
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   rate: decimal('rate', { precision: 15, scale: 4 }).notNull().default('0'),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   /** Quantity already pulled onto invoices — enables partial invoicing/backorders. */
@@ -1373,7 +1421,7 @@ export const salesOrderLines = pgTable('sales_order_lines', {
   pricing: jsonb('pricing').$type<Record<string, unknown>>(),
   /** p1/salesforms: QB "Tax" column (drizzle/0040). */
   taxable: boolean('taxable').notNull().default(true),
-  /** salesar (0080): the line's Sales Tax Code (B9); `taxable` follows it. */
+  /** salesar (0082): the line's Sales Tax Code (B9); `taxable` follows it. */
   salesTaxCodeId: uuid('sales_tax_code_id').references((): any => salesTaxCodes.id),
 });
 
@@ -1430,6 +1478,8 @@ export const expenseReports = pgTable('expense_reports', {
   approvedBy: uuid('approved_by').references(() => users.id),
   postedEntryId: uuid('posted_entry_id').references(() => journalEntries.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  /** Record-locking version (0108; bumped by trigger bka_version_expense_reports). */
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 export const expenseReportLines = pgTable('expense_report_lines', {
@@ -1464,6 +1514,9 @@ export const purchaseOrders = pgTable('purchase_orders', {
   shipToCustomerId: uuid('ship_to_customer_id').references(() => customers.id),
   /** purchbank (0081): closed by hand (Mark as Closed), not because everything was received. */
   closedManually: boolean('closed_manually').notNull().default(false),
+  /** How the vendor ships and the F.O.B. point (the template's Ship Via and F.O.B. fields; 0106). */
+  shipVia: varchar('ship_via', { length: 100 }),
+  fob: varchar('fob', { length: 100 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -1474,6 +1527,9 @@ export const purchaseOrderLines = pgTable('purchase_order_lines', {
   accountId: uuid('account_id').references(() => accounts.id),
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   rate: decimal('rate', { precision: 15, scale: 4 }).notNull().default('0'),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   /** Quantity already pulled onto bills — enables partial billing/receipt of a PO. */
@@ -1518,6 +1574,9 @@ export const itemReceiptLines = pgTable('item_receipt_lines', {
   itemId: uuid('item_id').references(() => items.id).notNull(),
   description: text('description'),
   quantity: decimal('quantity', { precision: 15, scale: 4 }).notNull().default('1'),
+  /** Unit the line was entered in (null = the item's base unit) and base units per one of it, frozen at save (U/M sets, 0100). */
+  unit: varchar('unit', { length: 50 }),
+  unitFactor: decimal('unit_factor', { precision: 18, scale: 6 }),
   unitCost: decimal('unit_cost', { precision: 15, scale: 4 }).notNull().default('0'),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull().default('0'),
   /** Enhanced receiving: quantity already vendor-billed (or written off) from this line. */
@@ -1657,12 +1716,18 @@ export const mileageLogs = pgTable('mileage_logs', {
   /** wave2 reports: vehicle driven (Mileage by Vehicle report). */
   vehicle: varchar('vehicle', { length: 100 }),
   billable: boolean('billable').notNull().default(false),
+  /** 0102: the item the trip is billed as (QB Enter Vehicle Mileage: Item); its sales price per mile and income account price the invoice line. */
+  itemId: uuid('item_id').references((): any => items.id),
+  /** 0102: the invoice that billed this trip (Add Time/Costs > Mileage); null = not billed. */
+  billedInvoiceId: uuid('billed_invoice_id').references((): any => invoices.id),
   /** Wave-2 lists: Vehicle list + optional odometer readings. */
   vehicleId: uuid('vehicle_id').references((): any => vehicles.id),
   odometerStart: decimal('odometer_start', { precision: 12, scale: 1 }),
   odometerEnd: decimal('odometer_end', { precision: 12, scale: 1 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('mileage_logs_billable_idx').on(t.companyId, t.customerId).where(sql`${t.billable} = true AND ${t.billedInvoiceId} IS NULL`),
+]);
 
 // ---- Inventory assemblies (bill of materials) ----
 export const assemblyComponents = pgTable('assembly_components', {
@@ -1688,6 +1753,10 @@ export const timeEntries = pgTable('time_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').references(() => companies.id).notNull(),
   employeeId: uuid('employee_id').references(() => employees.id),
+  /** 0109: time recorded for a vendor (subcontractor) or an other name instead of an employee:
+   *  their billing rate level prices the hours. At most one of employeeId / vendorId / otherNameId. */
+  vendorId: uuid('vendor_id').references(() => vendors.id),
+  otherNameId: uuid('other_name_id').references((): any => otherNames.id),
   customerId: uuid('customer_id').references(() => customers.id),
   jobId: uuid('job_id').references(() => jobs.id),
   serviceItemId: uuid('service_item_id').references(() => items.id),
@@ -1964,7 +2033,7 @@ export const qbGlImports = pgTable('qb_gl_imports', {
 export const conversionRuns = pgTable('conversion_runs', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').references(() => companies.id).notNull(),
-  /** 'start-fresh' */
+  /** 'start-fresh' | 'full-history' (lib/services/conversion/run.ts, ConversionPath) */
   path: varchar('path', { length: 24 }).notNull().default('start-fresh'),
   /** 'YYYY-MM-DD': the day the opening balances are dated. */
   balancesAsOf: varchar('balances_as_of', { length: 10 }).notNull(),
@@ -2429,7 +2498,8 @@ export const vehicles = pgTable('vehicles', {
 /**
  * Unit of Measure sets (QB "multiple U/M per item"): a base unit plus related units, each with
  * a conversion factor = how many BASE units one of it holds (Case of 12 → 12). Inventory
- * quantities are always kept in the base unit: line qty × factor.
+ * quantities are always kept in the base unit. Document lines carry no unit yet, so every line
+ * quantity is already in the base unit and nothing converts (lib/services/lists/uom.ts).
  */
 export const uomSets = pgTable('uom_sets', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -2911,7 +2981,13 @@ export const attentionItemStates = pgTable('attention_item_states', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
-/** When a backup of the company file was made (feeds the inbox's "back up" reminder). */
+/**
+ * Retired: nothing writes or reads this table. It was where 0054 recorded each backup for the
+ * inbox's "back up" reminder; the file-based backup history (lib/services/backupHistory.ts)
+ * replaced it, and the reminder reads that (attention.ts backupSource). The table stays so
+ * existing company files keep their shape; rows an early build wrote are ignored. Per-company
+ * backups and period copies leave it out (backup.ts COMPANY_BACKUP_EXCLUDED_TABLES, periodCopy.ts).
+ */
 export const backupLog = pgTable('backup_log', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').references(() => companies.id).notNull(),
@@ -3083,7 +3159,7 @@ export const accountantCopyBaseline = pgTable('accountant_copy_baseline', {
   state: varchar('state', { length: 20 }),
 });
 
-// ---- salesar (0080): Billing Groups (C6) ----
+// ---- salesar (0082): Billing Groups (C6) ----
 
 /** QB Batch Invoicing "Billing Group": a named group of customers billed together. */
 export const billingGroups = pgTable('billing_groups', {

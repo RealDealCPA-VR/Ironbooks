@@ -1,15 +1,18 @@
 /**
- * GET   /api/budgets/[id]         — fetch a budget with all its lines.
- * PATCH /api/budgets/[id]         — upsert a budget line.
+ * GET    /api/budgets/[id]         — fetch a budget with all its lines.
+ * PATCH  /api/budgets/[id]         — upsert a budget line.
+ * PUT    /api/budgets/[id]         — rename the budget or forecast.
+ * DELETE /api/budgets/[id]         — delete the budget or forecast with all its amounts.
  *
  * PATCH body: { accountId: string; month: number; amount: string }
+ * PUT body:   { name: string }
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
-import { getBudget, setBudgetLine } from '@/lib/services/budgets';
+import { deleteBudget, getBudget, renameBudget, setBudgetLine } from '@/lib/services/budgets';
 import { ServiceError } from '@/lib/services/_base';
 import { zodErrorBody } from '@/lib/validation/helpers';
-import { setBudgetLineSchema } from '@/lib/validation/budgets';
+import { renameBudgetSchema, setBudgetLineSchema } from '@/lib/validation/budgets';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 
 interface RouteParams {
@@ -47,6 +50,30 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     }
     const line = await setBudgetLine(ctx, { budgetId: id, ...parsed.data });
     return NextResponse.json(line);
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
+export async function PUT(req: NextRequest, { params }: RouteParams) {
+  try {
+    const { id } = await params;
+    const ctx = await getServerContext();
+    const parsed = renameBudgetSchema.safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
+    }
+    return NextResponse.json(await renameBudget(ctx, id, parsed.data.name));
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
+export async function DELETE(_req: NextRequest, { params }: RouteParams) {
+  try {
+    const { id } = await params;
+    const ctx = await getServerContext();
+    return NextResponse.json(await deleteBudget(ctx, id));
   } catch (err) {
     return errorResponse(err);
   }

@@ -87,8 +87,9 @@ const DEV_SWITCHES = new Set(['BKA_ALLOW_DEV_FALLBACK', 'BKA_AUTH_SECRET', 'BKA_
  * A server that is not given one of them (a scratch server
  * sets fewer than the company server) must see it unset, never a same-named value planted in this
  * computer's environment. Deliberately kept: BKA_DATA_DIR and BKA_REPORT_EXPORT_DIR, which main.js
- * reads from its own environment as documented overrides and always sets for the server anyway,
- * and BKA_NETWORK_MODE, the administrator's cap on internet use (PRIVACY.md).
+ * reads from its own environment as overrides (documented in .env.example) and always sets for the
+ * server anyway, and BKA_NETWORK_MODE, the administrator's cap on internet use (PRIVACY.md,
+ * .env.example).
  */
 const SHELL_ONLY = new Set([
   'BKA_FILE_KNOWN_HERE',

@@ -660,9 +660,10 @@ describe('the command bar and a hidden "Agent requests"', () => {
 });
 
 describe('page help for the agent screens', () => {
-  // What the help screens show: the "What is this page?" bubble (components/Help.tsx) and the F1
-  // window (components/ShortcutsHelp.tsx) read `what` and `first` only, so what a person must know
-  // is checked there. `more` only adds detail (no screen shows it yet).
+  // What the help screens show: the "What is this page?" bubble (components/Help.tsx) shows `what`
+  // and `first` only, so what a person must know is checked there. `more` only adds detail: the F1
+  // window (components/ShortcutsHelp.tsx) lists it, opened by F1 or the bubble's "More about …"
+  // (test/pageHelpMore.dom.test.ts).
   const shown = (h: PageHelpEntry) => `${h.what} First: ${h.first}`;
   const all = (h: PageHelpEntry) => [h.what, h.first, ...(h.more ?? [])].join(' ');
   const points = (h: PageHelpEntry) => [h.what, h.first, ...(h.more ?? [])];
@@ -766,10 +767,16 @@ describe('Scheduled Reports: a schedule an agent set up', () => {
     expect(page).not.toMatch(/runs at its next due time/);
   });
 
-  it('only the recipients Save sends what lets it run; Pause and Resume send isActive alone', () => {
+  it('only the recipients Save sends what lets it run; Pause and Resume send isActive alone; Edit never sends recipients', () => {
     expect(page).toMatch(/api\.patch\(`\/api\/report-schedules\/\$\{id\}`, \{ emailTo: mailEdit\.value\.trim\(\) \|\| null \}\)/);
     expect(page).toMatch(/api\.patch\(`\/api\/report-schedules\/\$\{s\.id\}`, \{ isActive: !s\.isActive \}\)/);
-    expect(page.match(/api\.patch\(/g)).toHaveLength(2);
+    // The Edit window (gap audit F41-10): its name, how often and file type, and the sub-folder
+    // and next run when changed. Never emailTo, so an edit confirms nothing an agent set up.
+    expect(page).toMatch(/api\.patch\(`\/api\/report-schedules\/\$\{edit\.s\.id\}`, body\)/);
+    const saveEdit = /const saveEdit = async \(\) => \{([\s\S]*?)\n  \};/.exec(page)?.[1] ?? '';
+    expect(saveEdit).toContain('name: edit.name.trim(),\n      frequency: edit.frequency,\n      format: edit.format,\n    };');
+    expect(saveEdit).not.toMatch(/emailTo|isActive/);
+    expect(page.match(/api\.patch\(/g)).toHaveLength(3);
   });
 });
 

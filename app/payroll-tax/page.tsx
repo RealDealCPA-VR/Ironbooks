@@ -21,7 +21,12 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
-import { taxYearTable } from '@/lib/services/payrollTax';
+import { FEDERAL_TAX_YEARS, taxYearTable } from '@/lib/services/payrollTax';
+
+/** The years the federal tables cover, newest first (the list follows the tables). */
+const TAX_YEARS = FEDERAL_TAX_YEARS.map((t) => t.year).sort((a, b) => b - a);
+/** This year when it has a table, otherwise the nearest year that does. */
+const defaultTaxYear = () => String(taxYearTable(new Date().getFullYear()).year);
 
 // ---------------------------------------------------------------------------
 // Types
@@ -151,7 +156,7 @@ export default function PayrollTaxPage() {
   const [grossPerPeriod, setGrossPerPeriod] = useState('');
   const [frequencyIndex, setFrequencyIndex] = useState(1); // biweekly default
   const [filingStatus, setFilingStatus] = useState<'single' | 'married' | 'head_of_household'>('single');
-  const [taxYear, setTaxYear] = useState(String(new Date().getFullYear()));
+  const [taxYear, setTaxYear] = useState(defaultTaxYear);
   const [selectedState, setSelectedState] = useState('TX'); // default no-tax state
   const [result, setResult] = useState<WithholdingResult | null>(null);
   const [stateResult, setStateResult] = useState<StateTaxResult | null>(null);
@@ -281,7 +286,7 @@ export default function PayrollTaxPage() {
           <div>
             <Label htmlFor="pt-year">Tax year</Label>
             <Select id="pt-year" value={taxYear} onChange={(e) => setTaxYear(e.target.value)}>
-              {[2026, 2025, 2024, 2023, 2022].map((y) => (
+              {TAX_YEARS.map((y) => (
                 <option key={y} value={y}>
                   {y}
                 </option>

@@ -12,7 +12,7 @@
  *       in the file has another name ("A/R - Trade") takes that name and number, so the import
  *       uses it instead of creating a second A/R account. The posting services find these
  *       accounts by kind when the number changed (accountRoles.ts), and the role accounts are
- *       pinned in Company > System Accounts;
+ *       pinned in Setup > System Accounts;
  *     - every other account holding a number the file uses moves aside ('4000' → '4000-2'), so
  *       the client's accounts keep their own numbers.
  *  2. AFTER the import (finishChartReplace): every account that was in the chart before and that
@@ -227,7 +227,7 @@ export async function prepareChartReplace(
     taken.add(code);
     await setCode(ctx, r, code, 'Chart of accounts import: the number belongs to an account in the file');
     if (!wanted.has(r.id)) movedAside.push(`${old} ${r.name} (now ${code})`);
-    // A role account (A/P, Inventory, COGS, Sales Tax, Payroll Liabilities) the file has no
+    // A role account (A/R, A/P, Inventory, COGS, Sales Tax, Payroll Liabilities) the file has no
     // counterpart for: pinned, or the file's account on its old number (a loan on 2000, accrued
     // wages on 2200) would become the role's account.
     const role = roleForCode(old);
@@ -240,8 +240,8 @@ export async function prepareChartReplace(
     await setCode(ctx, row, num, 'Chart of accounts import: the number from the file');
     if (role && system.has(id)) pinRoles[role] = id;
   }
-  // The role accounts that changed number are pinned in Company > System Accounts, so bills,
-  // inventory, sales tax and payroll keep posting to them whatever other account holds 2000.
+  // The role accounts that changed number are pinned in Setup > System Accounts, so invoices,
+  // bills, inventory, sales tax and payroll keep posting to them whatever other account holds 2000.
   if (Object.keys(pinRoles).length) {
     await ctx.db
       .update(companies)
@@ -378,7 +378,7 @@ export async function finishChartReplace(
       entity: 'account',
       name: 'Chart of accounts',
       reason: 'note',
-      message: `Kept: Ironbooks posts to these on its own and your chart has no account of that kind: ${keptSystem.join(', ')}. Choose your own in Company > System Accounts if you have one.`,
+      message: `Kept: Ironbooks posts to these on its own and your chart has no account of that kind: ${keptSystem.join(', ')}. Choose your own in Setup > System Accounts if you have one.`,
     });
   }
   if (kept.length > 0) {

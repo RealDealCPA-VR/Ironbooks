@@ -136,7 +136,8 @@ function isOpenCompanyFile(): boolean {
 async function handlePost(req: NextRequest) {
   const parsed = loginSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Email and password are required.', code: 'VALIDATION' }, { status: 400 });
+    // The login is a user name (or an email address), and the screen labels it "User name".
+    return NextResponse.json({ error: 'Enter your user name and password.', code: 'VALIDATION' }, { status: 400 });
   }
   const { email, password, totp, filePassword } = parsed.data;
   const origin = originFromHeaders(req.headers);

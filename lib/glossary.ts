@@ -4,8 +4,9 @@
  *
  * Written for a small-business owner who is not an accountant: every `short` answer is one
  * or two sentences with no jargon left unexplained; `long` adds an everyday example. Keys are
- * stable kebab-case ids; `aliases` let callers (and the help page search) use the words
- * people actually type, e.g. "A/R" or "accounts receivable".
+ * stable kebab-case ids; `aliases` let the knowledge-base search (lib/kb searchTerms, used by
+ * the Help page search and Ask AI) find a term by the words people actually type, e.g. "A/R"
+ * or "accounts receivable".
  */
 
 export interface GlossaryEntry {
@@ -220,30 +221,6 @@ export const GLOSSARY = {
 export type GlossaryKey = keyof typeof GLOSSARY;
 
 export const GLOSSARY_KEYS = Object.keys(GLOSSARY) as GlossaryKey[];
-
-function normalize(s: string): string {
-  return s.trim().toLowerCase().replace(/[’']/g, '').replace(/\s+/g, ' ');
-}
-
-/**
- * Resolve a key, display name or alias ("A/R", "accounts receivable", "ar") to its entry.
- * Returns null when nothing matches.
- */
-export function lookupTerm(query: string): (GlossaryEntry & { key: GlossaryKey }) | null {
-  const q = normalize(query);
-  if (!q) return null;
-  for (const key of GLOSSARY_KEYS) {
-    const e: GlossaryEntry = GLOSSARY[key];
-    if (
-      key === q ||
-      normalize(e.term) === q ||
-      (e.aliases ?? []).some((a) => normalize(a) === q)
-    ) {
-      return { ...e, key };
-    }
-  }
-  return null;
-}
 
 /** Anchor id used by the /help page for an entry (so tooltips can deep-link to it). */
 export function glossaryAnchor(key: GlossaryKey): string {

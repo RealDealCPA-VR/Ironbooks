@@ -30,6 +30,7 @@ import {
 } from '@/lib/statements/parse';
 import { wordsToLines, fixOcrMoney } from '@/lib/statements/ocrLines';
 import { AiError } from '@/lib/ai/types';
+import { failedAttempts } from '@/lib/ai/router';
 import { type ServiceContext, notFound, validation } from './_base';
 import { buildRouter, type BuildRouterOptions } from './aiSettings';
 import { readXlsx } from './qbGlFiles';
@@ -100,13 +101,23 @@ export function statementTypeHint(text: string): StatementKind | null {
   return null;
 }
 
+/**
+ * How a statement for this account reads. Any LIABILITY account owes money the way a card does
+ * (a line of credit, a loan with a bank feed): new charges and advances are printed as positive
+ * amounts and payments as credits. Only the 'credit_card' subtype used to count, so a line of
+ * credit's statement came in with every sign reversed.
+ */
+export function statementKindFor(account: { type?: string | null; subtype?: string | null }): StatementKind {
+  return account.subtype === 'credit_card' || account.type === 'liability' ? 'card' : 'bank';
+}
+
 export async function extractBankFile(
   ctx: ServiceContext,
   input: { bankAccountId: string; filename: string; bytes: Uint8Array },
   deps: { ocr?: OcrEngine | null; routerOpts?: BuildRouterOptions; today?: Date } = {},
 ): Promise<ExtractedFile> {
   const [ba] = await ctx.db
-    .select({ id: bankAccounts.id, subtype: accounts.subtype })
+    .select({ id: bankAccounts.id, type: accounts.type, subtype: accounts.subtype })
     .from(bankAccounts)
     .innerJoin(accounts, eq(bankAccounts.accountId, accounts.id))
     .where(and(eq(bankAccounts.id, input.bankAccountId), eq(bankAccounts.companyId, ctx.companyId)));
@@ -172,7 +183,7 @@ export async function extractBankFile(
   }
   const allText = lines.map((l) => l.text).join('\n');
 
-  const kind: StatementKind = ba.subtype === 'credit_card' ? 'card' : 'bank';
+  const kind = statementKindFor(ba);
   const fallbackYear = (deps.today ?? new Date()).getFullYear();
   const parsed = parseStatementText(lines, { kind, fallbackYear });
   // Only the first MAX_PDF_PAGES pages are read: say so, or the rows of the pages left out (and
@@ -353,12 +364,12 @@ export async function assistStatement(
   deps: { routerOpts?: BuildRouterOptions } = {},
 ): Promise<StatementAssistResult> {
   const [ba] = await ctx.db
-    .select({ id: bankAccounts.id, subtype: accounts.subtype })
+    .select({ id: bankAccounts.id, type: accounts.type, subtype: accounts.subtype })
     .from(bankAccounts)
     .innerJoin(accounts, eq(bankAccounts.accountId, accounts.id))
     .where(and(eq(bankAccounts.id, input.bankAccountId), eq(bankAccounts.companyId, ctx.companyId)));
   if (!ba) throw notFound('Bank account');
-  const kind: StatementKind = ba.subtype === 'credit_card' ? 'card' : 'bank';
+  const kind = statementKindFor(ba);
   const text = (input.text ?? '').slice(0, ASSIST_TEXT_LIMIT);
   const note = (input.instruction ?? '').trim().slice(0, 1000);
   if (!text.trim() && !note) throw validation('Say what is wrong with the rows, so the AI knows what to fix.');
@@ -445,9 +456,13 @@ export async function assistStatement(
     };
   } catch (err) {
     if (err instanceof AiError) {
+      // A model that was tried and failed (not running, timed out, a reply that could not be used)
+      // is not "no AI set up": the router's reason names the model and what went wrong. When none
+      // could be tried, the router's reason says why (none connected, cloud AI turned off, …).
+      const noneTried = (err.code === 'CONFIG' || err.code === 'UNAVAILABLE') && failedAttempts(err).length === 0;
       throw validation(
-        err.code === 'CONFIG' || err.code === 'UNAVAILABLE'
-          ? 'No AI is set up for this company yet (Company › AI & Automation), or it is not running.'
+        noneTried
+          ? `${err.message}${/AI & Automation/.test(err.message) ? '' : ' See Company › AI & Automation.'}`
           : `Your AI could not help with this statement: ${err.message}`,
       );
     }

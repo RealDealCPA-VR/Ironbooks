@@ -33,6 +33,9 @@ async function q<T>(text: string): Promise<T[]> {
   return (await openDb(t.dir).client.query<T>(text)).rows;
 }
 
+/** The trigger function these tests attach. Opening the file removes it (Ironbooks does not ship it), so each test makes it again. */
+const NOOP_FN = `CREATE OR REPLACE FUNCTION retest_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;`;
+
 async function triggersOn(tbl: string): Promise<string[]> {
   return (
     await q<{ tgname: string }>(
@@ -88,7 +91,7 @@ describe('trigger allowlist keyed by table + name', () => {
     expect(jelGuards.length).toBeGreaterThan(0);
     const borrowed = jelGuards[0];
     const client = openDb(t.dir).client;
-    await client.exec(`CREATE TRIGGER ${borrowed} BEFORE UPDATE ON accounts FOR EACH ROW EXECUTE FUNCTION retest_noop()`);
+    await client.exec(`${NOOP_FN} CREATE TRIGGER ${borrowed} BEFORE UPDATE ON accounts FOR EACH ROW EXECUTE FUNCTION retest_noop()`);
     try {
       const extra = await extraLedgerTriggers(q, MIGRATIONS_FOLDER);
       expect(extra.map((x) => `${x.tbl}.${x.tgname}`)).toEqual([`accounts.${borrowed}`]);
@@ -115,7 +118,7 @@ describe('trigger allowlist keyed by table + name', () => {
   it('bka_version_accounts reused on journal_entries is flagged; the one on accounts is not', async () => {
     const client = openDb(t.dir).client;
     await client.exec(
-      `CREATE TRIGGER bka_version_accounts BEFORE UPDATE ON journal_entries FOR EACH ROW EXECUTE FUNCTION retest_noop()`,
+      `${NOOP_FN} CREATE TRIGGER bka_version_accounts BEFORE UPDATE ON journal_entries FOR EACH ROW EXECUTE FUNCTION retest_noop()`,
     );
     try {
       const extra = (await extraLedgerTriggers(q, MIGRATIONS_FOLDER)).map((x) => `${x.tbl}.${x.tgname}`);
@@ -133,7 +136,7 @@ describe('trigger allowlist keyed by table + name', () => {
     const twin = jelGuards[0].toUpperCase();
     const client = openDb(t.dir).client;
     await client.exec(
-      `CREATE TRIGGER "${twin}" BEFORE INSERT ON journal_entry_lines FOR EACH ROW EXECUTE FUNCTION retest_noop()`,
+      `${NOOP_FN} CREATE TRIGGER "${twin}" BEFORE INSERT ON journal_entry_lines FOR EACH ROW EXECUTE FUNCTION retest_noop()`,
     );
     try {
       // Postgres now has two distinct triggers on the table: the guard and its twin.

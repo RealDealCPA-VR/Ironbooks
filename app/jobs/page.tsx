@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Briefcase, Plus, TrendingUp } from 'lucide-react';
+import { Briefcase, Plus, TrendingUp, Pencil, Archive, RotateCcw } from 'lucide-react';
 import {
   Button,
   Card,
+  ConfirmDialog,
   Input,
   Label,
   Badge,
@@ -103,6 +104,7 @@ interface JobSummaryRow extends Job {
 interface Customer {
   id: string;
   displayName: string;
+  isActive?: boolean;
 }
 
 interface ProfitabilityLine {
@@ -125,6 +127,7 @@ interface JobProfitability {
 
 interface JobFormState {
   name: string;
+  customerId: string;
   budget: string;
   startDate: string;
   endDate: string;
@@ -133,11 +136,31 @@ interface JobFormState {
 
 const EMPTY_FORM: JobFormState = {
   name: '',
+  customerId: '',
   budget: '',
   startDate: '',
   endDate: '',
   jobTypeId: '',
 };
+
+/** YYYY-MM-DD of a stored timestamp (job dates are calendar days at UTC midnight), '' for none. */
+function isoDay(value: string | null | undefined): string {
+  if (!value) return '';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+}
+
+/** The Edit Job form, filled from a job of the list. */
+function formOf(j: Job): JobFormState {
+  return {
+    name: j.name,
+    customerId: j.customerId ?? '',
+    budget: j.budget ?? '',
+    startDate: isoDay(j.startDate),
+    endDate: isoDay(j.endDate),
+    jobTypeId: j.jobTypeId ?? '',
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -172,17 +195,23 @@ function JobForm({
   form,
   onChange,
   jobTypes,
+  customers,
+  idPrefix = '',
 }: {
   form: JobFormState;
   onChange: (field: keyof JobFormState, value: string) => void;
   jobTypes: JobTypeOption[];
+  customers: Customer[];
+  /** Keeps the New Job and Edit Job fields' ids apart. */
+  idPrefix?: string;
 }) {
+  const id = (name: string) => `${idPrefix}${name}`;
   return (
     <div className="flex flex-col gap-4">
       <div>
-        <Label htmlFor="name">Job Name *</Label>
+        <Label htmlFor={id('name')}>Job Name *</Label>
         <Input
-          id="name"
+          id={id('name')}
           autoFocus
           placeholder="e.g. Roof Replacement — 42 Oak St"
           value={form.name}
@@ -191,17 +220,32 @@ function JobForm({
         />
       </div>
       <div>
-        <Label htmlFor="jobType">Job type</Label>
-        <JobTypeSelect id="jobType" value={form.jobTypeId} types={jobTypes} onChange={(v) => onChange('jobTypeId', v)} />
+        <Label htmlFor={id('customer')}>Customer</Label>
+        <Select id={id('customer')} value={form.customerId} onChange={(e) => onChange('customerId', e.target.value)}>
+          <option value="">— No customer —</option>
+          {customers
+            .filter((c) => c.isActive !== false || c.id === form.customerId)
+            .sort((a, b) => a.displayName.localeCompare(b.displayName))
+            .map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.displayName}
+                {c.isActive === false ? ' — inactive' : ''}
+              </option>
+            ))}
+        </Select>
+      </div>
+      <div>
+        <Label htmlFor={id('jobType')}>Job type</Label>
+        <JobTypeSelect id={id('jobType')} value={form.jobTypeId} types={jobTypes} onChange={(v) => onChange('jobTypeId', v)} />
         <p className="mt-1 text-xs text-navy/50">
           Groups jobs (New Construction, Repair…) so job reports can be filtered by type. Edit the choices on the{' '}
           <Link href="/lists?list=job-types" className="text-electric hover:underline">Job Types list</Link>.
         </p>
       </div>
       <div>
-        <Label htmlFor="budget">Budget ($)</Label>
+        <Label htmlFor={id('budget')}>Budget ($)</Label>
         <Input
-          id="budget"
+          id={id('budget')}
           type="number"
           min="0"
           step="0.01"
@@ -212,18 +256,18 @@ function JobForm({
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <Label htmlFor="startDate">Start Date</Label>
+          <Label htmlFor={id('startDate')}>Start Date</Label>
           <Input
-            id="startDate"
+            id={id('startDate')}
             type="date"
             value={form.startDate}
             onChange={(e) => onChange('startDate', e.target.value)}
           />
         </div>
         <div>
-          <Label htmlFor="endDate">End Date</Label>
+          <Label htmlFor={id('endDate')}>End Date</Label>
           <Input
-            id="endDate"
+            id={id('endDate')}
             type="date"
             value={form.endDate}
             onChange={(e) => onChange('endDate', e.target.value)}
@@ -466,12 +510,29 @@ export default function JobsPage() {
   // Profitability panel
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
 
+  // Edit Job, Make Inactive / Make Active
+  const [editJob, setEditJob] = useState<JobSummaryRow | null>(null);
+  const [editForm, setEditForm] = useState<JobFormState>(EMPTY_FORM);
+  const [editSaving, setEditSaving] = useState(false);
+  const [deactivateTarget, setDeactivateTarget] = useState<JobSummaryRow | null>(null);
+  const [working, setWorking] = useState(false);
+
   // B4: Job Type list (non-fatal: the picker is just empty)
   const [jobTypes, setJobTypes] = useState<JobTypeOption[]>([]);
   useEffect(() => {
     api
       .get<{ entries: JobTypeOption[] }>('/api/lists/job-types?includeInactive=true')
       .then((d) => setJobTypes(Array.isArray(d.entries) ? d.entries : []))
+      .catch(() => {});
+  }, []);
+
+  // Customer picker of New Job / Edit Job (non-fatal: only "No customer" is offered). Inactive
+  // customers are kept so a job of one still shows its customer; the picker offers active ones.
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  useEffect(() => {
+    api
+      .get<Customer[]>('/api/customers?includeInactive=true')
+      .then((d) => setCustomers(Array.isArray(d) ? d : []))
       .catch(() => {});
   }, []);
 
@@ -542,6 +603,7 @@ export default function JobsPage() {
     try {
       await api.post('/api/jobs', {
         name: addForm.name.trim(),
+        customerId: addForm.customerId || undefined,
         budget: addForm.budget ? addForm.budget : undefined,
         startDate: addForm.startDate || undefined,
         endDate: addForm.endDate || undefined,
@@ -554,6 +616,70 @@ export default function JobsPage() {
       toast(err instanceof ApiError ? err.message : 'Failed to create job', 'danger');
     } finally {
       setAddSaving(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Edit job, Make Inactive / Make Active
+  // ---------------------------------------------------------------------------
+
+  function openEdit(j: JobSummaryRow) {
+    setEditForm(formOf(j));
+    setEditJob(j);
+  }
+
+  async function handleEdit() {
+    if (!editJob) return;
+    if (!editForm.name.trim()) {
+      toast('Job name is required', 'danger');
+      return;
+    }
+    setEditSaving(true);
+    try {
+      // Every field is sent: an emptied one clears the job's value (null), as the API allows.
+      await api.patch(`/api/jobs/${editJob.id}`, {
+        name: editForm.name.trim(),
+        customerId: editForm.customerId || null,
+        budget: editForm.budget ? editForm.budget : null,
+        startDate: editForm.startDate || null,
+        endDate: editForm.endDate || null,
+        jobTypeId: editForm.jobTypeId || null,
+      });
+      toast('Job saved', 'success');
+      setEditJob(null);
+      await fetchJobs();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to save the job', 'danger');
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  async function handleDeactivate() {
+    if (!deactivateTarget) return;
+    setWorking(true);
+    try {
+      await api.del(`/api/jobs/${deactivateTarget.id}`);
+      toast(`${deactivateTarget.name} is now inactive`, 'success');
+      setDeactivateTarget(null);
+      await fetchJobs();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to make the job inactive', 'danger');
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function handleMakeActive(j: JobSummaryRow) {
+    setWorking(true);
+    try {
+      await api.patch(`/api/jobs/${j.id}`, { isActive: true });
+      toast(`${j.name} is active again`, 'success');
+      await fetchJobs();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to make the job active', 'danger');
+    } finally {
+      setWorking(false);
     }
   }
 
@@ -616,6 +742,7 @@ export default function JobsPage() {
                 <Th numeric>Revenue</Th>
                 <Th numeric>Cost</Th>
                 <Th numeric>Profit</Th>
+                <Th className="text-center">Actions</Th>
               </tr>
             </thead>
             <tbody>
@@ -662,6 +789,43 @@ export default function JobsPage() {
                       <span className="text-navy/40 text-sm">—</span>
                     )}
                   </Td>
+                  {/* The row itself opens the Job P&L; these buttons must not. */}
+                  <Td className="text-center" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => openEdit(j)}
+                        title="Edit this job"
+                        aria-label={`Edit ${j.name}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      {j.isActive ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setDeactivateTarget(j)}
+                          title="Make this job inactive"
+                          aria-label={`Make ${j.name} inactive`}
+                          className="text-red-500 hover:bg-red-50"
+                        >
+                          <Archive className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleMakeActive(j)}
+                          disabled={working}
+                          title="Make this job active again"
+                          aria-label={`Make ${j.name} active`}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </Td>
                 </Tr>
               ))}
             </tbody>
@@ -692,9 +856,52 @@ export default function JobsPage() {
             handleAdd();
           }}
         >
-          <JobForm form={addForm} onChange={updateAddForm} jobTypes={jobTypes} />
+          <JobForm form={addForm} onChange={updateAddForm} jobTypes={jobTypes} customers={customers} />
         </form>
       </Modal>
+
+      {/* ---- Edit job modal ---- */}
+      <Modal
+        open={editJob !== null}
+        onClose={() => setEditJob(null)}
+        title={editJob ? `Edit Job — ${editJob.name}` : 'Edit Job'}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditJob(null)} disabled={editSaving}>
+              Cancel
+            </Button>
+            <Button type="submit" form="edit-job-form" loading={editSaving}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="edit-job-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleEdit();
+          }}
+        >
+          <JobForm
+            form={editForm}
+            onChange={(field, value) => setEditForm((prev) => ({ ...prev, [field]: value }))}
+            jobTypes={jobTypes}
+            customers={customers}
+            idPrefix="edit-"
+          />
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={deactivateTarget !== null}
+        title={`Make ${deactivateTarget?.name ?? ''} inactive?`}
+        message="The job leaves the job list and the job pickers but keeps its history: its invoices, bills and reports stay as they are. Show inactive lists it again, and you can make it active again from there."
+        confirmLabel="Make Inactive"
+        loading={working}
+        onConfirm={handleDeactivate}
+        onClose={() => setDeactivateTarget(null)}
+      />
 
       {/* ---- Profitability panel ---- */}
       {selectedJobId && (

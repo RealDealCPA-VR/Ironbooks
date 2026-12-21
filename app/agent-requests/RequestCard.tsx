@@ -83,6 +83,7 @@ import {
   initialGrantForm,
   isUnusualDomain,
   isWaiting,
+  largeCopyNote,
   mailServerOf,
   NAMED_KIND_WORDS,
   plain,
@@ -625,6 +626,8 @@ export default function RequestCard({
   const decided = request && outcome === null ? decidedText(request) : null;
   const amount = request ? amountShown(request) : null;
   const desktop = request ? desktopLines(request) : [];
+  // Said before anyone approves: once it ran, a copy that was too large is the refusal itself.
+  const largeCopy = request && isWaiting(request.status) ? largeCopyNote(request) : null;
   const mail = request ? mailServerOf(request) : null;
   const who = request && isWaiting(request.status) ? approverLines(request.needs) : [];
   const grantRule = request && isWaiting(request.status) ? grantRuleLine(request) : null;
@@ -824,6 +827,11 @@ export default function RequestCard({
                   </ul>
                 ) : null}
               </div>
+            )}
+            {largeCopy && (
+              <p data-large-copy-note="" className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+                {largeCopy}
+              </p>
             )}
             {request.input?.reveal && <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">{REVEAL_NOTE}</p>}
             {request.kind === 'operation' && <RequestPreview preview={request.preview} confirm={request.input?.confirm} />}

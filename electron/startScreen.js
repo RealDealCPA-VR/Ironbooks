@@ -19,6 +19,16 @@ const ACCENT_RGB = {
 };
 
 /**
+ * The short privacy line, shown before any company is open: a QuickBooks Desktop user asks first
+ * whether the books go to the cloud. The same words as components/PrivacyNote.tsx
+ * (PRIVACY_FIRST_LINE; test/closeCompany.test.ts keeps them equal). No link: this page has no
+ * server to show the Privacy & Network page, so it says where that is.
+ */
+const PRIVACY_LINE =
+  'Your books stay on your own computer, not in the cloud. AI runs on this computer or your own network unless you turn on a cloud AI service, and then customer, vendor and employee names, bank and card numbers and tax IDs are replaced before anything is sent.';
+const PRIVACY_MORE = 'Once a company file is open, Privacy & Network lists everything that could ever leave this computer.';
+
+/**
  * The recent company files as the screen lists them, most recent first. Each is a single company
  * file ("ABC Company.ironbooks") or a company folder from an older version.
  * @param {unknown} recents   config.recentCompanies
@@ -98,6 +108,7 @@ function startScreenHtml({ dark, accent, platform, firstRun = false }) {
   button.primary { background: rgb(var(--accent)); border-color: transparent; color: #fff; }
   button.primary:hover:not(:disabled) { background: rgb(var(--accent)); filter: brightness(1.1); }
   .foot { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; justify-content: center; }
+  .privacy { width: min(620px, 100%); font-size: 12px; color: rgb(var(--muted)); text-align: center; margin: 16px 0 0; }
 </style>
 </head>
 <body>
@@ -128,6 +139,7 @@ function startScreenHtml({ dark, accent, platform, firstRun = false }) {
     <button id="convert">Convert from QuickBooks…</button>
   </div>
   <p class="hint"><kbd>↑</kbd> <kbd>↓</kbd> choose · <kbd>Enter</kbd> open · <kbd>Ctrl</kbd>+<kbd>O</kbd> browse · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> new company · <kbd>Delete</kbd> remove from list</p>
+  <p class="privacy" id="privacy">${escapeHtml(PRIVACY_LINE)} ${escapeHtml(PRIVACY_MORE)}</p>
 </main>
 <script>
 (function () {
@@ -273,4 +285,4 @@ function openingScreenHtml({ dark, accent, platform, name = '', label: text = ''
 </html>`;
 }
 
-module.exports = { ACCENT_RGB, recentEntries, startScreenHtml, openingScreenHtml };
+module.exports = { ACCENT_RGB, PRIVACY_LINE, recentEntries, startScreenHtml, openingScreenHtml };

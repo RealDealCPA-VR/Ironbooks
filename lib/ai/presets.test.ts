@@ -4,7 +4,7 @@
  * — and its base URL must survive openAiBase (Gemini's and OpenRouter's are not at /v1).
  */
 import { describe, expect, it } from 'vitest';
-import { AI_PRESETS, presetOf } from './presets';
+import { AI_PRESETS, presetById, presetNote, presetOf } from './presets';
 import { openAiBase } from './providers';
 import { classifyEndpoint } from './tailnet';
 
@@ -36,5 +36,19 @@ describe('AI presets', () => {
     expect(presetOf({ kind: 'openai-compatible', baseUrl: 'https://api.openai.com/v1/' })?.id).toBe('openai');
     expect(presetOf({ kind: 'anthropic', baseUrl: null })?.id).toBe('anthropic');
     expect(presetOf({ kind: 'openai-compatible', baseUrl: 'http://gpu-box:8000/v1' })).toBeUndefined();
+  });
+
+  // Gap audit F44-12: "Other OpenAI-compatible server" sits with the free local AIs, but its
+  // address can be a GPU box on the network or a paid service on the internet (saved as cloud).
+  it('only a preset fixed to this computer promises that nothing leaves the PC', () => {
+    for (const p of AI_PRESETS) {
+      const note = presetNote(p);
+      const onThisComputer = p.where === 'this computer' && !!p.baseUrl && classifyEndpoint(p.baseUrl).hostClass === 'loopback';
+      if (onThisComputer) expect(note, p.id).toMatch(/nothing leaves your PC/);
+      else expect(note, p.id).not.toMatch(/nothing leaves your PC/);
+    }
+    const custom = presetNote(presetById('custom')!);
+    expect(custom).toMatch(/your own network/);
+    expect(custom).toMatch(/counts as cloud AI/);
   });
 });

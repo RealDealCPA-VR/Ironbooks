@@ -217,6 +217,20 @@ describe('reconciliation statement adjustments', () => {
     expect(await gl('1000')).toBe('0.00');
   });
 
+  it('undoing the reconciliation keeps its service charge in the register, and says which entries stayed', async () => {
+    const { undoLastReconciliation } = await import('./reconcile');
+    const ba = await linkBank('1000');
+    const recon = await startReconciliation(ctx, { bankAccountId: ba, statementDate: d('2026-03-31'), statementBalance: '-12.00' });
+    await addStatementAdjustments(ctx, recon.id, { serviceCharge: { amount: '12.00', accountId: acct['6100'] } });
+    await completeReconciliation(ctx, recon.id);
+
+    const undone = await undoLastReconciliation(ctx, ba);
+    expect(undone.status).toBe('undone');
+    expect(undone.adjustmentsKept).toEqual([{ entryId: expect.any(String), description: 'Bank service charge', amount: '-12.00' }]);
+    // Still posted: the register did not change.
+    expect(await gl('1000')).toBe('-12.00');
+  });
+
   it('a non-numeric adjustment amount is a VALIDATION error', async () => {
     const ba = await linkBank('1000');
     const recon = await startReconciliation(ctx, { bankAccountId: ba, statementDate: d('2026-03-31'), statementBalance: '0.00' });

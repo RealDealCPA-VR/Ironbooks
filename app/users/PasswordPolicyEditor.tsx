@@ -69,8 +69,8 @@ export default function PasswordPolicyEditor() {
         <h2 className="text-lg font-bold text-navy">Password rules for this company file</h2>
       </div>
       <p className="mb-5 text-sm text-navy/60">
-        These rules apply to everyone who signs in to this file whenever a password is set: when someone
-        signs up, resets a forgotten password, changes their own, or an Admin sets one here. Passwords people
+        These rules apply to everyone who signs in to this file whenever a password is set: when the file&apos;s
+        first Admin is set up, someone resets a forgotten password, changes their own, or an Admin sets one here. Passwords people
         already have keep working; if a password expires, the person is asked to choose a new one the next
         time they sign in.
       </p>

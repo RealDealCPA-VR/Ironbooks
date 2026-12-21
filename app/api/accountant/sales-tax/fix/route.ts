@@ -1,6 +1,6 @@
 /**
  * Fix Incorrectly Recorded Sales Tax.
- * GET  /api/accountant/sales-tax/fix → issues found
+ * GET  /api/accountant/sales-tax/fix → { issues found, linked: lines already linked to an agency }
  * POST /api/accountant/sales-tax/fix → { action: 'link' | 'unlink' | 'reclassify' | 'undo_fix', ... }
  */
 import { type NextRequest, NextResponse } from 'next/server';
@@ -9,6 +9,7 @@ import { routeError } from '@/lib/routeErrors';
 import {
   findMisrecordedSalesTax,
   linkSalesTaxLine,
+  listLinkedSalesTaxLines,
   reclassifySalesTaxPayment,
   undoOrphanedSalesTaxFix,
   unlinkSalesTaxLine,
@@ -19,7 +20,8 @@ import { fixSalesTaxSchema } from '@/lib/validation/accountant';
 export async function GET() {
   try {
     const ctx = await getServerContext();
-    return NextResponse.json({ issues: await findMisrecordedSalesTax(ctx) });
+    // `linked` lets the screen offer Unlink: a linked line is no longer among the issues.
+    return NextResponse.json({ issues: await findMisrecordedSalesTax(ctx), linked: await listLinkedSalesTaxLines(ctx) });
   } catch (err) {
     return routeError(err, '/api/accountant/sales-tax/fix');
   }

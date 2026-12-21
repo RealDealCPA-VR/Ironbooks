@@ -26,6 +26,14 @@ import { fiscalYearStartFor } from '../reports';
 
 /** SQL predicate: the entry is an adjusting entry. */
 const isAdjustingSql = sql`(COALESCE(${journalEntries.sourceRef}, '') LIKE 'adjusting%' OR ${journalEntries.isAdjusting} = true)`;
+/**
+ * The year-end closing entry (fiscalClose.ts, sourceRef "fiscal-close:<year>"). It is dated the
+ * last day of the year it closes, so a working trial balance OF that year counted it as one of
+ * the year's transactions: every income and expense account ended at zero, and the year's profit
+ * sat in Retained Earnings. The period columns leave it out, as the Profit & Loss does; the
+ * beginning balances of LATER periods still include it (that is the close).
+ */
+const isClosingEntrySql = sql`(COALESCE(${journalEntries.sourceRef}, '') LIKE 'fiscal-close:%')`;
 
 export interface WtbRow {
   accountId: string;
@@ -87,8 +95,14 @@ export async function workingTrialBalance(
     gte(journalEntries.date, range.from),
     lte(journalEntries.date, range.to),
     sql`NOT (${isAdjustingSql})`,
+    sql`NOT (${isClosingEntrySql})`,
   ]);
-  const adj = await sums(ctx, [gte(journalEntries.date, range.from), lte(journalEntries.date, range.to), isAdjustingSql]);
+  const adj = await sums(ctx, [
+    gte(journalEntries.date, range.from),
+    lte(journalEntries.date, range.to),
+    isAdjustingSql,
+    sql`NOT (${isClosingEntrySql})`,
+  ]);
 
   const acctRows = await ctx.db
     .select({

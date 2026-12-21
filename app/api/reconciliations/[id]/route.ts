@@ -22,10 +22,16 @@
  *     { action: "adjustments",
  *       serviceCharge?:  { amount: string, accountId: string },
  *       interestEarned?: { amount: string, accountId: string } }
+ *
+ * Every answer carries the reconciliation's version (updatedAt, drizzle/0101). A PATCH or DELETE
+ * that sends it back as the x-expected-updated-at header is refused with 409, and changes nothing,
+ * when someone changed the reconciliation since (lib/services/concurrency.ts). The agent's banking
+ * tools send it; a request without it works as before.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
-import { ServiceError } from '@/lib/services/_base';
+import { ServiceError, type ServiceContext } from '@/lib/services/_base';
+import { currentVersion, expectedVersion, withVersionCheck } from '@/lib/services/concurrency';
 import {
   getProgress,
   completeReconciliation,
@@ -58,6 +64,17 @@ function checkPatchBody(body: unknown): void {
   if (!checked.success) throw bodyValidationError(checked.error);
 }
 
+/**
+ * Run one piece of work on the reconciliation under the version the caller last read (none: no
+ * check), and answer with the version it has afterwards, so the next request can send it.
+ */
+function lockedWork<T extends object>(ctx: ServiceContext, id: string, req: NextRequest, fn: (c: ServiceContext) => Promise<T>) {
+  return withVersionCheck(ctx, 'reconciliation', id, expectedVersion(req), async (c) => {
+    const out = await fn(c);
+    return { ...out, updatedAt: await currentVersion(c, 'reconciliation', id) };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // GET /api/reconciliations/[id]
 // ---------------------------------------------------------------------------
@@ -69,7 +86,7 @@ export async function GET(
     const { id } = await params;
     const ctx = await getServerContext();
     const progress = await getProgress(ctx, id);
-    return NextResponse.json(progress);
+    return NextResponse.json({ ...progress, updatedAt: await currentVersion(ctx, 'reconciliation', id) });
   } catch (err) {
     if (err instanceof ServiceError) return errResponse(err);
     console.error('[GET /api/reconciliations/:id]', err);
@@ -93,10 +110,10 @@ export async function PATCH(
     if (action === 'complete') {
       checkPatchBody(body);
       if (body?.adjust === true) {
-        const { reconciliation } = await completeWithAdjustment(ctx, id);
+        const reconciliation = await lockedWork(ctx, id, req, async (c) => (await completeWithAdjustment(c, id)).reconciliation);
         return NextResponse.json(reconciliation);
       }
-      const completed = await completeReconciliation(ctx, id);
+      const completed = await lockedWork(ctx, id, req, (c) => completeReconciliation(c, id));
       return NextResponse.json(completed);
     }
 
@@ -109,7 +126,7 @@ export async function PATCH(
         return NextResponse.json({ error: 'isCleared (boolean) is required.' }, { status: 400 });
       }
       checkPatchBody(body);
-      return NextResponse.json(await setClearedMany(ctx, id, journalEntryLineIds, isCleared));
+      return NextResponse.json(await lockedWork(ctx, id, req, (c) => setClearedMany(c, id, journalEntryLineIds, isCleared)));
     }
 
     if (action === 'toggleCleared') {
@@ -121,9 +138,11 @@ export async function PATCH(
         return NextResponse.json({ error: 'isCleared (boolean) is required.' }, { status: 400 });
       }
       checkPatchBody(body);
-      await toggleCleared(ctx, id, journalEntryLineId, isCleared);
-      // Return updated progress so the client can refresh in one round-trip.
-      const progress = await getProgress(ctx, id);
+      const progress = await lockedWork(ctx, id, req, async (c) => {
+        await toggleCleared(c, id, journalEntryLineId, isCleared);
+        // Return updated progress so the client can refresh in one round-trip.
+        return getProgress(c, id);
+      });
       return NextResponse.json(progress);
     }
 
@@ -136,12 +155,14 @@ export async function PATCH(
         );
       }
       checkPatchBody(body);
-      await updateStatement(ctx, id, {
-        statementBalance: statementBalance ?? undefined,
-        statementDate: statementDate || undefined,
+      const progress = await lockedWork(ctx, id, req, async (c) => {
+        await updateStatement(c, id, {
+          statementBalance: statementBalance ?? undefined,
+          statementDate: statementDate || undefined,
+        });
+        // Return updated progress so the client can refresh in one round-trip.
+        return getProgress(c, id);
       });
-      // Return updated progress so the client can refresh in one round-trip.
-      const progress = await getProgress(ctx, id);
       return NextResponse.json(progress);
     }
 
@@ -154,11 +175,13 @@ export async function PATCH(
         );
       }
       checkPatchBody(body);
-      const progress = await addStatementAdjustments(ctx, id, {
-        serviceCharge: serviceCharge ?? null,
-        interestEarned: interestEarned ?? null,
-        exchangeRate: exchangeRate ?? null,
-      });
+      const progress = await lockedWork(ctx, id, req, (c) =>
+        addStatementAdjustments(c, id, {
+          serviceCharge: serviceCharge ?? null,
+          interestEarned: interestEarned ?? null,
+          exchangeRate: exchangeRate ?? null,
+        }),
+      );
       return NextResponse.json(progress);
     }
 
@@ -179,13 +202,13 @@ export async function PATCH(
 // DELETE /api/reconciliations/[id] — cancel an in-progress reconciliation
 // ---------------------------------------------------------------------------
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await params;
     const ctx = await getServerContext();
-    await cancelReconciliation(ctx, id);
+    await withVersionCheck(ctx, 'reconciliation', id, expectedVersion(req), (c) => cancelReconciliation(c, id));
     return NextResponse.json({ cancelled: true });
   } catch (err) {
     if (err instanceof ServiceError) return errResponse(err);

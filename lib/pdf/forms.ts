@@ -1,7 +1,8 @@
 /**
  * Server-side form builders: load a document + its template, return PDF bytes.
  *
- * Every print/email path (PDF routes, emailInvoice, batch statements) goes through here so the
+ * Every print/email path (PDF routes, emailSalesForm in lib/services/salesForms.ts, batch
+ * statements) goes through here so the
  * user's selected template (or the form's default template) is always honored. Other teams'
  * forms (sales receipts, credit memos, sales orders) plug in the same way: build a FormDocument,
  * `resolveFormTemplate(ctx, '<form>', templateId)`, then `renderFormPdf(doc, t.design, t.logo)`.
@@ -11,7 +12,7 @@ import { effectiveHomeCurrency } from '@/lib/services/multiCurrency';
 import { Money, toAmountString } from '@/lib/money';
 
 /** The company's home currency code for printed amounts (USD when none is set). */
-async function homeCurrencyCode(ctx: ServiceContext): Promise<string> {
+export async function homeCurrencyCode(ctx: ServiceContext): Promise<string> {
   try {
     return ((await effectiveHomeCurrency(ctx)) ?? 'USD').toUpperCase();
   } catch {
@@ -19,7 +20,7 @@ async function homeCurrencyCode(ctx: ServiceContext): Promise<string> {
   }
 }
 const toStr = (d: ReturnType<typeof Money.zero>) => toAmountString(d.isNegative() ? Money.zero() : d);
-import { accounts, customers, items, jobs, vendors } from '@/lib/db/schema';
+import { accounts, customers, items, jobs, salesReps, vendors } from '@/lib/db/schema';
 import type { ServiceContext } from '@/lib/services/_base';
 import { getCompany, getPreferences } from '@/lib/services/company';
 import { docRef } from '@/lib/services/docNumbers';
@@ -29,6 +30,7 @@ import { getPurchaseOrder } from '@/lib/services/purchaseOrders';
 import type { CustomerStatement } from '@/lib/services/statements';
 import { resolveFormTemplate } from '@/lib/services/formTemplates';
 import { renderInvoicePdf } from './invoice';
+import { stampIfVoid } from './voidStamp';
 import { renderEstimatePdf } from './estimate';
 import { renderPurchaseOrderPdf, type PurchaseOrderPdfData } from './purchaseOrder';
 import { renderStatementPdf } from './statement';
@@ -119,9 +121,23 @@ export async function buildInvoicePdf(
     getPreferences(ctx),
   ]);
   const names = await itemNames(ctx, invoice.lines.map((l) => l.itemId));
+  // The template's Rep and Project fields print the invoice's sales rep and job by name (they
+  // print only when the template switches them on; the standard layout leaves them off).
+  const [rep] = invoice.salesRepId
+    ? await ctx.db
+        .select({ name: salesReps.name })
+        .from(salesReps)
+        .where(and(eq(salesReps.companyId, ctx.companyId), eq(salesReps.id, invoice.salesRepId)))
+    : [];
+  const [job] = invoice.jobId
+    ? await ctx.db
+        .select({ name: jobs.name })
+        .from(jobs)
+        .where(and(eq(jobs.companyId, ctx.companyId), eq(jobs.id, invoice.jobId)))
+    : [];
   const lines = invoice.lines.filter((l) => !(prefs.dontPrintZeroAmountItems && isZero(l.amount)));
   const customerName = cust?.displayName ?? 'Customer';
-  const bytes = await renderInvoicePdf(
+  const rendered = await renderInvoicePdf(
     {
       company: letterhead,
       customerName,
@@ -146,6 +162,8 @@ export async function buildInvoicePdf(
         shipVia: invoice.shipVia || prefs.defaultShipVia || null,
         fob: invoice.fob || prefs.defaultFob || null,
         memo: invoice.memo,
+        rep: rep?.name ?? null,
+        project: job?.name ?? null,
       },
       shipping: {
         shipDate: invoice.shipDate ? isoDate(invoice.shipDate) : null,
@@ -163,11 +181,40 @@ export async function buildInvoicePdf(
         amount: l.amount,
         item: l.itemId ? (names.get(l.itemId) ?? null) : null,
         unit: l.unitOfMeasure ?? null,
+        // 0107: the day the line's service was done (the template's Serviced column).
+        serviceDate: l.serviceDate ? isoDate(l.serviceDate) : null,
       })),
     },
     template,
   );
+  // A voided invoice says so on every page, printed or emailed.
+  const bytes = await stampIfVoid(rendered, invoice.status);
   return { bytes, number: docRef(invoice.refNumber, invoice.invoiceNumber), customerName, customerEmail: cust?.email ?? null };
+}
+
+/**
+ * The names a sales form prints in the template's Rep and Project fields: its sales rep's and its
+ * job's (null when it has none). Shared by the estimate PDF here and the emailed copy
+ * (lib/services/salesForms.ts).
+ */
+export async function repAndProjectNames(
+  ctx: ServiceContext,
+  salesRepId: string | null | undefined,
+  jobId: string | null | undefined,
+): Promise<{ rep: string | null; project: string | null }> {
+  const [rep] = salesRepId
+    ? await ctx.db
+        .select({ name: salesReps.name })
+        .from(salesReps)
+        .where(and(eq(salesReps.companyId, ctx.companyId), eq(salesReps.id, salesRepId)))
+    : [];
+  const [job] = jobId
+    ? await ctx.db
+        .select({ name: jobs.name })
+        .from(jobs)
+        .where(and(eq(jobs.companyId, ctx.companyId), eq(jobs.id, jobId)))
+    : [];
+  return { rep: rep?.name ?? null, project: job?.name ?? null };
 }
 
 export async function buildEstimatePdf(
@@ -186,7 +233,9 @@ export async function buildEstimatePdf(
     getPreferences(ctx),
   ]);
   const lines = estimate.lines.filter((l) => !(prefs.dontPrintZeroAmountItems && isZero(l.amount)));
-  const bytes = await renderEstimatePdf(
+  // 0104: the estimate's sales rep and job print in the template's Rep and Project fields.
+  const { rep, project } = await repAndProjectNames(ctx, estimate.salesRepId, estimate.jobId);
+  const rendered = await renderEstimatePdf(
     {
       company: letterhead,
       customerName: cust?.displayName ?? 'Customer',
@@ -201,6 +250,8 @@ export async function buildEstimatePdf(
         taxAmount: estimate.taxAmount,
         total: estimate.total,
         memo: estimate.memo ?? null,
+        rep,
+        project,
       },
       // The estimate's ship-to (customer default on create) prints, as on the emailed copy
       // (salesForms.renderSalesForm) — the printed one left it off.
@@ -214,6 +265,8 @@ export async function buildEstimatePdf(
     },
     template,
   );
+  // A voided estimate says so on every page, as a voided invoice does.
+  const bytes = await stampIfVoid(rendered, estimate.status);
   return { bytes, number: docRef(estimate.refNumber, estimate.estimateNumber) };
 }
 
@@ -273,6 +326,9 @@ export async function purchaseOrderPdfData(ctx: ServiceContext, poId: string): P
   const shipToLines = shipTo ? addressToLines(shipTo) : [];
   return {
     company: letterhead,
+    // A purchase order stores no currency of its own: it prints in the company's, never a
+    // blanket USD.
+    currency: await homeCurrencyCode(ctx),
     vendorName: vendor?.displayName ?? 'Vendor',
     vendorLines: addressToLines(vendor?.address),
     ...(shipTo ? { shipToName: shipTo.name?.trim() || null, shipToLines } : {}),
@@ -283,6 +339,9 @@ export async function purchaseOrderPdfData(ctx: ServiceContext, poId: string): P
       total: po.total,
       status: po.status,
       memo: po.memo ?? null,
+      // 0106: the template's Ship Via and F.O.B. fields.
+      shipVia: po.shipVia ?? null,
+      fob: po.fob ?? null,
     },
     lines: po.lines.map((l) => ({
       description: l.description ?? '',
@@ -304,7 +363,8 @@ export async function buildPurchaseOrderPdf(
   templateId?: string | null,
 ): Promise<{ bytes: Uint8Array; number: number | string }> {
   const [data, template] = await Promise.all([purchaseOrderPdfData(ctx, poId), resolveFormTemplate(ctx, 'purchase_order', templateId)]);
-  const bytes = await renderPurchaseOrderPdf(data, template);
+  // A voided purchase order says so on every page (printed, saved or emailed).
+  const bytes = await stampIfVoid(await renderPurchaseOrderPdf(data, template), data.po.status);
   return { bytes, number: data.po.number };
 }
 
@@ -318,5 +378,6 @@ export async function buildStatementPdf(
     companyLetterhead(ctx),
     resolveFormTemplate(ctx, 'statement', templateId),
   ]);
-  return renderStatementPdf(statement, letterhead.name, template, letterhead);
+  // A statement is kept in the home currency (foreign invoices show at their home value).
+  return renderStatementPdf(statement, letterhead.name, template, letterhead, await homeCurrencyCode(ctx));
 }

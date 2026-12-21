@@ -6,11 +6,16 @@
  *
  * Auth: the per-launch internal token (x-bka-internal — same trusted-local pattern as
  * /api/dashboard/auto-backup; resolves to the file's primary company) or a normal session.
+ *
+ * A company file protected with passwords that nobody has signed in to yet (lib/db/sealed.ts) keeps
+ * its Privacy & Network settings inside books that are not open: the shell is told so
+ * ({ allowed: false, sealed: true }) and asks again after the sign-in (electron/updateChecks.js),
+ * instead of getting a refusal it would read as "not allowed" until its next check hours later.
  */
 import { timingSafeEqual } from 'node:crypto';
 import { type NextRequest, NextResponse } from 'next/server';
 import { asc } from 'drizzle-orm';
-import { getDb } from '@/lib/db';
+import { getDb, sealedMode } from '@/lib/db';
 import { companies } from '@/lib/db/schema';
 import { getServerContext } from '@/lib/context';
 import { ServiceError, type ServiceContext } from '@/lib/services/_base';
@@ -49,6 +54,13 @@ export async function GET(req: NextRequest) {
         { error: 'purpose and url are required.', code: 'VALIDATION' },
         { status: 400 },
       );
+    }
+    if (sealedMode() && isInternalRequest(req)) {
+      return NextResponse.json({
+        allowed: false,
+        sealed: true,
+        reason: 'The company file is protected with passwords: its Privacy & Network settings are read once someone signs in.',
+      });
     }
     const internal = await internalContext(req);
     if (!internal && isInternalRequest(req)) {

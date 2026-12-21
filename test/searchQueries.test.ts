@@ -234,17 +234,18 @@ describe('Global search (integration)', () => {
       expect(invoice?.label).toBe('Invoice #1042');
       expect(invoice?.href).toMatch(/^\/invoices\?focus=/);
 
+      // Gap audit (B007): bills, accounts and journal entries open the record found, not the list.
       const billRes = results.find((r) => r.type === 'Bill');
       expect(billRes?.label).toBe('Bill B-7788');
-      expect(billRes?.href).toBe('/bills');
+      expect(billRes?.href).toBe(`/bills?focus=${billRes?.id}`);
 
       const account = results.find((r) => r.type === 'Account');
       expect(account?.label).toContain('6400');
-      expect(account?.href).toBe('/accounts');
+      expect(account?.href).toBe(`/accounts?focus=${account?.id}`);
 
       const journal = results.find((r) => r.type === 'Journal Entry');
       expect(journal?.label).toContain('JE #77');
-      expect(journal?.href).toBe('/journal');
+      expect(journal?.href).toBe(`/journal?focus=${journal?.id}`);
     });
 
     it('dedupes a record matched by both number and amount', async () => {
@@ -266,7 +267,7 @@ describe('Global search (integration)', () => {
       const exp = results.find((r) => r.type === 'Expense');
       expect(exp?.label).toContain('Coffee Shop');
       expect(exp?.label).toContain('$42.42');
-      expect(exp?.href).toBe('/expenses');
+      expect(exp?.href).toBe(`/expenses?focus=${exp?.id}`);
     });
   });
 });

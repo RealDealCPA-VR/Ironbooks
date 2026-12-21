@@ -117,22 +117,25 @@ export interface SendFormDefaults {
 
 /**
  * Send Forms email templates (QB Preferences > Send Forms > Company Preferences: "Change default
- * for ..."): every printed form plus the overdue-invoice payment reminder. Kept apart from
- * FORM_TYPES, which are the PRINT layouts (form templates).
+ * for ..."): every printed form plus the overdue-invoice payment reminder and the email a report
+ * schedule sends (lib/services/memorizedReports.ts). Kept apart from FORM_TYPES, which are the
+ * PRINT layouts (form templates).
  */
-export const EMAIL_TEMPLATE_TYPES = [...FORM_TYPES, 'payment_reminder'] as const;
+export const EMAIL_TEMPLATE_TYPES = [...FORM_TYPES, 'payment_reminder', 'report'] as const;
 export type EmailTemplateType = (typeof EMAIL_TEMPLATE_TYPES)[number];
 
 export const EMAIL_TEMPLATE_LABELS: Record<EmailTemplateType, string> = {
   ...FORM_TYPE_LABELS,
   payment_reminder: 'Overdue Invoice Reminder',
+  report: 'Scheduled Report',
 };
 
 /**
  * The merge fields each email template understands ({{field}}; unknown ones print blank). Every
  * template also has {{company.name}}, {{sender.name}} and {{sender.email}} (who is sending).
  * Amounts ({{total}}, {{balance}}) are in the form's currency; {{overdue}} reads "was due on
- * May 1, 2026 (45 days ago)".
+ * May 1, 2026 (45 days ago)". A scheduled report's {{report.name}} is the schedule's name,
+ * {{report.list}} the reports attached and {{schedule.frequency}} "every day / week / month".
  */
 export const EMAIL_MERGE_FIELDS: Record<EmailTemplateType, string[]> = {
   invoice: ['number', 'customer.name', 'date', 'total', 'balance', 'dueDate'],
@@ -143,6 +146,7 @@ export const EMAIL_MERGE_FIELDS: Record<EmailTemplateType, string[]> = {
   purchase_order: ['number', 'vendor.name', 'total', 'date', 'expectedDate'],
   statement: ['customer.name', 'balance', 'date'],
   payment_reminder: ['number', 'customer.name', 'balance', 'dueDate', 'daysOverdue', 'overdue'],
+  report: ['report.name', 'report.list', 'date', 'schedule.frequency'],
 };
 export const COMMON_MERGE_FIELDS = ['company.name', 'sender.name', 'sender.email'] as const;
 
@@ -182,6 +186,11 @@ export const DEFAULT_SEND_FORMS: Record<EmailTemplateType, SendFormDefaults> = {
     subject: 'Payment reminder: invoice {{number}} from {{company.name}}',
     body:
       'Dear {{customer.name}},\n\nThis is a friendly reminder that invoice {{number}} for {{balance}} {{overdue}}.\nIf you have already sent your payment, thank you, and please ignore this message.\nOtherwise, we would appreciate payment at your earliest convenience. A copy of the invoice is attached.\n\nThank you for your business.\n{{company.name}}',
+  },
+  // The wording scheduled report emails always had (it was fixed in memorizedReports.ts before).
+  report: {
+    subject: '{{report.name}} — {{date}} from {{company.name}}',
+    body: 'Hello,\n\nAttached: {{report.list}}.\n\nThis report was sent by a schedule in {{company.name}} ({{schedule.frequency}}).\n\n{{company.name}}',
   },
 };
 
@@ -374,6 +383,12 @@ export interface MyPreferences {
   reportsRefresh: 'prompt' | 'auto' | 'never';
   // Spelling
   spellCheckEnabled: boolean;
+  /**
+   * QB "Ignore words with UPPERCASE / numbers / Internet addresses". Deliberate no-ops: the
+   * spell checker built into the computer decides which words it skips and Electron gives no way
+   * to change that, so the Spelling tab explains it in a note instead of offering three switches
+   * that would do nothing. Kept so saved files and callers that send them still work.
+   */
   spellIgnoreUppercase: boolean;
   spellIgnoreWithNumbers: boolean;
   spellIgnoreInternetAddresses: boolean;
@@ -615,12 +630,10 @@ export const PREFERENCE_CATEGORIES: Array<{
     id: 'spelling',
     label: 'Spelling',
     company: [],
-    my: [
-      'spellCheckEnabled',
-      'spellIgnoreUppercase',
-      'spellIgnoreWithNumbers',
-      'spellIgnoreInternetAddresses',
-    ],
+    my: ['spellCheckEnabled'],
+    notes: {
+      my: 'The spell checker built into your computer decides which words it skips, so QuickBooks\' "Ignore words in UPPERCASE", "Ignore words with numbers" and "Ignore internet addresses" choices are not offered: Ironbooks cannot change them. To stop a word being marked, right-click it and choose Add to Dictionary.',
+    },
   },
   {
     id: 'time',
@@ -888,14 +901,18 @@ export function integratedAppOffMessage(app: IntegratedApp): string {
 
 /**
  * Desktop View > "Show icons on the Home page" (prefsperms A2): the Home workflow steps the company
- * turned off. Only the Home icons: the pages stay in the menus (QB hides just the icons).
+ * turned off. Only the Home icons: the pages stay where else they are reached (menus, the Report
+ * Center, the Invoices page, search), as QB hides just the icons.
  */
 export function homeIconHiddenHrefs(
   prefs: Pick<CompanyPreferences, 'homeShowSalesReceipts' | 'homeShowStatements' | 'homeShowBills'>,
 ): Set<string> {
   const out = new Set<string>();
   if (prefs.homeShowSalesReceipts === false) out.add('/sales-receipts');
-  if (prefs.homeShowStatements === false) out.add('/reports/statements');
+  if (prefs.homeShowStatements === false) {
+    out.add('/invoices/statement-charges');
+    out.add('/reports/statements');
+  }
   if (prefs.homeShowBills === false) {
     out.add('/bills');
     out.add('/pay-bills');

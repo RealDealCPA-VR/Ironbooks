@@ -182,6 +182,28 @@ describe('generate1099NecFile', () => {
     expect(typeof xml).toBe('string');
   });
 
+  // Gap audit G13: the file is the app's own layout, which the IRS does not accept, yet the file,
+  // the screen, the Report Center and the how-to said to upload it to IRS FIRE.
+  it('says what it is, and never tells anyone to upload it to the IRS', async () => {
+    const xml = await generate1099NecFile(ctx, { year: 2025 });
+    expect(xml).toContain('NOT in a format the IRS accepts');
+    expect(xml).not.toMatch(/FIRE|fire\.irs\.gov|Upload this file/);
+    const root = path.resolve(__dirname, '..', '..');
+    const read = (p: string) => fs.readFileSync(path.join(root, p), 'utf8');
+    for (const p of [
+      'app/reports/1099-efile/page.tsx',
+      'app/reports/_components/reportCenterSections.ts',
+      'app/api/reports/1099-xml/route.ts',
+      'lib/services/form1099Xml.ts',
+      'lib/kb/articles.ts',
+      'lib/nav.ts',
+    ]) {
+      expect(read(p), p).not.toMatch(/IRS FIRE|fire\.irs\.gov|E-File|E-file Export|for filing\./);
+    }
+    expect(read('app/reports/1099-efile/page.tsx')).toMatch(/does not file your 1099s/);
+    expect(read('lib/kb/articles.ts')).toMatch(/not a file the IRS accepts as it is/);
+  });
+
   it('starts with an XML declaration', async () => {
     const xml = await generate1099NecFile(ctx, { year: 2025 });
     expect(xml.trimStart()).toMatch(/^<\?xml version="1\.0" encoding="UTF-8"\?>/);

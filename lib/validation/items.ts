@@ -62,7 +62,9 @@ export const createItemSchema = z.object({
   salesTaxCodeId: zUuid
     .nullish()
     .describe('Id of a Sales Tax Code list entry such as "Tax" or "Non"; when given it decides whether the item is taxable.'),
-  uomSetId: zUuid.nullish().describe('Id of a unit of measure set; line quantities convert to its base unit.'),
+  uomSetId: zUuid
+    .nullish()
+    .describe('Id of a unit of measure set; stock is counted in its base unit. Document lines take no unit yet, so give their quantities in the base unit.'),
   /** Wave-2 lists: opening quantity on hand (inventory items; posts vs Opening Balance Equity). */
   openingQuantity: zDecimal
     .nullish()
@@ -114,6 +116,8 @@ export const updateItemSchema = z.object({
   salesTaxCodeId: zUuid
     .nullish()
     .describe('Id of a Sales Tax Code list entry such as "Tax" or "Non"; when given it decides whether the item is taxable.'),
-  uomSetId: zUuid.nullish().describe('Id of a unit of measure set; line quantities convert to its base unit.'),
+  uomSetId: zUuid
+    .nullish()
+    .describe('Id of a unit of measure set; stock is counted in its base unit. Document lines take no unit yet, so give their quantities in the base unit.'),
 });
 export type UpdateItemBody = z.infer<typeof updateItemSchema>;

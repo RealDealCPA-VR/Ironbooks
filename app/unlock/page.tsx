@@ -9,7 +9,8 @@
  * "Forgot the file password?": an encrypted file goes to the recovery-key form
  * (/reset-password?recovery=1&file=1); any other file lets an Admin of the file sign in with their
  * own user name and password to remove it (/api/unlock/admin) — QuickBooks Desktop never locks the
- * Admin out of their own books with a separate file password.
+ * Admin out of their own books with a separate file password. Both work only on the computer that
+ * has the file open: a teammate connected over the network is told so instead.
  */
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -28,7 +29,8 @@ function UnlockInner() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [recovery, setRecovery] = useState<'recovery-key' | 'admin' | null>(null);
+  /** How a forgotten file password is removed: 'host' = only on the computer that has the file open. */
+  const [recovery, setRecovery] = useState<'recovery-key' | 'admin' | 'host' | null>(null);
   const [forgot, setForgot] = useState(false);
   const [adminLogin, setAdminLogin] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
@@ -50,7 +52,7 @@ function UnlockInner() {
     }
     const data = await res.json().catch(() => ({}));
     if (typeof data.companyName === 'string') setCompanyName(data.companyName);
-    if (data.recovery === 'recovery-key' || data.recovery === 'admin') setRecovery(data.recovery);
+    if (data.recovery === 'recovery-key' || data.recovery === 'admin' || data.recovery === 'host') setRecovery(data.recovery);
     // Too many wrong passwords: say so (the right password is refused too until the wait is over).
     if (res.status === 429) return typeof data.error === 'string' ? data.error : 'Too many attempts. Wait a minute and try again.';
     return pwd ? 'Incorrect password. Please try again.' : '';
@@ -147,7 +149,19 @@ function UnlockInner() {
             {needsCode && (
               <div>
                 <Label htmlFor="admin-code">Authentication code</Label>
-                <Input id="admin-code" inputMode="numeric" autoComplete="one-time-code" value={adminCode} onChange={(e) => setAdminCode(e.target.value)} />
+                {/* Not numeric-only: a recovery code has letters (ABCDE-12345), and it works here as at sign-in. */}
+                <Input
+                  id="admin-code"
+                  autoComplete="one-time-code"
+                  spellCheck={false}
+                  placeholder="6-digit code"
+                  aria-describedby="admin-code-hint"
+                  value={adminCode}
+                  onChange={(e) => setAdminCode(e.target.value)}
+                />
+                <p id="admin-code-hint" className="mt-1 text-xs text-navy/50">
+                  Lost your phone? Type one of your recovery codes (like ABCDE-12345) instead.
+                </p>
               </div>
             )}
             {error && <p className="text-sm text-red-600">{error}</p>}
@@ -182,7 +196,13 @@ function UnlockInner() {
         )}
         {!forgot && recovery && (
           <p className="mt-5 text-center text-sm">
-            {recovery === 'recovery-key' ? (
+            {recovery === 'host' ? (
+              // A teammate over the network: removing it (recovery key or an Admin's sign-in)
+              // works only on the computer that has the company file open.
+              <span className="text-navy/50" data-forgot-file-password="host">
+                Forgot the file password? An Admin can remove it on the computer that has the company file open.
+              </span>
+            ) : recovery === 'recovery-key' ? (
               <a href="/reset-password?recovery=1&file=1" className="text-navy/50 hover:text-electric hover:underline">
                 Forgot the file password? Use the recovery key
               </a>

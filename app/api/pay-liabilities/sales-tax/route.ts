@@ -8,9 +8,12 @@
  *
  * Returns { rows: AgencyLiabilityRow[], totalCollected, totalPaid, totalBalance, glBalance, tiesToGl }
  * from the GL-driven sales-tax engine (lib/services/accountant/salesTaxLedger.ts).
+ * No screen calls this route (Pay Sales Tax reads GET /api/sales-tax/pay); agent access does, as
+ * the agent read pay-liabilities.sales-tax (gap audit F28-09; agentOnlyReportRoutes.gf-B049.test.ts).
  *
- * Payments themselves POST to /api/pay-liabilities with type 'sales_tax' and an
- * agencyId — the service debits the agency's liabilityAccountId when set (else 2200).
+ * Payments themselves POST to /api/sales-tax/pay (paySalesTaxAgencies): one check per agency,
+ * always debiting 2200 Sales Tax Payable. An agency's own liabilityAccountId is never posted to;
+ * the engine only counts that account's activity as sales tax liability.
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';

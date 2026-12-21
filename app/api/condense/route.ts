@@ -22,6 +22,8 @@ import { condensePeriod } from '@/lib/services/condense';
 import { ServiceError } from '@/lib/services/_base';
 import { assertExclusiveAccess } from '@/lib/services/sessions';
 import { serviceErrorStatus } from '@/lib/routeErrors';
+import { bodyValidationError, parseDateInput } from '@/lib/validation/helpers';
+import { condenseSchema } from '@/lib/validation/condense';
 
 function errorResponse(err: unknown) {
   if (err instanceof ServiceError) {
@@ -45,13 +47,19 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    // A day that does not exist is refused: new Date('2026-02-30') rolls over to March 2, which
+    // would condense a day more than was asked (and this cannot be undone).
     const cutoff = new Date(`${beforeDate}T00:00:00.000Z`);
-    if (isNaN(cutoff.getTime())) {
+    if (isNaN(cutoff.getTime()) || !parseDateInput(beforeDate)) {
       return NextResponse.json(
         { error: 'beforeDate is not a valid date.', code: 'VALIDATION' },
         { status: 400 },
       );
     }
+    // The body as agents read it described (lib/validation/condense.ts). The checks above answer
+    // first, and it refuses nothing they let through.
+    const checked = condenseSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
 
     // Multi-user: condensing rewrites history — owner/admin only, and single-user mode while
     // anyone else is connected (QB Enterprise parity). The read-only preview is not gated.

@@ -67,6 +67,7 @@ import { resolveCustomerMessage, resolvePaymentMethod, storedLineTaxCode } from 
 import { allocateDocNumber, docRef, renumberDoc } from './docNumbers';
 import { shippingColumns } from './invoices';
 import { assertHomeCurrencyAccounts } from './currencies';
+import { assertLineJobs } from './jobCustomers';
 import { type SalesLineKind, SalesLineTotals, salesLineKind } from './salesLineKinds';
 
 // ---------------------------------------------------------------------------
@@ -105,6 +106,11 @@ export interface SalesReceiptLineInput extends InventoryLineDetail {
   salesTaxCodeId?: string | null;
   /** Per-line tax rate override (UUID of a taxRates row). */
   taxRateId?: string | null;
+  /**
+   * Customer:Job the line's income is for (job costing: Job Profitability counts it). Must be a
+   * job of the receipt's customer (or of one of its parent customers).
+   */
+  jobId?: string | null;
 }
 
 export interface CreateSalesReceiptInput {
@@ -222,6 +228,13 @@ async function prepareSalesReceipt(
       .where(and(eq(customers.companyId, ctx.companyId), eq(customers.id, input.customerId)));
     if (!customer) throw notFound('Customer');
   }
+  // Each line's job must be a job of this company and of the receipt's customer: job
+  // profitability would otherwise count this income on another customer's job.
+  await assertLineJobs(
+    ctx,
+    input.lines.map((l) => ({ jobId: l.jobId ?? null })),
+    { docCustomerId: input.customerId ?? null },
+  );
 
   // Load the receipt-level tax rate if provided.
   let taxRateDecimal = Money.zero();
@@ -253,7 +266,12 @@ async function prepareSalesReceipt(
     assertNotControlAccount(acct, 'Deposit to');
     // review5 fx: a sales receipt is in home currency; a foreign-currency bank would book the
     // home amount as a list-rate conversion in its own currency.
-    await assertHomeCurrencyAccounts(ctx, [acct.id], 'Sales receipts');
+    await assertHomeCurrencyAccounts(
+      ctx,
+      [acct.id],
+      'Sales receipts',
+      'Deposit this one to a home-currency bank account, then move the money into this account with Transfer Funds, where you enter the exchange rate.',
+    );
     depositAccountId = acct.id;
   } else {
     depositAccountId = await getOrCreateAccountByCode(ctx, '1050', {
@@ -437,6 +455,8 @@ async function postSalesReceiptDocument(
         taxable: cl.taxable,
         salesTaxCodeId: storedLineTaxCode(input.lines?.[cl.lineOrder], cl.taxable),
         classId: input.classId ?? null,
+        // Job costing: the job this line's income counts toward (checked in prepareSalesReceipt).
+        jobId: input.lines?.[cl.lineOrder]?.jobId ?? null,
         taxRateId: cl.taxRateId,
         lineOrder: cl.lineOrder,
         pricing: cl.pricing as Record<string, unknown> | null,

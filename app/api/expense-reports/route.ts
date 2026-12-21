@@ -10,7 +10,7 @@ import { getServerContext } from '@/lib/context';
 import { createReport, listReports } from '@/lib/services/expenseReports';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus, requireJsonObject, assertStringFields } from '@/lib/routeErrors';
-import { bodyValidationError } from '@/lib/validation/helpers';
+import { bodyValidationError, parseDateInput } from '@/lib/validation/helpers';
 import { createExpenseReportSchema } from '@/lib/validation/expenseReports';
 
 function errorResponse(err: unknown) {
@@ -41,7 +41,10 @@ export async function POST(req: NextRequest) {
     if (Array.isArray(body.lines) && body.lines.some((l: unknown) => !l || typeof l !== 'object' || Array.isArray(l))) {
       return NextResponse.json({ error: 'Each expense line must be an object.', code: 'VALIDATION' }, { status: 400 });
     }
-    if (Array.isArray(body.lines) && body.lines.some((l: Record<string, unknown>) => l.date && Number.isNaN(new Date(l.date as string).getTime()))) {
+    // parseDateInput: a day that does not exist ("2026-02-30") is refused. A bare `new Date`
+    // rolled it over to March 2, and read a number as milliseconds since 1970.
+    const lineDate = (d: unknown) => (typeof d === 'string' ? parseDateInput(d) : null);
+    if (Array.isArray(body.lines) && body.lines.some((l: Record<string, unknown>) => l.date && !lineDate(l.date))) {
       return NextResponse.json({ error: 'An expense line date is not a valid date.', code: 'VALIDATION' }, { status: 400 });
     }
     // The body as agents read it described (lib/validation/expenseReports.ts). The checks above and
@@ -52,7 +55,7 @@ export async function POST(req: NextRequest) {
     const lines = Array.isArray(body.lines)
       ? body.lines.map((l: Record<string, unknown>) => ({
           accountId: l.accountId as string,
-          date: l.date ? new Date(l.date as string) : null,
+          date: l.date ? lineDate(l.date) : null,
           description: (l.description as string | null | undefined) ?? null,
           amount: l.amount as string | number,
         }))

@@ -49,17 +49,6 @@ export async function resolveSalesTaxCode(ctx: ServiceContext, id: string): Prom
   return { id: row.id, taxable: row.taxable, code: row.code };
 }
 
-/** The company's default taxable / non-taxable code ('Tax' / 'Non' unless renamed). */
-export async function defaultSalesTaxCode(ctx: ServiceContext, taxable: boolean): Promise<string | null> {
-  await ensureSeeded(ctx, 'sales-tax-codes');
-  const rows = await ctx.db
-    .select()
-    .from(salesTaxCodes)
-    .where(and(eq(salesTaxCodes.companyId, ctx.companyId), eq(salesTaxCodes.taxable, taxable), eq(salesTaxCodes.isActive, true)));
-  const preferred = rows.find((r) => r.code.toLowerCase() === (taxable ? 'tax' : 'non'));
-  return (preferred ?? rows[0])?.id ?? null;
-}
-
 export async function assertVendor(ctx: ServiceContext, vendorId: string): Promise<void> {
   const [v] = await ctx.db
     .select({ id: vendors.id })

@@ -22,6 +22,29 @@ export interface ReconciliationStatusRow {
   daysSinceReconciled: number | null;
 }
 
+export interface MemorizedReportLinkRow {
+  id: string;
+  name: string;
+  reportType: string;
+  /** The standard report's saved settings, as URL parameters (empty for a Report Builder report). */
+  params: Record<string, string>;
+}
+
+/**
+ * A standard memorized report's saved settings as URL parameters. Same reading as running it
+ * (memorizedReports.ts runMemorizedRow): `config.params`, or the config itself for rows saved
+ * before settings were nested. Only plain values can go in a link; anything else is left out.
+ */
+function memorizedParams(config: Record<string, unknown> | null): Record<string, string> {
+  const cfg = config ?? {};
+  const raw = (cfg.params && typeof cfg.params === 'object' ? cfg.params : cfg) as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = String(v);
+  }
+  return out;
+}
+
 export async function accountantCenterSummary(ctx: ServiceContext) {
   const banks = await ctx.db
     .select({
@@ -58,11 +81,19 @@ export async function accountantCenterSummary(ctx: ServiceContext) {
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const memorized = await ctx.db
-    .select({ id: memorizedReports.id, name: memorizedReports.name, reportType: memorizedReports.reportType })
+  const memorizedRows = await ctx.db
+    .select({ id: memorizedReports.id, name: memorizedReports.name, reportType: memorizedReports.reportType, config: memorizedReports.config })
     .from(memorizedReports)
     .where(eq(memorizedReports.companyId, ctx.companyId))
     .orderBy(desc(memorizedReports.createdAt));
+  // The saved settings go with each report so its link opens it as it was memorized (the same
+  // link the Memorized Report List builds), not just its name.
+  const memorized: MemorizedReportLinkRow[] = memorizedRows.map((m) => ({
+    id: m.id,
+    name: m.name,
+    reportType: m.reportType,
+    params: m.reportType === 'custom' ? {} : memorizedParams(m.config),
+  }));
 
   const [company] = await ctx.db
     .select({ settings: companies.settings })

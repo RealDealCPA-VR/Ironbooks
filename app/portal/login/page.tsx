@@ -29,7 +29,8 @@ export default function PortalLoginPage() {
             <UserSquare className="text-white h-6 w-6" />
           </div>
           <h1 className="text-2xl font-bold text-navy">Employee Portal</h1>
-          <p className="text-sm text-navy/50">View your pay stubs and tax forms</p>
+          {/* Pay stubs only: the portal hands out no W-2 or other tax form (app/portal/page.tsx). */}
+          <p className="text-sm text-navy/50">View your pay stubs</p>
         </div>
         <form onSubmit={submit} className="space-y-4">
           <div>

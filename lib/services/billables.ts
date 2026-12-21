@@ -6,6 +6,9 @@
  *   - expense_lines  with customerId set and billedInvoiceId NULL (reimbursable costs from checks/expenses)
  *   - time_entries   with billable = true and invoicedInvoiceId NULL (mirrors
  *     timeTracking.billTimeToInvoice's selection + rate resolution)
+ *   - mileage_logs   with billable = true, an item and billedInvoiceId NULL (0102; QB Add
+ *     Time/Costs > Mileage): billed as miles x the item's sales price, to the item's income
+ *     account. The trip's own rate per mile is the deduction rate and is not what the customer pays.
  *
  * `createInvoiceWithBillables` appends the selected billables as invoice lines
  * (cost lines support an optional markup %) and stamps billed_invoice_id /
@@ -27,6 +30,8 @@ import {
   expenses,
   expenseLines,
   invoices,
+  items,
+  mileageLogs,
   timeEntries,
 } from '@/lib/db/schema';
 import {
@@ -42,6 +47,7 @@ import { getPreferences } from './company';
 import { homeAmounts } from './currencies';
 import { currencyRate, foreignCode } from './exchangeRates';
 import { effectiveHomeCurrency } from './multiCurrency';
+import { MILEAGE_ITEM_TYPES } from './mileage';
 
 /** The `[payroll:<paycheckId>]` marker on time paid in payroll (timeTracking.ts) — never billed. */
 const PAYROLL_TAG_RE = /\s*\[payroll:[^\]\s]+\]/g;
@@ -90,20 +96,51 @@ export interface UnbilledTime {
   rateLevelName: string | null;
   /** hours * rate, 2dp. */
   amount: string;
+  /** Whose time it is: an employee, a vendor (subcontractor) or an other name (0109), or none. */
   employeeId: string | null;
+  vendorId: string | null;
+  otherNameId: string | null;
   serviceItemId: string | null;
+  jobId: string | null;
+}
+
+/** A billable mileage trip not billed yet (QB Add Time/Costs > Mileage). */
+export interface UnbilledMileage {
+  /** mileage_logs.id */
+  id: string;
+  customerId?: string;
+  date: Date;
+  /** The trip's purpose (the invoice line's description). */
+  description: string | null;
+  miles: string;
+  /** The item the trip is billed as, and its name. */
+  itemId: string;
+  itemName: string;
+  /** The item's sales price per mile (home currency; 0 when the item has none). */
+  rate: string;
+  /** miles * rate, 2dp. */
+  amount: string;
   jobId: string | null;
 }
 
 export interface UnbilledBillables {
   costs: UnbilledCost[];
   time: UnbilledTime[];
+  /** 0102: billable trips that name an item (a trip with no item cannot be billed). */
+  mileage: UnbilledMileage[];
+}
+
+/** The invoice line description of a billed trip (invoices.ts billableHolder matches it too). */
+export function mileageLineDescription(trip: { purpose: string | null; date: Date }): string {
+  return trip.purpose?.trim() || `Mileage — ${trip.date.toISOString().slice(0, 10)}`;
 }
 
 export interface BillableSelection {
   billLineIds?: string[];
   expenseLineIds?: string[];
   timeEntryIds?: string[];
+  /** Billable mileage trips (UnbilledMileage ids). */
+  mileageLogIds?: string[];
   /** Optional markup percentage applied to COST lines (bills/expenses), e.g. 10 = +10%. */
   markupPercent?: string | number | null;
 }
@@ -226,6 +263,49 @@ export async function unbilledBillables(
       .orderBy(timeEntries.date)
   ).map((r) => r.e);
 
+  // --- Billable mileage (0102): trips that name an item they are billed as ---
+  const tripRows = await ctx.db
+    .select({
+      id: mileageLogs.id,
+      customerId: mileageLogs.customerId,
+      date: mileageLogs.date,
+      purpose: mileageLogs.purpose,
+      miles: mileageLogs.miles,
+      jobId: mileageLogs.jobId,
+      itemId: items.id,
+      itemName: items.name,
+      salesPrice: items.salesPrice,
+    })
+    .from(mileageLogs)
+    .innerJoin(items, and(eq(items.id, mileageLogs.itemId), eq(items.companyId, ctx.companyId)))
+    .leftJoin(billedInv, eq(billedInv.id, mileageLogs.billedInvoiceId))
+    .where(
+      and(
+        eq(mileageLogs.companyId, ctx.companyId),
+        customerId ? eq(mileageLogs.customerId, customerId) : isNotNull(mileageLogs.customerId),
+        eq(mileageLogs.billable, true),
+        inArray(items.type, [...MILEAGE_ITEM_TYPES]),
+        unbilledBy(mileageLogs.billedInvoiceId),
+        cutoff ? lte(mileageLogs.date, cutoff) : undefined,
+      ),
+    )
+    .orderBy(mileageLogs.date);
+  const mileage: UnbilledMileage[] = tripRows.map((r) => {
+    const rate = toAmountString(Money.of(r.salesPrice ?? 0));
+    return {
+      id: r.id,
+      customerId: r.customerId!,
+      date: r.date,
+      description: r.purpose?.trim() || null,
+      miles: r.miles,
+      itemId: r.itemId,
+      itemName: r.itemName,
+      rate,
+      amount: toAmountString(Money.round2(Money.mul(r.miles, rate))),
+      jobId: r.jobId ?? null,
+    };
+  });
+
   // B13: entry rate → the person's billing rate level → service item price → 0.
   const rates = await resolveTimeEntryRates(ctx, timeRows);
   const time: UnbilledTime[] = timeRows.map((e) => {
@@ -242,6 +322,8 @@ export async function unbilledBillables(
       rateLevelName: r.levelName,
       amount: toAmountString(Money.round2(Money.mul(e.hours, r.rate))),
       employeeId: e.employeeId ?? null,
+      vendorId: e.vendorId ?? null,
+      otherNameId: e.otherNameId ?? null,
       serviceItemId: e.serviceItemId ?? null,
       jobId: e.jobId ?? null,
     };
@@ -309,7 +391,7 @@ export async function unbilledBillables(
     })),
   ];
 
-  return { costs, time };
+  return { costs, time, mileage };
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +417,7 @@ async function buildBillableLines(
   const unbilled = await listUnbilled(ctx, customerId);
   const costById = new Map(unbilled.costs.map((c) => [c.id, c]));
   const timeById = new Map(unbilled.time.map((t) => [t.id, t]));
+  const tripById = new Map(unbilled.mileage.map((m) => [m.id, m]));
 
   const route = await reimbursementAccountResolver(ctx);
   // Time & Expenses > "Default markup percentage" applies when the caller gives no markup.
@@ -372,6 +455,24 @@ async function buildBillableLines(
       jobId: t.jobId,
       // The line remembers the time it bills: an edit that removes it puts the time back.
       billableSource: { kind: 'time_entry', id: t.id },
+    });
+  }
+  for (const id of selection.mileageLogIds ?? []) {
+    const m = tripById.get(id);
+    if (!m) {
+      throw new ServiceError('CONFLICT', `Mileage trip ${id} is not unbilled billable mileage for this customer.`);
+    }
+    // QB Add Time/Costs > Mileage: the trip's item, miles x the item's price, to its income account.
+    lines.push({
+      itemId: m.itemId,
+      description: mileageLineDescription({ purpose: m.description, date: m.date }),
+      quantity: m.miles,
+      // A home-currency price, converted on a foreign-currency invoice like time.
+      rate: invoiceFx.currency ? toAmountString(Money.round2(Money.of(m.rate).dividedBy(invoiceFx.rate))) : m.rate,
+      taxable: false,
+      jobId: m.jobId,
+      // The line remembers the trip it bills: an edit that removes it puts the trip back.
+      billableSource: { kind: 'mileage_log', id: m.id },
     });
   }
 
@@ -546,6 +647,24 @@ export async function addBillablesToInvoice(
       throw new ServiceError('CONFLICT', 'One or more time entries were already invoiced.');
     }
   }
+
+  const mileageLogIds = selection.mileageLogIds ?? [];
+  if (mileageLogIds.length > 0) {
+    const stamped = await tx.db
+      .update(mileageLogs)
+      .set({ billedInvoiceId: invoiceId })
+      .where(
+        and(
+          eq(mileageLogs.companyId, tx.companyId),
+          inArray(mileageLogs.id, mileageLogIds),
+          isNull(mileageLogs.billedInvoiceId),
+        ),
+      )
+      .returning({ id: mileageLogs.id });
+    if (stamped.length !== new Set(mileageLogIds).size) {
+      throw new ServiceError('CONFLICT', 'One or more mileage trips were already invoiced.');
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -566,10 +685,11 @@ export async function createInvoiceWithBillables(
   const hasSelection =
     (selection.billLineIds?.length ?? 0) +
       (selection.expenseLineIds?.length ?? 0) +
-      (selection.timeEntryIds?.length ?? 0) >
+      (selection.timeEntryIds?.length ?? 0) +
+      (selection.mileageLogIds?.length ?? 0) >
     0;
   if (!hasSelection) {
-    throw validation('Select at least one billable cost or time entry.');
+    throw validation('Select at least one billable cost, time entry or mileage trip.');
   }
   await assertAccountantMayBillCosts(ctx); // Accountant's Copy (I1)
 

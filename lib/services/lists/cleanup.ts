@@ -175,19 +175,3 @@ export async function runCleanup(
   }
   return { removed, kept };
 }
-
-/** Exposed for tests/UI: inactive entries of a list that ARE in use (and why they stay). */
-export async function inUseInactive(ctx: ServiceContext, list: CleanupList) {
-  const def = DEFS[list];
-  const t = def.table;
-  const rows: Array<Record<string, unknown>> = await ctx.db
-    .select()
-    .from(t)
-    .where(and(eq(t.companyId, ctx.companyId), eq(t.isActive, false)));
-  const ids = rows.map((r) => String(r.id));
-  const hits = await findReferences(ctx, def.tableName, ids);
-  return rows
-    .filter((r) => (hits.get(String(r.id).toLowerCase()) ?? []).length > 0)
-    .map((r) => ({ id: String(r.id), name: String(r[def.nameField] ?? ''), usedIn: hits.get(String(r.id).toLowerCase()) }));
-}
-

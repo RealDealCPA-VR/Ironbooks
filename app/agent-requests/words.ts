@@ -9,6 +9,7 @@
  * with the narrowest choice.
  */
 import type { AgentRequestForPerson, AgentRequestView, ApproveInput, FlowQuestion, OperationPreview } from '@/lib/agent/contract';
+import { UPLOAD_MAX_BYTES } from '@/lib/agent/contract';
 import { encodeSecretParts } from '@/lib/agent/guards';
 import { BATCH_APPROVE_MAX } from '@/lib/validation/agentAccess';
 import { Money, formatCurrency, toAmountString, toDecimal } from '@/lib/money';
@@ -798,6 +799,50 @@ export function writtenPathOf(r: Pick<AgentRequestView, 'operation' | 'result'>)
 }
 
 // ---------------------------------------------------------------------------
+// A whole copy of the company file, and the most an agent can be given (gap audit F54-08)
+// ---------------------------------------------------------------------------
+
+/**
+ * The operations whose answer is a whole copy of the company file (lib/agent/files.ts
+ * WHOLE_COPY_OPERATIONS, held together by test/agentRequestLargeCopy.dom.test.ts), and whether
+ * that copy is a backup. A copy larger than a staged file may be (UPLOAD_MAX_BYTES) is still made,
+ * then refused: the agent gets an error and no file. A company file grows past that size, so the
+ * card says it before anyone approves, with the way to a copy of any size.
+ */
+export const WHOLE_COPY_KINDS: Readonly<Record<string, 'backup' | 'copy'>> = {
+  'backup.download': 'backup',
+  'dashboard.auto-backup': 'backup',
+  portable: 'copy',
+  'portable.post': 'copy',
+};
+
+/** The first value of a query field the agent sent, as the route reads it (searchParams.get). */
+function queryValue(r: Pick<AgentRequestView, 'input'>, key: string): string | null {
+  const q = r.input?.query;
+  const v = q && typeof q === 'object' && !Array.isArray(q) ? (q as Record<string, unknown>)[key] : undefined;
+  const first = Array.isArray(v) ? v[0] : v;
+  return typeof first === 'string' ? first : null;
+}
+
+/**
+ * What the card says, before anyone approves, of a request whose answer is a whole copy of the
+ * company file: the agent can be given UPLOAD_MAX_BYTES at most, what happens past it, and the
+ * screen that makes a copy of any size. Null for any other request, and for an automatic backup
+ * asked for with ?save=1 or ?start=1, which answers no file (app/api/dashboard/auto-backup).
+ */
+export function largeCopyNote(r: Pick<AgentRequestView, 'operation' | 'input'>): string | null {
+  const kind = WHOLE_COPY_KINDS[r.operation];
+  if (!kind) return null;
+  if (r.operation === 'dashboard.auto-backup' && (queryValue(r, 'start') === '1' || queryValue(r, 'save') === '1')) return null;
+  const most = `An agent can be given a file of ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB at most.`;
+  return kind === 'backup'
+    ? `${most} If this backup is larger, the agent gets an error and no file, though the backup is still listed in the backup history. ` +
+        'Back up now, on the Back Up & Restore page, saves a backup of any size straight into the backup folder.'
+    : `${most} If this copy of the company file is larger, the agent gets an error and no file. ` +
+        'File > Save Copy As saves a copy of any size straight into a folder.';
+}
+
+// ---------------------------------------------------------------------------
 // Whether Ironbooks tried the request out
 // ---------------------------------------------------------------------------
 
@@ -1227,6 +1272,7 @@ const CONFIRM_FLAG_WORDS: Readonly<Record<string, string>> = {
   confirmReconciledRepost: 'It changes a transaction that is already reconciled.',
   allowLedgerRewrite: 'It rewrites entries already in the ledger.',
   allowOverBilling: 'It bills more than the estimate allows.',
+  allowOverpayment: 'It pays more than the payroll liability account shows owed, so a liability may be paid twice.',
   allowUnnamedControl: 'It posts to Accounts Receivable or Accounts Payable without naming a customer or vendor.',
   allowZero: 'Its amount is zero.',
   allowInactive: 'It uses something marked inactive.',
@@ -1372,6 +1418,28 @@ export function replyToDomains(e: EffectPreview): string[] {
   const to = emailDomains(e);
   return domainsOf(mailboxesIn(e, ['replyTo'])).filter((d) => !to.includes(d));
 }
+
+/** Most addresses not on file listed on the card; the rest are counted. */
+const NOT_ON_FILE_SHOWN = 10;
+
+/**
+ * The recipients of an email that are not an address on file (plan 11.2), as the server marked
+ * them (lib/agent/recipientsOnFile.ts, detail.notOnFile): each once, at most NOT_ON_FILE_SHOWN, and
+ * how many more. Empty when all are on file, and for a preview the server did not mark.
+ */
+export function notOnFileAddresses(e: EffectPreview): { shown: string[]; more: number } {
+  const raw = (e.detail as Record<string, unknown> | undefined)?.notOnFile;
+  const all: string[] = [];
+  for (const a of Array.isArray(raw) ? raw : []) {
+    const s = typeof a === 'string' ? plain(a).trim() : '';
+    if (s && !all.includes(s)) all.push(s);
+  }
+  return { shown: all.slice(0, NOT_ON_FILE_SHOWN), more: Math.max(0, all.length - NOT_ON_FILE_SHOWN) };
+}
+
+/** Said above the addresses an email goes to that are not on file. */
+export const NOT_ON_FILE_NOTE =
+  'Not an email address on file for any customer, vendor, employee or other name, nor the company\'s own. Check that it is right before you approve:';
 
 /** The computer a network effect contacts, when the preview names it. */
 export function networkHost(e: EffectPreview): string | null {

@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { Boxes, Plus, TrendingDown, Calendar } from 'lucide-react';
+import { Boxes, Plus, TrendingDown, Calendar, Pencil, Archive, RotateCcw } from 'lucide-react';
 import {
+  Badge,
   Button,
   Card,
+  ConfirmDialog,
   Input,
   Label,
   Table,
@@ -211,6 +213,164 @@ function AddAssetModal({
         <p className="text-xs text-navy/50">
           Method: Straight-Line. Monthly depreciation = (Cost - Salvage) / Useful Life.
         </p>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edit Asset Modal
+// ---------------------------------------------------------------------------
+
+/** YYYY-MM-DD of a stored timestamp (ledger dates are calendar days at UTC midnight). */
+function isoDay(value: string): string {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+}
+
+function EditAssetModal({
+  asset,
+  onClose,
+  onSaved,
+}: {
+  asset: FixedAsset | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState<AssetForm>(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!asset) return;
+    setForm({
+      name: asset.name,
+      cost: asset.cost,
+      salvageValue: asset.salvageValue,
+      usefulLifeMonths: String(asset.usefulLifeMonths),
+      placedInService: isoDay(asset.placedInService),
+    });
+  }, [asset]);
+
+  if (!asset) return null;
+  // Posted depreciation was worked out from these figures, so the server keeps them until it is
+  // voided (lib/services/fixedAssets.ts updateAsset).
+  const locked = !Money.isZero(asset.accumulatedDepreciation);
+
+  function set(field: keyof AssetForm, value: string) {
+    setForm((f) => ({ ...f, [field]: value }));
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.patch(`/api/fixed-assets/${asset!.id}`, {
+        name: form.name.trim(),
+        ...(locked
+          ? {}
+          : {
+              cost: form.cost,
+              salvageValue: form.salvageValue || '0',
+              usefulLifeMonths: parseInt(form.usefulLifeMonths, 10),
+              placedInService: form.placedInService,
+            }),
+      });
+      toast('Asset saved', 'success');
+      onSaved();
+      onClose();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to save the asset', 'danger');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit Fixed Asset — ${asset.name}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button form="edit-asset-form" type="submit" loading={saving}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id="edit-asset-form" onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <Label htmlFor="fa-edit-name">Asset Name</Label>
+          <Input
+            id="fa-edit-name"
+            autoFocus
+            required
+            value={form.name}
+            onChange={(e) => set('name', e.target.value)}
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <Label htmlFor="fa-edit-cost">Cost ($)</Label>
+            <Input
+              id="fa-edit-cost"
+              type="number"
+              min="0.01"
+              step="0.01"
+              required
+              disabled={locked}
+              value={form.cost}
+              onChange={(e) => set('cost', e.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="fa-edit-salvage">Salvage Value ($)</Label>
+            <Input
+              id="fa-edit-salvage"
+              type="number"
+              min="0"
+              step="0.01"
+              disabled={locked}
+              value={form.salvageValue}
+              onChange={(e) => set('salvageValue', e.target.value)}
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <Label htmlFor="fa-edit-life">Useful Life (months)</Label>
+            <Input
+              id="fa-edit-life"
+              type="number"
+              min="1"
+              step="1"
+              required
+              disabled={locked}
+              value={form.usefulLifeMonths}
+              onChange={(e) => set('usefulLifeMonths', e.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="fa-edit-placed">Placed in Service</Label>
+            <Input
+              id="fa-edit-placed"
+              type="date"
+              required
+              disabled={locked}
+              value={form.placedInService}
+              onChange={(e) => set('placedInService', e.target.value)}
+            />
+          </div>
+        </div>
+        {locked && (
+          <p className="text-xs text-navy/60" data-testid="fa-edit-locked">
+            Depreciation has been posted for this asset, so only its name can change here. To correct its cost,
+            salvage value, useful life or in-service date, first void its depreciation entries in Journal Entries.
+          </p>
+        )}
       </form>
     </Modal>
   );
@@ -431,25 +591,61 @@ export default function FixedAssetsPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [depAsset, setDepAsset] = useState<FixedAsset | null>(null);
   const [scheduleAssetId, setScheduleAssetId] = useState<string | null>(null);
+  const [editAsset, setEditAsset] = useState<FixedAsset | null>(null);
+  const [deactivateTarget, setDeactivateTarget] = useState<FixedAsset | null>(null);
+  const [working, setWorking] = useState(false);
+  const [includeInactive, setIncludeInactive] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await api.get<FixedAsset[]>('/api/fixed-assets');
+      const data = await api.get<FixedAsset[]>(
+        includeInactive ? '/api/fixed-assets?includeInactive=true' : '/api/fixed-assets',
+      );
       setAssets(data);
     } catch {
       toast('Failed to load fixed assets', 'danger');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [includeInactive]);
+
+  async function handleDeactivate() {
+    if (!deactivateTarget) return;
+    setWorking(true);
+    try {
+      await api.del(`/api/fixed-assets/${deactivateTarget.id}`);
+      toast(`${deactivateTarget.name} is now inactive`, 'success');
+      setDeactivateTarget(null);
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to make the asset inactive', 'danger');
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function handleMakeActive(asset: FixedAsset) {
+    setWorking(true);
+    try {
+      await api.patch(`/api/fixed-assets/${asset.id}`, { isActive: true });
+      toast(`${asset.name} is active again`, 'success');
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to make the asset active', 'danger');
+    } finally {
+      setWorking(false);
+    }
+  }
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const totalCost = assets.reduce((s, a) => s.plus(Money.of(a.cost)), Money.zero());
-  const totalAccumulated = assets.reduce(
+  // The totals are of the active assets, whether or not inactive ones are shown.
+  const activeAssets = assets.filter((a) => a.isActive !== false);
+  const totalCost = activeAssets.reduce((s, a) => s.plus(Money.of(a.cost)), Money.zero());
+  const totalAccumulated = activeAssets.reduce(
     (s, a) => s.plus(Money.of(a.accumulatedDepreciation)),
     Money.zero(),
   );
@@ -461,10 +657,21 @@ export default function FixedAssetsPage() {
         title="Fixed Assets"
         icon={Boxes}
         action={
-          <Button onClick={() => setAddOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Add Asset
-          </Button>
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-sm text-navy/60 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeInactive}
+                onChange={(e) => setIncludeInactive(e.target.checked)}
+                className="rounded border-slate-300 text-electric focus:ring-electric/40"
+              />
+              Show inactive
+            </label>
+            <Button onClick={() => setAddOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Add Asset
+            </Button>
+          </div>
         }
       />
 
@@ -522,9 +729,17 @@ export default function FixedAssetsPage() {
                   asset.accumulatedDepreciation,
                   Money.sub(asset.cost, asset.salvageValue),
                 );
+                const inactive = asset.isActive === false;
                 return (
-                  <Tr key={asset.id}>
-                    <Td className="font-medium">{asset.name}</Td>
+                  <Tr key={asset.id} className={inactive ? 'opacity-70' : undefined}>
+                    <Td className="font-medium">
+                      {asset.name}
+                      {inactive && (
+                        <Badge tone="neutral" className="ml-2">
+                          Inactive
+                        </Badge>
+                      )}
+                    </Td>
                     <Td className="text-navy/60 text-sm">{formatDate(asset.placedInService)}</Td>
                     <Td className="text-navy/60 text-sm">{asset.usefulLifeMonths} mo</Td>
                     <Td numeric className="text-sm">
@@ -547,7 +762,7 @@ export default function FixedAssetsPage() {
                           <Calendar className="h-3.5 w-3.5" />
                           Schedule
                         </Button>
-                        {!fullyDep && (
+                        {!fullyDep && !inactive && (
                           <Button
                             size="sm"
                             variant="secondary"
@@ -558,8 +773,40 @@ export default function FixedAssetsPage() {
                             Depreciate
                           </Button>
                         )}
-                        {fullyDep && (
+                        {fullyDep && !inactive && (
                           <span className="text-xs text-navy/40 italic">Fully depreciated</span>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setEditAsset(asset)}
+                          title="Edit this asset"
+                          aria-label={`Edit ${asset.name}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        {inactive ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleMakeActive(asset)}
+                            disabled={working}
+                            title="Make this asset active again"
+                            aria-label={`Make ${asset.name} active`}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setDeactivateTarget(asset)}
+                            title="Make this asset inactive (sold, scrapped or no longer used)"
+                            aria-label={`Make ${asset.name} inactive`}
+                            className="text-red-500 hover:bg-red-50"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                          </Button>
                         )}
                       </div>
                     </Td>
@@ -589,6 +836,18 @@ export default function FixedAssetsPage() {
         assetId={scheduleAssetId}
         open={scheduleAssetId !== null}
         onClose={() => setScheduleAssetId(null)}
+      />
+
+      <EditAssetModal asset={editAsset} onClose={() => setEditAsset(null)} onSaved={load} />
+
+      <ConfirmDialog
+        open={deactivateTarget !== null}
+        title={`Make ${deactivateTarget?.name ?? ''} inactive?`}
+        message="Use this when the asset is sold, scrapped or no longer used. It leaves the list and no more depreciation can be posted for it. Nothing is posted: its cost and the depreciation already posted stay in the books as they are. Show inactive lists it again, and you can make it active again from there."
+        confirmLabel="Make Inactive"
+        loading={working}
+        onConfirm={handleDeactivate}
+        onClose={() => setDeactivateTarget(null)}
       />
     </main>
   );

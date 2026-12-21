@@ -293,7 +293,7 @@ export const PURCHASES_CLASSES: ClassificationMap = {
     why: 'Company preference (enhanced receiving, price variance account); turning it on or off also re-works open purchase order statuses.',
   },
 
-  // Expense reports. A report starts as a draft; POST /[id] submits it or reimburses it (posts and pays).
+  // Expense reports. A report starts as a draft; POST /[id] submits, rejects or reimburses it (posts and pays).
   'GET /api/expense-reports': { class: 'read', describe: 'List expense reports' },
   'POST /api/expense-reports': {
     class: 'enter',
@@ -303,9 +303,22 @@ export const PURCHASES_CLASSES: ClassificationMap = {
   'GET /api/expense-reports/[id]': { class: 'read', describe: 'Show expense report {id}' },
   'POST /api/expense-reports/[id]': {
     class: 'change',
-    describe: 'Submit or reimburse expense report {id} (action: {action})',
-    why: 'submit moves the draft on; reimburse posts the report and pays the employee from a bank account (posting a pending one).',
+    describe: 'Submit, reject or reimburse expense report {id} (action: {action})',
+    why: 'submit moves the draft on; reject sends a submitted report back unpaid; reimburse posts the report and pays the employee from a bank account (posting a pending one).',
     amountField: 'total',
+  },
+  'PATCH /api/expense-reports/[id]': {
+    class: 'change',
+    describe: 'Change expense report {id}',
+    why: 'Only a report that was not reimbursed can be changed; nothing is posted. A rejected report goes back to draft.',
+    amountField: 'total',
+  },
+  'DELETE /api/expense-reports/[id]': {
+    // 'remove', not 'change': a report that was never reimbursed is deleted for good, so this is
+    // never allowed without asking (as Delete on estimates and purchase orders).
+    class: 'remove',
+    describe: 'Delete or void expense report {id}',
+    why: 'A report that was never reimbursed is deleted for good (nothing was posted; the audit trail keeps a record). A reimbursed one is voided, not deleted: its entry is reversed and the report stays on file marked void.',
   },
 
   // Item receipts (Receive Items). POST /[id] converts to a bill or voids.

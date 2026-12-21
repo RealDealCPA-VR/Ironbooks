@@ -6,10 +6,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/lib/client';
+import * as friendlyErrorsModule from './friendlyErrors';
 import {
   codeFromStatus,
   describeError,
-  friendlyErrorText,
   humanizeFieldMessage,
 } from './friendlyErrors';
 
@@ -104,10 +104,10 @@ describe('describeError — fallbacks', () => {
     expect(e.friendly.nextStep).toMatch(/closing date/i);
   });
 
-  it('friendlyErrorText joins message and next step', () => {
-    const t = friendlyErrorText(new ApiError(404, 'Bill not found', 'NOT_FOUND'));
-    expect(t.startsWith('Bill not found ')).toBe(true);
-    expect(t).toMatch(/refresh/i);
+  it('has one way in: describeError (no unused one-line twin)', () => {
+    // Gap audit F35-08: friendlyErrorText was called by nothing; screens show errors through
+    // toastError, ErrorFixPanel or ApiError.friendly, all of which use describeError.
+    expect('friendlyErrorText' in friendlyErrorsModule).toBe(false);
   });
 });
 

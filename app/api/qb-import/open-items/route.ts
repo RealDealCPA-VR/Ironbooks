@@ -9,6 +9,12 @@
  *             balances and show what would be created (nothing is written);
  *   import  — create the invoices / credit memos / bills / vendor credits, netted against the
  *             General Ledger import when alreadyInGl (default), and return the proof.
+ *   createMissingNames — false leaves out the documents of customers / vendors the books do not
+ *             have (they come back as skipped); the screen's "Add the customers / vendors that are
+ *             not in my books yet" box. Default true.
+ *   arAccountId / apAccountId — only a fallback now, so the screen has no control for them: each
+ *             document's offset goes to the account the document itself posted to
+ *             (openItemsImport.ts, convertOne); the preview names the accounts holding the balance.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
@@ -21,6 +27,8 @@ import {
 } from '@/lib/services/openItemsImport';
 import { importBodyTooLarge } from '@/lib/services/qbImport';
 import { requireJsonObject, routeError } from '@/lib/routeErrors';
+import { bodyValidationError } from '@/lib/validation/helpers';
+import { openItemsImportSchema } from '@/lib/validation/openItemsImport';
 
 export async function GET() {
   try {
@@ -41,6 +49,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'The file is larger than 60 MB.', code: 'VALIDATION' }, { status: 413 });
     }
     const body = (await requireJsonObject(req, { optional: true })) as OpenItemsInput & { action?: string };
+    // The body as agents read it described (lib/validation/openItemsImport.ts). Every field is read
+    // leniently below, so this refuses nothing.
+    const checked = openItemsImportSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
     const input: OpenItemsInput = {
       file:
         body.file && typeof body.file === 'object'

@@ -4,7 +4,6 @@
  * recursion, never throwing, patterns never stricter than the route), and the two checks the
  * module also holds: is a schema valid draft 2020-12, and does a value meet one.
  */
-import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -16,24 +15,8 @@ import {
   zodToJsonSchema,
   type JsonSchema,
 } from './jsonSchema';
-
-/**
- * ajv's draft 2020-12 validator, when it can be found (it comes in with electron-builder; it is not
- * a dependency of the app). The tests that use it are skipped without it.
- */
-function loadAjv(): (new (opts: Record<string, unknown>) => {
-  compile: (s: unknown) => ((v: unknown) => boolean) & { errors?: unknown };
-  validateSchema: (s: unknown) => boolean;
-  errors?: unknown;
-}) | null {
-  try {
-    const mod = createRequire(import.meta.url)('ajv/dist/2020') as { default?: unknown };
-    return (mod.default ?? mod) as never;
-  } catch {
-    return null;
-  }
-}
-const Ajv2020 = loadAjv();
+// ajv's draft 2020-12 validator: the test that uses it fails, saying why, when it is not installed.
+import { ajv2020 } from '@/test/helpers/ajv';
 
 /** The schema without "$schema", for shorter expectations. */
 const conv = (s: unknown) => zodToJsonSchema(s, { $schema: false });
@@ -883,7 +866,8 @@ describe('jsonSchemaProblems: a valid draft 2020-12 schema', () => {
     expect(jsonSchemaProblems({ $defs: { A: { type: 'string' } }, $ref: '#/$defs/A' })).toEqual([]);
   });
 
-  it.skipIf(!Ajv2020)('agrees with ajv (draft 2020-12, strict): the schema compiles and checks values as zod does', () => {
+  it('agrees with ajv (draft 2020-12, strict): the schema compiles and checks values as zod does', () => {
+    const Ajv2020 = ajv2020();
     // ajv-formats is not installed: the formats the schema uses, roughly, so ajv checks them too.
     const formats = {
       uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
@@ -894,7 +878,7 @@ describe('jsonSchemaProblems: a valid draft 2020-12 schema', () => {
       ipv6: /:/,
       int64: true,
     };
-    const ajv = new Ajv2020!({ strict: true, formats, allowUnionTypes: true, logger: false });
+    const ajv = new Ajv2020({ strict: true, formats, allowUnionTypes: true, logger: false });
     const out = zodToJsonSchema(EVERYTHING);
     expect(ajv.validateSchema(out), JSON.stringify(ajv.errors)).toBe(true);
     const check = ajv.compile(out);

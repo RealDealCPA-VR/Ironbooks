@@ -295,6 +295,15 @@ function sideOfTitle(title: string, [ap, ar]: [RegExp, RegExp]): LedgerSide | nu
  * it names neither. For a report with no lines this is the only thing that says which side it is:
  * parseOpenItemsGrid falls back to A/R when nothing does.
  */
+/**
+ * The column header of an open-items report printed to PDF: Type plus Open Balance — or the
+ * running Balance of a Balance Detail report, so that report is still laid out in columns and
+ * refused by name. (A spreadsheet has its columns already; a PDF's are found from this row.)
+ */
+export function isOpenItemsHeaderCells(cells: string[]): boolean {
+  return findCol(cells, HEADER_KEYS.type) >= 0 && (findCol(cells, HEADER_KEYS.open) >= 0 || findCol(cells, RUNNING_BALANCE_KEYS) >= 0);
+}
+
 export function namedReportSide(title: string): LedgerSide | null {
   return sideOfTitle(title.toLowerCase(), REPORT_NAME_SIDE);
 }
@@ -511,14 +520,7 @@ export async function loadOpenItems(input: Pick<OpenItemsInput, 'file' | 'items'
   }
   if (!input.file) throw validation('Choose a report file or enter the balances.');
   const bytes = decodeFile(input.file);
-  // A PDF's column header is found by Type plus Open Balance — or the running Balance of a
-  // Balance Detail report, so that report is still laid out in columns and refused by name.
-  const loaded = await loadGrid(
-    bytes,
-    input.file.name,
-    (cells) =>
-      findCol(cells, HEADER_KEYS.type) >= 0 && (findCol(cells, HEADER_KEYS.open) >= 0 || findCol(cells, RUNNING_BALANCE_KEYS) >= 0),
-  );
+  const loaded = await loadGrid(bytes, input.file.name, isOpenItemsHeaderCells);
   if (loaded.kind === 'iif') {
     throw validation('For IIF files use the Lists step and turn on "Bring in open invoices and bills as documents".');
   }
@@ -1236,17 +1238,17 @@ const isReport = (input: Pick<OpenItemsInput, 'items'>) => !(input.items && inpu
  * sits in another account than the one these documents post to (a chart that holds QuickBooks'
  * own "A/R - Trade" beside Ironbooks' Accounts Receivable). The import leaves the balance where
  * it is (convertOne), so afterwards two accounts carry the receivables or payables: say so, and
- * for A/P how to bring them onto one account.
+ * how to bring them onto one account.
  *
  * Only when the account documents post to holds nothing itself. When it does hold a balance
  * (the main A/P account, beside a small second one), the balance brought over is not "in the
  * other account", and System Accounts would refuse the change the line advises: it does not let
- * the Accounts Payable account be changed while the present one has a balance (accountRoles.ts
- * setAccountRole). Null then, and when no other account has a balance.
+ * the Accounts Receivable or Accounts Payable account be changed while the present one has a
+ * balance (accountRoles.ts setAccountRole). Null then, and when no other account has a balance.
  */
 async function heldElsewhereNote(ctx: ServiceContext, side: LedgerSide): Promise<string | null> {
-  // The accounts the document services post to: invoices.ts / creditMemos.ts (system number 1200),
-  // bills.ts / vendorCredits.ts (the Accounts Payable role).
+  // The accounts the document services post to: invoices.ts / creditMemos.ts (system number 1200,
+  // the Accounts Receivable role), bills.ts / vendorCredits.ts (the Accounts Payable role).
   const postingId = side === 'ar' ? await systemAccountIdByCodeOrNull(ctx, '1200') : await systemAccountIdOrNull(ctx, 'accounts_payable');
   if (!postingId) return null;
   const rows = (await balancesBySubtype(ctx, side === 'ar' ? 'accounts_receivable' : 'accounts_payable')).filter((r) => !isRetainageAccount(r));
@@ -1257,17 +1259,18 @@ async function heldElsewhereNote(ctx: ServiceContext, side: LedgerSide): Promise
   if (!posting || !others.length || !Money.round2(posting.debitBalance).isZero()) return null;
   const label = (a: { code: string; name: string }) => `${a.code} ${a.name}`;
   const held = others.map(label).join(' and ');
-  if (side === 'ar') {
-    return (
-      `Invoices post to ${label(posting)}, and the balance brought over from QuickBooks stays in ${held}. ` +
-      `Together these accounts are your receivables: payments on these invoices show in ${label(posting)}.`
-    );
-  }
-  const stays = `Bills post to ${label(posting)}, and the balance brought over from QuickBooks stays in ${held}.`;
   // The advice is given only when System Accounts takes it: one account to choose, and active
   // (the present account has no balance, checked above). It stops taking it once the present
-  // account has a balance again, which the next bill or bill payment gives it.
-  if (others.length !== 1 || !others[0].isActive) return stays;
+  // account has a balance again, which the next document or payment gives it. Accounts
+  // Receivable is a role there too (gap F04-05), so A/R gets the same advice as A/P.
+  const canChoose = others.length === 1 && others[0].isActive;
+  if (side === 'ar') {
+    const stays = `Invoices post to ${label(posting)}, and the balance brought over from QuickBooks stays in ${held}.`;
+    if (!canChoose) return `${stays} Together these accounts are your receivables: payments on these invoices show in ${label(posting)}.`;
+    return `${stays} To keep your receivables in one account, choose ${held} for Accounts Receivable under Setup > System Accounts before you enter any invoices or receive any payments.`;
+  }
+  const stays = `Bills post to ${label(posting)}, and the balance brought over from QuickBooks stays in ${held}.`;
+  if (!canChoose) return stays;
   return `${stays} To keep your payables in one account, choose ${held} for Accounts Payable under Setup > System Accounts before you enter or pay any bills.`;
 }
 

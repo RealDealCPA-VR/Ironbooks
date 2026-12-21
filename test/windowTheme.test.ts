@@ -16,8 +16,8 @@ import {
   WINDOW_COLORS,
   parseTheme,
   serializeTheme,
-  themeFromCookie,
 } from '@/lib/theme';
+import * as themeModule from '@/lib/theme';
 import tailwindConfig from '../tailwind.config';
 
 const require = createRequire(import.meta.url);
@@ -48,10 +48,10 @@ describe('theme choice (lib/theme.ts)', () => {
     expect(parseTheme(null)).toEqual(DEFAULT_THEME);
   });
 
-  it('reads its cookie out of document.cookie', () => {
-    expect(themeFromCookie('a=1; ib-theme=light.orange; b=2')).toEqual({ mode: 'light', accent: 'orange' });
-    expect(themeFromCookie('xib-theme=dark.red')).toEqual(DEFAULT_THEME);
-    expect(themeFromCookie('')).toEqual(DEFAULT_THEME);
+  it('has one cookie reader, the boot script (no unused themeFromCookie twin)', () => {
+    // Gap audit F35-08: themeFromCookie copied the boot script's cookie reading but nothing called
+    // it; the cookie cases now run against the boot script itself (below).
+    expect('themeFromCookie' in themeModule).toBe(false);
   });
 });
 
@@ -66,6 +66,13 @@ describe('boot script: the theme is on <html> before the first paint', () => {
 
   it('applies the saved choice', () => {
     expect(run('ib-theme=dark.pink')).toEqual({ 'data-theme': 'dark', 'data-accent': 'pink' });
+  });
+
+  it('finds its cookie among others, and only by its exact name', () => {
+    const fallback = { 'data-theme': DEFAULT_THEME.mode, 'data-accent': DEFAULT_THEME.accent };
+    expect(run('a=1; ib-theme=light.orange; b=2')).toEqual({ 'data-theme': 'light', 'data-accent': 'orange' });
+    expect(run('xib-theme=dark.red')).toEqual(fallback);
+    expect(run('')).toEqual(fallback);
   });
 
   it('ignores a tampered cookie', () => {

@@ -47,6 +47,8 @@ export const RECORD_ACTIVITY = {
   // Payroll
   employee: 'payroll.employees',
   paycheck: 'payroll.paychecks',
+  // Inventory
+  item_receipt: 'inventory.item_receipts',
   // Lists
   item: 'lists.items',
   other_name: 'lists.other_lists',

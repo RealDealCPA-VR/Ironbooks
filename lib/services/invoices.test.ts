@@ -16,11 +16,11 @@ import { and, eq } from 'drizzle-orm';
 import path from 'node:path';
 import fs from 'node:fs';
 import { getDb, closeDb, type DB } from '@/lib/db';
-import { users, companies, accounts, customers, taxAgencies, taxRates, journalEntries, journalEntryLines, auditLogs } from '@/lib/db/schema';
+import { users, companies, accounts, customers, invoices, taxAgencies, taxRates, journalEntries, journalEntryLines, auditLogs } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
 import { createAccount } from './accounts';
 import { trialBalance } from './reports';
-import { createInvoice, getInvoice, listInvoices, voidInvoice, markPaidAmount } from './invoices';
+import { createInvoice, getInvoice, listInvoices, updateInvoice, voidInvoice, markPaidAmount } from './invoices';
 import { ServiceError } from './_base';
 import { Money } from '@/lib/money';
 
@@ -453,5 +453,26 @@ describe('Invoices service (end-to-end)', () => {
     // Trial balance stays balanced.
     const tb = await trialBalance(ctx);
     expect(tb.balanced).toBe(true);
+  });
+
+  it('the finance-charge marker of a memo cannot be typed in or edited out', async () => {
+    const input = {
+      customerId,
+      date: new Date('2025-04-01'),
+      lines: [{ accountId: acct['4000'], description: 'Widget A', quantity: 1, rate: 50 }],
+    };
+    // Typed on an ordinary invoice: dropped, so the invoice still earns finance charges.
+    const plain = await createInvoice(ctx, { ...input, memo: 'Net 30 [FC:2025-04]' });
+    expect((await getInvoice(ctx, plain.id)).memo).toBe('Net 30');
+    await updateInvoice(ctx, plain.id, { ...input, memo: '[FC:2025-04] rush order' });
+    expect((await getInvoice(ctx, plain.id)).memo).toBe('rush order');
+
+    // An invoice Assess Finance Charges made carries the marker. Editing its memo keeps it, or
+    // the customer could be charged for the same month again.
+    await db.update(invoices).set({ memo: 'Finance charge assessed 2025-04-30 [FC:2025-04]' }).where(eq(invoices.id, plain.id));
+    await updateInvoice(ctx, plain.id, { ...input, memo: 'Late fee' });
+    expect((await getInvoice(ctx, plain.id)).memo).toBe('Late fee [FC:2025-04]');
+    await updateInvoice(ctx, plain.id, { ...input, memo: null });
+    expect((await getInvoice(ctx, plain.id)).memo).toBe('[FC:2025-04]');
   });
 });

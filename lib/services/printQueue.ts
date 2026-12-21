@@ -4,11 +4,10 @@
  * Sources that can wait in the queue ("To be printed"):
  *   - expense      Write Checks saved with "Print later"            (expenses.toPrint)
  *   - bill_payment Pay Bills by check with "To be printed"          (billPayments.toPrint)
- *   - paycheck     paychecks added to the queue from Print Checks   (paychecks.toPrint)
+ *   - paycheck     paychecks run with "Print later" (Pay Runs, Run Payroll; runPaycheck) or
+ *                  added to the queue from Print Checks                      (paychecks.toPrint)
  *   - payment_check  p1: Sales Tax Payment checks, Pay Liabilities checks and customer refund
  *                  checks (payment_checks.toPrint; refunds are added from Print Checks)
- * TODO(wave2 payroll): runPaycheck could set paychecks.toPrint when the user picks
- * "print later" — this module already lists and stamps such paychecks.
  *
  * Printing stamps the check number on the document (and its journal entry reference) through
  * the owning service, so numbering and duplicate-number protection live in one place.

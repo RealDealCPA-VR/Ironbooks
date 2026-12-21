@@ -19,7 +19,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { NextRequest } from 'next/server';
 import { getDb, closeDb, type DB } from '@/lib/db';
-import { users, companies } from '@/lib/db/schema';
+import { users, companies, payrollItems } from '@/lib/db/schema';
 import type { ServiceContext } from './_base';
 import { createAccount } from './accounts';
 import { updateCompany } from './company';
@@ -255,4 +255,16 @@ describe('P1 payroll 941 line 13 deposit attribution — tester re-test', () => 
     const q2 = await semi(co, 2, 2026);
     expect(q2.lines.line13).toBe('0.00');
   });
+
+  it('paying a deduction that is named like a tax is not a 941 deposit', async () => {
+    const co = await newCompany('Supplement Co');
+    // An after-tax deduction the company remits to an insurer. Its name contains "Medicare".
+    await db.insert(payrollItems).values({ companyId: co.ctx.companyId, name: 'Medicare Supplement Plan', kind: 'deduction' });
+    await check(co, '2026-02-05');
+    await pay(co, '2026-02-10', [...LIAB, ['Medicare Supplement Plan', '75.00']]);
+    // Only the three taxes: 2530.00. The 75.00 used to be added (2605.00).
+    expect((await form941Data(co.ctx, { quarter: 1, year: 2026, depositSchedule: 'monthly' })).lines.line13).toBe(TAX);
+    expect((await semi(co, 1, 2026)).lines.line13).toBe(TAX);
+  });
 });
+

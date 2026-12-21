@@ -15,8 +15,6 @@ import {
   listCurrencies,
   setBaseCurrency,
   upsertCurrency,
-  convert,
-  revaluation,
   recordFxAdjustment,
 } from './currencies';
 
@@ -111,32 +109,8 @@ describe('Multi-currency service', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 
-  // ---- convert helper ----
-
-  it('converts EUR to base (USD) using rateToBase 1.1', () => {
-    // 100 EUR * 1.1 = 110 USD
-    expect(convert(100, 1.1)).toBe('110.00');
-  });
-
-  it('converts USD (base) to EUR', () => {
-    // 110 USD / 1.1 = 100 EUR  (fromRate=1 for base, toRate=1.1)
-    expect(convert(110, 1, 1.1)).toBe('100.00');
-  });
-
-  it('cross-rate: EUR → GBP', () => {
-    // 100 EUR * 1.1 / 1.27 ≈ 86.61 GBP
-    const result = convert(100, 1.1, 1.27);
-    expect(parseFloat(result)).toBeCloseTo(86.61, 1);
-  });
-
-  // ---- revaluation ----
-
-  it('revaluation returns only non-base currencies', async () => {
-    const rows = await revaluation(ctx);
-    expect(rows.every((r) => r.code !== 'USD')).toBe(true);
-    const eur = rows.find((r) => r.code === 'EUR');
-    expect(eur).toBeDefined();
-  });
+  // (convert() and revaluation() were removed: nothing but these tests called them. Conversions
+  // are exchangeRates.ts toHome; the revaluation is the Home Currency Adjustment preview.)
 
   // ---- recordFxAdjustment (gain) ----
 

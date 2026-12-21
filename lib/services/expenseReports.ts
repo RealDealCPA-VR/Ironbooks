@@ -7,12 +7,19 @@
  *   approveAndReimburse → status "reimbursed" + posts GL:
  *
  *     Dr  <line.accountId>  (each expense account)   amount
- *     Cr  1000 Checking                               total
+ *     Cr  the bank account chosen (else 1000 Checking) total, on the date chosen (else today)
  *
  * The total is computed from the sum of all line amounts.
  * postedEntryId is stored on the expense_reports row after posting.
+ *
+ * Fixing a mistake (gap audit F18-03 / F37-03):
+ *   updateReport  → change a report that was not reimbursed (a rejected one goes back to draft)
+ *   rejectReport  → status "rejected" (submitted only; sent back to be fixed or deleted)
+ *   deleteReport  → removes a report that was never reimbursed (nothing was posted)
+ *   voidReport    → status "void": voids the reimbursement entry (closing date and reconciliation
+ *                   rules apply); the report stays on file
  */
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { isBankAccount } from '@/lib/accountTypes';
 import type Decimal from 'decimal.js';
 import { MAX_LEDGER_AMOUNT, Money, toAmountString } from '@/lib/money';
@@ -26,8 +33,9 @@ import {
   validation,
   writeAudit,
 } from './_base';
-import { assertNotControlLineAccount, postJournalEntry } from './posting';
+import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry } from './posting';
 import { effectiveHomeCurrency } from './multiCurrency';
+import { refuseInAccountantCopy } from './nonPostingDocs';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,6 +53,16 @@ export interface CreateReportInput {
   title?: string | null;
   lines: ExpenseLineInput[];
 }
+
+/** A change to a report: each field given replaces the stored one; a field left out is kept. */
+export interface UpdateReportInput {
+  employeeId?: string;
+  title?: string | null;
+  lines?: ExpenseLineInput[];
+}
+
+/** Statuses with nothing posted: the report can still be changed or deleted. */
+const UNPOSTED_STATUSES = ['draft', 'submitted', 'rejected'];
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -103,27 +121,25 @@ async function reimbursementBankAccountId(ctx: ServiceContext, chosenId?: string
 // Service functions
 // ---------------------------------------------------------------------------
 
-/**
- * Create a new expense report in "draft" status.
- * Total is computed from the provided lines. No GL entry is posted.
- */
-export async function createReport(ctx: ServiceContext, input: CreateReportInput) {
-  if (!input.employeeId) throw validation('employeeId is required.');
-  if (!input.lines || input.lines.length === 0) throw validation('At least one expense line is required.');
-
-  // Verify employee belongs to this company.
+/** The employee must be on this company's employee list. */
+async function assertEmployee(ctx: ServiceContext, employeeId: string): Promise<void> {
   const [emp] = await ctx.db
     .select({ id: employees.id })
     .from(employees)
-    .where(and(eq(employees.companyId, ctx.companyId), eq(employees.id, input.employeeId)));
+    .where(and(eq(employees.companyId, ctx.companyId), eq(employees.id, employeeId)));
   if (!emp) throw notFound('Employee');
+}
 
-  // Validate line amounts and compute total. Each line is rounded to cents FIRST and the total is
-  // the sum of the stored lines, so the report total always equals its lines (and the
-  // reimbursement, which re-adds the stored lines).
+/**
+ * Validate the lines of a new or changed report and compute its total. Each line is rounded to
+ * cents FIRST and the total is the sum of the stored lines, so the report total always equals its
+ * lines (and the reimbursement, which re-adds the stored lines).
+ */
+async function checkLines(ctx: ServiceContext, lines: ExpenseLineInput[]): Promise<{ total: Decimal; amounts: string[] }> {
+  if (!lines || lines.length === 0) throw validation('At least one expense line is required.');
   let total = Money.zero();
   const amounts: string[] = [];
-  for (const [i, line] of input.lines.entries()) {
+  for (const [i, line] of lines.entries()) {
     if (!line.accountId) throw validation(`Line ${i + 1}: accountId is required.`);
     // The account must belong to THIS company (never store another company's account id).
     await assertRefInCompany(ctx, accounts, line.accountId, `Line ${i + 1}: Account`);
@@ -144,6 +160,22 @@ export async function createReport(ctx: ServiceContext, input: CreateReportInput
     amounts.push(toAmountString(amt));
   }
   if (total.greaterThan(MAX_LEDGER_AMOUNT)) throw validation('The report total is larger than the books can hold.');
+  return { total, amounts };
+}
+
+/**
+ * Create a new expense report in "draft" status.
+ * Total is computed from the provided lines. No GL entry is posted.
+ */
+export async function createReport(ctx: ServiceContext, input: CreateReportInput) {
+  if (!input.employeeId) throw validation('employeeId is required.');
+  if (!input.lines || input.lines.length === 0) throw validation('At least one expense line is required.');
+
+  // Verify employee belongs to this company.
+  await assertEmployee(ctx, input.employeeId);
+
+  // Validate line amounts and compute total.
+  const { total, amounts } = await checkLines(ctx, input.lines);
 
   return inTransaction(ctx, async (tx) => {
     const [report] = await tx.db
@@ -191,18 +223,8 @@ export async function listReports(ctx: ServiceContext) {
 
 /** Get a single expense report with its lines. */
 export async function getReport(ctx: ServiceContext, id: string) {
-  const [report] = await ctx.db
-    .select()
-    .from(expenseReports)
-    .where(and(eq(expenseReports.companyId, ctx.companyId), eq(expenseReports.id, id)));
-  if (!report) throw notFound('Expense report');
-
-  const lines = await ctx.db
-    .select()
-    .from(expenseReportLines)
-    .where(eq(expenseReportLines.expenseReportId, id))
-    .orderBy(expenseReportLines.lineOrder);
-
+  const report = await reportRow(ctx, id);
+  const lines = await reportLines(ctx, id);
   return { ...report, lines };
 }
 
@@ -249,9 +271,15 @@ export async function submitReport(ctx: ServiceContext, id: string) {
  *   Dr  <line.accountId>  (expense)   per-line amount
  *   Cr  bank account (chosen, else 1000 Checking / first checking)  total reimbursement
  *
- * Stores postedEntryId on the report row.
+ * Dated `opts.date` (the day the employee is paid back, chosen in the Reimburse window), else
+ * today. Stores postedEntryId on the report row.
  */
-export async function approveAndReimburse(ctx: ServiceContext, id: string, opts: { bankAccountId?: string | null } = {}) {
+export async function approveAndReimburse(
+  ctx: ServiceContext,
+  id: string,
+  opts: { bankAccountId?: string | null; date?: Date | null } = {},
+) {
+  if (opts.date && Number.isNaN(opts.date.getTime())) throw validation('The reimbursement date is not a date.');
   const [report] = await ctx.db
     .select()
     .from(expenseReports)
@@ -309,9 +337,12 @@ export async function approveAndReimburse(ctx: ServiceContext, id: string, opts:
     });
 
     const entry = await postJournalEntry(tx, {
-      // Today's calendar day on this computer at UTC midnight (the stored-date convention);
-      // `new Date()` is the current instant, already tomorrow in the evening west of UTC.
-      date: todayCalendarDay(),
+      // The day chosen, as a calendar day at UTC midnight (the stored-date convention); else
+      // today's calendar day on this computer: `new Date()` is the current instant, already
+      // tomorrow in the evening west of UTC.
+      date: opts.date
+        ? new Date(Date.UTC(opts.date.getUTCFullYear(), opts.date.getUTCMonth(), opts.date.getUTCDate()))
+        : todayCalendarDay(),
       description: `Expense reimbursement — ${report.title ?? report.id.slice(0, 8)}`,
       reference: report.id.slice(0, 8),
       sourceRef: `expense_report:${report.id}`,
@@ -340,5 +371,245 @@ export async function approveAndReimburse(ctx: ServiceContext, id: string, opts:
 
     // Return report with lines.
     return { ...updated, lines };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Fixing a mistake: change, reject, delete, void
+// ---------------------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The report row of this company (a malformed id is "not found", not a Postgres uuid error). */
+async function reportRow(ctx: ServiceContext, id: string) {
+  if (!UUID_RE.test(String(id))) throw notFound('Expense report');
+  const [report] = await ctx.db
+    .select()
+    .from(expenseReports)
+    .where(and(eq(expenseReports.companyId, ctx.companyId), eq(expenseReports.id, id)));
+  if (!report) throw notFound('Expense report');
+  return report;
+}
+
+async function reportLines(ctx: ServiceContext, id: string) {
+  return ctx.db
+    .select()
+    .from(expenseReportLines)
+    .where(eq(expenseReportLines.expenseReportId, id))
+    .orderBy(expenseReportLines.lineOrder);
+}
+
+/** "First Last" of the employee, for the audit trail (the Voided/Deleted report shows it as the name). */
+async function employeeName(ctx: ServiceContext, employeeId: string): Promise<string | null> {
+  const [e] = await ctx.db
+    .select({ first: employees.firstName, last: employees.lastName })
+    .from(employees)
+    .where(and(eq(employees.companyId, ctx.companyId), eq(employees.id, employeeId)));
+  return e ? `${e.first ?? ''} ${e.last ?? ''}`.trim() || null : null;
+}
+
+/** Why a report that was posted cannot be changed or deleted, by its status. */
+function refusePosted(status: string, what: 'changed' | 'deleted'): never {
+  if (status === 'reimbursed') {
+    throw new ServiceError(
+      'CONFLICT',
+      `This report was reimbursed and posted to the books, so it can't be ${what}. Void it instead: its entry is reversed and the report stays on file marked void.`,
+    );
+  }
+  if (status === 'void') throw new ServiceError('CONFLICT', `This report was voided. A voided report stays on file and can't be ${what}.`);
+  throw new ServiceError('CONFLICT', `A report with status "${status}" can't be ${what}.`);
+}
+
+/**
+ * Change a report that was not reimbursed (draft, submitted or rejected). Each field given
+ * replaces the stored one (the lines all together); a field left out is kept. A rejected report
+ * goes back to draft, to be submitted again; a draft or submitted one keeps its status. Nothing is
+ * posted, so no closing date applies.
+ */
+export async function updateReport(ctx: ServiceContext, id: string, input: UpdateReportInput) {
+  const report = await reportRow(ctx, id);
+  if (!UNPOSTED_STATUSES.includes(report.status) || report.postedEntryId) refusePosted(report.status, 'changed');
+
+  const employeeId = input.employeeId !== undefined ? input.employeeId : report.employeeId;
+  if (!employeeId) throw validation('employeeId is required.');
+  if (employeeId !== report.employeeId) await assertEmployee(ctx, employeeId);
+  const checked = input.lines !== undefined ? await checkLines(ctx, input.lines) : null;
+  const title = input.title !== undefined ? input.title?.trim() || null : report.title;
+  const status = report.status === 'rejected' ? 'draft' : report.status;
+
+  return inTransaction(ctx, async (tx) => {
+    // Conditional on the report still being unposted, so a reimbursement that ran meanwhile is
+    // never changed under its entry.
+    const [updated] = await tx.db
+      .update(expenseReports)
+      .set({
+        employeeId,
+        title,
+        status,
+        ...(checked ? { total: toAmountString(checked.total) } : {}),
+        ...(status === 'draft' && report.status === 'rejected' ? { submittedAt: null } : {}),
+      })
+      .where(
+        and(
+          eq(expenseReports.id, id),
+          eq(expenseReports.companyId, tx.companyId),
+          eq(expenseReports.status, report.status),
+          isNull(expenseReports.postedEntryId),
+        ),
+      )
+      .returning();
+    if (!updated) {
+      throw new ServiceError('CONFLICT', 'This expense report was changed by another request. Reload and try again.');
+    }
+
+    if (checked && input.lines) {
+      await tx.db.delete(expenseReportLines).where(eq(expenseReportLines.expenseReportId, id));
+      await tx.db.insert(expenseReportLines).values(
+        input.lines.map((line, idx) => ({
+          expenseReportId: id,
+          accountId: line.accountId,
+          date: line.date ?? null,
+          description: line.description?.trim() ?? null,
+          amount: checked.amounts[idx],
+          lineOrder: idx,
+        })),
+      );
+    }
+
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'expense_report',
+      entityId: id,
+      oldValues: { employeeId: report.employeeId, title: report.title, total: report.total, status: report.status },
+      newValues: { employeeId, title, total: updated.total, status, ...(checked ? { linesReplaced: input.lines!.length } : {}) },
+    });
+
+    return { ...updated, lines: await reportLines(tx, id) };
+  });
+}
+
+/**
+ * Reject a submitted report (the approver sends it back). Nothing was posted. The report can then
+ * be changed (it goes back to draft) and submitted again, or deleted.
+ */
+export async function rejectReport(ctx: ServiceContext, id: string) {
+  const report = await reportRow(ctx, id);
+  if (report.status !== 'submitted') {
+    throw validation(`Cannot reject a report with status "${report.status}". Only submitted reports can be rejected.`);
+  }
+  return inTransaction(ctx, async (tx) => {
+    const [updated] = await tx.db
+      .update(expenseReports)
+      .set({ status: 'rejected' })
+      .where(and(eq(expenseReports.id, id), eq(expenseReports.companyId, tx.companyId), eq(expenseReports.status, 'submitted')))
+      .returning();
+    if (!updated) {
+      throw new ServiceError('CONFLICT', 'This expense report was changed by another request. Reload and try again.');
+    }
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'expense_report',
+      entityId: id,
+      oldValues: { status: 'submitted' },
+      newValues: { status: 'rejected' },
+    });
+    return updated;
+  });
+}
+
+/**
+ * Delete a report that was never reimbursed (draft, submitted or rejected): nothing was posted, so
+ * the report and its lines are removed. The audit trail keeps what it held (the Voided/Deleted
+ * Transactions report lists it). A reimbursed report is voided instead (voidReport).
+ */
+export async function deleteReport(ctx: ServiceContext, id: string) {
+  return inTransaction(ctx, async (tx) => {
+    // Read in the transaction: a double-clicked delete removes (and audits) it once.
+    const report = await reportRow(tx, id);
+    if (!UNPOSTED_STATUSES.includes(report.status) || report.postedEntryId) refusePosted(report.status, 'deleted');
+    const lines = await reportLines(tx, id);
+    await tx.db.delete(expenseReportLines).where(eq(expenseReportLines.expenseReportId, id));
+    const [gone] = await tx.db
+      .delete(expenseReports)
+      .where(
+        and(
+          eq(expenseReports.id, id),
+          eq(expenseReports.companyId, tx.companyId),
+          inArray(expenseReports.status, UNPOSTED_STATUSES),
+          isNull(expenseReports.postedEntryId),
+        ),
+      )
+      .returning({ id: expenseReports.id });
+    if (!gone) {
+      throw new ServiceError('CONFLICT', 'This expense report was changed by another request. Reload and try again.');
+    }
+    await writeAudit(tx, {
+      action: 'delete',
+      entityType: 'expense_report',
+      entityId: id,
+      oldValues: {
+        employeeId: report.employeeId,
+        payeeName: await employeeName(tx, report.employeeId),
+        title: report.title,
+        description: report.title,
+        status: report.status,
+        total: report.total,
+        date: report.createdAt,
+        lines: lines.map((l) => ({ accountId: l.accountId, date: l.date, description: l.description, amount: l.amount })),
+      },
+    });
+    return { id, deleted: true as const };
+  });
+}
+
+/**
+ * Void a reimbursed report: its reimbursement entry is voided (voidJournalEntry: the closing date
+ * and a completed bank reconciliation are respected) and the report stays on file with status
+ * "void". Voiding a void report again changes nothing.
+ */
+export async function voidReport(ctx: ServiceContext, id: string) {
+  return inTransaction(ctx, async (tx) => {
+    // Read in the transaction: a double-submitted void voids (and audits) it once.
+    const report = await reportRow(tx, id);
+    if (report.status === 'void') return { ...report, lines: await reportLines(tx, id) };
+    if (report.status !== 'reimbursed') {
+      throw validation(
+        `Cannot void a report with status "${report.status}". Only a reimbursed report is voided; a report that was never reimbursed has nothing posted, so delete it instead.`,
+      );
+    }
+    if (!report.postedEntryId) {
+      // Condense Data summarized its entry away (lib/services/condense.ts clears the link).
+      throw new ServiceError(
+        'CONFLICT',
+        "This report's reimbursement entry is no longer in the books on its own (Condense Data summarized it), so it can't be voided.",
+      );
+    }
+    // The changes file of an Accountant's Copy cannot carry expense reports, and the register's
+    // Void reaches this in the copy (the Expense Reports routes are refused there).
+    await refuseInAccountantCopy(tx, 'Voiding an expense report', 'Your client can void it in the company file.');
+    await voidJournalEntry(tx, report.postedEntryId);
+    const [updated] = await tx.db
+      .update(expenseReports)
+      .set({ status: 'void' })
+      .where(and(eq(expenseReports.id, id), eq(expenseReports.companyId, tx.companyId), eq(expenseReports.status, 'reimbursed')))
+      .returning();
+    if (!updated) {
+      throw new ServiceError('CONFLICT', 'This expense report was changed by another request. Reload and try again.');
+    }
+    await writeAudit(tx, {
+      action: 'void',
+      entityType: 'expense_report',
+      entityId: id,
+      oldValues: {
+        status: 'reimbursed',
+        payeeName: await employeeName(tx, report.employeeId),
+        description: report.title,
+        total: report.total,
+        postedEntryId: report.postedEntryId,
+        reference: report.id.slice(0, 8),
+      },
+      newValues: { status: 'void' },
+    });
+    return { ...updated, lines: await reportLines(tx, id) };
   });
 }

@@ -439,21 +439,5 @@ export async function deleteTodo(ctx: ServiceContext, id: string): Promise<void>
   });
 }
 
-/**
- * Merge / lead-convert helper: move every to-do linked to one record onto another. Must run
- * inside the caller's transaction (it does not audit on its own — the merge does).
- */
-export async function moveTodos(
-  tx: ServiceContext,
-  entityType: TodoEntityType,
-  fromId: string,
-  toId: string,
-  toType: TodoEntityType = entityType,
-): Promise<number> {
-  const moved = await tx.db
-    .update(todos)
-    .set({ entityType: toType, entityId: toId, updatedAt: new Date() })
-    .where(and(eq(todos.companyId, tx.companyId), eq(todos.entityType, entityType), eq(todos.entityId, fromId)))
-    .returning({ id: todos.id });
-  return moved.length;
-}
+// Merging names moves their to-dos with lists/notes.ts moveNotesAndTodos; converting a lead moves
+// its to-dos in leads.ts convertLeadToCustomer.

@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { createLatestGate } from '@/lib/latestRequest';
 import Link from 'next/link';
 import { Banknote, Pencil, Plus, Receipt, Trash2 } from 'lucide-react';
 import {
@@ -43,6 +44,7 @@ import {
   useAdvancedInventory,
 } from '@/components/inventory/AdvancedInventory';
 import { formatCurrency } from '@/lib/money';
+import { useBilledLinesWarning } from '@/lib/billedLines';
 import { formatDate } from '@/lib/utils';
 import {
   TERMS_CHOICES,
@@ -61,6 +63,7 @@ import { usePreferences } from '@/lib/usePreferences';
 import { classWarningApplies, confirmTransactionDate } from '@/lib/formPrefs';
 import { fetchDueDateForTerms, useTermsChoices, withCurrentTerms } from '@/lib/termsClient';
 import MemorizeButton from '@/components/MemorizeButton';
+import { memorizedBillTemplate } from '@/lib/purchaseMemorize';
 import { TransactionNav, compareDocNumbers } from '@/components/TransactionNav';
 import type Decimal from 'decimal.js';
 import { billItemLineAmount, sumLineAmounts, typedLineAmount } from '@/lib/purchaseLineMath';
@@ -334,6 +337,8 @@ function BillsPageContent() {
   // Void confirm
   const [pendingVoid, setPendingVoid] = useState<Bill | null>(null);
   const [voidingId, setVoidingId] = useState<string | null>(null);
+  // A line already billed to a customer: the Void question says the invoice stays as it is.
+  const billedWarning = useBilledLinesWarning('bill', pendingVoid ? `/api/bills/${pendingVoid.id}` : null);
 
   // ---------------------------------------------------------------------------
   // Data fetching
@@ -578,10 +583,16 @@ function BillsPageContent() {
   // QuickZoom from a report line (/reports/open → ?open=<id>): open that bill.
   useOpenParam((id) => void openEditModal({ id } as Bill), !loading);
 
+  // Only the last bill asked for fills the form: a slow answer for one opened before it is
+  // dropped (lib/latestRequest.ts), or the form would hold one bill's lines under another's id.
+  const openGate = useRef(createLatestGate());
+
   async function openEditModal(bill: Bill) {
+    const isLatest = openGate.current.begin();
     setLoadingEditId(bill.id);
     try {
       const detail = await api.get<Bill & { lines: BillDetailLine[] }>(`/api/bills/${bill.id}`);
+      if (!isLatest()) return;
       setEditingId(bill.id);
       setVendorId(detail.vendorId);
       vendorRef.current = detail.vendorId;
@@ -633,9 +644,9 @@ function BillsPageContent() {
       setModalOpen(true);
       setLoadCount((n) => n + 1);
     } catch (err) {
-      toastError(err, 'Failed to load bill.');
+      if (isLatest()) toastError(err, 'Failed to load bill.');
     } finally {
-      setLoadingEditId(null);
+      if (isLatest()) setLoadingEditId(null);
     }
   }
 
@@ -788,6 +799,51 @@ function BillsPageContent() {
     }
   }
 
+  /** The body Save sends (blank lines left out), and for each line sent its row on the form. */
+  function billBody(): { payload: BillBody; lineIdx: number[] } {
+    // Blank lines are not sent; lineIdx maps each sent line back to its form line.
+    const kept = lines.map((l, i) => ({ l, i })).filter(({ l }) => !isBlankLine(l));
+    const lineIdx = kept.map(({ i }) => i);
+    const payload: BillBody = {
+      vendorId,
+      billNumber: billNumber.trim() || undefined,
+      date,
+      dueDate: dueDate || undefined,
+      terms: terms || undefined,
+      memo: memo.trim() || undefined,
+      classId: classId || (editingId ? null : undefined),
+      exchangeRate: selectedVendor?.currency && exchangeRate.trim() ? exchangeRate.trim() : undefined,
+      lines: kept.map(({ l }) => {
+        // Blank class = the bill's class (the service fills it in).
+        const dims = {
+          classId: l.classId || null,
+          customerId: l.customerId || null,
+          jobId: (l.customerId && l.jobId) || null,
+        };
+        // An untouched loaded item line re-sends its stored amount (the server derives the
+        // exact unit cost from it) — the shown cost is rounded, and qty x rounded cost can
+        // differ from the stored amount by a cent or more.
+        const keptAmount = loadedItemAmount(l);
+        return l.mode === 'item'
+          ? {
+              itemId: l.itemId,
+              quantity: l.quantity,
+              ...(keptAmount != null ? { amount: keptAmount } : { unitCost: l.unitCost }),
+              description: l.description.trim() || undefined,
+              ...dims,
+              ...inventoryLinePayload(l.inv),
+            }
+          : {
+              accountId: l.accountId,
+              description: l.description.trim() || undefined,
+              amount: l.amount,
+              ...dims,
+            };
+      }),
+    };
+    return { payload, lineIdx };
+  }
+
   async function handleSubmit() {
     setShowErrors(true);
     const check = validateForm();
@@ -801,46 +857,7 @@ function BillsPageContent() {
     // offers a "Keep it anyway" fix.
 
     {
-      // Blank lines are not sent; lineIdx maps each sent line back to its form line.
-      const kept = lines.map((l, i) => ({ l, i })).filter(({ l }) => !isBlankLine(l));
-      const lineIdx = kept.map(({ i }) => i);
-      const payload: BillBody = {
-        vendorId,
-        billNumber: billNumber.trim() || undefined,
-        date,
-        dueDate: dueDate || undefined,
-        terms: terms || undefined,
-        memo: memo.trim() || undefined,
-        classId: classId || (editingId ? null : undefined),
-        exchangeRate: selectedVendor?.currency && exchangeRate.trim() ? exchangeRate.trim() : undefined,
-        lines: kept.map(({ l }) => {
-          // Blank class = the bill's class (the service fills it in).
-          const dims = {
-            classId: l.classId || null,
-            customerId: l.customerId || null,
-            jobId: (l.customerId && l.jobId) || null,
-          };
-          // An untouched loaded item line re-sends its stored amount (the server derives the
-          // exact unit cost from it) — the shown cost is rounded, and qty x rounded cost can
-          // differ from the stored amount by a cent or more.
-          const keptAmount = loadedItemAmount(l);
-          return l.mode === 'item'
-            ? {
-                itemId: l.itemId,
-                quantity: l.quantity,
-                ...(keptAmount != null ? { amount: keptAmount } : { unitCost: l.unitCost }),
-                description: l.description.trim() || undefined,
-                ...dims,
-                ...inventoryLinePayload(l.inv),
-              }
-            : {
-                accountId: l.accountId,
-                description: l.description.trim() || undefined,
-                amount: l.amount,
-                ...dims,
-              };
-        }),
-      };
+      const { payload, lineIdx } = billBody();
       const ctx = {
         payload,
         resubmit: send,
@@ -1009,18 +1026,11 @@ function BillsPageContent() {
               defaultName={vendors.find((v) => v.id === vendorId)?.displayName}
               getTemplate={() => {
                 if (!vendorId) return 'Pick a vendor before memorizing.';
-                const rows = lines.filter((l) => (l.mode === 'item' ? l.itemId : l.accountId));
-                if (rows.length === 0) return 'Add at least one line before memorizing.';
-                return {
-                  vendorId,
-                  date,
-                  dueDate: dueDate || undefined,
-                  lines: rows.map((l) =>
-                    l.mode === 'item'
-                      ? { itemId: l.itemId, quantity: l.quantity, unitCost: l.unitCost, description: l.description.trim() || undefined }
-                      : { accountId: l.accountId, description: l.description.trim() || undefined, amount: l.amount },
-                  ),
-                };
+                // The bill as Save would send it (terms, memo, class, each line's class, customer
+                // and job), less what belongs to this one bill: lib/purchaseMemorize.ts.
+                const template = memorizedBillTemplate(billBody().payload);
+                if ((template.lines as unknown[]).length === 0) return 'Add at least one line before memorizing.';
+                return template;
               }}
             />
             <Button variant="secondary" onClick={closeModal} disabled={submitting}>
@@ -1376,7 +1386,12 @@ function BillsPageContent() {
       <ConfirmDialog
         open={!!pendingVoid}
         title="Void bill?"
-        message={`Void bill ${pendingVoid?.billNumber ? `#${pendingVoid.billNumber}` : `for ${pendingVoid ? vendorName(pendingVoid.vendorId) : ''}`} (${formatCurrency(pendingVoid?.total ?? '0')})? This reverses the posted entry and cannot be undone.`}
+        message={
+          <>
+            {`Void bill ${pendingVoid?.billNumber ? `#${pendingVoid.billNumber}` : `for ${pendingVoid ? vendorName(pendingVoid.vendorId) : ''}`} (${formatCurrency(pendingVoid?.total ?? '0')})? This reverses the posted entry and cannot be undone.`}
+            {billedWarning && <span className="block mt-3 font-medium text-red-700">{billedWarning}</span>}
+          </>
+        }
         confirmLabel="Void"
         tone="danger"
         loading={!!voidingId}

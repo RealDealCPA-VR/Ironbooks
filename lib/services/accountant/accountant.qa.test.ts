@@ -45,7 +45,7 @@ import { postJournalEntry } from '../posting';
 import { trialBalance } from '../reports';
 import { createTaxAgency, createTaxRate } from '../salesTax';
 import { setComponents } from '../combinedTax';
-import { paySalesTax } from '../liabilityPayments';
+import { paySalesTaxForAgency } from '@/test/helpers/salesTaxPayments';
 import { emptyPermissionSet, type EffectiveAccess } from '@/lib/permissions/model';
 import { salesTaxGlBalance, salesTaxLiabilityReport } from './salesTaxLedger';
 import { createSalesTaxAdjustment, linkSalesTaxLine } from './salesTaxTools';
@@ -174,7 +174,7 @@ describe('wave2 accountant — independent QA', () => {
       }); // county tax 10.00
       const before = await salesTaxLiabilityReport(ctx, { to: eod('2026-02-28') });
       const countyBefore = before.agencies.find((a) => a.agencyId === county)!.balance;
-      await paySalesTax(ctx, { amount: '10.00', date: d('2026-02-10'), paymentAccountId: acct['1000'], agencyId: county });
+      await paySalesTaxForAgency(ctx, { amount: '10.00', date: d('2026-02-10'), paymentAccountId: acct['1000'], agencyId: county });
       await voidInvoice(ctx, inv.id);
       const after = await salesTaxLiabilityReport(ctx, { to: eod('2026-02-28') });
       expect(cents(after.agencies.find((a) => a.agencyId === county)!.balance)).toBe(cents(countyBefore) - 2000);

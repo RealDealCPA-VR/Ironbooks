@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import {
   NotebookPen,
   Plus,
@@ -38,10 +38,10 @@ import { Help } from '@/components/Help';
 import { TypeaheadSelect } from '@/components/TypeaheadSelect';
 import { AccountSelect } from '@/components/AccountSelect';
 import type { TypeaheadChoice } from '@/lib/typeahead';
-import { computeJournalBalance, journalPayloadLines } from '@/lib/journalBalance';
+import { computeJournalBalance, journalPayloadAmount, journalPayloadLines, normalizeAmount } from '@/lib/journalBalance';
 import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
-import { formatCurrency } from '@/lib/money';
+import { Money, formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
 import { firstOfNextMonthISO, todayISO } from '@/lib/dates';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
@@ -87,6 +87,9 @@ interface EntryDetailLine {
   classId: string | null;
   entityType?: string | null;
   entityId?: string | null;
+  /** Lines on a bank / card account kept in a foreign currency: the amount in that currency. */
+  currency?: string | null;
+  foreignAmount?: string | null;
 }
 
 interface EntryDetail {
@@ -107,6 +110,15 @@ interface Account {
   name: string;
   type: string;
   subtype?: string;
+  /** A bank / card account kept in another currency (null or the home code = home currency). */
+  currency?: string | null;
+}
+
+/** A row of the currency list (for the home code and the list rate shown as the default). */
+interface CurrencyOption {
+  code: string;
+  rateToBase: string;
+  isBase: boolean;
 }
 
 /** A customer / vendor / employee / Other Names entry for the QB "Name" column. value = "<kind>:<id>". */
@@ -139,6 +151,10 @@ interface LineRow {
   classId: string;
   /** "<kind>:<id>" or '' (QB Name column). */
   name: string;
+  /** On an account kept in a foreign currency: the amount in that currency ('' = convert at the rate). */
+  foreignAmount: string;
+  /** The foreign amount came with the saved entry (it is dropped when the line's amount or the rate changes). */
+  foreignSaved?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -159,10 +175,13 @@ function statusTone(status: string): 'success' | 'void' | 'neutral' {
 // ---------------------------------------------------------------------------
 
 function emptyLine(id: number): LineRow {
-  return { id, accountId: '', debit: '', credit: '', memo: '', classId: '', name: '' };
+  return { id, accountId: '', debit: '', credit: '', memo: '', classId: '', name: '', foreignAmount: '' };
 }
 
 let lineCounter = 0;
+
+const FOREIGN_AMOUNT_RE = /^\d+(\.\d{1,2})?$/;
+const RATE_RE = /^\d+(\.\d+)?$/;
 
 /** Body sent to /api/journal-entries (fix patches address its paths). */
 interface JournalPayload {
@@ -170,6 +189,9 @@ interface JournalPayload {
   description: string;
   reference: string | null;
   isAdjusting: boolean;
+  /** Multi-currency: the rate typed for the entry's foreign bank / card lines, and its currency. */
+  currency?: string;
+  exchangeRate?: string;
   lines: Array<{
     accountId: string;
     debit: string | undefined;
@@ -178,6 +200,7 @@ interface JournalPayload {
     classId: string | null;
     entityType: string | null;
     entityId: string | null;
+    foreignAmount?: string;
   }>;
 }
 
@@ -188,6 +211,8 @@ interface EntryFormModalProps {
   accounts: Account[];
   classes: ClassOption[];
   names: NameOption[];
+  /** The currency list (empty when it can't be read): home code and list rates. */
+  currencies?: CurrencyOption[];
   /** When set, the modal edits this entry (prefilled) instead of creating a new one. */
   editEntry: EntryDetail | null;
   /** QB's Previous / Next / Revert / Journal toolbar (components/TransactionNav.tsx). */
@@ -213,6 +238,7 @@ function EntryFormModal({
   accounts,
   classes,
   names,
+  currencies = [],
   editEntry,
   nav = null,
   onAccountCreated,
@@ -223,6 +249,8 @@ function EntryFormModal({
   /** The Entry No. the server suggested (sent only if the user changed it). */
   const [suggestedRef, setSuggestedRef] = useState('');
   const [isAdjusting, setIsAdjusting] = useState(false);
+  /** Multi-currency: home units per 1 unit of the entry's foreign currency ('' = list / saved rate). */
+  const [exchangeRate, setExchangeRate] = useState('');
   const [lines, setLines] = useState<LineRow[]>(() => [
     emptyLine(++lineCounter),
     emptyLine(++lineCounter),
@@ -254,8 +282,12 @@ function EntryFormModal({
           memo: l.memo ?? '',
           classId: l.classId ?? '',
           name: l.entityType && l.entityId ? `${l.entityType}:${l.entityId}` : '',
+          // The saved foreign amount, shown as it is kept (see updateLine for when it is dropped).
+          foreignAmount: l.currency && l.foreignAmount != null ? l.foreignAmount : '',
+          foreignSaved: Boolean(l.currency && l.foreignAmount != null),
         })),
       );
+      setExchangeRate('');
     } else {
       setDate(todayISO());
       setDescription('');
@@ -277,6 +309,7 @@ function EntryFormModal({
       }
       setIsAdjusting(false);
       setLines([emptyLine(++lineCounter), emptyLine(++lineCounter)]);
+      setExchangeRate('');
     }
     setSaving(false);
     setTouched({});
@@ -288,12 +321,27 @@ function EntryFormModal({
     setLines((prev) =>
       prev.map((l) => {
         if (l.id !== id) return l;
+        // A foreign amount belongs to its account, and one that came with the saved entry to the
+        // line as saved: another account or amount drops it, so the line converts at the rate
+        // (as the server does for a changed line). Typing a foreign amount makes it the user's own.
+        const fx: Partial<LineRow> =
+          (field === 'accountId' && value !== l.accountId) || ((field === 'debit' || field === 'credit') && l.foreignSaved)
+            ? { foreignAmount: '', foreignSaved: false }
+            : field === 'foreignAmount'
+              ? { foreignSaved: false }
+              : {};
         // Entering debit clears credit and vice versa
-        if (field === 'debit' && value) return { ...l, debit: value, credit: '' };
-        if (field === 'credit' && value) return { ...l, credit: value, debit: '' };
-        return { ...l, [field]: value };
+        if (field === 'debit' && value) return { ...l, ...fx, debit: value, credit: '' };
+        if (field === 'credit' && value) return { ...l, ...fx, credit: value, debit: '' };
+        return { ...l, ...fx, [field]: value };
       }),
     );
+  };
+
+  /** A new rate converts again every foreign amount that only came with the saved entry. */
+  const changeRate = (value: string) => {
+    setExchangeRate(value);
+    setLines((prev) => prev.map((l) => (l.foreignSaved ? { ...l, foreignAmount: '', foreignSaved: false } : l)));
   };
 
   const addLine = () => setLines((prev) => [...prev, emptyLine(++lineCounter)]);
@@ -340,8 +388,39 @@ function EntryFormModal({
             : 'Accounts Payable — pick the vendor'
         } in the Name column.`
       : null;
-  const blocker = missingHeader ?? nameBlocker ?? bal.blocker;
-  const canSubmit = bal.canSave && !missingHeader && !nameBlocker;
+
+  // Multi-currency: lines on a bank / card account kept in a foreign currency also record the
+  // amount in that currency. It can be typed per line; a blank one is converted at the rate typed
+  // here, else the currency list's rate (on an edit, the rate the entry was saved at).
+  const homeCode = currencies.find((c) => c.isBase)?.code.trim().toUpperCase() ?? null;
+  const foreignOf = (accountId: string): string | null => {
+    const code = (accountById.get(accountId)?.currency ?? '').trim().toUpperCase();
+    return code && code !== homeCode ? code : null;
+  };
+  const foreignCodes = [...new Set(lines.map((l) => foreignOf(l.accountId)).filter((c): c is string => !!c))];
+  const entryCurrency = foreignCodes.length === 1 ? foreignCodes[0] : null;
+  const listRate = (code: string) => currencies.find((c) => c.code.trim().toUpperCase() === code)?.rateToBase ?? null;
+  const rateText = exchangeRate.trim();
+  const rateOk = rateText !== '' && RATE_RE.test(rateText) && Number(rateText) > 0;
+  /** The amount a blank foreign amount will get (shown as its placeholder), when it can be told. */
+  const convertedHint = (l: LineRow, code: string): string => {
+    const home = normalizeAmount(l.debit || l.credit);
+    const rate = code === entryCurrency && rateOk ? rateText : editing ? null : listRate(code);
+    if (!home || !FOREIGN_AMOUNT_RE.test(home) || !rate || !(Number(rate) > 0)) return 'converted at the rate';
+    return Money.toString(Money.round2(Money.div(home, rate)));
+  };
+  const fxProblemIdx = lines.findIndex((l) => {
+    const fa = normalizeAmount(l.foreignAmount);
+    return !!foreignOf(l.accountId) && fa !== '' && !FOREIGN_AMOUNT_RE.test(fa);
+  });
+  const fxBlocker =
+    fxProblemIdx >= 0
+      ? `Line ${fxProblemIdx + 1}: the amount in ${foreignOf(lines[fxProblemIdx].accountId)} isn’t a number (use digits like 100.00).`
+      : entryCurrency && rateText !== '' && !rateOk
+        ? `The exchange rate isn’t a number above zero (use digits like 1.0850).`
+        : null;
+  const blocker = missingHeader ?? nameBlocker ?? fxBlocker ?? bal.blocker;
+  const canSubmit = bal.canSave && !missingHeader && !nameBlocker && !fxBlocker;
 
   // Inline field messages (lib/fieldValidation.ts), shown once the field has been visited.
   const fieldErrors = collectErrors({
@@ -361,6 +440,16 @@ function EntryFormModal({
 
   // Which form line each payload line came from (the payload skips lines without an account).
   const payloadLineIds = lines.filter((l) => l.accountId).map((l) => l.id);
+
+  /** journalPayloadLines plus the typed foreign amount of each line on a foreign bank / card account. */
+  const payloadLinesWithFx = (): JournalPayload['lines'] => {
+    const withAccount = lines.filter((l) => l.accountId);
+    return journalPayloadLines(lines).map((pl, i) => {
+      const src = withAccount[i];
+      const fa = src && foreignOf(src.accountId) ? journalPayloadAmount(src.foreignAmount) : undefined;
+      return fa ? { ...pl, foreignAmount: fa } : pl;
+    });
+  };
 
   /** Copy a fix's changes (request-body paths) back onto the form. */
   const applyToForm = (patched: JournalPayload, fix: ErrorFix) => {
@@ -409,8 +498,10 @@ function EntryFormModal({
       // two people entering journal entries at once never both get "1005".
       reference: reference.trim() && reference.trim() !== suggestedRef ? reference.trim() : null,
       isAdjusting,
-      // Exactly what the Save gate validated ("1,250.00 " -> "1250.00"), names included.
-      lines: journalPayloadLines(lines),
+      ...(entryCurrency && rateOk ? { currency: entryCurrency, exchangeRate: rateText } : {}),
+      // Exactly what the Save gate validated ("1,250.00 " -> "1250.00"), names included, and the
+      // amount in its own currency on a line of a foreign bank / card account.
+      lines: payloadLinesWithFx(),
     };
     const ctx = { payload, resubmit: send, applyToForm, fallback: 'Failed to save entry.' };
     // Class tracking "warn when a line has no class" (lib/formPrefs.ts): offer fixes instead of a
@@ -536,6 +627,33 @@ function EntryFormModal({
         </label>
       </div>
 
+      {foreignCodes.length > 0 && (
+        <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-navy/70" data-testid="je-fx">
+          {entryCurrency ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Label htmlFor="je-rate" className="mb-0">Exchange rate</Label>
+              <span>1 {entryCurrency} =</span>
+              <Input
+                id="je-rate"
+                className="w-32 text-right"
+                inputMode="decimal"
+                placeholder={editing ? 'as saved' : (listRate(entryCurrency) ?? '')}
+                value={exchangeRate}
+                onChange={(e) => changeRate(e.target.value)}
+              />
+              <span>{homeCode ?? 'home currency'}</span>
+            </div>
+          ) : null}
+          <p className="mt-1">
+            {entryCurrency
+              ? `Lines on an account kept in ${entryCurrency} also record the amount in ${entryCurrency}. Type it on the line, or leave it blank to convert at this rate (blank rate: ${
+                  editing ? 'the rate the entry was saved at' : 'the currency list’s rate'
+                }).`
+              : `This entry uses accounts kept in ${foreignCodes.join(' and ')}. Type each of those lines’ amount in its own currency, or leave it blank to convert at the currency list’s rate.`}
+          </p>
+        </div>
+      )}
+
       <p className="mb-4 flex items-start gap-1.5 rounded-lg bg-electric/5 px-3 py-2 text-xs text-navy/70">
         <span>
           Each line moves money into or out of an account. Put the amount in <strong>Debit</strong> or{' '}
@@ -640,6 +758,21 @@ function EntryFormModal({
               >
                 <MinusCircle className="h-5 w-5" />
               </button>
+
+              {foreignOf(line.accountId) && (
+                <div className="col-span-full flex items-center justify-end gap-2 pr-9 text-xs text-navy/60">
+                  <label htmlFor={`je-fx-${line.id}`}>Amount in {foreignOf(line.accountId)}</label>
+                  <AmountInput
+                    id={`je-fx-${line.id}`}
+                    aria-label={`Line ${idx + 1} amount in ${foreignOf(line.accountId)}`}
+                    aria-invalid={fxProblemIdx === idx || undefined}
+                    placeholder={convertedHint(line, foreignOf(line.accountId)!)}
+                    value={line.foreignAmount}
+                    onChange={(e) => updateLine(line.id, 'foreignAmount', e.target.value)}
+                    className="w-40 text-right"
+                  />
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -782,9 +915,26 @@ function ReverseModal({ entry, onClose, onReversed }: ReverseModalProps) {
 // Main page
 // ---------------------------------------------------------------------------
 
+/** Entries the list loads at a time ("Show older entries" adds as many again). */
+const JOURNAL_PAGE = 100;
+/** The most the server gives in one answer (app/api/journal-entries/route.ts). */
+const JOURNAL_MAX_PER_REQUEST = 500;
+
 function JournalPageContent() {
   const [entries, setEntries] = useState<JournalEntry[]>([]);
+  // The list used to stop at the newest 100 entries with no way to reach an older one, so an
+  // older entry could not be opened, voided or reversed from here. Now: From / To dates, and
+  // "Show older entries" while there are more.
+  const [range, setRange] = useState({ from: '', to: '' });
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  /** How many entries the list shows; a reload (after a save, a void) keeps that many. */
+  const shown = useRef(JOURNAL_PAGE);
+  const rangeRef = useRef(range);
+  /** Only the latest load fills the list (a slow answer for an earlier date range is dropped). */
+  const loadSeq = useRef(0);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [currencies, setCurrencies] = useState<CurrencyOption[]>([]);
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [names, setNames] = useState<NameOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -798,20 +948,64 @@ function JournalPageContent() {
   const [detailId, setDetailId] = useState<string | null>(null);
 
   const fetchEntries = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      const data = await api.get<{ entries: JournalEntry[] }>('/api/journal-entries');
-      setEntries(data.entries);
+      const { from, to } = rangeRef.current;
+      const want = shown.current;
+      const rows: JournalEntry[] = [];
+      const seen = new Set<string>();
+      let offset = 0;
+      let more = true;
+      while (more && offset < want) {
+        const limit = Math.min(JOURNAL_MAX_PER_REQUEST, want - offset);
+        const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+        if (from) qs.set('from', from);
+        if (to) qs.set('to', to);
+        const data = await api.get<{ entries: JournalEntry[] }>(`/api/journal-entries?${qs.toString()}`);
+        for (const e of data.entries) {
+          if (seen.has(e.id)) continue;
+          seen.add(e.id);
+          rows.push(e);
+        }
+        offset += data.entries.length;
+        // A full answer means there may be older entries still.
+        more = data.entries.length === limit;
+      }
+      if (seq !== loadSeq.current) return;
+      setEntries(rows);
+      setHasMore(more);
     } catch (err: unknown) {
-      toastError(err, 'Failed to load journal entries.');
+      if (seq === loadSeq.current) toastError(err, 'Failed to load journal entries.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, []);
+
+  const changeRange = (next: { from: string; to: string }) => {
+    setRange(next);
+    rangeRef.current = next;
+    shown.current = JOURNAL_PAGE;
+    void fetchEntries();
+  };
+
+  const showOlder = async () => {
+    shown.current += JOURNAL_PAGE;
+    setLoadingMore(true);
+    try {
+      await fetchEntries();
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const fetchAccounts = useCallback(async () => {
     try {
       const data = await api.get<Account[]>('/api/accounts');
       setAccounts(data);
+      // Multi-currency: the home code and list rates, only when an account is kept in a currency.
+      if (data.some((a) => a.currency)) {
+        setCurrencies(await api.get<CurrencyOption[]>('/api/currencies').catch(() => []));
+      }
     } catch {
       // non-fatal — modal will show empty account list
     }
@@ -931,11 +1125,41 @@ function JournalPageContent() {
         }
       />
 
+      <div className="mb-4 flex flex-wrap items-end gap-3" data-journal-dates="">
+        <div>
+          <Label htmlFor="journal-from">From</Label>
+          <DateInput
+            id="journal-from"
+            value={range.from}
+            onChange={(e) => changeRange({ ...range, from: e.target.value })}
+          />
+        </div>
+        <div>
+          <Label htmlFor="journal-to">To</Label>
+          <DateInput
+            id="journal-to"
+            value={range.to}
+            onChange={(e) => changeRange({ ...range, to: e.target.value })}
+          />
+        </div>
+        {(range.from || range.to) && (
+          <Button variant="secondary" onClick={() => changeRange({ from: '', to: '' })}>
+            All Dates
+          </Button>
+        )}
+      </div>
+
       <Card className="p-0 overflow-hidden">
         {loading ? (
           <div className="p-12 flex justify-center text-electric">
             <Spinner className="h-6 w-6" />
           </div>
+        ) : entries.length === 0 && (range.from || range.to) ? (
+          <EmptyState
+            icon={NotebookPen}
+            title="No journal entries in these dates"
+            message="Change the From and To dates, or choose All Dates."
+          />
         ) : entries.length === 0 ? (
           <EmptyState
             icon={NotebookPen}
@@ -1046,6 +1270,20 @@ function JournalPageContent() {
             </tbody>
           </Table>
         )}
+        {!loading && entries.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-navy/10 px-4 py-3 text-sm text-navy/60">
+            <span data-journal-count="">
+              {hasMore
+                ? `Showing the newest ${entries.length} entries${range.from || range.to ? ' in these dates' : ''}.`
+                : `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${range.from || range.to ? ' in these dates' : ''}.`}
+            </span>
+            {hasMore && (
+              <Button variant="secondary" size="sm" loading={loadingMore} onClick={showOlder}>
+                Show older entries
+              </Button>
+            )}
+          </div>
+        )}
       </Card>
 
       <EntryFormModal
@@ -1066,6 +1304,7 @@ function JournalPageContent() {
         }}
         onSaved={fetchEntries}
         accounts={accounts}
+        currencies={currencies}
         onAccountCreated={(a) => setAccounts((prev) => [...prev, a])}
         classes={classes}
         names={names}

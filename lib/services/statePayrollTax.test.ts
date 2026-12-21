@@ -10,7 +10,6 @@ import {
   SUPPORTED_STATE_CODES,
   bracketTax,
   calculateStateWithholding,
-  computeStateWithholding,
   statePerPeriod,
   type StateW4,
 } from './statePayrollTax';
@@ -67,12 +66,12 @@ describe('2025 / 2026 formulas', () => {
     expect(calc('NY', 2025, '6000', 12).notes.join(' ')).toMatch(/New York City/);
   });
 
-  it('CA DE 44 Method B; 2026 uses 2025 figures with a note', () => {
-    expect(calc('CA', 2025, '3000', 26, { filingStatus: 'single', allowances: 1 }).amount).toBe('127.92');
+  it('CA DE 44 Method B; 2025 and 2026 each have their own figures', () => {
+    expect(calc('CA', 2025, '3000', 26, { filingStatus: 'single', allowances: 1 }).amount).toBe('132.51');
     const r26 = calc('CA', 2026, '3000', 26, { filingStatus: 'single', allowances: 1 });
-    expect(r26.amount).toBe('127.92');
-    expect(r26.tableYear).toBe(2025);
-    expect(r26.notes.join(' ')).toMatch(/2026 are not in this version; the 2025 figures were used/);
+    expect(r26.amount).toBe('127.54');
+    expect(r26.tableYear).toBe(2026);
+    expect(r26.notes.join(' ')).not.toMatch(/not in this version/);
   });
 
   it('NJ rate table A / B after allowances', () => {
@@ -92,10 +91,13 @@ describe('2025 / 2026 formulas', () => {
 
   it('GA, VA, MS, OH, KY, MI, IN, CO', () => {
     expect(calc('GA', 2025, '5000', 12, { filingStatus: 'single', dependents: 1 }).amount).toBe('190.30');
-    expect(calc('VA', 2025, '5000', 12, { allowances: 1 }).amount).toBe('220.86');
+    // VA: $8,500 standard deduction before July 2, 2025, $8,750 after.
+    expect(calc('VA', 2025, '5000', 12, { allowances: 1 }, { payDate: '2025-03-14' }).amount).toBe('220.86');
+    expect(calc('VA', 2025, '5000', 12, { allowances: 1 }, { payDate: '2025-08-15' }).amount).toBe('219.66');
     expect(calc('MS', 2025, '5000', 12, { filingStatus: 'single' }).amount).toBe('152.90');
-    expect(calc('OH', 2025, '5000', 12, { allowances: 1 }).amount).toBe('76.31');
-    expect(calc('OH', 2026, '5000', 12, { allowances: 1 }).amount).toBe('76.31');
+    // OH: the figures first entered still apply before October 2025; the state's formula after.
+    expect(calc('OH', 2025, '5000', 12, { allowances: 1 }, { payDate: '2025-05-16' }).amount).toBe('76.31');
+    expect(calc('OH', 2026, '5000', 12, { allowances: 1 }, { payDate: '2026-09-11' }).amount).toBe('117.71');
     expect(calc('KY', 2025, '5000', 12).amount).toBe('189.10');
     expect(calc('KY', 2026, '5000', 12).amount).toBe('165.20');
     expect(calc('MI', 2025, '5000', 12, { allowances: 1 }).amount).toBe('191.96');
@@ -115,10 +117,11 @@ describe('2025 / 2026 formulas', () => {
   });
 
   it('a later year uses the latest table and says so', () => {
-    const r = calc('IL', 2027, '2000', 26, { allowances: 1 });
-    expect(r.amount).toBe('93.43');
-    expect(r.tableYear).toBe(2026);
-    expect(r.notes.join(' ')).toMatch(/2027/);
+    // Illinois has a 2027 table (statePayrollTax.y2027.test.ts), so 2028 is the later year.
+    const r = calc('IL', 2028, '2000', 26, { allowances: 1 });
+    expect(r.amount).toBe('93.24');
+    expect(r.tableYear).toBe(2027);
+    expect(r.notes.join(' ')).toMatch(/2028/);
   });
 
   it('an exempt employee withholds nothing', () => {
@@ -145,8 +148,9 @@ describe('calculator helpers', () => {
     expect(r.stateTax).toBe('61.40');
     expect(r.annualStateTax).toBe('1596.40');
     expect(r.stateInfo.name).toBe('Pennsylvania');
-    expect(computeStateWithholding({ state: 'TX', annualTaxable: 80000, year: 2025 })).toBe('0.00');
-    expect(computeStateWithholding({ state: 'PA', annualTaxable: 50000, year: 2025 })).toBe('1535.00');
+    // Annual wages as one period (what the removed computeStateWithholding did).
+    expect(statePerPeriod({ grossPerPeriod: 80000, periodsPerYear: 1, state: 'TX', year: 2025 }).annualStateTax).toBe('0.00');
+    expect(statePerPeriod({ grossPerPeriod: 50000, periodsPerYear: 1, state: 'PA', year: 2025 }).annualStateTax).toBe('1535.00');
   });
 
   it('rejects unknown states and bad pay frequencies', () => {

@@ -12,6 +12,10 @@
  * (/api/bills/to-pay), with "due on or before" and "discount available" filters; check
  * payments can be queued "To be printed"; foreign-currency bills take an exchange rate;
  * duplicate check numbers are warned about; recent payments can be edited or voided.
+ *
+ * "All vendors" in the vendor picker lists every vendor's open bills; Pay then writes one bill
+ * payment per vendor (lib/payBillsVendors.ts). Credits, General Journal amounts and bills in
+ * another currency need one vendor picked.
  */
 import { isCreditCardAccount, isPaymentSourceAccount } from '@/lib/accountTypes';
 import { methodForPaymentAccount } from '@/lib/billPaymentMethod';
@@ -35,6 +39,7 @@ import {
   Tr,
   toast, toastError,
   DocNumberInput,
+  AmountInput,
 } from '@/components/ui';
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
@@ -44,6 +49,7 @@ import { useErrorFixes, type FixContext } from '@/components/ErrorFixPanel';
 import { getPath, parseLinePath, type ErrorFix } from '@/lib/errorFixes';
 import { formatCurrency } from '@/lib/money';
 import { carryAmounts, carryRows, payBillsHasWork } from '@/lib/paymentApply';
+import { ALL_VENDORS, groupByVendor, referenceForVendorPayment } from '@/lib/payBillsVendors';
 import { formatDate } from '@/lib/utils';
 // wave2 prefs: Checking > default account for Pay Bills
 import { usePreferences } from '@/lib/usePreferences';
@@ -87,6 +93,8 @@ const METHOD_CHOICES: Array<[string, string]> = [
 interface Bill {
   id: string;
   vendorId: string;
+  /** Shown in the Vendor column when "All vendors" is picked. */
+  vendorName?: string | null;
   billNumber: string | null;
   date: string;
   dueDate: string | null;
@@ -170,6 +178,10 @@ const num = (v: string) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
 };
+
+/** Typed text that is not an amount. The amount fields take QuickMath and text (AmountInput), so
+ *  `num` alone would read "12,50" as 0 and leave that bill out of the payment without a word. */
+const notAmount = (v: string | undefined) => !!v && v.trim() !== '' && !Number.isFinite(Number(v));
 
 // ---------------------------------------------------------------------------
 // Page
@@ -270,16 +282,23 @@ export default function PayBillsPage() {
     }
     setLoadingBills(true);
     try {
-      const qs = new URLSearchParams({ vendorId: vid, asOf: date });
+      // "All vendors": every vendor's open bills. Credits, General Journal amounts and recent
+      // payments belong to one vendor, so they are read only when one vendor is picked.
+      const all = vid === ALL_VENDORS;
+      const qs = new URLSearchParams(all ? { asOf: date } : { vendorId: vid, asOf: date });
       if (dueFilterOn && dueOnOrBefore) qs.set('dueOnOrBefore', dueOnOrBefore);
       if (discountOnly) qs.set('discountOnly', 'true');
       const [billData, creditData, payData, journalData] = await Promise.all([
         api.get<{ bills: Bill[] }>(`/api/bills/to-pay?${qs.toString()}`),
-        api.get<VendorCredit[]>(`/api/vendor-credits?vendorId=${vid}`),
-        api.get<{ payments: BillPayment[] }>(`/api/bill-payments?vendorId=${vid}&limit=10`).catch(() => ({ payments: [] })),
-        api
-          .get<{ charges: JournalOpenRow[]; credits: JournalOpenRow[] }>(`/api/bill-payments/journal-items?vendorId=${vid}`)
-          .catch(() => ({ charges: [], credits: [] })),
+        all ? Promise.resolve<VendorCredit[]>([]) : api.get<VendorCredit[]>(`/api/vendor-credits?vendorId=${vid}`),
+        all
+          ? Promise.resolve<{ payments: BillPayment[] }>({ payments: [] })
+          : api.get<{ payments: BillPayment[] }>(`/api/bill-payments?vendorId=${vid}&limit=10`).catch(() => ({ payments: [] })),
+        all
+          ? Promise.resolve<{ charges: JournalOpenRow[]; credits: JournalOpenRow[] }>({ charges: [], credits: [] })
+          : api
+              .get<{ charges: JournalOpenRow[]; credits: JournalOpenRow[] }>(`/api/bill-payments/journal-items?vendorId=${vid}`)
+              .catch(() => ({ charges: [], credits: [] })),
       ]);
       // Another vendor (or date) was picked while this was loading: its own load shows instead,
       // so this vendor's bills never appear under the other vendor's name.
@@ -327,7 +346,11 @@ export default function PayBillsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingBillId, bills, loadingBills]);
 
-  const billCurrency = bills.find((b) => b.currency)?.currency ?? null;
+  const allVendors = vendorId === ALL_VENDORS;
+  // With "All vendors" there is no one exchange rate to ask for: a bill in another currency is
+  // paid with its vendor picked (lockedHere).
+  const billCurrency = allVendors ? null : (bills.find((b) => b.currency)?.currency ?? null);
+  const lockedHere = (bill: Bill) => allVendors && Boolean(bill.currency);
 
   // ── derived ───────────────────────────────────────────────────────────────
 
@@ -351,6 +374,8 @@ export default function PayBillsPage() {
     credits.reduce((s, c) => s + Number(c.unapplied), 0) + journalCredits.reduce((s, c) => s + Number(c.open), 0);
 
   const selected = bills.filter((b) => rows[b.id]?.checked);
+  // "All vendors": the number of payments a Pay writes.
+  const selectedVendorCount = new Set(selected.map((b) => b.vendorId)).size;
   // I11: General Journal amounts owed that are being paid.
   const journalItems = journalPayables
     .filter((j) => num(journalPay[j.journalLineId] ?? '') > 0)
@@ -377,6 +402,7 @@ export default function PayBillsPage() {
 
   function toggleBill(bill: Bill) {
     const row = rows[bill.id] ?? emptyRow();
+    if (!row.checked && lockedHere(bill)) return;
     if (row.checked) {
       patchRow(bill.id, emptyRow());
     } else {
@@ -404,6 +430,7 @@ export default function PayBillsPage() {
   function rowError(bill: Bill): string | null {
     const row = rows[bill.id];
     if (!row?.checked) return null;
+    if ([row.payAmount, row.discount, row.credit].some(notAmount)) return 'An amount is not a number';
     const pay = num(row.payAmount);
     const disc = num(row.discount);
     const cred = num(row.credit);
@@ -431,6 +458,10 @@ export default function PayBillsPage() {
       toast('A General Journal amount is more than what is still owed on it.', 'danger');
       return;
     }
+    if (journalPayables.some((j) => notAmount(journalPay[j.journalLineId]) || notAmount(journalCreditUse[j.journalLineId]))) {
+      toast('A General Journal amount is not a number.', 'danger');
+      return;
+    }
     if (rowErrors.length > 0) {
       toast(`Fix line errors first: ${rowErrors[0]}`, 'danger');
       return;
@@ -449,6 +480,10 @@ export default function PayBillsPage() {
     }
     if (cashTotal === 0 && creditTotal === 0) {
       toast('Nothing to pay — enter cash amounts or credits.', 'danger');
+      return;
+    }
+    if (allVendors) {
+      await payEachVendor();
       return;
     }
 
@@ -552,6 +587,95 @@ export default function PayBillsPage() {
     await loadVendorData(vendorId);
   }
 
+  const vendorNameOf = (id: string) =>
+    vendors.find((v) => v.id === id)?.displayName ?? bills.find((b) => b.vendorId === id)?.vendorName ?? 'this vendor';
+
+  /** Untick the bills a saved payment paid (the others stay as they are). */
+  function clearPaidRows(body: BillPaymentBody) {
+    const paid = new Set(body.applications.map((a) => a.billId));
+    setRows((prev) => Object.fromEntries(Object.entries(prev).map(([id, r]) => [id, paid.has(id) ? emptyRow() : r])));
+  }
+
+  /**
+   * "All vendors": one bill payment per vendor, saved one after another (each is a payment of its
+   * own, as in QuickBooks). A refused one stops the run: the vendors paid before it stay paid and
+   * leave the list, it and the vendors after it stay ticked, and its Fix buttons save that
+   * vendor's payment (Pay again for the rest).
+   */
+  async function payEachVendor() {
+    const queued = method === 'check' && toPrint;
+    const bodies: BillPaymentBody[] = groupByVendor(selected).map((group, i) => {
+      const applications = group.items
+        .filter((b) => num(rows[b.id].payAmount) > 0)
+        .map((b) => ({
+          billId: b.id,
+          amountApplied: num(rows[b.id].payAmount).toFixed(2),
+          discountTaken: num(rows[b.id].discount) > 0 ? num(rows[b.id].discount).toFixed(2) : undefined,
+        }));
+      return {
+        vendorId: group.vendorId,
+        date,
+        method,
+        reference: queued ? undefined : referenceForVendorPayment(i, { method, toPrint, reference }),
+        toPrint: queued,
+        paymentAccountId: paymentAccountId || undefined,
+        discountAccountId: applications.some((a) => a.discountTaken) ? discountAccountId : undefined,
+        applications,
+        journalItems: [],
+        vendorCredits: [],
+        journalCredits: [],
+        journalOffsets: [],
+      };
+    });
+    setSubmitting(true);
+    let paidVendors = 0;
+    let paidBills = 0;
+    let cash = 0;
+    try {
+      for (const body of bodies) {
+        try {
+          await api.post('/api/bill-payments', body);
+        } catch (err) {
+          payFixer.report(err, {
+            payload: body,
+            resubmit: sendVendorPayment,
+            applyToForm: applyPayFix,
+            fallback: `Failed to pay ${vendorNameOf(String(body.vendorId))}.`,
+          });
+          break;
+        }
+        paidVendors += 1;
+        paidBills += body.applications.length;
+        cash += body.applications.reduce((sum, a) => sum + num(a.amountApplied), 0);
+        clearPaidRows(body);
+      }
+      if (paidVendors === bodies.length) payFixer.clear();
+      if (paidVendors > 0) {
+        // The number typed went on the first check: the next Pay starts from the account's next number.
+        setReference('');
+        toast(
+          `Paid ${paidBills} bill${paidBills !== 1 ? 's' : ''} to ${paidVendors} vendor${paidVendors !== 1 ? 's' : ''} — ${formatCurrency(cash.toFixed(2))}` +
+            (paidVendors < bodies.length ? `. ${vendorNameOf(String(bodies[paidVendors].vendorId))} and any vendors after it were not paid.` : '.'),
+          paidVendors < bodies.length ? 'info' : 'success',
+        );
+        await loadVendorData(ALL_VENDORS, true);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  /** Save one vendor's payment from "All vendors" (the Fix buttons of a refused one). Throws on failure. */
+  async function sendVendorPayment(body: BillPaymentBody) {
+    await api.post('/api/bill-payments', body);
+    payFixer.clear();
+    clearPaidRows(body);
+    setReference('');
+    const cash = body.applications.reduce((sum, a) => sum + num(a.amountApplied), 0);
+    toast(`Paid ${vendorNameOf(String(body.vendorId))} — ${formatCurrency(cash.toFixed(2))}.`, 'success');
+    await loadVendorData(ALL_VENDORS, true);
+  }
+
   /** Copy a fix's changes (request-body paths) back onto the Pay Bills rows and fields. */
   function applyPayFix(patched: BillPaymentBody, fix: ErrorFix) {
     for (const op of fix.patch ?? []) {
@@ -601,6 +725,10 @@ export default function PayBillsPage() {
 
   async function saveEditPayment() {
     if (!editPay || editReadOnly) return;
+    if (Object.values(editAmounts).some(notAmount)) {
+      toast('An amount is not a number.', 'danger');
+      return;
+    }
     const applications = Object.entries(editAmounts)
       .filter(([, v]) => num(v) > 0)
       .map(([billId, v]) => ({ billId, amountApplied: num(v).toFixed(2) }));
@@ -707,6 +835,7 @@ export default function PayBillsPage() {
             <Label htmlFor="pb-vendor" required>Vendor <Help term="ap" side="bottom" /></Label>
             <Select id="pb-vendor" value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
               <option value="">Select vendor…</option>
+              <option value={ALL_VENDORS}>All vendors (one payment each)</option>
               {vendors.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.displayName}
@@ -767,6 +896,11 @@ export default function PayBillsPage() {
                 To be printed (number assigned in Print Checks)
               </label>
             )}
+            {allVendors && method === 'check' && !toPrint && (
+              <p className="mt-1 text-xs text-navy/50" data-all-vendors-numbering>
+                Each vendor gets its own check: the first takes the number typed here, the others the account&apos;s next numbers.
+              </p>
+            )}
           </div>
           {billCurrency && (
             <div className="lg:col-span-2">
@@ -801,14 +935,21 @@ export default function PayBillsPage() {
             </Select>
           </div>
           <div className="lg:col-span-2 flex items-end">
-            <div className="rounded-lg bg-navy/5 px-4 py-2 w-full">
-              <p className="text-xs text-navy/50">Vendor credits available</p>
-              <p
-                className={`text-sm font-bold tabular-nums ${creditOverdrawn ? 'text-red-600' : 'text-navy'}`}
-              >
-                {formatCurrency(availableCredit.toFixed(2))}
+            {allVendors ? (
+              <p className="rounded-lg bg-navy/5 px-4 py-2 w-full text-xs text-navy/60" data-all-vendors-note>
+                One payment is written for each vendor. To use a vendor&apos;s credits or pay its General Journal
+                amounts, pick that vendor.
               </p>
-            </div>
+            ) : (
+              <div className="rounded-lg bg-navy/5 px-4 py-2 w-full">
+                <p className="text-xs text-navy/50">Vendor credits available</p>
+                <p
+                  className={`text-sm font-bold tabular-nums ${creditOverdrawn ? 'text-red-600' : 'text-navy'}`}
+                >
+                  {formatCurrency(availableCredit.toFixed(2))}
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </Card>
@@ -834,7 +975,7 @@ export default function PayBillsPage() {
           <EmptyState
             icon={HandCoins}
             title="Select a vendor"
-            message="Choose a vendor above to see the bills you owe them. Only bills entered with Enter Bills appear here."
+            message="Choose a vendor above to see the bills you owe them, or All vendors to see every vendor's open bills. Only bills entered with Enter Bills appear here."
           />
         ) : loadingBills ? (
           <div className="p-12 flex items-center justify-center gap-2 text-navy/40 text-sm">
@@ -844,7 +985,11 @@ export default function PayBillsPage() {
           <EmptyState
             icon={HandCoins}
             title="No open bills"
-            message="Nothing is owed to this vendor. To pay for something without a bill, use Write Checks."
+            message={
+              allVendors
+                ? 'No vendor has an open bill. To pay for something without a bill, use Write Checks.'
+                : 'Nothing is owed to this vendor. To pay for something without a bill, use Write Checks.'
+            }
           />
         ) : bills.length === 0 ? (
           <p className="px-4 py-3 text-sm text-navy/50">No open bills — only General Journal amounts below.</p>
@@ -853,6 +998,7 @@ export default function PayBillsPage() {
             <thead>
               <tr>
                 <Th className="w-10" />
+                {allVendors && <Th>Vendor</Th>}
                 <Th>Bill #</Th>
                 <Th>Due Date</Th>
                 <Th numeric>Balance Due</Th>
@@ -865,18 +1011,23 @@ export default function PayBillsPage() {
             <tbody>
               {bills.map((bill) => {
                 const row = rows[bill.id] ?? emptyRow();
-                const err = rowError(bill);
+                const locked = lockedHere(bill);
+                const err = locked
+                  ? `In ${bill.currency}: pick this vendor to pay it`
+                  : rowError(bill);
                 return (
                   <Tr key={bill.id} className={row.checked ? 'bg-electric/5' : undefined}>
                     <Td>
                       <input
                         type="checkbox"
                         checked={row.checked}
+                        disabled={locked && !row.checked}
                         onChange={() => toggleBill(bill)}
                         className="accent-electric"
                         aria-label={`Select bill ${bill.billNumber ?? bill.id}`}
                       />
                     </Td>
+                    {allVendors && <Td className="text-sm">{bill.vendorName ?? vendorNameOf(bill.vendorId)}</Td>}
                     <Td className="font-mono text-sm">
                       {bill.billNumber ?? <span className="text-navy/30 italic">—</span>}
                       {bill.status === 'partial' && (
@@ -887,7 +1038,7 @@ export default function PayBillsPage() {
                     </Td>
                     <Td className={dueTone(bill.dueDate)}>
                       {bill.dueDate ? formatDate(bill.dueDate, 'MMM d, yyyy') : '—'}
-                      {bill.discountAvailable && (
+                      {bill.discountAvailable && !locked && (
                         <div className="text-xs font-normal text-emerald-700">
                           {bill.discountPercent}% off until{' '}
                           {bill.discountDate ? formatDate(bill.discountDate, 'MMM d') : ''}{' '}
@@ -909,11 +1060,9 @@ export default function PayBillsPage() {
                       {bill.currency && <span className="ml-1 text-xs font-normal text-navy/50">{bill.currency}</span>}
                     </Td>
                     <Td numeric>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <AmountInput
                         placeholder="0.00"
+                        aria-label={`Credit applied to bill ${bill.billNumber ?? bill.id}`}
                         className="w-28 text-right ml-auto"
                         disabled={!row.checked || availableCredit <= 0}
                         value={row.credit}
@@ -921,11 +1070,9 @@ export default function PayBillsPage() {
                       />
                     </Td>
                     <Td numeric>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <AmountInput
                         placeholder="0.00"
+                        aria-label={`Discount on bill ${bill.billNumber ?? bill.id}`}
                         className="w-28 text-right ml-auto"
                         disabled={!row.checked}
                         value={row.discount}
@@ -933,18 +1080,16 @@ export default function PayBillsPage() {
                       />
                     </Td>
                     <Td numeric>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <AmountInput
                         placeholder="0.00"
+                        aria-label={`Amount to pay on bill ${bill.billNumber ?? bill.id}`}
                         className="w-28 text-right ml-auto"
                         disabled={!row.checked}
                         value={row.payAmount}
                         onChange={(e) => patchRow(bill.id, { payAmount: e.target.value })}
                       />
                     </Td>
-                    <Td className="text-xs text-red-500">{err}</Td>
+                    <Td className={`text-xs ${locked ? 'text-navy/50' : 'text-red-500'}`}>{err}</Td>
                   </Tr>
                 );
               })}
@@ -983,10 +1128,7 @@ export default function PayBillsPage() {
                   {journalCredits.length > 0 && (
                     <Td numeric>
                       {/* P1: a General Journal vendor credit can be applied to a General Journal amount owed. */}
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <AmountInput
                         placeholder="0.00"
                         aria-label={`Credit applied to ${j.ref}`}
                         className="w-28 text-right ml-auto"
@@ -996,10 +1138,7 @@ export default function PayBillsPage() {
                     </Td>
                   )}
                   <Td numeric>
-                    <Input
-                      type="number"
-                      min="0"
-                      step="0.01"
+                    <AmountInput
                       placeholder="0.00"
                       aria-label={`Amount to pay on ${j.ref}`}
                       className="w-28 text-right ml-auto"
@@ -1155,10 +1294,8 @@ export default function PayBillsPage() {
                       (open now {formatCurrency(editBills[billId]?.balanceDue ?? '0')})
                     </span>
                   </span>
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
+                  <AmountInput
+                    aria-label={`Amount paid on bill ${editBills[billId]?.billNumber ?? billId}`}
                     className="w-32 text-right"
                     value={amt}
                     disabled={editReadOnly}
@@ -1208,6 +1345,7 @@ export default function PayBillsPage() {
               {journalItems.length > 0
                 ? `Pay ${selected.length + journalItems.length} Item${selected.length + journalItems.length !== 1 ? 's' : ''}`
                 : `Pay ${selected.length} Bill${selected.length !== 1 ? 's' : ''}`}
+              {allVendors && selectedVendorCount > 1 && ` (${selectedVendorCount} vendors)`}
             </Button>
           </div>
         </div>

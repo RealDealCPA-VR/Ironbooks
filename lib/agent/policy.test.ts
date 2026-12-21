@@ -61,6 +61,7 @@ import {
   policyProblems,
   presetBulkCap,
   presetForMode,
+  requestBaseClass,
   requestClasses,
   resolvePolicy,
   roleAllows,
@@ -1032,6 +1033,111 @@ describe('effectiveClass', () => {
       expect(d.needs.secrets).toEqual([]);
       expect(d.needs.grantable).toBe('no');
     }
+  });
+});
+
+describe('a request whose own input gives it a lesser class (Operation.classByInput)', () => {
+  // The Reconcile window's PATCH: ticking is prepare, completing a change (classes/banking.ts).
+  const recon = op({
+    id: 'reconciliations.update',
+    route: '/api/reconciliations/[id]',
+    method: 'PATCH',
+    rule: { area: 'accounting', action: 'modify' },
+    area: 'accounting',
+    action: 'modify',
+    class: 'change',
+    classByInput: { from: 'body', field: 'action', classes: { setClearedMany: 'prepare', complete: 'change' }, otherwise: 'change' },
+  });
+  const ticking = facts({ inputClass: 'prepare' });
+
+  it('is judged by that class: under "Ask for every change" ticking runs, completing asks', () => {
+    expect(requestClasses(recon, ticking)).toEqual(['prepare']);
+    expect(effectiveClass(recon, ticking)).toBe('prepare');
+    expect(run({ operation: recon, facts: ticking })).toMatchObject({ outcome: 'run', effectiveClass: 'prepare' });
+    expect(run({ operation: recon, facts: facts({ inputClass: 'change' }) })).toMatchObject({ outcome: 'ask', effectiveClass: 'change' });
+    expect(run({ operation: recon })).toMatchObject({ outcome: 'ask', effectiveClass: 'change' });
+    // The Admin's setting for that class holds, Never included.
+    const noPrepare = resolvePolicy('ask_every_change', [{ class: 'prepare', area: null, setting: 'never' }]);
+    expect(run({ operation: recon, facts: ticking, policy: noPrepare })).toMatchObject({ outcome: 'refuse', code: 'never', effectiveClass: 'prepare' });
+    const askPrepare = resolvePolicy('ask_every_change', [{ class: 'prepare', area: null, setting: 'ask' }]);
+    expect(run({ operation: recon, facts: ticking, policy: askPrepare })).toMatchObject({ outcome: 'ask', effectiveClass: 'prepare' });
+  });
+
+  it('never lowers past what the operation allows: not stricter than its own, not unclassified, not an unknown class', () => {
+    for (const inputClass of ['remove', 'admin', 'secret'] as const) {
+      expect(effectiveClass(recon, facts({ inputClass })), inputClass).toBe('change');
+    }
+    // read_sensitive ranks above change (it can never be Allow): never a way down.
+    expect(effectiveClass(recon, facts({ inputClass: 'read_sensitive' }))).toBe('change');
+    // A read operation's input may name a read class (its own rank or lower).
+    expect(effectiveClass(op({ class: 'read_sensitive' }), facts({ inputClass: 'read' }))).toBe('read');
+    expect(effectiveClass({ ...recon, classified: false }, ticking)).toBe('admin');
+    expect(effectiveClass({ ...recon, classified: false }, facts({ inputClass: 'read' }))).toBe('admin');
+    expect(effectiveClass(recon, facts({ inputClass: 'nonsense' as RiskClass }))).toBe('change');
+  });
+
+  it('a read the input names is a read, for an operation that is not one: the bridge runs it read-only by the same class', () => {
+    // The bank feed's suggestions: without ai=1 they are made on this computer (classes/banking.ts).
+    const sugg = op({
+      id: 'bank-transactions.suggestions',
+      route: '/api/bank-transactions/suggestions',
+      method: 'GET',
+      rule: { area: 'banking', action: 'view' },
+      area: 'banking',
+      action: 'view',
+      class: 'outside',
+      classByInput: { from: 'query', field: 'ai', classes: { '1': 'outside' }, otherwise: 'read' },
+    });
+    const local = facts({ inputClass: 'read' });
+    expect(requestClasses(sugg, local)).toEqual(['read']);
+    expect(effectiveClass(sugg, local)).toBe('read');
+    expect(requestBaseClass(sugg, 'read')).toBe('read');
+    expect(requestBaseClass(sugg, 'outside')).toBe('outside');
+    expect(requestBaseClass(sugg, undefined)).toBe('outside');
+    expect(requestBaseClass({ ...sugg, classified: false }, 'read')).toBe('admin');
+    for (const preset of ['read_only', 'ask_every_change', 'full_with_asks'] as const) {
+      expect(run({ operation: sugg, facts: local, policy: resolvePolicy(preset, []) }), preset).toMatchObject({ outcome: 'run', effectiveClass: 'read' });
+      expect(run({ operation: sugg, facts: facts({ inputClass: 'outside' }), policy: resolvePolicy(preset, []) }).outcome, preset).not.toBe('run');
+    }
+    // A read never needs two people, whatever the limit.
+    expect(needsTwoPerson({ twoPersonOver: '0.00' }, local, sugg)).toBe(false);
+    // The Admin's setting for reads holds.
+    const noReads = resolvePolicy('ask_every_change', [{ class: 'read', area: null, setting: 'never' }]);
+    expect(run({ operation: sugg, facts: local, policy: noReads })).toMatchObject({ outcome: 'refuse', code: 'never', effectiveClass: 'read' });
+    // The reconciliation's PATCH may now be lowered to a read too, should its table ever name one.
+    expect(effectiveClass(recon, facts({ inputClass: 'read' }))).toBe('read');
+  });
+
+  it('a fact still raises it: a confirm flag, a reveal or a closed period is the stricter question', () => {
+    expect(requestClasses(recon, facts({ inputClass: 'prepare', confirm: ['allowDuplicateNumber'] }))).toEqual(['prepare', 'enter']);
+    expect(requestClasses(recon, facts({ inputClass: 'prepare', confirm: ['allowReconciledEdit'] }))).toEqual(['prepare', 'period', 'enter']);
+    expect(effectiveClass(recon, facts({ inputClass: 'prepare', reveal: true }))).toBe('read_sensitive');
+    // Ticking an old reconciliation is prepare work: like a person, no closed-period right or password.
+    const old = facts({ inputClass: 'prepare', closedPeriod: true, date: '2025-12-31' });
+    expect(flagsNeeded(recon, old)).toEqual([]);
+    expect(run({ operation: recon, facts: old, access: BOOKKEEPER })).toMatchObject({ outcome: 'run', effectiveClass: 'prepare' });
+    // Completing one is closed-period work, as before.
+    expect(flagsNeeded(recon, facts({ inputClass: 'change', closedPeriod: true, date: '2025-12-31' }))).toEqual(['closedPeriod']);
+  });
+
+  it('standing permission is the operation\'s own: a grant covers the lesser work too, and only what the own class would', () => {
+    const policy = resolvePolicy('ask_every_change', [{ class: 'prepare', area: null, setting: 'ask' }]);
+    const g = [grant({ operation: 'reconciliations.update' })];
+    expect(grantCovers(g[0], recon, ticking, NOW)).toBe(true);
+    expect(grantCovers(g[0], recon, facts({ inputClass: 'change' }), NOW)).toBe(true);
+    expect(run({ operation: recon, facts: ticking, policy, grants: g })).toMatchObject({ outcome: 'run', grantId: 'g1' });
+    // Raised by a fact, it is a different question, lesser work or not.
+    expect(grantCovers(g[0], recon, facts({ inputClass: 'prepare', confirm: ['allowReconciledEdit'] }), NOW)).toBe(false);
+    expect(grantCovers(g[0], recon, facts({ inputClass: 'prepare', closedPeriod: true }), NOW)).toBe(false);
+    // An operation whose own class is never standing permission's is not covered through lesser work.
+    const removing = { ...recon, class: 'remove' as const, classByInput: { ...recon.classByInput!, otherwise: 'remove' as const } };
+    expect(grantCovers(g[0], removing, facts({ inputClass: 'change' }), NOW)).toBe(false);
+  });
+
+  it('the two-person amount: ticking moves no money, completing still counts as unknown', () => {
+    const withLimit = { twoPersonOver: '100.00' };
+    expect(needsTwoPerson(withLimit, ticking, recon)).toBe(false);
+    expect(needsTwoPerson(withLimit, facts({ inputClass: 'change' }), recon)).toBe(true);
   });
 });
 

@@ -9,19 +9,20 @@ import {
   linkHref,
   menuLabel,
   paletteDestinations,
-  searchPages,
   visibleNavGroups,
   type NavGroup,
   type NavMode,
   type PageSearchResult,
 } from '@/lib/nav';
+import { searchScreens } from '@/lib/screenSearch'; // the sidebar search box: pages and reports
+import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
 import { canDo, useMe } from '@/lib/usePermissions';
 import { refreshPreferences, usePreferences } from '@/lib/usePreferences';
 import { api } from '@/lib/client';
 import { Help } from '@/components/Help';
 import { pageHelpFor } from '@/lib/pageHelp';
 import type { Area } from '@/lib/permissions/model';
-import { blockingFeatureGate, featureHiddenPaths, multiCurrencyHiddenPaths } from '@/lib/preferences';
+import { blockingFeatureGate, featureHiddenPaths, multiCurrencyHiddenPaths, type CompanyPreferences, type FeatureKey } from '@/lib/preferences';
 import FeatureOff from './FeatureOff';
 import { NoAccess, pageBlocked, useActivityButtons } from './ActivityGuard';
 import AccountantCopyBanner from './AccountantCopyBanner';
@@ -70,6 +71,15 @@ interface CompanyFileBridge {
 function companyFileBridge(): CompanyFileBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as unknown as { bookkeeper?: { company?: CompanyFileBridge } }).bookkeeper?.company;
+}
+
+/** Desktop bridge for the application menus (electron/preload.js `chrome`). */
+interface ChromeMenuBridge {
+  setHiddenMenuPaths?: (paths: string[]) => Promise<unknown>;
+}
+function chromeMenuBridge(): ChromeMenuBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { bookkeeper?: { chrome?: ChromeMenuBridge } }).bookkeeper?.chrome;
 }
 
 /** Best-matching sidebar label for the current path (longest href prefix wins). */
@@ -438,19 +448,26 @@ function MenuModeToggle({
   );
 }
 
+/** The Report Center's cards, searched by name with the report catalog (as in the command bar). */
+const REPORT_CARDS = REPORT_CENTER_SECTIONS.flatMap((s) => s.cards);
+
 /**
  * Search box: finds any page by its name, its QuickBooks name or plain words ("pay a bill",
- * "record a sale"), limited to pages this person can open. Enter opens the top match.
+ * "record a sale"), and any report by its name (lib/screenSearch.ts), limited to what this person
+ * can open. Enter opens the top match.
  */
 function SidebarSearch({
   permissions,
   hiddenPaths,
+  company,
   idPrefix = 'ss',
   className = 'relative mx-1 mb-3 hidden lg:block',
   everything = false,
 }: {
   permissions: Partial<Record<Area, readonly string[]>> | null | undefined;
   hiddenPaths: ReadonlySet<string>;
+  /** The company's feature switches: a catalog report of a feature that is off is not offered. */
+  company: Partial<Pick<CompanyPreferences, FeatureKey>>;
   /** Keeps element ids unique when a second (narrow-window) copy is on the page. */
   idPrefix?: string;
   className?: string;
@@ -466,8 +483,8 @@ function SidebarSearch({
   const [active, setActive] = React.useState(0);
   const rootRef = React.useRef<HTMLDivElement>(null);
   const results: PageSearchResult[] = React.useMemo(
-    () => searchPages(q, { permissions, hiddenPaths, limit: 8 }),
-    [q, permissions, hiddenPaths],
+    () => searchScreens(q, { permissions, hiddenPaths, company, cards: REPORT_CARDS, limit: 8 }),
+    [q, permissions, hiddenPaths, company],
   );
 
   React.useEffect(() => {
@@ -688,6 +705,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       ]),
     [prefs.company, prefs.loaded, hasAgents],
   );
+  // The desktop app's own menus (Company … Lists, electron/menuRoutes.js) leave the same pages
+  // off, so a feature that is off is hidden from every menu, not only the sidebar.
+  const hiddenKey = [...hiddenPaths].sort().join('|');
+  React.useEffect(() => {
+    if (bare || !prefs.loaded) return;
+    void chromeMenuBridge()?.setHiddenMenuPaths?.(hiddenKey ? hiddenKey.split('|') : [])?.catch?.(() => {});
+  }, [bare, prefs.loaded, hiddenKey]);
   // Menu style (My Preferences > General > Menu style, or the switch in the sidebar). The last
   // choice is cached locally so the menu doesn't flicker while preferences load.
   const [localMode, setLocalMode] = React.useState<NavMode | null>(null);
@@ -819,7 +843,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {!rail && <MenuModeToggle mode={navMode} onChange={changeMode} />}
         {/* prefsperms A2: My Preferences > Search "Show the search box in the menu". */}
         {!rail && prefs.my.showSearchBox && (
-          <SidebarSearch permissions={me?.permissions} hiddenPaths={hiddenPaths} everything={prefs.my.searchDefault === 'everything'} />
+          <SidebarSearch permissions={me?.permissions} hiddenPaths={hiddenPaths} company={prefs.company} everything={prefs.my.searchDefault === 'everything'} />
         )}
         <nav
           aria-label={navMode === 'simple' ? 'Everyday tasks' : 'All menus'}
@@ -876,6 +900,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <SidebarSearch
               permissions={me?.permissions}
               hiddenPaths={hiddenPaths}
+              company={prefs.company}
               idPrefix="ts"
               className={rc('relative w-48 sm:w-64 lg:hidden')}
               everything={prefs.my.searchDefault === 'everything'}

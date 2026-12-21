@@ -4,7 +4,8 @@
  * open it, the recovery key) with a line on whether Windows encrypts the drive it is on, your
  * challenge question, and two-factor sign-in.
  * ?protect=1 (an Admin just signed in to an unprotected file) highlights the protection offer;
- * ?challenge=1 asks for a challenge question. ?next= continues afterwards.
+ * ?challenge=1 asks for a challenge question; ?challenge=slot asks to set it again when its answer
+ * can't open this protected company file yet. ?next= continues afterwards.
  */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -27,8 +28,9 @@ interface Me {
 
 
 export default function SecurityPage() {
-  // After sign-in, someone without a challenge question is sent here once (app/login).
-  const [prompt, setPrompt] = useState<{ next: string } | null>(null);
+  // After sign-in, someone without a challenge question is sent here once (app/login); `slot`:
+  // they have one, but in this protected company file its answer can't open the file yet.
+  const [prompt, setPrompt] = useState<{ next: string; slot: boolean } | null>(null);
   /** Two-factor setup asks for the current password first. */
   const [setupPassword, setSetupPassword] = useState('');
   const [protectPrompt, setProtectPrompt] = useState<{ next: string } | null>(null);
@@ -36,7 +38,8 @@ export default function SecurityPage() {
   const [recovered, setRecovered] = useState<{ left: number; next: string } | null>(null);
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    if (q.get('challenge') === '1') setPrompt({ next: safeNext(q.get('next')) });
+    const challenge = q.get('challenge');
+    if (challenge === '1' || challenge === 'slot') setPrompt({ next: safeNext(q.get('next')), slot: challenge === 'slot' });
     if (q.get('protect') === '1') setProtectPrompt({ next: safeNext(q.get('next')) });
     const r = q.get('recovered');
     if (r !== null) setRecovered({ left: Math.max(0, Number(r) || 0), next: safeNext(q.get('next')) });
@@ -181,7 +184,9 @@ export default function SecurityPage() {
       </div>
       <div className="mb-6">
         <ChallengeQuestionCard
+          key={prompt ? 'prompt' : 'page'}
           prompt={Boolean(prompt)}
+          slotMissing={Boolean(prompt?.slot)}
           onDone={prompt ? () => (window.location.href = prompt.next) : undefined}
         />
       </div>

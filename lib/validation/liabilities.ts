@@ -52,6 +52,12 @@ const payeeFields = {
   payeeName: zLenient(z.string().nullable()).describe('Name the check is made out to when no vendorId is given.'),
 };
 
+const overpaymentField = {
+  allowOverpayment: zLenient(z.boolean()).describe(
+    'Send true only after the app warned that this pays more than the liability account shows owed (the liability may already be paid), to record it anyway.',
+  ),
+};
+
 /** POST /api/pay-liabilities — pay payroll liabilities with a Liability Check. */
 export const payPayrollLiabilitiesSchema = z.object({
   type: z
@@ -66,6 +72,7 @@ export const payPayrollLiabilitiesSchema = z.object({
   paymentAccountId: z.string().min(1).describe('Id of the bank account the check is written from (chart of accounts).'),
   ...payeeFields,
   ...checkFields,
+  ...overpaymentField,
 });
 
 /**
@@ -91,6 +98,7 @@ export const payLiabilitiesByItemSchema = z.object({
     .describe('The payroll items paid and how much each; the check is for their total.'),
   ...payeeFields,
   ...checkFields,
+  ...overpaymentField,
 });
 
 /** POST /api/sales-tax/payments/:id — void a Sales Tax Payment check. */

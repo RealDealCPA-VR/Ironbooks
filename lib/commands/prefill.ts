@@ -11,7 +11,6 @@
  * pop up later. PURE apart from the injected Storage, so it is unit-testable.
  */
 import { z } from 'zod';
-import { FORM_KINDS } from './intent';
 
 /** Where each form lives. */
 export const PREFILL_PATHS = {
@@ -25,7 +24,11 @@ export const PREFILL_PATHS = {
   deposit: '/deposits',
 } as const;
 export type PrefillKind = keyof typeof PREFILL_PATHS;
-export const PREFILL_KINDS = Object.keys(PREFILL_PATHS) as PrefillKind[];
+/**
+ * The kinds a prefill may name: exactly the forms with a page above, so a hand-off can never
+ * name a form the command bar, Ctrl+U or a register split cannot navigate to.
+ */
+export const PREFILL_KINDS = Object.keys(PREFILL_PATHS) as [PrefillKind, ...PrefillKind[]];
 
 const zAmt = z.string().regex(/^\d{1,13}(\.\d{1,4})?$/);
 const zId = z.string().uuid();
@@ -46,7 +49,7 @@ export const prefillLineSchema = z.object({
 export type PrefillLine = z.infer<typeof prefillLineSchema>;
 
 export const formPrefillSchema = z.object({
-  kind: z.enum([...FORM_KINDS, 'reconcile', 'payment', 'deposit'] as [PrefillKind, ...PrefillKind[]]),
+  kind: z.enum(PREFILL_KINDS),
   customerId: zId.optional(),
   vendorId: zId.optional(),
   /** Free-text payee for a check when no vendor matched. */

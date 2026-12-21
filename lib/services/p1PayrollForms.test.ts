@@ -195,10 +195,11 @@ describe('P1 payroll forms — Form 941 and Form 940', () => {
     const ann2026 = await createEmployee(ctx, { firstName: 'Cal', lastName: 'Future', payType: 'salary', payRate: '50000' });
     await updateEmployee(ctx, ann2026.id, { address: { line1: '3 C St', state: 'CA' } });
     await runPaycheck(ctx, {
-      employeeId: ann2026.id, payDate: d('2026-02-01'), grossPay: '1000.00',
+      employeeId: ann2026.id, payDate: d('2031-02-01'), grossPay: '1000.00',
       taxes: [], employerTaxes: [{ kind: 'employer_contribution', name: 'Federal Unemployment (FUTA)', amount: '6.00' }],
     });
-    const f = await form940Data(ctx, { year: 2026 });
+    // A year whose list the Department of Labor has not announced (2026 is in the table now).
+    const f = await form940Data(ctx, { year: 2031 });
     expect(f.creditReduction.known).toBe(false);
     expect(f.creditReduction.total).toBe('0.00');
     expect(f.warnings.join(' ')).toMatch(/not published/);

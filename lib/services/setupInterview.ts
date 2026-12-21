@@ -88,6 +88,11 @@ export const setupInterviewSchema = z.object({
     .optional(),
   /** Opening balances (QB EasyStep "Add your bank accounts", customers' and vendors' balances). */
   openingBalances: openingBalancesSchema.optional(),
+  /** POST /api/company/setup-interview: true = answer what would be saved, save nothing. */
+  preview: z
+    .boolean()
+    .optional()
+    .describe('True to get the summary of what these answers would save (and the accounts they add) without saving anything.'),
 });
 export type SetupInterviewInput = z.infer<typeof setupInterviewSchema>;
 
@@ -128,39 +133,96 @@ async function saveRecord(ctx: ServiceContext, record: SetupInterviewRecord) {
   });
 }
 
+function parseAnswers(input: SetupInterviewInput) {
+  const parsed = setupInterviewSchema.safeParse(input);
+  if (!parsed.success) {
+    throw validation(parsed.error.issues.map((i) => i.message).join('; '));
+  }
+  return parsed;
+}
+
+/**
+ * The plan the interview applies to the ACTIVE company: buildSetupPlan, then what a re-run keeps
+ * as the company already chose it (pay period, default terms, purchase orders, the multiple
+ * currencies lock), with the summary saying so. The review screen shows this same plan
+ * (previewSetupInterview); built in the browser it listed settings the save then kept.
+ */
+async function planForCompany(ctx: ServiceContext, answers: InterviewAnswers) {
+  const existing = await listAccounts(ctx, { includeInactive: true });
+  const plan = buildSetupPlan(answers, existing);
+  // Turning payroll on again keeps a pay period / standard week the company already chose.
+  const current = ((await getCompany(ctx))?.settings ?? {}) as Record<string, unknown>;
+  for (const k of ['payrollPayPeriod', 'payrollStandardHours'] as const) {
+    if (current[k] !== undefined && current[k] !== null) delete plan.settings[k];
+  }
+  if (plan.settings.payrollEnabled === true && plan.settings.payrollPayPeriod === undefined) {
+    plan.summary = plan.summary.map((r) => (r.startsWith('Payroll: on') ? 'Payroll: on (your pay period is kept)' : r));
+  }
+
+  // Running the interview again must not undo what was since chosen in Preferences:
+  // - Default terms come from the business type on the first run only (or when the business
+  //   type is changed); after that they are the company's own choice.
+  // - Purchase orders and the overselling warning follow the inventory answer only when that
+  //   answer changes; with the same answer the switches stay as they are.
+  const ranBefore = (current[SETUP_INTERVIEW_KEY] as { status?: unknown } | undefined)?.status === 'done';
+  if (ranBefore && current.industry === plan.settings.industry) {
+    let keptOther = false;
+    for (const k of ['defaultCustomerTerms', 'defaultVendorTerms'] as const) {
+      if (typeof current[k] === 'string' && current[k]) {
+        if (current[k] !== plan.settings[k]) keptOther = true;
+        delete plan.settings[k];
+      }
+    }
+    if (keptOther) plan.summary.push('Default payment terms: kept as set in Preferences');
+  }
+  if (typeof current.inventoryEnabled === 'boolean' && current.inventoryEnabled === plan.settings.inventoryEnabled) {
+    for (const k of ['purchaseOrdersEnabled', 'negativeStockWarning'] as const) {
+      if (typeof current[k] !== 'boolean' || current[k] === plan.settings[k]) continue;
+      delete plan.settings[k];
+      if (k === 'purchaseOrdersEnabled') {
+        plan.summary = plan.summary.map((r) =>
+          r.startsWith('Purchase orders:') ? `Purchase orders: ${current[k] ? 'on' : 'off'} (kept as set in Preferences)` : r,
+        );
+      }
+    }
+  }
+
+  // A2 (gapsb): "No" to multiple currencies can't undo it once foreign-currency data exists
+  // (QB lock) — keep it on rather than failing the whole interview.
+  if (plan.settings.multiCurrencyEnabled === false && (await hasForeignCurrencyData(ctx.db, ctx.companyId, current))) {
+    delete plan.settings.multiCurrencyEnabled;
+    plan.summary = plan.summary.map((r) =>
+      r.startsWith('More than one currency:')
+        ? 'More than one currency: yes (kept on: this company already has foreign-currency records)'
+        : r,
+    );
+  }
+  return { plan, existing };
+}
+
+/**
+ * What "Finish setup" will save, for the review screen: the same plan applySetupInterview uses,
+ * read from the active company and changing nothing.
+ */
+export async function previewSetupInterview(
+  ctx: ServiceContext,
+  input: SetupInterviewInput,
+): Promise<Pick<SetupPlan, 'summary' | 'accounts'>> {
+  const parsed = parseAnswers(input);
+  const { plan } = await planForCompany(ctx, parsed.data as InterviewAnswers);
+  return { summary: plan.summary, accounts: plan.accounts };
+}
+
 /** Apply the interview answers to the active company. */
 export async function applySetupInterview(
   ctx: ServiceContext,
   input: SetupInterviewInput,
 ): Promise<SetupInterviewResult> {
-  const parsed = setupInterviewSchema.safeParse(input);
-  if (!parsed.success) {
-    throw validation(parsed.error.issues.map((i) => i.message).join('; '));
-  }
+  const parsed = parseAnswers(input);
   const answers = parsed.data as InterviewAnswers;
 
   return inTransaction(ctx, async (tx) => {
-    const existing = await listAccounts(tx, { includeInactive: true });
-    const plan = buildSetupPlan(answers, existing);
-    // Turning payroll on again keeps a pay period / standard week the company already chose.
-    const current = ((await getCompany(tx))?.settings ?? {}) as Record<string, unknown>;
-    for (const k of ['payrollPayPeriod', 'payrollStandardHours'] as const) {
-      if (current[k] !== undefined && current[k] !== null) delete plan.settings[k];
-    }
-    if (plan.settings.payrollEnabled === true && plan.settings.payrollPayPeriod === undefined) {
-      plan.summary = plan.summary.map((r) => (r.startsWith('Payroll: on') ? 'Payroll: on (your pay period is kept)' : r));
-    }
-
-    // A2 (gapsb): "No" to multiple currencies can't undo it once foreign-currency data exists
-    // (QB lock) — keep it on rather than failing the whole interview.
-    if (plan.settings.multiCurrencyEnabled === false && (await hasForeignCurrencyData(tx.db, tx.companyId, current))) {
-      delete plan.settings.multiCurrencyEnabled;
-      plan.summary = plan.summary.map((r) =>
-        r.startsWith('More than one currency:')
-          ? 'More than one currency: yes (kept on: this company already has foreign-currency records)'
-          : r,
-      );
-    }
+    const { plan, existing } = await planForCompany(tx, answers);
 
     // 1. Settings through the Preferences schema + updateCompany whitelist.
     const settings = companySettingsSchema.parse(plan.settings);

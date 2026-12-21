@@ -52,7 +52,8 @@ export const FIELD_META: Record<string, FieldMeta> = {
   requireAccountNumbers: { label: 'Require an account number on new accounts', help: 'When off, a new account left without a number gets the next free one.', type: 'bool', dependsOn: 'accountNumbersEnabled' },
   requireAccounts: { label: 'Require an account on every transaction line', type: 'bool', fixed: 'Always on: every line needs an account, so your books always balance and nothing lands in an unknown bucket.' },
   classTrackingEnabled: { label: 'Use class tracking', help: 'Tag transactions with a class (department, location, …) for reports by class.', type: 'bool' },
-  warnUnassignedClass: { label: 'Warn me when a transaction has no class', type: 'bool', dependsOn: 'classTrackingEnabled' },
+  // Gap audit F49-11: the forms that ask (lib/formPrefs.ts: classWarningApplies / confirmClassAssigned).
+  warnUnassignedClass: { label: 'Warn me when a transaction has no class', help: 'Asks before you save an invoice, sales receipt, credit memo, estimate, bill, check, vendor credit, purchase order or journal entry with no class.', type: 'bool', dependsOn: 'classTrackingEnabled' },
   autoAssignJeNumbers: { label: 'Automatically number journal entries', help: 'New journal entries get the next Entry No. You can still type your own.', type: 'bool' },
   warnPastDatesEnabled: { label: 'Warn if a transaction is dated in the past', type: 'bool' },
   warnPastDays: { label: 'More than this many days in the past', type: 'number', dependsOn: 'warnPastDatesEnabled' },
@@ -128,9 +129,8 @@ export const FIELD_META: Record<string, FieldMeta> = {
   bccMe: { label: 'Send me a copy (Bcc) of every form I email', type: 'bool' },
   // Spelling
   spellCheckEnabled: { label: 'Check spelling as I type (memos and descriptions)', help: 'Uses the spell checker built into your computer. Right-click a word for suggestions.', type: 'bool' },
-  spellIgnoreUppercase: { label: 'Ignore words in UPPERCASE', type: 'bool', dependsOn: 'spellCheckEnabled', help: "Note: the spell checker built into your computer decides this; Ironbooks cannot change it." },
-  spellIgnoreWithNumbers: { label: 'Ignore words with numbers', type: 'bool', dependsOn: 'spellCheckEnabled', help: "Note: the spell checker built into your computer decides this; Ironbooks cannot change it." },
-  spellIgnoreInternetAddresses: { label: 'Ignore internet addresses', type: 'bool', dependsOn: 'spellCheckEnabled', help: "Note: the spell checker built into your computer decides this; Ironbooks cannot change it." },
+  // No spellIgnore* switches: the computer's spell checker decides those words, so the Spelling
+  // tab says so in its note (lib/preferences.ts) instead of offering choices that do nothing.
   // Time & Expenses
   timeTrackingEnabled: { label: 'Track time', type: 'bool' },
   firstDayOfWeek: { label: 'First day of the work week', type: 'select', options: [['monday', 'Monday'], ['sunday', 'Sunday']], dependsOn: 'timeTrackingEnabled' },
@@ -147,7 +147,7 @@ export const FIELD_META: Record<string, FieldMeta> = {
   // Desktop View (prefsperms A2)
   startPage: { label: 'When I open a company file', help: '"Where I left off" opens the page you were on when you last closed the file or signed out.', type: 'select', options: [['home', 'Show the Home page'], ['last', 'Go back to where I left off']] },
   homeShowSalesReceipts: { label: 'Show Sales Receipts on the Home page', help: 'Only the Home page icon: Sales Receipts stay in the menus.', type: 'bool' },
-  homeShowStatements: { label: 'Show Statements and Statement Charges on the Home page', help: 'Only the Home page icons: statements stay in the menus.', type: 'bool' },
+  homeShowStatements: { label: 'Show Statements and Statement Charges on the Home page', help: 'Only the Home page icons: Statements stay in the Report Center and the Customers menu, Statement Charges on the Invoices page, and search finds both.', type: 'bool' },
   homeShowBills: { label: 'Show Enter Bills and Pay Bills on the Home page', help: 'Turn off if you pay as you go with checks and never enter bills. Bills stay in the menus.', type: 'bool' },
   // Integrated Applications (prefsperms A2)
   integratedAppsBlocked: { label: "Don't allow any applications to access this company file", help: 'Turns off everything below at once: only people signed in to Ironbooks can reach the file.', type: 'bool' },

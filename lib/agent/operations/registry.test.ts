@@ -564,8 +564,11 @@ describe('an operation whose route parses its body by hand', () => {
     expect(email?.bodySchema).toBeNull();
     expect(email?.bodyFields).toEqual(expect.arrayContaining(['customerId', 'what', 'to', 'invoiceIds']));
     expect(email?.bodyDoc).toMatch(/what: 'invoices' \| 'statement'/);
-    // A header whose fields follow on the next lines.
-    expect(operationById('finance-charges')?.bodyDoc).toMatch(/asOf .*customerIds .*settings/);
+    // A header whose fields follow on the next lines. Not one named route: each gets a schema in
+    // time (finance charges and condense did) and then has no bodyDoc.
+    const { allOperations } = await import('./registry');
+    const multiLine = allOperations().filter((o) => !o.bodySchema && /\{; \w+\??: .+; /.test(o.bodyDoc ?? ''));
+    expect(multiLine.map((o) => o.id)).not.toEqual([]);
     // An operation with a schema gets neither.
     const bill = operationById('bills.create');
     expect(bill?.bodySchema).not.toBeNull();

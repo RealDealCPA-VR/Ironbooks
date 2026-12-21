@@ -36,7 +36,7 @@ jobs:
   build:
     name: Typecheck and build
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -54,3 +54,19 @@ jobs:
         run: npm run typecheck
       - name: Production build
         run: npm run build
+      # The production server just built, end to end through its HTTP API (scripts/e2e.mjs): the
+      # first-run redirects, sign-up, a customer, an invoice paid in full and a report. The other
+      # end-to-end scripts, but for the crawl and the company file below, need the packaged app and
+      # are run by hand before tagging (RELEASING.md).
+      - name: End-to-end smoke (built server)
+        run: npm run test:e2e
+      # Every page and API route of the same server, with good and bad input (scripts/crawl.mjs,
+      # about three minutes on a fast computer): a server error, a hang, a dropped connection or a
+      # malformed answer fails the job.
+      - name: Crawl every page and API route (built server)
+        run: npm run test:crawl
+      # One company file opened on two workstations, each with its own server of this build
+      # (scripts/e2e-company-file.mjs, under a minute on a fast computer): lock, autosave,
+      # encryption, sign-in on the second workstation and the data carried over.
+      - name: End-to-end company file (built server)
+        run: npm run test:e2e:file

@@ -31,6 +31,8 @@ export interface CatalogActivity {
   description: string;
   /** Every right the activity has (View first). */
   actions: Right[];
+  /** What of it needs an Admin of every company in the file, whatever the role allows (lib/permissions/activities.ts). */
+  fileAdminNote?: string;
 }
 export interface CatalogArea {
   key: string;
@@ -197,6 +199,11 @@ export default function ActivityMatrix({
                       <td className="py-1.5 pl-10 pr-3">
                         <span className="text-navy">{a.label}</span>
                         <span className="block text-xs text-navy/40">{a.description}</span>
+                        {a.fileAdminNote && (
+                          <span className="block text-xs text-amber-700" data-file-admin-note={a.key}>
+                            {a.fileAdminNote}
+                          </span>
+                        )}
                       </td>
                       <td className="px-2 py-1.5">
                         {readOnly ? (

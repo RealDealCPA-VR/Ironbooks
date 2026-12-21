@@ -4,27 +4,21 @@
  * The client posts the already-rendered tabular report (columns + rows +
  * optional totals) and gets back a downloadable file:
  *   { format: 'xlsx' | 'pdf', filename, title, subtitle?, columns, rows,
- *     totals?, landscape? }
+ *     totals?, notes?, landscape? }
  *
  * One endpoint serves every report page — the ReportToolbar component builds
  * the payload from whatever table the page is currently showing, so Excel/PDF
  * exports always match the on-screen filters exactly.
+ *
+ * Who may: the Print right of the report named by `report` (a catalog key or the report's page),
+ * checked in lib/services/reportExport.ts; the route map lets any member in for that reason.
  */
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
-import { getCompany } from '@/lib/services/company';
-import { loadBrand } from '@/lib/services/branding';
 import { ServiceError } from '@/lib/services/_base';
-import { buildXlsx, type XlsxCell } from '@/lib/export/xlsx';
-import { buildReportPdf } from '@/lib/export/reportPdf';
+import { renderReportFile, reportFileName as safeFilename, requireReportExportAccess } from '@/lib/services/reportExport';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
 import { exportReportSchema } from '@/lib/validation/reports';
-
-/** Strip path separators / control chars so the filename is download-safe. */
-function safeFilename(name: string, ext: string): string {
-  const base = name.replace(/[\\/:*?"<>|\u0000-\u001F\u007F]/g, '-').trim() || 'report';
-  return base.endsWith(`.${ext}`) ? base : `${base}.${ext}`;
-}
 
 /**
  * Content-Disposition for a download. A header value must be Latin-1 (a ByteString): a name with
@@ -50,41 +44,13 @@ export async function POST(req: NextRequest) {
       );
     }
     const body = parsed.data;
+    requireReportExportAccess(ctx, body.report);
 
-    if (body.format === 'xlsx') {
-      const buffer = buildXlsx({
-        sheetName: body.title,
-        title: body.title,
-        subtitle: body.subtitle,
-        columns: body.columns,
-        rows: body.rows as XlsxCell[][],
-        totals: body.totals as XlsxCell[][] | undefined,
-      });
-      return new NextResponse(new Uint8Array(buffer), {
-        headers: {
-          'Content-Type':
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'Content-Disposition': attachment(body.filename, 'xlsx'),
-        },
-      });
-    }
-
-    const [company, brand] = await Promise.all([getCompany(ctx), loadBrand(ctx)]);
-    const bytes = await buildReportPdf({
-      brand,
-      title: body.title,
-      company: company?.name ?? undefined,
-      subtitle: body.subtitle,
-      columns: body.columns,
-      rows: body.rows,
-      totals: body.totals,
-      // Wide tables flip to landscape automatically unless the caller decides.
-      landscape: body.landscape ?? body.columns.length > 6,
-    });
-    return new NextResponse(new Uint8Array(bytes), {
+    const file = await renderReportFile(ctx, body);
+    return new NextResponse(new Uint8Array(file.bytes), {
       headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': attachment(body.filename, 'pdf'),
+        'Content-Type': file.contentType,
+        'Content-Disposition': attachment(body.filename, file.ext),
       },
     });
   } catch (err) {

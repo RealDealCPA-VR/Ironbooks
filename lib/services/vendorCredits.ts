@@ -518,6 +518,16 @@ async function restoreCreditStock(tx: ServiceContext, credit: typeof vendorCredi
 }
 
 /**
+ * The memo of the credit's A/P line, as registers and the reports' Memo column show it: its Ref.
+ * No. and vendor, like a bill's ("Bill #123 — Vendor", bills.ts billEntryDescription), never the
+ * credit's internal id.
+ */
+export function vendorCreditApMemo(refNumber: string | null | undefined, vendorName: string): string {
+  const ref = refNumber?.trim();
+  return `Vendor Credit${ref ? ` #${ref}` : ''} — ${vendorName}`;
+}
+
+/**
  * The credit's journal lines:
  *   Dr A/P                                   total (the credit's own control line)
  *   Cr each Expenses-tab line account        line amount (with Class)
@@ -526,7 +536,7 @@ async function restoreCreditStock(tx: ServiceContext, credit: typeof vendorCredi
  *   Cr other item's account                  line amount (non-inventory / service items)
  */
 function postingLinesFor(
-  creditId: string,
+  apMemo: string,
   apAccountId: string,
   cogsAccountId: string | null,
   prep: PreparedLine[],
@@ -534,7 +544,7 @@ function postingLinesFor(
   costs: Map<number, Decimal>,
 ): PostingLine[] {
   const out: PostingLine[] = [
-    { accountId: apAccountId, debit: toAmountString(total), memo: `Vendor credit ${creditId}`, controlLine: true },
+    { accountId: apAccountId, debit: toAmountString(total), memo: apMemo, controlLine: true },
   ];
   prep.forEach((l, i) => {
     const cost = costs.get(i);
@@ -655,7 +665,7 @@ export async function createVendorCredit(ctx: ServiceContext, input: CreateVendo
       description: `Vendor Credit — ${vendor.name}`,
       reference: input.refNumber?.trim() || null,
       sourceRef: `vendor_credit:${credit.id}`,
-      lines: postingLinesFor(credit.id, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs),
+      lines: postingLinesFor(vendorCreditApMemo(input.refNumber, vendor.name), apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs),
       ...vendorCreditEntryFx(fx),
     });
 
@@ -733,6 +743,7 @@ export async function updateVendorCredit(ctx: ServiceContext, id: string, input:
   const apAccountId = await resolveApAccount(ctx);
   const cogsAccountId = prep.some((l) => l.isInventory) ? await accountIdByCode(ctx, '5000') : null;
   const refNumber = input.refNumber?.trim() || null;
+  const apMemo = vendorCreditApMemo(refNumber, vendor.name);
 
   return inTransaction(ctx, async (tx) => {
     const [cur] = await tx.db.select().from(vendorCredits).where(eq(vendorCredits.id, id));
@@ -757,7 +768,7 @@ export async function updateVendorCredit(ctx: ServiceContext, id: string, input:
       plan = await planPostedEdit(tx, {
         entryId: cur.postedEntryId,
         date: input.date,
-        lines: postingLinesFor(id, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), new Map()),
+        lines: postingLinesFor(apMemo, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), new Map()),
         what: 'vendor credit',
         allowReconciledEdit: input.allowReconciledEdit,
       });
@@ -787,7 +798,7 @@ export async function updateVendorCredit(ctx: ServiceContext, id: string, input:
       await tx.db.insert(vendorCreditLines).values(lineRowsFor(id, prep, costs));
       await retitleEntry(tx, entryId, { description: `Vendor Credit — ${vendor.name}`, reference: refNumber });
       // The kept entry's line memos follow the edited line descriptions (register / report Memo column).
-      await syncLineMemos(tx, entryId, postingLinesFor(id, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs));
+      await syncLineMemos(tx, entryId, postingLinesFor(apMemo, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs));
     } else {
       const used = Money.of(cur.total).minus(Money.of(cur.unapplied));
       if (used.greaterThan(0) || Money.of(cur.refundedAmount).greaterThan(0)) {
@@ -806,7 +817,7 @@ export async function updateVendorCredit(ctx: ServiceContext, id: string, input:
         description: `Vendor Credit — ${vendor.name}`,
         reference: refNumber,
         sourceRef: `vendor_credit:${id}`,
-        lines: postingLinesFor(id, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs),
+        lines: postingLinesFor(apMemo, apAccountId, cogsAccountId, homePrep(prep, fx), Money.of(fx.homeTotal), costs),
         ...vendorCreditEntryFx(fx),
       });
       entryId = entry.id;

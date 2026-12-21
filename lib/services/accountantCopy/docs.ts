@@ -21,10 +21,9 @@ import {
   journalEntries,
   journalEntryLines,
   otherNames,
-  customers,
-  vendors,
 } from '@/lib/db/schema';
 import { Money, formatCurrency, toAmountString } from '@/lib/money';
+import { discountPercentOf } from '@/lib/invoiceLineMath';
 import { type ServiceContext, ServiceError, validation } from '../_base';
 import { billableSourceOf, createInvoice, getInvoice, postDraftInvoice, updateInvoice, voidInvoice, type CreateInvoiceInput } from '../invoices';
 import { createSalesReceipt, getSalesReceipt, updateSalesReceipt, voidSalesReceipt, type CreateSalesReceiptInput } from '../salesReceipts';
@@ -115,27 +114,8 @@ function invOf(l: P): P {
   return out;
 }
 
-/**
- * The percent an invoice's percent discount was entered as. Only the dollar amount is stored
- * (round2(subtotal × percent / 100), the percent itself rounded to 2 places), so this finds the
- * simplest percent — whole, then 1 decimal, then 2 — that gives back exactly that dollar amount
- * (null when none does; the invoice then travels as a dollar discount).
- */
-export function discountPercentOf(subtotal: unknown, discount: unknown): string | null {
-  const s = Money.of(String(subtotal ?? '0'));
-  const d = Money.of(String(discount ?? '0'));
-  if (!s.greaterThan(0) || !d.greaterThan(0)) return null;
-  const exact = d.dividedBy(s).times(100);
-  const gives = (p: ReturnType<typeof Money.of>) => Money.round2(Money.mul(s, Money.div(p, 100))).equals(d);
-  for (const places of [0, 1, 2]) {
-    const step = Money.of(1).dividedBy(10 ** places);
-    const mid = exact.toDecimalPlaces(places);
-    for (const p of [mid, mid.minus(step), mid.plus(step)]) {
-      if (p.greaterThan(0) && !p.greaterThan(100) && gives(p)) return p.toFixed(places);
-    }
-  }
-  return null;
-}
+// Re-exported: the accountant's copy tests and callers import it from here.
+export { discountPercentOf };
 
 async function lineRef(ctx: ServiceContext, lineId: string): Promise<LineRef> {
   const ref = await lineRefOf(ctx, lineId);
@@ -229,6 +209,8 @@ async function invoicePayload(ctx: ServiceContext, id: string): Promise<P> {
       // The billable cost / time the line bills (r5 sales): the import keeps the client's cost billed
       // even when the accountant re-priced and re-worded the line (content matching would miss it).
       billableSource: billableSourceOf(l.billableSource),
+      // 0107: the day the line's service was done.
+      serviceDate: iso(l.serviceDate),
       ...invOf(l as P),
       // What this file's COGS entry for the line cost (posted inventory lines only).
       ...(l.itemType === 'inventory' && costs.has(`cogs:${l.lineOrder}`) ? { cost: costs.get(`cogs:${l.lineOrder}`) } : {}),
@@ -291,6 +273,8 @@ async function creditMemoPayload(ctx: ServiceContext, id: string): Promise<P> {
     classId: r.classId ?? null,
     jobId: r.jobId ?? null,
     customerMessageId: r.customerMessageId ?? null,
+    // 0105: the customer's P.O. number.
+    poNumber: r.poNumber ?? null,
     total: toAmountString(r.total),
     lines: r.lines.map((l) => ({
       itemId: l.itemId,
@@ -500,6 +484,9 @@ async function estimatePayload(ctx: ServiceContext, id: string): Promise<P> {
     customerMessageId: r.customerMessageId ?? null,
     status: r.status,
     total: toAmountString(r.total),
+    // 0104: the estimate's sales rep and job.
+    salesRepId: r.salesRepId ?? null,
+    jobId: r.jobId ?? null,
     lines: r.lines.map((l) => ({
       id: l.id,
       itemId: l.itemId,
@@ -554,6 +541,11 @@ async function purchaseOrderPayload(ctx: ServiceContext, id: string): Promise<P>
     memo: r.memo,
     status: r.status,
     total: toAmountString(r.total),
+    shipTo: (r.shipTo as Record<string, string> | null) ?? null,
+    shipToCustomerId: r.shipToCustomerId ?? null,
+    // 0106: Ship Via and F.O.B.
+    shipVia: r.shipVia ?? null,
+    fob: r.fob ?? null,
     lines: r.lines.map((l) => ({
       id: l.id,
       itemId: l.itemId,
@@ -561,6 +553,9 @@ async function purchaseOrderPayload(ctx: ServiceContext, id: string): Promise<P>
       description: l.description,
       quantity: dec(l.quantity) ?? '1',
       rate: dec(l.rate) ?? '0',
+      customerId: l.customerId ?? null,
+      jobId: l.jobId ?? null,
+      classId: l.classId ?? null,
     })),
   };
 }
@@ -1001,7 +996,23 @@ export async function updateDoc(tx: ServiceContext, type: DocType, id: string, p
           }
         ).rows.map((r) => r.id),
       );
-      const lines = ((input.lines as P[]) ?? []).map((l) => ({ ...l, id: l.id && existing.has(l.id as string) ? l.id : null }));
+      let lines = ((input.lines as P[]) ?? []).map((l) => ({ ...l, id: l.id && existing.has(l.id as string) ? l.id : null }));
+      if (type === 'purchase_order') {
+        // A changes file made before purchase order lines carried their Customer:Job and Class has
+        // no such fields. The edit replaces every line, so a kept line keeps what the client's has.
+        const dims = (
+          (await tx.db.execute(
+            sql`SELECT id::text AS id, customer_id::text AS "customerId", job_id::text AS "jobId", class_id::text AS "classId"
+                FROM purchase_order_lines WHERE purchase_order_id = ${id}::uuid`,
+          )) as unknown as { rows: Array<{ id: string; customerId: string | null; jobId: string | null; classId: string | null }> }
+        ).rows;
+        const byId = new Map(dims.map((r) => [r.id, r]));
+        lines = lines.map((l) => {
+          const old = l.id ? byId.get(l.id as string) : undefined;
+          if (!old || 'customerId' in l || 'jobId' in l || 'classId' in l) return l;
+          return { ...l, customerId: old.customerId, jobId: old.jobId, classId: old.classId };
+        });
+      }
       if (type === 'sales_order') await updateSalesOrder(tx, id, asInput<CreateSalesOrderInput>({ ...input, lines }));
       else await updatePurchaseOrder(tx, id, asInput<CreatePurchaseOrderInput>({ ...input, lines }) as never);
       await setNonPostingStatus(tx, type, id, p.status as string);
@@ -1372,25 +1383,6 @@ export function idsIn(p: unknown, shape: Shape, out: Map<string, Set<string>> = 
       for (const id of base === 'ids' ? (v as string[]) : [v as string]) out.get(k)!.add(id);
     }
   }
-  return out;
-}
-
-/** Customer / vendor / other-name / employee display names, by id (company-scoped). */
-export async function partyNames(ctx: Pick<ServiceContext, 'db' | 'companyId'>, ids: string[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  if (!ids.length) return out;
-  for (const r of await ctx.db
-    .select({ id: customers.id, n: customers.displayName })
-    .from(customers)
-    .where(and(eq(customers.companyId, ctx.companyId), inArray(customers.id, ids)))) out.set(r.id, r.n);
-  for (const r of await ctx.db
-    .select({ id: vendors.id, n: vendors.displayName })
-    .from(vendors)
-    .where(and(eq(vendors.companyId, ctx.companyId), inArray(vendors.id, ids)))) out.set(r.id, r.n);
-  for (const r of await ctx.db
-    .select({ id: otherNames.id, n: otherNames.name })
-    .from(otherNames)
-    .where(and(eq(otherNames.companyId, ctx.companyId), inArray(otherNames.id, ids)))) out.set(r.id, r.n);
   return out;
 }
 

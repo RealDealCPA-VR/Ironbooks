@@ -12,6 +12,8 @@ import { getServerContext } from '@/lib/context';
 import { ServiceError } from '@/lib/services/_base';
 import { undoLastReconciliation } from '@/lib/services/reconcile';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
+import { bodyValidationError } from '@/lib/validation/helpers';
+import { undoReconciliationSchema } from '@/lib/validation/reconciliations';
 
 function errResponse(err: ServiceError): NextResponse {
   return NextResponse.json(
@@ -28,6 +30,10 @@ export async function POST(req: NextRequest) {
     if (!bankAccountId) {
       return NextResponse.json({ error: 'bankAccountId is required.' }, { status: 400 });
     }
+    // The body as agents read it described (lib/validation/reconciliations.ts). The check above
+    // answers first, so this refuses only an account id that is not text.
+    const checked = undoReconciliationSchema.safeParse(body);
+    if (!checked.success) throw bodyValidationError(checked.error);
     const undone = await undoLastReconciliation(ctx, bankAccountId, typeof expectStatementDate === 'string' ? expectStatementDate : null);
     return NextResponse.json(undone);
   } catch (err) {

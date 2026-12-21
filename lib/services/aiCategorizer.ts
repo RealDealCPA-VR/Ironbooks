@@ -44,7 +44,7 @@ import { autoPostBlockers } from './autoPostGuard';
 import { activeBankRules } from './bankRules';
 import { pickRule } from '@/lib/bankRules/core';
 import { glHistoryPatterns } from './historyPatterns';
-import { buildRouter, loadSettings, type BuildRouterOptions } from './aiSettings';
+import { buildRouter, loadAutoApplySettings, loadSettings, type BuildRouterOptions } from './aiSettings';
 import {
   NONE,
   emptyState,
@@ -343,8 +343,19 @@ export async function suggestBankCategories(
   ctx: ServiceContext,
   bankAccountId: string,
 ): Promise<{ suggestions: BankSuggestion[]; threshold: number; autoApplyEnabled: boolean; trainedOn: number }> {
+  return bankSuggestions(ctx, bankAccountId, loadSettings);
+}
+
+/** The auto-apply settings the suggestions need, and how they are read. */
+type AutoApplySettingsLoader = (ctx: ServiceContext) => Promise<{ autoApplyEnabled: boolean; autoApplyThreshold: string }>;
+
+async function bankSuggestions(
+  ctx: ServiceContext,
+  bankAccountId: string,
+  loadAutoApply: AutoApplySettingsLoader,
+): Promise<{ suggestions: BankSuggestion[]; threshold: number; autoApplyEnabled: boolean; trainedOn: number }> {
   const ba = await loadBankAccount(ctx, bankAccountId);
-  const settings = await loadSettings(ctx);
+  const settings = await loadAutoApply(ctx);
   const threshold = Number(settings.autoApplyThreshold);
   const { state } = await syncModel(ctx);
   const allowed = await activeAccountIds(ctx, [ba.accountId]);
@@ -366,7 +377,7 @@ export async function suggestBankCategories(
   // are NOW, so a rule made after the import is honored and a deleted one is not.
   const rules = await activeBankRules(ctx);
   const suggestions = txns.map((t): BankSuggestion => {
-    const rule = pickRule(rules, { description: t.description, payee: t.payee, amount: t.amount, bankAccountId: t.bankAccountId });
+    const rule = pickRule(rules, { description: t.description, payee: t.payee, bankPayee: t.bankPayee, amount: t.amount, bankAccountId: t.bankAccountId });
     const ruleAccount = rule ? rule.setAccountId ?? rule.splits?.[0]?.accountId ?? null : null;
     if (ruleAccount && allowed.has(ruleAccount)) {
       return { bankTransactionId: t.id, accountId: ruleAccount, confidence: 1, source: 'rule', alternatives: [], autoApplyEligible: false };
@@ -399,6 +410,158 @@ function round4(n: number): number {
 export interface AutoApplyResult {
   applied: { bankTransactionId: string; accountId: string; confidence: number; entryId: string }[];
   skipped: { bankTransactionId: string; reason: string }[];
+  /**
+   * The lines it posted, in order (the ids of `applied`). Named as the request's own list is, so an
+   * agent's records limit counts what a run really posted: the agent door reads the count of an
+   * auto-apply from this field of its rolled-back try and of its real run (the operation's
+   * countField, lib/agent/operations/classes/documents.ts), also when the request named no lines.
+   */
+  bankTransactionIds: string[];
+}
+
+export interface AutoApplyOptions {
+  /** Called after an import: only the lines of that import. */
+  fileImportId?: string;
+  /**
+   * Only these waiting lines (an agent's request names them, so the number of entries it can post
+   * is known before it runs and the agent's records limit holds). Each one still has to clear the
+   * threshold and the safety checks; a named line that does not is listed in `skipped` with why.
+   */
+  bankTransactionIds?: readonly string[];
+}
+
+/** What auto-apply would post, tried and rolled back: nothing is saved. */
+export interface AutoApplyPreview {
+  preview: true;
+  wouldApply: {
+    bankTransactionId: string;
+    accountId: string;
+    confidence: number;
+    date: Date;
+    /** The bank line's amount: positive money in, negative money out. */
+    amount: string;
+    description: string | null;
+  }[];
+  skipped: { bankTransactionId: string; reason: string }[];
+}
+
+interface AutoApplyPlan {
+  threshold: number;
+  toPost: (BankSuggestion & { accountId: string; date: Date; amount: string; description: string | null })[];
+  skipped: { bankTransactionId: string; reason: string }[];
+}
+
+/**
+ * The lines auto-apply posts, in the order it posts them, and the ones it leaves (with why). Reads
+ * only the auto-apply switch and threshold (aiSettings.ts loadAutoApplySettings), never the AI
+ * servers: the learned categorizer runs on this computer, so auto-apply sends nothing out.
+ */
+async function planAutoApply(ctx: ServiceContext, bankAccountId: string, opts: AutoApplyOptions): Promise<AutoApplyPlan> {
+  const settings = await loadAutoApplySettings(ctx);
+  if (!settings.autoApplyEnabled) {
+    throw new ServiceError('VALIDATION', 'Auto-apply is turned off. Turn it on under Company > AI & Automation.');
+  }
+  const threshold = Number(settings.autoApplyThreshold);
+  const { suggestions } = await bankSuggestions(ctx, bankAccountId, async () => settings);
+  const named = opts.bankTransactionIds ? new Set(opts.bankTransactionIds) : null;
+  const plan: AutoApplyPlan = { threshold, toPost: [], skipped: [] };
+
+  // A line the request named that auto-apply leaves says why, so a short list is never silently cut.
+  if (named) {
+    const byId = new Map(suggestions.map((s) => [s.bankTransactionId, s]));
+    for (const id of named) {
+      const s = byId.get(id);
+      let reason: string | null = null;
+      if (!s) reason = 'Not a line waiting for review in this bank account.';
+      else if (s.source === 'rule') reason = 'A bank rule covers this line: add it in Bank Review, or run the rules.';
+      else if (s.source !== 'model' || !s.accountId) reason = 'The learned categorizer has no suggestion for this line.';
+      else if (s.confidence < threshold) {
+        reason = `The learned categorizer is not sure enough (${(s.confidence * 100).toFixed(1)}%, below the ${(threshold * 100).toFixed(1)}% threshold).`;
+      }
+      if (reason) plan.skipped.push({ bankTransactionId: id, reason });
+    }
+  }
+
+  // Safety: the AI never posts a line that may already be in the books. Before anything posts:
+  //  - only the lines of this import, when called after one (never older lines left for review);
+  //  - never a line the AI posted before (an Unmatch is the person's "no" — it must stick);
+  //  - never a line dated on or before the last imported QuickBooks history (the cutover: those
+  //    transactions are already in the ledger from the GL import);
+  //  - never a line with a match candidate (an entered check, deposit or bill payment it should
+  //    MATCH, not duplicate) — Bank Review offers the match instead.
+  const candidates = suggestions.filter(
+    (s) => s.source === 'model' && s.accountId && s.confidence >= threshold && (!named || named.has(s.bankTransactionId)),
+  );
+  if (candidates.length === 0) return plan;
+  const ids = candidates.map((s) => s.bankTransactionId);
+  const lines = await ctx.db
+    .select({
+      id: bankTransactions.id,
+      date: bankTransactions.date,
+      amount: bankTransactions.amount,
+      description: bankTransactions.description,
+      fileImportId: bankTransactions.fileImportId,
+    })
+    .from(bankTransactions)
+    .where(and(eq(bankTransactions.companyId, ctx.companyId), inArray(bankTransactions.id, ids)));
+  const lineById = new Map(lines.map((l) => [l.id, l]));
+  // The same check every automatic posting path uses (lib/services/autoPostGuard.ts).
+  const blockers = await autoPostBlockers(ctx, bankAccountId, ids);
+
+  for (const s of candidates) {
+    const line = lineById.get(s.bankTransactionId);
+    if (!line) continue;
+    if (opts.fileImportId && line.fileImportId !== opts.fileImportId) continue;
+    const why = blockers.get(s.bankTransactionId) ?? null;
+    if (why) {
+      plan.skipped.push({ bankTransactionId: s.bankTransactionId, reason: why });
+      continue;
+    }
+    plan.toPost.push({ ...s, accountId: s.accountId!, date: line.date, amount: line.amount, description: line.description });
+  }
+  return plan;
+}
+
+/** Thrown to roll the preview's trial back; never leaves previewAutoApplyBankSuggestions. */
+class AutoApplyPreviewRollback extends Error {}
+
+/**
+ * What auto-apply would post now, posting nothing: each line is tried through the same
+ * categorize call, in a transaction that is then rolled back, so a line the real run would refuse
+ * (a closed period, a line someone just matched) is listed as skipped with the same reason.
+ */
+export async function previewAutoApplyBankSuggestions(
+  ctx: ServiceContext,
+  bankAccountId: string,
+  opts: Pick<AutoApplyOptions, 'bankTransactionIds'> = {},
+): Promise<AutoApplyPreview> {
+  const plan = await planAutoApply(ctx, bankAccountId, opts);
+  const result: AutoApplyPreview = { preview: true, wouldApply: [], skipped: [...plan.skipped] };
+  if (plan.toPost.length === 0) return result;
+  try {
+    await inTransaction(ctx, async (tx) => {
+      for (const s of plan.toPost) {
+        try {
+          // Each line on its own, as the real run posts it: one refusal does not stop the rest.
+          await inTransaction(tx, (inner) => categorize(inner, { bankTransactionId: s.bankTransactionId, accountId: s.accountId, source: 'ai' }));
+          result.wouldApply.push({
+            bankTransactionId: s.bankTransactionId,
+            accountId: s.accountId,
+            confidence: s.confidence,
+            date: s.date,
+            amount: s.amount,
+            description: s.description,
+          });
+        } catch (err) {
+          result.skipped.push({ bankTransactionId: s.bankTransactionId, reason: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      throw new AutoApplyPreviewRollback();
+    });
+  } catch (err) {
+    if (!(err instanceof AutoApplyPreviewRollback)) throw err;
+  }
+  return result;
 }
 
 /**
@@ -409,44 +572,12 @@ export interface AutoApplyResult {
 export async function autoApplyBankSuggestions(
   ctx: ServiceContext,
   bankAccountId: string,
-  opts: { fileImportId?: string } = {},
+  opts: AutoApplyOptions = {},
 ): Promise<AutoApplyResult> {
-  const settings = await loadSettings(ctx);
-  if (!settings.autoApplyEnabled) {
-    throw new ServiceError('VALIDATION', 'Auto-apply is turned off. Turn it on under Company > AI & Automation.');
-  }
-  const threshold = Number(settings.autoApplyThreshold);
-  const { suggestions } = await suggestBankCategories(ctx, bankAccountId);
-  const result: AutoApplyResult = { applied: [], skipped: [] };
+  const { threshold, toPost, skipped } = await planAutoApply(ctx, bankAccountId, opts);
+  const result: AutoApplyResult = { applied: [], skipped: [...skipped], bankTransactionIds: [] };
 
-  // Safety: the AI never posts a line that may already be in the books. Before anything posts:
-  //  - only the lines of this import, when called after one (never older lines left for review);
-  //  - never a line the AI posted before (an Unmatch is the person's "no" — it must stick);
-  //  - never a line dated on or before the last imported QuickBooks history (the cutover: those
-  //    transactions are already in the ledger from the GL import);
-  //  - never a line with a match candidate (an entered check, deposit or bill payment it should
-  //    MATCH, not duplicate) — Bank Review offers the match instead.
-  const candidates = suggestions.filter((s) => s.source === 'model' && s.accountId && s.confidence >= threshold);
-  if (candidates.length === 0) return result;
-  const ids = candidates.map((s) => s.bankTransactionId);
-  const lines = await ctx.db
-    .select({ id: bankTransactions.id, date: bankTransactions.date, fileImportId: bankTransactions.fileImportId })
-    .from(bankTransactions)
-    .where(and(eq(bankTransactions.companyId, ctx.companyId), inArray(bankTransactions.id, ids)));
-  const lineById = new Map(lines.map((l) => [l.id, l]));
-  // The same check every automatic posting path uses (lib/services/autoPostGuard.ts).
-  const blockers = await autoPostBlockers(ctx, bankAccountId, ids);
-
-  for (const s of suggestions) {
-    if (s.source !== 'model' || !s.accountId || s.confidence < threshold) continue;
-    const line = lineById.get(s.bankTransactionId);
-    if (!line) continue;
-    if (opts.fileImportId && line.fileImportId !== opts.fileImportId) continue;
-    const why = blockers.get(s.bankTransactionId) ?? null;
-    if (why) {
-      result.skipped.push({ bankTransactionId: s.bankTransactionId, reason: why });
-      continue;
-    }
+  for (const s of toPost) {
     try {
       const { entry } = await inTransaction(ctx, async (tx) => {
         const r = await categorize(tx, { bankTransactionId: s.bankTransactionId, accountId: s.accountId!, source: 'ai' });
@@ -467,6 +598,7 @@ export async function autoApplyBankSuggestions(
         return r;
       });
       result.applied.push({ bankTransactionId: s.bankTransactionId, accountId: s.accountId, confidence: s.confidence, entryId: entry.id });
+      result.bankTransactionIds.push(s.bankTransactionId);
     } catch (err) {
       result.skipped.push({ bankTransactionId: s.bankTransactionId, reason: err instanceof Error ? err.message : String(err) });
     }
@@ -827,4 +959,14 @@ export async function listAutoApplied(ctx: ServiceContext, limit = 50) {
     .where(eq(aiAutoApplied.companyId, ctx.companyId))
     .orderBy(desc(aiAutoApplied.createdAt))
     .limit(Math.min(Math.max(limit, 1), 500));
+}
+
+/** How many lines the AI has auto-applied in this company, all told (the same rows listAutoApplied lists). */
+export async function countAutoApplied(ctx: ServiceContext): Promise<number> {
+  const [row] = await ctx.db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(aiAutoApplied)
+    .innerJoin(journalEntries, eq(aiAutoApplied.journalEntryId, journalEntries.id))
+    .where(eq(aiAutoApplied.companyId, ctx.companyId));
+  return Number(row?.n ?? 0);
 }

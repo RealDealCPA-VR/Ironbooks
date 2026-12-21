@@ -45,6 +45,8 @@ import {
   lineNameAndClass,
   needsLabels,
   networkHost,
+  NOT_ON_FILE_NOTE,
+  notOnFileAddresses,
   notTriedNote,
   notTriedText,
   pathParts,
@@ -284,7 +286,10 @@ export function PathParts({ path, attr }: { path: string; attr: 'data-file-path'
   );
 }
 
-/** One thing that would leave the computer. The recipient's domain and the host stand out (plan 11.2). */
+/**
+ * One thing that would leave the computer. The recipient's domain and the host stand out, and an
+ * email address that is not on file for anyone in the company's lists is named (plan 11.2).
+ */
 export function EffectLine({ effect }: { effect: EffectPreview }) {
   const Icon = effect.kind === 'email' ? Mail : effect.kind === 'file' ? FileDown : effect.kind === 'print' ? Printer : Globe;
   const declared = isDeclaredEffect(effect);
@@ -295,6 +300,7 @@ export function EffectLine({ effect }: { effect: EffectPreview }) {
   const filePath = effect.kind === 'file' ? filePathOf(effect) : null;
   const replaces = effect.kind === 'file' && (effect.detail as Record<string, unknown> | undefined)?.replaces === true;
   const unusual = [...domains, ...replies, ...(host ? [host] : [])].some(isUnusualDomain);
+  const notOnFile = effect.kind === 'email' ? notOnFileAddresses(effect) : { shown: [], more: 0 };
   return (
     <li className="rounded-lg border border-slate-200 p-2 text-sm text-navy">
       <div className="flex items-start gap-2">
@@ -316,6 +322,19 @@ export function EffectLine({ effect }: { effect: EffectPreview }) {
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-6">
               <span className="text-xs text-navy/60">{domains.length ? 'Goes to' : 'No recipient is named.'}</span>
               <DomainChips domains={domains} attr="data-recipient-domain" />
+            </div>
+          )}
+          {notOnFile.shown.length > 0 && (
+            <div data-not-on-file="" className="mt-1.5 pl-6 text-xs font-semibold text-red-700">
+              <p>{NOT_ON_FILE_NOTE}</p>
+              <ul className="mt-0.5 space-y-0.5">
+                {notOnFile.shown.map((a) => (
+                  <li key={a} data-not-on-file-address="" className="break-all font-mono">
+                    {a}
+                  </li>
+                ))}
+              </ul>
+              {notOnFile.more > 0 && <p className="mt-0.5">and {notOnFile.more} more.</p>}
             </div>
           )}
           {replies.length > 0 && (

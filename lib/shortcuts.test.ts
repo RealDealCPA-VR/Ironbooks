@@ -1,6 +1,6 @@
 /**
  * Tests for lib/shortcuts.ts (QuickMath parser, QB date keys, shortcut tables)
- * and lib/nav-actions.ts (command-palette quick actions).
+ * and the command bar's quick actions (lib/commands/actions.ts).
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -11,7 +11,8 @@ import {
   GLOBAL_SHORTCUTS,
   isEditableTarget,
 } from './shortcuts';
-import { navActions, filterNavActions } from './nav-actions';
+import * as navActionsModule from './nav-actions';
+import { COMMAND_ACTIONS } from './commands/actions';
 import { paletteDestinations } from './nav';
 
 describe('evaluateAmountExpression (safe QuickMath parser)', () => {
@@ -228,7 +229,7 @@ describe('GLOBAL_SHORTCUTS table', () => {
     expect(find('d')?.href).toBeUndefined();
     // Make Deposits stays reachable from the menus and the command bar, on no shortcut.
     expect(GLOBAL_SHORTCUTS.some((s) => s.href?.startsWith('/deposits'))).toBe(false);
-    expect(navActions.some((a) => a.href.startsWith('/deposits'))).toBe(true);
+    expect(COMMAND_ACTIONS.some((a) => a.href.startsWith('/deposits'))).toBe(true);
   });
 
   it('every row has a description and a display combo', () => {
@@ -273,39 +274,26 @@ describe('isEditableTarget', () => {
   });
 });
 
-describe('nav-actions (command palette quick actions)', () => {
-  it('exposes the seven QB quick actions', () => {
-    expect(navActions.map((a) => a.label)).toEqual([
-      'New Invoice',
-      'Write Check',
-      'Receive Payment',
-      'Make Deposit',
-      'New Journal Entry',
-      'Reconcile',
-      'Run Payroll',
-    ]);
+describe('command bar quick actions (lib/commands/actions.ts)', () => {
+  // Gap audit F29-08: lib/nav-actions.ts kept an older action list (navActions / filterNavActions)
+  // that no screen used, with Run Payroll pointing at the Employees list. It is gone; the command
+  // bar's actions are COMMAND_ACTIONS only.
+  it('the old unused action list is gone from lib/nav-actions.ts', () => {
+    expect('navActions' in navActionsModule).toBe(false);
+    expect('filterNavActions' in navActionsModule).toBe(false);
   });
 
-  it('every action lands on a real page (path exists in nav)', () => {
+  it('Run payroll opens Pay Runs and Make Deposit opens a new deposit', () => {
+    expect(COMMAND_ACTIONS.find((a) => a.key === 'run-payroll')?.href).toBe('/pay-runs');
+    expect(COMMAND_ACTIONS.find((a) => a.key === 'record-deposit')?.href).toBe('/deposits?new=1');
+  });
+
+  it('every action that is not a report lands on a real page (path exists in nav)', () => {
     const paths = new Set(paletteDestinations.map((d) => d.href));
-    for (const a of navActions) {
+    for (const a of COMMAND_ACTIONS) {
       const pathOnly = a.href.split('?')[0];
+      if (pathOnly.startsWith('/reports/std/')) continue;
       expect(paths.has(pathOnly), `${a.label} -> ${pathOnly}`).toBe(true);
     }
-  });
-
-  it('create actions carry ?new=1 so pages can open their create modal', () => {
-    const creators = navActions.filter((a) => a.label !== 'Reconcile');
-    for (const a of creators) {
-      expect(a.href, a.label).toContain('?new=1');
-    }
-  });
-
-  it('filterNavActions matches labels and keywords, returns all on empty query', () => {
-    expect(filterNavActions('')).toHaveLength(navActions.length);
-    expect(filterNavActions('invoice').map((a) => a.label)).toContain('New Invoice');
-    expect(filterNavActions('check').map((a) => a.label)).toContain('Write Check');
-    expect(filterNavActions('paycheck').map((a) => a.label)).toContain('Run Payroll');
-    expect(filterNavActions('zzz-no-match')).toHaveLength(0);
   });
 });

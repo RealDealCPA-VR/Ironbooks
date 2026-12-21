@@ -7,10 +7,12 @@
  *    reconciliation that were changed afterwards (QB warns, then allows it — amount changed or
  *    moved off the account) or voided, with the reconciled amount, the type of change and its
  *    effect on the reconciled balance.
- * Both tables export to CSV like the other report pages.
+ * Both tables export to CSV like the other report pages. QuickZoom: a discrepancy's entry number
+ * (or a double-click on its row) opens the transaction's form, as on the standard reports.
  */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { CheckSquare } from 'lucide-react';
 import {
   Badge,
@@ -28,6 +30,7 @@ import { api, ApiError } from '@/lib/client';
 import { useReportNumbers } from '@/app/reports/_components/NumberFormatPanel';
 import { formatShortDate } from '@/lib/format';
 import { csvMinimal, withCsvBom } from '@/lib/csv';
+import { sourceFormHref } from '@/lib/reports/drilldown';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -122,6 +125,7 @@ function downloadCsv(csv: string, filename: string) {
 export default function ReconciliationReportsPage() {
   // Fonts & Numbers (the same remembered format as the standard reports).
   const nums = useReportNumbers();
+  const router = useRouter();
   const [sessions, setSessions] = useState<Reconciliation[]>([]);
   const [discrepancies, setDiscrepancies] = useState<DiscrepancyRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -312,10 +316,30 @@ export default function ReconciliationReportsPage() {
                 </thead>
                 <tbody>
                   {discrepancies.map((d, i) => (
-                    <Tr key={`${d.reconciliationId}-${d.journalEntryId}-${i}`} className="bg-red-50/50">
+                    <Tr
+                      key={`${d.reconciliationId}-${d.journalEntryId}-${i}`}
+                      className={`bg-red-50/50 ${d.journalEntryId ? 'cursor-pointer' : ''}`}
+                      // QuickZoom: the transaction's form (Back returns here).
+                      onDoubleClick={
+                        d.journalEntryId ? () => router.push(sourceFormHref(d.journalEntryId, '/reports/reconciliation')) : undefined
+                      }
+                      data-journal-entry={d.journalEntryId || undefined}
+                    >
                       <Td>{d.bankName}</Td>
                       <Td>{fmtDate(d.statementDate)}</Td>
-                      <Td className="tabular-nums text-navy/60">#{d.entryNumber}</Td>
+                      <Td className="tabular-nums text-navy/60">
+                        {d.journalEntryId ? (
+                          <Link
+                            href={sourceFormHref(d.journalEntryId, '/reports/reconciliation')}
+                            className="text-electric hover:underline"
+                            title="Open this transaction (QuickZoom)"
+                          >
+                            #{d.entryNumber}
+                          </Link>
+                        ) : (
+                          `#${d.entryNumber}`
+                        )}
+                      </Td>
                       <Td>{fmtDate(d.date)}</Td>
                       <Td className="max-w-xs truncate">{d.description}</Td>
                       <Td numeric>{d.reconciledAmount != null ? nums.money(d.reconciledAmount) : ''}</Td>

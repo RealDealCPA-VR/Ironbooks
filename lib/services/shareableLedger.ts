@@ -35,7 +35,7 @@ import { buildReportPdf } from '@/lib/export/reportPdf';
 import { notFound, type ServiceContext } from './_base';
 import { loadBrand } from './branding';
 import { balanceSheet, trialBalance } from './reports';
-import { endOfToday } from './reportEngine';
+import { endOfToday, ledgerTotalsByName, loadAccountMeta } from './reportEngine';
 import { generalLedger, lineMemoFor } from './journal';
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : '');
@@ -103,6 +103,18 @@ async function collect(ctx: ServiceContext): Promise<LedgerData> {
     .from(vendors)
     .where(eq(vendors.companyId, ctx.companyId))
     .orderBy(asc(vendors.displayName));
+  // What each customer owes and each vendor is owed, as the A/R and A/P ledgers have it (the same
+  // figures as the Customer and Vendor Centers). The stored balance columns are never maintained
+  // by the posting engine, so reading them printed 0.00 for everyone.
+  const custBalance = new Map<string, ReturnType<typeof Money.zero>>();
+  const vendBalance = new Map<string, ReturnType<typeof Money.zero>>();
+  const nameMeta = await loadAccountMeta(ctx);
+  for (const t of await ledgerTotalsByName(ctx, nameMeta, { sections: ['ar'] })) {
+    if (t.nameType === 'customer' && t.nameId) custBalance.set(t.nameId, (custBalance.get(t.nameId) ?? Money.zero()).plus(t.natural));
+  }
+  for (const t of await ledgerTotalsByName(ctx, nameMeta, { sections: ['ap'] })) {
+    if (t.nameType === 'vendor' && t.nameId) vendBalance.set(t.nameId, (vendBalance.get(t.nameId) ?? Money.zero()).plus(t.natural));
+  }
   // The customer / vendor named on a journal line (GL "Name" column).
   const lineById = new Map(lines.map(({ line }) => [line.id, line]));
   const custName = new Map(custRows.map((c) => [c.id, c.displayName]));
@@ -226,7 +238,7 @@ async function collect(ctx: ServiceContext): Promise<LedgerData> {
       ],
       rows: custRows.map((c) => [
         c.displayName, c.companyName ?? '', c.email ?? '', c.phone ?? '', addressLine(c.billingAddress),
-        c.terms ?? '', Money.of(c.balance).toFixed(2), c.isActive ? 'Yes' : 'No',
+        c.terms ?? '', (custBalance.get(c.id) ?? Money.zero()).toFixed(2), c.isActive ? 'Yes' : 'No',
       ]),
     },
     {
@@ -239,7 +251,7 @@ async function collect(ctx: ServiceContext): Promise<LedgerData> {
       // Tax ids are deliberately left out of a shareable copy.
       rows: vendRows.map((v) => [
         v.displayName, v.companyName ?? '', v.email ?? '', v.phone ?? '', addressLine(v.address),
-        v.terms ?? '', v.is1099 ? 'Yes' : 'No', Money.of(v.balance).toFixed(2), v.isActive ? 'Yes' : 'No',
+        v.terms ?? '', v.is1099 ? 'Yes' : 'No', (vendBalance.get(v.id) ?? Money.zero()).toFixed(2), v.isActive ? 'Yes' : 'No',
       ]),
     },
     {

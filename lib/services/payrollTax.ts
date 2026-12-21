@@ -61,10 +61,24 @@ export interface FederalTaxYear {
 
 /**
  * IRS / SSA figures by year. Sources: Rev. Proc. 2021-45 (2022), 2022-38 (2023), 2023-34 (2024), 2024-40 (2025),
- * 2025-32 (2026, incl. the 2025 reconciliation act's permanent brackets); Pub 15-T for each year;
- * SSA COLA fact sheets for the wage base (2022 $147,000 · 2023 $160,200 · 2024 $168,600 · 2025 $176,100 ·
- * 2026 $184,500). 2025 uses the standard deduction printed in the 2025 Pub 15-T (withholding
- * tables were not reissued mid-year).
+ * 2025-32 (2026, incl. the 2025 reconciliation act's permanent brackets), 2026-35 (2027); Pub 15-T
+ * for each year; SSA COLA fact sheets for the wage base (2022 $147,000 · 2023 $160,200 ·
+ * 2024 $168,600 · 2025 $176,100 · 2026 $184,500 · 2027 $192,300). 2025 uses the standard deduction
+ * printed in the 2025 Pub 15-T (withholding tables were not reissued mid-year).
+ *
+ * 2027: brackets and standard deduction are Rev. Proc. 2026-35, Tables 1 to 3 and section .15 (the
+ * head of household 35% bracket ends at $661,350, $25 below the single one). The allowance value
+ * and the Worksheet 1A line 1g amounts are those of the 2027 Pub 15-T as posted in December 2026,
+ * whose annual percentage-method table equals these brackets plus the standard deduction less
+ * line 1g (married $20,300, single $8,000, head of household $16,325 before any tax).
+ * Checked again on 2026-12-20 against the documents on the IRS site, all equal to the figures
+ * below: https://www.irs.gov/pub/irs-drop/rp-26-35.pdf (Tables 1 to 3, section .15), the final
+ * https://www.irs.gov/pub/irs-pdf/p15t.pdf "For use in 2027" (Worksheet 1A line 1g $12,900 /
+ * $8,600, $4,300 per allowance, the annual tables) and https://www.irs.gov/pub/irs-pdf/p15.pdf
+ * "For use in 2027" (Social Security wage base limit $192,300).
+ *
+ * Add the next year here when its Revenue Procedure and Pub 15-T are out (November / December);
+ * until then pay dates in that year use the latest table and every paycheck says so.
  */
 export const FEDERAL_TAX_YEARS: FederalTaxYear[] = [
   {
@@ -127,6 +141,18 @@ export const FEDERAL_TAX_YEARS: FederalTaxYear[] = [
     allowanceValue: 4300,
     legacyAdjustment: { married: 12900, other: 8600 },
   },
+  {
+    year: 2027,
+    ssWageBase: 192300,
+    bracketEdges: {
+      single: [12800, 52025, 109125, 208325, 264550, 661375],
+      married: [25600, 104050, 218250, 416650, 529100, 793650],
+      head_of_household: [18250, 69650, 109100, 208300, 264550, 661350],
+    },
+    standardDeduction: { single: 16600, married: 33200, head_of_household: 24925 },
+    allowanceValue: 4300,
+    legacyAdjustment: { married: 12900, other: 8600 },
+  },
 ];
 
 /**
@@ -157,16 +183,21 @@ export const FUTA_NET_RATE = '0.006';
  * loans lose part of the 5.4% credit, so employers there owe the extra rate on FUTA taxable wages
  * paid in that state (Form 940 line 11 / Schedule A).
  *
- * Source: U.S. Department of Labor, Employment & Training Administration, "FUTA Credit
- * Reductions" (oui.doleta.gov/unemploy/futa_credit.asp), and the IRS Schedule A (Form 940)
- * instructions for each year. The list for a year is announced in November of that year, so a
- * year missing here is unknown (not "none") — form940Data warns instead of assuming zero.
+ * Source: the IRS Schedule A (Form 940) for each year, page 2 ("Credit reduction states for
+ * <year>"), which prints the rates; the U.S. Department of Labor announces the list ("FUTA Credit
+ * Reductions", oui.doleta.gov/unemploy/futa_credit.asp). Every row below was read from that
+ * year's Schedule A, and checked again on 2026-12-20 against the IRS's own copies:
+ * https://www.irs.gov/pub/irs-prior/f940sa--2022.pdf, f940sa--2023.pdf, f940sa--2024.pdf,
+ * f940sa--2025.pdf (same folder) and https://www.irs.gov/pub/irs-pdf/f940sa.pdf (the 2026
+ * schedule: California 0.015 only). The list for a year is announced in November of that year, so a year missing
+ * here is unknown (not "none") — form940Data warns instead of assuming zero.
  */
 export const FUTA_CREDIT_REDUCTION: Record<number, Record<string, string>> = {
-  2022: { CA: '0.003', CT: '0.003', IL: '0.003', NY: '0.003', VI: '0.033' },
-  2023: { CA: '0.006', NY: '0.006', VI: '0.042' },
-  2024: { CA: '0.009', VI: '0.045' },
-  2025: { CA: '0.012' },
+  2022: { CA: '0.003', CT: '0.003', IL: '0.003', NY: '0.003', VI: '0.036' },
+  2023: { CA: '0.006', NY: '0.006', VI: '0.039' },
+  2024: { CA: '0.009', NY: '0.009', VI: '0.042' },
+  2025: { CA: '0.012', VI: '0.045' },
+  2026: { CA: '0.015' },
 };
 
 /** Credit reduction rates for a year, or null when the year's list is not known yet. */

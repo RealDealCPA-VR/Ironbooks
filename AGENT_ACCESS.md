@@ -67,10 +67,13 @@ Keep the token like a password. It works only on this computer, for this company
 the token can ask for everything the role allows. A person still has to say yes to whatever the
 preset makes the agent ask for, but the role decides what can be asked at all.
 
-**The Admin role.** An agent may be given the Admin role. It can then ask for anything an Admin
-can do: users and roles, backups, restoring, the company file and passwords. Every one of those
-requests still needs a person to say yes, and only an Admin can approve them. Choose it only if
-the agent needs that work.
+**The Admin role.** An agent may be given the Admin role. It can then ask for Admin work: users
+and roles, backups, restoring, the company file and passwords, wherever its settings say Ask for
+that work. The presets keep most of it on Never, so the agent is refused, not asked: "Ask for
+every change" has all of it on Never; "Trusted bookkeeper" asks only for company file work; only
+"Full, with asks" asks for all of it. Change a setting to Ask on the agent's page to open one up
+(it can never be Allow). Every one of those requests still needs a person to say yes, and only an
+Admin can approve them. Choose the role only if the agent needs that work.
 
 **A good start:** the Bookkeeper role and "Ask for every change". Approve what it asks for a
 while, then let it do more by itself, area by area, once you trust its work.
@@ -181,9 +184,9 @@ Every operation in Ironbooks belongs to one kind of work. The preset sets each k
 | --- | --- | --- | --- | --- | --- |
 | Read | Lists, registers, transactions and reports | Allow | Allow | Allow | Allow |
 | Read protected data | Full Social Security numbers, full account numbers, payroll detail | Never | Ask | Ask | Ask |
-| Prepare work | Work a person can throw away: drafts, notes, to-dos, starting a reconciliation, bringing statement lines into the bank feed | Never | Allow | Allow | Allow |
+| Prepare work | Work a person can throw away: drafts, notes, to-dos, starting a reconciliation, ticking its items, bringing statement lines into the bank feed | Never | Allow | Allow | Allow |
 | Enter new | New transactions and list entries: invoices, bills, estimates, customers, items | Never | Ask | Allow | Allow |
-| Change or void | Edit or void what is there, apply credits, tick and finish a reconciliation | Never | Ask | Allow | Allow |
+| Change or void | Edit or void what is there, apply credits, finish a reconciliation | Never | Ask | Allow | Allow |
 | Change many at once | One request that changes many records: batch invoicing, merging, accepting many bank lines | Never | Ask | Ask | Allow, at most 200 records a request |
 | Delete for good | Deleting, or anything else that cannot be undone | Never | Ask | Ask | Ask |
 | Closed-period work | Entering or changing on or before the closing date, or moving the closing date | Never | Ask | Ask | Ask |
@@ -255,14 +258,44 @@ The banking tools follow the same rules as everything else:
   **Enter new**, so it asks under "Ask for every change". The records limit, where one is set,
   still holds for the number of lines.
 - Posting the lines is its own step: categorizing or matching each line (**Enter new** and
-  **Change or void**), or posting every line the AI is sure of in one go, which always asks (it
-  counts as **Send outside this computer**, because it uses the app's AI services).
+  **Change or void**), or posting every line the learned categorizer is sure of in one go
+  (`ai.bank-suggestions.run`, action `auto-apply`). That counts as **Change many at once**: the
+  categorizer runs on this computer and nothing is sent out. The request may name the lines to post
+  (`bankTransactionIds`); then the records limit holds for them. Ironbooks tries every auto-apply
+  ahead of time and rolls the try back, as it does other changes: a dry run shows the entries it
+  would post, and before it runs or asks, the policy decides again on what the try posted. The
+  number of lines it posted counts for the records limit (with or without a list; more is
+  refused), and their total for the two-person amount: under it, it runs as **Change many at
+  once** allows; above it, two people approve, and the approval card shows the entries. The answer
+  lists the lines posted in `bankTransactionIds`. Action `auto-apply-preview` is the app's own
+  preview: it lists what auto-apply would post, trying each line and rolling it back, and counts as
+  **Prepare work**. Standing permission for it is that of **Send outside this computer** (only an
+  Admin gives it, for at most 30 minutes), because the same operation also asks the company's AI
+  about one line (action `llm`), which sends that line out. That action is never tried ahead (a
+  try would already send), so its amount counts as unknown.
+- Suggested accounts for the waiting lines (those `get_bank_feed` shows, and the operation
+  `bank-transactions.suggestions`) are a **Read** when they are made on this computer, from the
+  bank rules and the history: they run by themselves under every preset and save nothing. The
+  learned model's own opinion is left out of an agent's answer, because bringing it up to date
+  saves it.
+  Asking the company's AI model as well (`ai=1`) sends the unsure lines off this computer, so that
+  request counts as **Send outside this computer** and asks.
 - Starting a reconciliation is **Prepare work** and runs by itself under every preset but Read
   only.
-- Ticking items off, correcting the statement figures and finishing count as **Change or void**:
-  they ask under "Ask for every change" and run under "Trusted bookkeeper". A reconciliation is
+- Ticking items off and correcting the statement figures are **Prepare work** too: nothing reaches
+  the books, and unticking undoes it. Entering the fee and interest and finishing count as **Change
+  or void**: they ask under "Ask for every change" and run under "Trusted bookkeeper". All of these
+  are one operation (`reconciliations.update`), whose class is Change or void; the policy judges
+  each request by the step it asks for. When a request of it is put to a person, they approve it
+  as Change or void, and standing permission for it covers every step. A reconciliation is
   finished only when the difference is 0.00.
 - Cancelling a reconciliation and undoing the last one are **Delete for good**: they always ask.
+- The steps that change one bank feed line (categorize, match, undo a match, set aside) or one
+  reconciliation (tick items, correct the statement, enter the fee and interest, finish, cancel)
+  take the `updated_at` the agent read (`get_bank_feed`, `get_reconciliation`, `reconcile_status`)
+  as `expected_updated_at`. When someone changed that line or reconciliation since, the answer is
+  a conflict and nothing is changed. Undoing the last reconciliation names no reconciliation; it
+  takes the statement date the agent believes is the last one instead.
 
 ### Limits
 
@@ -311,7 +344,9 @@ Open a row to see its card:
    - the ledger entries it would post;
    - the record changes, each field before and after;
    - what would leave this computer: each email with every recipient and their domain in full, the
-     subject and attachments, files it would save and where, the printer;
+     subject and attachments, files it would save and where, the printer. An email address that is
+     not on file for any customer, vendor, employee or other name, nor the company's own, is named
+     in red with a warning to check it;
    - for a desktop action, the files and computers it touches, with whole paths;
    - the warnings the app would have asked a person about in the window;
    - for a delete, what would be lost.
@@ -446,6 +481,14 @@ The named tools never delete: they void. Deleting for good is a request like any
   request, never covered by standing permission. The person who approves needs the matching View
   right ("View sensitive payroll data" for SSNs, "View full bank / account numbers" for account
   numbers). When Ironbooks cannot tell which kind of value it is, only an Admin can approve it.
+- **One kind of value per reveal.** Each operation that can reveal names the one kind it shows
+  (`describe_operation` gives it as `reveal`: `ssn`, `payroll` or `account_numbers`), and only that
+  kind is shown in full. Where an answer can hold both kinds, the other stays masked even on an
+  approved reveal: a standard or memorized report (the Original values of the Voided/Deleted
+  Transactions Detail), an audit trail entry, the transaction log and a vendor's record reveal SSNs
+  and tax IDs, while the bank and account numbers in them stay "••••6789". The company's own bank
+  and card account numbers have a reveal of their own (the list of bank accounts). A filed document
+  (a download) cannot be masked at all, so whoever approves it needs both View rights.
 - **It goes to the agent's AI service.** The card says so: what an agent reads is sent to the AI
   service that runs it, as it is. Ironbooks does not know which service that is.
 - **Fifteen minutes.** After the approved run the agent can read that answer again for 15 minutes
@@ -540,7 +583,7 @@ file was first opened by this version. What changed is below.
 | Before | Now |
 | --- | --- |
 | **Read only** | The preset **Read only**: reads, changes nothing, asks for nothing. |
-| **Propose** | The preset **Ask for every change**: every kind of change asks, now including deleting, sending, printing and settings. Preparing work (drafts, starting a reconciliation, bringing statement lines into the feed) runs by itself. Ticking reconciliation items now asks. |
+| **Propose** | The preset **Ask for every change**: every kind of change asks, now including deleting, sending, printing and settings. Preparing work (drafts, starting a reconciliation, ticking its items, bringing statement lines into the feed) runs by itself; finishing a reconciliation asks. |
 | **Post** | The preset **Trusted bookkeeper**: enters and edits by itself; changing many at once, deleting, closed periods, sending, printing, settings and company-file work ask. Bringing statement lines into the feed runs by itself and only stages them: an agent's import never posts lines on its own. |
 | Proposals under **Ask AI > Waiting for your approval** | **Agent requests** (left menu, under Needs attention). Ask AI lists them under "Asked by agents" with a link, and approves only its own suggestions. Proposals waiting when the file was upgraded were copied into Agent requests. |
 | `list_my_proposals` | `list_my_requests`. The old name still answers, with the same requests. |
@@ -553,7 +596,7 @@ file was first opened by this version. What changed is below.
 
 ### The tools
 
-The connector offers 82 tools. Read its guide first: the resource `ironbooks://guide`, also the
+The connector offers 83 tools. Read its guide first: the resource `ironbooks://guide`, also the
 prompt `ironbooks_guide`.
 
 | Group | Tools |
@@ -565,7 +608,7 @@ prompt `ironbooks_guide`.
 | Bank statements and reconciling | `list_bank_accounts`, `get_bank_feed`, `import_statement_lines`, `categorize_bank_line`, `match_bank_line`, `unmatch_bank_line`, `exclude_bank_line`, `reconcile_status`, `get_reconciliation`, `start_reconciliation`, `mark_cleared`, `update_reconciliation_statement`, `add_statement_adjustments`, `finish_reconciliation`, `cancel_reconciliation`, `undo_last_reconciliation` |
 | Everything else | `find_operations`, `describe_operation`, `run_operation`: every operation a person can do in Ironbooks has an id (about 800, `lib/agent/operations/operation-ids.txt`). `find_operations` takes plain words and shows the best matches first, even when not every word appears. Where an operation has no full schema, `describe_operation` lists the fields it reads (`body_fields`) and its own description of the body (`body_described`). |
 | Requests | `wait_for_decision`, `list_my_requests` (`list_my_proposals` is its older name), `cancel_request`, `ask_for_permission` |
-| Files | `upload_file`, `attach_local_file`, `get_file`, `save_file` |
+| Files | `upload_file`, `attach_local_file`, `get_file`, `save_file`, `remove_file` |
 
 ### How a change goes
 
@@ -619,6 +662,15 @@ prompt `ironbooks_guide`.
   `get_file` gives you its content. A whole copy of the company file (a backup, or a portable copy
   without a password) is the exception: you cannot read it or use it in a request, only save it with
   `save_file`.
+- A staged file is 50 MB at most, whichever way it came. When an operation makes a larger file,
+  the answer is an error and you get no file, though work that cannot be undone may already have
+  run (a backup made this way is still listed in the backup history). To put a copy of the whole
+  company file in a folder at any size, ask for `shell.company.saveCopyAs` instead (File > Save
+  Copy As, approved by an Admin at the host): it writes the copy straight into the folder. For a
+  backup of any size, ask for `backups.run` (Back up now): it writes the backup straight into the
+  backup folder set on the Back Up & Restore page and lists it in the backup history. For anything
+  else, ask for less at a time, such as a shorter date range. The approval card of a backup or a
+  portable copy tells the person this limit before they approve it.
 - `save_file` writes a staged file into the company file's folder (unless that is your profile
   folder, Desktop, Documents or Downloads itself, or holds Ironbooks' own data), `Documents\Ironbooks`,
   its `Agent Outbox`, or a folder the Admin added. It is company-file work: an Admin approves it at
@@ -626,6 +678,12 @@ prompt `ironbooks_guide`.
   shortcut (.exe, .bat, .cmd, .ps1, .js, .lnk, .reg and the like).
 - Staged files are kept outside the company file and removed after 24 hours, and when the file
   closes.
+- One agent keeps at most 500 MB and 1,000 staged files at once, and 5 unfinished uploads. At a
+  limit, an upload is refused with how much room is left and when the oldest file goes.
+  `remove_file` removes one of the agent's own staged files by its file id, or stops one of its
+  unfinished uploads by its upload id, so the room is free at once. It touches only that agent's
+  copy (never anything in the books, never another agent's file) and asks nobody; a request still
+  waiting for a person that uses the file can no longer run once the file is gone.
 
 ### Three worked examples
 
@@ -686,9 +744,9 @@ full path of a request.
   through the door, and an Admin approves.
 - Every operation is the app's own route, run inside Ironbooks for the agent with the agent's
   access, so it meets exactly the checks a person's request meets. A dry run and the trial run behind
-  every approval card run inside a database transaction that is always rolled back. Emails, saved
-  files and print jobs are held until the real run has been saved, and never happen for a run that
-  failed.
+  every approval card run inside a database transaction that is always rolled back. Emails and saved
+  files are held until the real run has been saved, and never happen for a run that failed.
+  Printing is always a request of its own (`shell.print.file`, with a PDF the agent was given).
 - An approval only ever comes from a signed-in person's window. Desktop actions (open, switch,
   Save Copy As, restore, hosting, printing, saving a file) go to the desktop app with a one-time
   ticket made for that one approved request, which the desktop app checks before it does anything.

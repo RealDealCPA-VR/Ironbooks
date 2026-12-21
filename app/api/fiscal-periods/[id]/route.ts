@@ -1,9 +1,11 @@
 /**
- * PATCH /api/fiscal-periods/[id] — reopen a closed period so prior-dated entries can post again.
+ * PATCH  /api/fiscal-periods/[id] — reopen a closed period so prior-dated entries can post again.
+ * DELETE /api/fiscal-periods/[id] — remove a reopened (open) period from the list; a closed one
+ *                                   must be reopened first.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
-import { reopenPeriod } from '@/lib/services/fiscalPeriods';
+import { removePeriod, reopenPeriod } from '@/lib/services/fiscalPeriods';
 import { ServiceError } from '@/lib/services/_base';
 import { serviceErrorStatus } from '@/lib/routeErrors';
 
@@ -25,6 +27,16 @@ export async function PATCH(_req: NextRequest, { params }: RouteParams) {
     const { id } = await params;
     const ctx = await getServerContext();
     return NextResponse.json(await reopenPeriod(ctx, id));
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
+export async function DELETE(_req: NextRequest, { params }: RouteParams) {
+  try {
+    const { id } = await params;
+    const ctx = await getServerContext();
+    return NextResponse.json(await removePeriod(ctx, id));
   } catch (err) {
     return errorResponse(err);
   }

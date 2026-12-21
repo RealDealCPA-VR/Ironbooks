@@ -18,9 +18,10 @@
  * operation (lib/agent/operations/classes/banking.ts, and documents.ts for the import), exactly
  * as run_operation gets it for the same request: the class is the registry's, not this file's.
  * Starting a reconciliation is prepare work, and cancelling one or undoing the last one are
- * removals, which always ask. Ticking lines and correcting the statement go with finishing (one
- * request of the Reconcile window, classed by its riskiest work until the policy can class it by
- * body.action), and the classes of setting a line aside and of importing lines are the
+ * removals, which always ask. Ticking lines and correcting the statement are one request of the
+ * Reconcile window with finishing, but the policy judges each by its body.action
+ * (BANKING_CLASS_BY_INPUT): ticking and correcting are prepare work, finishing and the adjustments a
+ * change. The classes of setting a line aside and of importing lines are the
  * registry's to say; lib/agentTools.contract.test.ts holds the tools to run_operation's answer.
  *
  * Two actions do less than their route and keep their own run (`runs: 'own'`):
@@ -34,6 +35,13 @@
  *
  * Never from an agent through these: bank suggestions that would ask an AI service, automatic
  * posting of a whole feed, and paying a credit card balance from the reconcile window.
+ *
+ * Record locking (drizzle/0101): the actions that change one bank feed line or one reconciliation
+ * take the version the agent last read (expectedUpdatedAt: the line's or the reconciliation's
+ * updatedAt). It goes with the request to the route as x-expected-updated-at, and the route's
+ * withVersionCheck refuses with 409, changing nothing, when someone changed the record since, as
+ * lib/agent/catalog.ts does for edits and voids. Undo of the last reconciliation names no
+ * reconciliation; its own guard is expectStatementDate.
  */
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -41,6 +49,7 @@ import { reconciliations, bankAccounts } from '@/lib/db/schema';
 import { tieOut } from '@/lib/statements/parse';
 import { toDecimal, type MoneyInput } from '@/lib/money';
 import { type ServiceContext, notFound, validation } from '@/lib/services/_base';
+import { currentVersion, withVersionCheck } from '@/lib/services/concurrency';
 import { importTransactions, parseRows } from '@/lib/services/import';
 import { categorize, excludeTransaction, matchTransaction, restoreExcluded, unmatch } from '@/lib/services/bankCategorize';
 import { suggestForAccount } from '@/lib/services/bankSuggest';
@@ -73,6 +82,16 @@ const money = (v: unknown): string => {
 };
 const day = (v: unknown) => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === 'string' ? v.slice(0, 10) : null);
 
+/** The version of the line or reconciliation the agent last read (its updatedAt, as answered). */
+const expectedVersion = z
+  .string()
+  .datetime({ offset: true, message: 'must be the updated_at of the record as you last read it' })
+  .nullish();
+/** The version, as the door takes it (OperationInput.expectedUpdatedAt), when the agent sent one. */
+const versioned = (i: { expectedUpdatedAt?: string | null }) => (i.expectedUpdatedAt ? { expectedUpdatedAt: i.expectedUpdatedAt } : {});
+/** A version as the answers give it: the ISO time, or null. */
+const versionText = (v: unknown): string | null => (v instanceof Date ? v.toISOString() : typeof v === 'string' && v ? v : null);
+
 async function bankLabel(ctx: ServiceContext, bankAccountId: string): Promise<string> {
   const [row] = await ctx.db.select({ name: bankAccounts.bankName }).from(bankAccounts).where(and(eq(bankAccounts.id, bankAccountId), eq(bankAccounts.companyId, ctx.companyId)));
   return row?.name ?? 'a bank account';
@@ -89,10 +108,33 @@ async function reconciliationFor(ctx: ServiceContext, id: string) {
   return row;
 }
 
-const progressOf = (p: Any) => ({ reconciliation_id: p.reconciliationId, statement_balance: p.statementBalance, cleared_balance: p.clearedBalance, difference: p.difference });
+const progressOf = (p: Any) => ({
+  reconciliation_id: p.reconciliationId,
+  statement_balance: p.statementBalance,
+  cleared_balance: p.clearedBalance,
+  difference: p.difference,
+  ...(versionText(p?.updatedAt) ? { updated_at: versionText(p.updatedAt) } : {}),
+});
 
 /** What a reconciliation's route answers about the session itself (the row), in the action's words. */
-const sessionOf = (r: Any) => ({ reconciliation_id: r?.id ?? null, status: r?.status ?? null, statement_date: day(r?.statementDate), statement_balance: r?.statementBalance ?? null });
+const sessionOf = (r: Any) => ({
+  reconciliation_id: r?.id ?? null,
+  status: r?.status ?? null,
+  statement_date: day(r?.statementDate),
+  statement_balance: r?.statementBalance ?? null,
+  ...(versionText(r?.updatedAt) ? { updated_at: versionText(r.updatedAt) } : {}),
+});
+
+/** A bank feed line's version as the route answered it (the line itself, or `transaction` in it). */
+const lineVersion = (out: Any) => {
+  const v = versionText(out?.transaction?.updatedAt ?? out?.updatedAt);
+  return v ? { updated_at: v } : {};
+};
+
+/** Progress of a reconciliation with its version, for an action's own run. */
+async function progressWithVersion(ctx: ServiceContext, id: string) {
+  return progressOf({ ...(await getProgress(ctx, id)), updatedAt: await currentVersion(ctx, 'reconciliation', id) });
+}
 
 /** PATCH /api/reconciliations/[id], the Reconcile window's one request for work on a session. */
 const reconcilePatch = (id: string, body: Record<string, unknown>) => ({ params: { id }, body });
@@ -198,50 +240,57 @@ export const AGENT_BANKING_ACTIONS: AgentActionDef<Any>[] = [
     kind: 'write',
     route: { path: '/api/bank-transactions/categorize', method: 'POST' },
     schema: z
-      .object({ bankTransactionId: zUuid, accountId: zUuid, payee: z.string().trim().max(255).nullish(), memo: z.string().trim().max(500).nullish(), classId: zUuid.nullish() })
+      .object({ bankTransactionId: zUuid, accountId: zUuid, payee: z.string().trim().max(255).nullish(), memo: z.string().trim().max(500).nullish(), classId: zUuid.nullish(), expectedUpdatedAt: expectedVersion })
       .strict(),
     describe: (_ctx, i) => `Enter bank feed line ${i.bankTransactionId} to an account`,
-    request: (i) => ({ body: { bankTransactionId: i.bankTransactionId, accountId: i.accountId, payee: i.payee ?? null, memo: i.memo ?? null, classId: i.classId ?? null } }),
-    answer: (out: Any, i) => ({ bank_transaction_id: out?.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out?.entry?.id ?? null, date: day(out?.entry?.date) }),
+    request: (i) => ({ body: { bankTransactionId: i.bankTransactionId, accountId: i.accountId, payee: i.payee ?? null, memo: i.memo ?? null, classId: i.classId ?? null }, ...versioned(i) }),
+    answer: (out: Any, i) => ({ bank_transaction_id: out?.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out?.entry?.id ?? null, date: day(out?.entry?.date), ...lineVersion(out) }),
     run: async (ctx, i) => {
-      const out = await categorize(ctx, { bankTransactionId: i.bankTransactionId, accountId: i.accountId, payee: i.payee ?? null, memo: i.memo ?? null, classId: i.classId ?? null, source: 'user' });
-      return { bank_transaction_id: out.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out.entry?.id ?? null, date: day(out.entry?.date) };
+      const out = await withVersionCheck(ctx, 'bank_transaction', i.bankTransactionId, i.expectedUpdatedAt ?? null, (c) =>
+        categorize(c, { bankTransactionId: i.bankTransactionId, accountId: i.accountId, payee: i.payee ?? null, memo: i.memo ?? null, classId: i.classId ?? null, source: 'user' }),
+      );
+      return { bank_transaction_id: out.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out.entry?.id ?? null, date: day(out.entry?.date), ...lineVersion(out) };
     },
   },
   {
     name: 'match_bank_line',
     kind: 'write',
     route: { path: '/api/bank-transactions/match', method: 'POST' },
-    schema: z.object({ bankTransactionId: zUuid, journalEntryId: zUuid }).strict(),
+    schema: z.object({ bankTransactionId: zUuid, journalEntryId: zUuid, expectedUpdatedAt: expectedVersion }).strict(),
     describe: (_ctx, i) => `Match bank feed line ${i.bankTransactionId} to an entry already in the books`,
-    answer: (out: Any, i) => ({ bank_transaction_id: out?.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out?.entry?.id ?? i.journalEntryId }),
+    request: (i) => ({ body: { bankTransactionId: i.bankTransactionId, journalEntryId: i.journalEntryId }, ...versioned(i) }),
+    answer: (out: Any, i) => ({ bank_transaction_id: out?.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out?.entry?.id ?? i.journalEntryId, ...lineVersion(out) }),
     run: async (ctx, i) => {
-      const out = await matchTransaction(ctx, i.bankTransactionId, i.journalEntryId);
-      return { bank_transaction_id: out.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out.entry?.id ?? i.journalEntryId };
+      const out = await withVersionCheck(ctx, 'bank_transaction', i.bankTransactionId, i.expectedUpdatedAt ?? null, (c) => matchTransaction(c, i.bankTransactionId, i.journalEntryId));
+      return { bank_transaction_id: out.transaction?.id ?? i.bankTransactionId, matched: true, journal_entry_id: out.entry?.id ?? i.journalEntryId, ...lineVersion(out) };
     },
   },
   {
     name: 'unmatch_bank_line',
     kind: 'write',
     route: { path: '/api/bank-transactions/unmatch', method: 'POST' },
-    schema: z.object({ bankTransactionId: zUuid }).strict(),
+    schema: z.object({ bankTransactionId: zUuid, expectedUpdatedAt: expectedVersion }).strict(),
     describe: (_ctx, i) => `Undo the match of bank feed line ${i.bankTransactionId}`,
-    answer: (row: Any, i) => ({ bank_transaction_id: row?.id ?? i.bankTransactionId, matched: row?.matched === true }),
+    request: (i) => ({ body: { bankTransactionId: i.bankTransactionId }, ...versioned(i) }),
+    answer: (row: Any, i) => ({ bank_transaction_id: row?.id ?? i.bankTransactionId, matched: row?.matched === true, ...lineVersion(row) }),
     run: async (ctx, i) => {
-      const row = (await unmatch(ctx, i.bankTransactionId)) as Any;
-      return { bank_transaction_id: row?.id ?? i.bankTransactionId, matched: row?.matched === true };
+      const row = (await withVersionCheck(ctx, 'bank_transaction', i.bankTransactionId, i.expectedUpdatedAt ?? null, (c) => unmatch(c, i.bankTransactionId))) as Any;
+      return { bank_transaction_id: row?.id ?? i.bankTransactionId, matched: row?.matched === true, ...lineVersion(row) };
     },
   },
   {
     name: 'exclude_bank_line',
     kind: 'prepare',
     route: { path: '/api/bank-transactions/exclude', method: 'POST' },
-    schema: z.object({ bankTransactionId: zUuid, restore: z.boolean().optional() }).strict(),
+    schema: z.object({ bankTransactionId: zUuid, restore: z.boolean().optional(), expectedUpdatedAt: expectedVersion }).strict(),
     describe: (_ctx, i) => `${i.restore ? 'Put back' : 'Set aside'} bank feed line ${i.bankTransactionId}`,
-    answer: (row: Any, i) => ({ bank_transaction_id: row?.id ?? i.bankTransactionId, excluded: row?.excluded === true }),
+    request: (i) => ({ body: { bankTransactionId: i.bankTransactionId, ...(i.restore !== undefined ? { restore: i.restore } : {}) }, ...versioned(i) }),
+    answer: (row: Any, i) => ({ bank_transaction_id: row?.id ?? i.bankTransactionId, excluded: row?.excluded === true, ...lineVersion(row) }),
     run: async (ctx, i) => {
-      const row = (i.restore ? await restoreExcluded(ctx, i.bankTransactionId) : await excludeTransaction(ctx, i.bankTransactionId)) as Any;
-      return { bank_transaction_id: row?.id ?? i.bankTransactionId, excluded: row?.excluded === true };
+      const row = (await withVersionCheck(ctx, 'bank_transaction', i.bankTransactionId, i.expectedUpdatedAt ?? null, (c) =>
+        i.restore ? restoreExcluded(c, i.bankTransactionId) : excludeTransaction(c, i.bankTransactionId),
+      )) as Any;
+      return { bank_transaction_id: row?.id ?? i.bankTransactionId, excluded: row?.excluded === true, ...lineVersion(row) };
     },
   },
   {
@@ -260,20 +309,21 @@ export const AGENT_BANKING_ACTIONS: AgentActionDef<Any>[] = [
     },
     run: async (ctx, i) => {
       const row = await startReconciliation(ctx, { bankAccountId: i.bankAccountId, statementDate: i.statementDate, statementBalance: i.statementBalance });
-      return { ...progressOf(await getProgress(ctx, row.id)), statement_date: day(row.statementDate), status: row.status };
+      return { ...(await progressWithVersion(ctx, row.id)), statement_date: day(row.statementDate), status: row.status };
     },
   },
   {
     name: 'set_cleared',
     kind: 'prepare',
     route: { path: '/api/reconciliations/[id]', method: 'PATCH' },
-    schema: z.object({ reconciliationId: zUuid, journalEntryLineIds: z.array(zUuid).min(1).max(20000), isCleared: z.boolean() }).strict(),
+    schema: z.object({ reconciliationId: zUuid, journalEntryLineIds: z.array(zUuid).min(1).max(20000), isCleared: z.boolean(), expectedUpdatedAt: expectedVersion }).strict(),
     describe: (_ctx, i) => `${i.isCleared ? 'Mark' : 'Unmark'} ${i.journalEntryLineIds.length} line(s) as cleared`,
-    request: (i) => reconcilePatch(i.reconciliationId, { action: 'setClearedMany', journalEntryLineIds: i.journalEntryLineIds, isCleared: i.isCleared }),
+    request: (i) => ({ ...reconcilePatch(i.reconciliationId, { action: 'setClearedMany', journalEntryLineIds: i.journalEntryLineIds, isCleared: i.isCleared }), ...versioned(i) }),
     answer: (p) => progressOf(p),
     run: async (ctx, i) => {
       await reconciliationFor(ctx, i.reconciliationId);
-      return progressOf(await setClearedMany(ctx, i.reconciliationId, i.journalEntryLineIds, i.isCleared));
+      await withVersionCheck(ctx, 'reconciliation', i.reconciliationId, i.expectedUpdatedAt ?? null, (c) => setClearedMany(c, i.reconciliationId, i.journalEntryLineIds, i.isCleared));
+      return progressWithVersion(ctx, i.reconciliationId);
     },
   },
   {
@@ -281,21 +331,25 @@ export const AGENT_BANKING_ACTIONS: AgentActionDef<Any>[] = [
     kind: 'prepare',
     route: { path: '/api/reconciliations/[id]', method: 'PATCH' },
     schema: z
-      .object({ reconciliationId: zUuid, statementDate: zDay.optional(), statementBalance: zSigned.optional() })
+      .object({ reconciliationId: zUuid, statementDate: zDay.optional(), statementBalance: zSigned.optional(), expectedUpdatedAt: expectedVersion })
       .strict()
       .refine((v) => v.statementDate !== undefined || v.statementBalance !== undefined, 'Give the statement date, the statement balance, or both.'),
     describe: () => 'Correct the statement date or ending balance of a reconciliation',
-    request: (i) =>
-      reconcilePatch(i.reconciliationId, {
+    request: (i) => ({
+      ...reconcilePatch(i.reconciliationId, {
         action: 'updateStatement',
         ...(i.statementDate !== undefined ? { statementDate: i.statementDate } : {}),
         ...(i.statementBalance !== undefined ? { statementBalance: i.statementBalance } : {}),
       }),
+      ...versioned(i),
+    }),
     answer: (p) => progressOf(p),
     run: async (ctx, i) => {
       await reconciliationFor(ctx, i.reconciliationId);
-      await updateStatement(ctx, i.reconciliationId, { statementBalance: i.statementBalance, statementDate: i.statementDate });
-      return progressOf(await getProgress(ctx, i.reconciliationId));
+      await withVersionCheck(ctx, 'reconciliation', i.reconciliationId, i.expectedUpdatedAt ?? null, (c) =>
+        updateStatement(c, i.reconciliationId, { statementBalance: i.statementBalance, statementDate: i.statementDate }),
+      );
+      return progressWithVersion(ctx, i.reconciliationId);
     },
   },
   {
@@ -307,45 +361,49 @@ export const AGENT_BANKING_ACTIONS: AgentActionDef<Any>[] = [
         reconciliationId: zUuid,
         serviceCharge: z.object({ amount: zMoney, accountId: zUuid }).strict().nullish(),
         interestEarned: z.object({ amount: zMoney, accountId: zUuid }).strict().nullish(),
+        expectedUpdatedAt: expectedVersion,
       })
       .strict()
       .refine((v) => Boolean(v.serviceCharge || v.interestEarned), 'Give a service charge, interest earned, or both.'),
     describe: (_ctx, i) => `Enter the statement's ${[i.serviceCharge && `service charge ${money(i.serviceCharge.amount)}`, i.interestEarned && `interest ${money(i.interestEarned.amount)}`].filter(Boolean).join(' and ')}`,
-    request: (i) => reconcilePatch(i.reconciliationId, { action: 'adjustments', serviceCharge: i.serviceCharge ?? null, interestEarned: i.interestEarned ?? null }),
+    request: (i) => ({ ...reconcilePatch(i.reconciliationId, { action: 'adjustments', serviceCharge: i.serviceCharge ?? null, interestEarned: i.interestEarned ?? null }), ...versioned(i) }),
     answer: (p) => progressOf(p),
     run: async (ctx, i) => {
       await reconciliationFor(ctx, i.reconciliationId);
-      return progressOf(await addStatementAdjustments(ctx, i.reconciliationId, { serviceCharge: i.serviceCharge ?? null, interestEarned: i.interestEarned ?? null }));
+      await withVersionCheck(ctx, 'reconciliation', i.reconciliationId, i.expectedUpdatedAt ?? null, (c) =>
+        addStatementAdjustments(c, i.reconciliationId, { serviceCharge: i.serviceCharge ?? null, interestEarned: i.interestEarned ?? null }),
+      );
+      return progressWithVersion(ctx, i.reconciliationId);
     },
   },
   {
     name: 'finish_reconciliation',
     kind: 'write',
     route: { path: '/api/reconciliations/[id]', method: 'PATCH' },
-    schema: z.object({ reconciliationId: zUuid }).strict(),
+    schema: z.object({ reconciliationId: zUuid, expectedUpdatedAt: expectedVersion }).strict(),
     describe: async (ctx, i) => {
       const row = await reconciliationFor(ctx, i.reconciliationId);
       return `Finish reconciling ${await bankLabel(ctx, row.bankAccountId)} to the statement of ${day(row.statementDate)}`;
     },
     // Only at a difference of exactly 0.00 ("complete" without adjust). An agent never forces it
     // shut with an adjustment.
-    request: (i) => reconcilePatch(i.reconciliationId, { action: 'complete' }),
+    request: (i) => ({ ...reconcilePatch(i.reconciliationId, { action: 'complete' }), ...versioned(i) }),
     answer: (row) => sessionOf(row),
     run: async (ctx, i) => {
-      const row = await completeReconciliation(ctx, i.reconciliationId);
-      return { reconciliation_id: row.id, status: row.status, statement_date: day(row.statementDate), statement_balance: row.statementBalance };
+      const row = await withVersionCheck(ctx, 'reconciliation', i.reconciliationId, i.expectedUpdatedAt ?? null, (c) => completeReconciliation(c, i.reconciliationId));
+      return sessionOf({ ...row, updatedAt: await currentVersion(ctx, 'reconciliation', i.reconciliationId) });
     },
   },
   {
     name: 'cancel_reconciliation',
     kind: 'write',
     route: { path: '/api/reconciliations/[id]', method: 'DELETE' },
-    schema: z.object({ reconciliationId: zUuid }).strict(),
+    schema: z.object({ reconciliationId: zUuid, expectedUpdatedAt: expectedVersion }).strict(),
     describe: () => 'Cancel a reconciliation in progress (its cleared marks are dropped)',
-    request: (i) => ({ params: { id: i.reconciliationId } }),
+    request: (i) => ({ params: { id: i.reconciliationId }, ...versioned(i) }),
     answer: (_r, i) => ({ reconciliation_id: i.reconciliationId, cancelled: true }),
     run: async (ctx, i) => {
-      await cancelReconciliation(ctx, i.reconciliationId);
+      await withVersionCheck(ctx, 'reconciliation', i.reconciliationId, i.expectedUpdatedAt ?? null, (c) => cancelReconciliation(c, i.reconciliationId));
       return { reconciliation_id: i.reconciliationId, cancelled: true };
     },
   },

@@ -13,6 +13,7 @@
  *    account. Fixes:
  *      (a) linkSalesTaxLine — attribute the existing line to an agency as a payment, adjustment
  *          or collected tax (sales_tax_line_links; the posted line itself never changes);
+ *          listLinkedSalesTaxLines / unlinkSalesTaxLine list and take such links off again;
  *      (b) reclassifySalesTaxPayment — post a correcting entry Dr 2200 Sales Tax Payable / Cr the
  *          expense account, stamped "tax_agency:<id>", so the money counts as a tax payment.
  */
@@ -530,6 +531,73 @@ export async function unlinkSalesTaxLine(ctx: ServiceContext, lineId: string) {
     });
     return { ok: true };
   });
+}
+
+export interface LinkedSalesTaxLine {
+  lineId: string;
+  entryId: string;
+  entryNumber: number;
+  date: string;
+  description: string;
+  accountName: string;
+  /** Debit − credit on the line, the same sign as on the issues list (positive = paid out). */
+  amount: string;
+  agencyId: string | null;
+  agencyName: string;
+  kind: 'payment' | 'adjustment' | 'collected';
+  note: string | null;
+}
+
+/**
+ * Lines already linked to an agency on Fix Incorrectly Recorded Sales Tax, oldest first. A linked
+ * line leaves the issues list, so without this list one linked to the wrong agency or as the wrong
+ * kind could not be found again to unlink it. Lines on voided entries are left out: they count
+ * nowhere any more.
+ */
+export async function listLinkedSalesTaxLines(ctx: ServiceContext): Promise<LinkedSalesTaxLine[]> {
+  const rows = await ctx.db
+    .select({
+      lineId: salesTaxLineLinks.journalEntryLineId,
+      agencyId: salesTaxLineLinks.agencyId,
+      agencyName: taxAgencies.name,
+      kind: salesTaxLineLinks.kind,
+      note: salesTaxLineLinks.note,
+      debit: journalEntryLines.debit,
+      credit: journalEntryLines.credit,
+      entryId: journalEntries.id,
+      entryNumber: journalEntries.entryNumber,
+      date: journalEntries.date,
+      description: journalEntries.description,
+      accountCode: accounts.code,
+      accountName: accounts.name,
+    })
+    .from(salesTaxLineLinks)
+    .innerJoin(journalEntryLines, eq(salesTaxLineLinks.journalEntryLineId, journalEntryLines.id))
+    .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
+    .innerJoin(accounts, eq(journalEntryLines.accountId, accounts.id))
+    .leftJoin(taxAgencies, eq(salesTaxLineLinks.agencyId, taxAgencies.id))
+    .where(
+      and(
+        eq(salesTaxLineLinks.companyId, ctx.companyId),
+        eq(journalEntries.companyId, ctx.companyId),
+        eq(journalEntries.status, 'posted'),
+      ),
+    )
+    .orderBy(journalEntries.date, journalEntries.entryNumber);
+  return rows.map((r) => ({
+    lineId: r.lineId,
+    entryId: r.entryId,
+    entryNumber: r.entryNumber,
+    date: r.date.toISOString(),
+    description: r.description,
+    accountName: `${r.accountCode} · ${r.accountName}`,
+    amount: toAmountString(Money.sub(r.debit ?? 0, r.credit ?? 0)),
+    agencyId: r.agencyId,
+    agencyName: r.agencyName ?? 'Agency removed',
+    // Read as the ledger reads it (salesTaxLedger.ts): anything but payment / collected counts as an adjustment.
+    kind: (r.kind === 'collected' || r.kind === 'payment' ? r.kind : 'adjustment') as LinkedSalesTaxLine['kind'],
+    note: r.note,
+  }));
 }
 
 /**

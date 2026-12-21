@@ -11,11 +11,15 @@
  *   <Label>Deposit to <Help term="undeposited-funds" /></Label>
  *   <Help term="ar">A/R</Help>   // renders the text with a dotted underline + the "?" icon
  *   <Help page="/invoices">What is this page?</Help>   // page help from lib/pageHelp.ts
+ *
+ * A page help with more points than fit a bubble (its `more`) adds "More about …", which opens the
+ * Help window (components/ShortcutsHelp.tsx) on that help with the points listed.
  */
 import * as React from 'react';
 import { HelpCircle } from 'lucide-react';
 import { GLOSSARY, glossaryAnchor, type GlossaryEntry, type GlossaryKey } from '@/lib/glossary';
 import { pageHelpFor } from '@/lib/pageHelp';
+import { openHelpWindow } from '@/components/ShortcutsHelp';
 import { cn } from '@/lib/utils';
 
 export function Help({
@@ -123,6 +127,27 @@ export function Help({
           <span className="block text-white/85">{entry.short}</span>
           {pageEntry?.qb && pageEntry.qb !== pageEntry.title && (
             <span className="mt-1 block text-white/60">QuickBooks calls this &ldquo;{pageEntry.qb}&rdquo;.</span>
+          )}
+          {/* A page help with more points than a bubble holds (lib/pageHelp.ts `more`): the Help
+              window lists them, opened on this help (a tab's own help has no address F1 knows). */}
+          {page && pageEntry?.more && pageEntry.more.length > 0 && (
+            <button
+              type="button"
+              data-help-more-open=""
+              className="mt-2 mr-3 inline-block font-semibold text-sky-300 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-sky-300/60 rounded"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+                setPinned(false);
+                openHelpWindow('page', page);
+              }}
+              onBlur={(e) => {
+                if (!pinned && !wrapRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
+              }}
+            >
+              More about {entry.term}
+            </button>
           )}
           <a
             href={term && !pageEntry ? `/help#${glossaryAnchor(term)}` : '/help'}

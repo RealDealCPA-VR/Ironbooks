@@ -4,9 +4,9 @@
  *
  * Registers the API client's undo tracker (lib/undoClient.ts), so EVERY save, void or delete of
  * an invoice, bill, check, deposit, payment, bill payment, journal entry, estimate, sales receipt,
- * credit memo, purchase order, transfer, vendor credit, customer, vendor, item or account made
- * anywhere in the app shows a toast with an "Undo" button and a 30-second countdown. Pages need
- * no code.
+ * credit memo, purchase order, transfer, vendor credit, expense report, customer, vendor, item or
+ * account made anywhere in the app shows a toast with an "Undo" button and a 30-second countdown
+ * (lib/undoClient.ts UNDO_RESOURCES; other records have no Undo). Pages need no code.
  *
  * Undo calls POST /api/undo/:token through lib/client.ts, so a change dated in a closed period
  * gets the usual closing-date password prompt. The server does the real checks (same user,

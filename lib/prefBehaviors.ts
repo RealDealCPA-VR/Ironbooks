@@ -43,6 +43,25 @@ export const TRANSACTION_APIS = [
   // saves a workpaper note, which is not one) and Sales Tax Adjustments.
   '/api/accountant/working-trial-balance',
   '/api/accountant/sales-tax/adjustments',
+  // Liability payments: Pay Sales Tax (one check per agency) and Pay Payroll Liabilities (by
+  // item before the plain payment, which would take /by-item for a record).
+  '/api/sales-tax/pay',
+  '/api/pay-liabilities/by-item',
+  '/api/pay-liabilities',
+  // Inventory transactions: Adjust Quantity on Hand at a site, value adjustments, physical
+  // counts (one item or a whole sheet), and the older adjust / COGS route. The sub-routes come
+  // before /api/inventory, which would take them for a record. /api/inventory-sites itself is
+  // the site list, not a transaction, so only its adjust route is here.
+  '/api/inventory-sites/adjust',
+  '/api/inventory/value-adjust',
+  '/api/inventory/physical-count',
+  '/api/inventory/batch-count',
+  '/api/inventory',
+  '/api/inventory-transfers',
+  // Build Assemblies: a build or unbuild, and a build queued as pending. /api/assemblies itself
+  // saves the bill of materials, which is not a transaction.
+  '/api/assemblies/build',
+  '/api/assemblies/pending',
 ] as const;
 
 /**
@@ -145,10 +164,27 @@ export function autoDecimal(raw: string): string {
   return `${m[1]}${whole}.${digits.slice(-2)}`;
 }
 
-/** Amount fields only — never quantities, hours, percentages or day counts. */
-export function isMoneyField(el: { placeholder?: string; name?: string; id?: string; ariaLabel?: string | null }): boolean {
-  const text = [el.placeholder, el.name, el.id, el.ariaLabel].filter(Boolean).join(' ');
-  return !/qty|quantity|hours|percent|%|markup|days|units/i.test(text);
+/**
+ * Amount fields only — never quantities, hours, percentages or day counts.
+ *
+ * What a field holds is read from its placeholder, name, id, aria-label and the text of its
+ * <label>. The label matters: "Interest rate (% per year)" on a field whose id is "ln-rate" was
+ * taken for money, so with "Automatically place decimal point" on, a 6 typed as the rate became
+ * 0.06 (and an unemployment rate of 34 became 0.34). A price is also called a "rate", so the word
+ * alone decides nothing: the percent sign or word does. `notMoney` (data-not-money on the field)
+ * says so outright.
+ */
+export function isMoneyField(el: {
+  placeholder?: string;
+  name?: string;
+  id?: string;
+  ariaLabel?: string | null;
+  labelText?: string | null;
+  notMoney?: boolean;
+}): boolean {
+  if (el.notMoney) return false;
+  const text = [el.placeholder, el.name, el.id, el.ariaLabel, el.labelText].filter(Boolean).join(' ');
+  return !/qty|quantity|hours|percent|%|pct\b|markup|days|months|units/i.test(text);
 }
 
 /**

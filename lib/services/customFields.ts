@@ -10,13 +10,17 @@
  *     jsonb column ({ [fieldName]: value }); `setEntityCustomFields`
  *     patch-merges validated values onto the row (empty string clears a key).
  *
- * Definitions are admin/owner only (QB: only the Admin can define fields);
- * values are writable by any non-viewer role (enforced centrally by writeAudit).
+ * Definitions need Lists > Custom Fields: Modify (QB: only the Admin can define fields);
+ * values need Modify on the record's own activity (Customer Center, Vendor Center, Items,
+ * Invoices), checked in setEntityCustomFields. A posted invoice's values also follow the closing
+ * date and the Accountant's Copy dividing date, as an edit on the invoice form does.
  */
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { companies, customers, vendors, items, invoices } from '@/lib/db/schema';
 import { type ServiceContext, inTransaction, notFound, validation, writeAudit } from './_base';
-import { requireEffectivePermission } from './access';
+import { requireActivity, requireEffectivePermission } from './access';
+import { assertClosedPeriodEdit } from './postedEdit';
+import type { ActivityKey } from '@/lib/permissions/activities';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -94,6 +98,14 @@ const ENTITY_TABLES = {
   item: items,
   invoice: invoices,
 } as const;
+
+/** Entity type → the activity whose Modify right changes that record (and so its field values). */
+const ENTITY_ACTIVITY: Record<CustomFieldEntity, ActivityKey> = {
+  customer: 'customers.center',
+  vendor: 'vendors.center',
+  item: 'lists.items',
+  invoice: 'customers.invoices',
+};
 
 const ENTITY_AUDIT_TYPE: Record<CustomFieldEntity, string> = {
   customer: 'customer',
@@ -196,6 +208,11 @@ export async function setEntityCustomFields(
   if (!values || typeof values !== 'object' || Array.isArray(values)) {
     throw validation('values must be an object of { fieldName: value }.');
   }
+  // A value is part of the record, so it takes the record's own right (POST
+  // /api/custom-fields/values is open to any member and checked here): a Sales role that may
+  // change customers saves a customer's fields without Lists rights, and nobody sets them on a
+  // record they may only look at.
+  requireActivity(ctx, ENTITY_ACTIVITY[entity], 'modify');
 
   const defs = await getCustomFieldDefinitions(ctx);
   const definedNames = new Set(defs[entity].map((d) => d.name));
@@ -229,9 +246,23 @@ export async function setEntityCustomFields(
   // same record both stick, instead of the later save writing back the map it read before.
   let merged: SQL = sql`coalesce(${table.customFields}, '{}'::jsonb) || ${JSON.stringify(set)}::jsonb`;
   for (const key of cleared) merged = sql`(${merged}) - ${key}::text`;
+  const changes = Object.entries(set).some(([k, v]) => before[k] !== v) || cleared.some((k) => k in before);
   // The value change and its audit row commit together (a save that can't be audited — e.g. by
   // a view-only member — changes nothing).
   return inTransaction(ctx, async (tx) => {
+    // A posted invoice's fields are part of the transaction: changing one dated on or before the
+    // closing date needs the closing-date password (and is listed as an exception), and one on the
+    // Accountant's Copy's side of the dividing date is refused — the same rules as editing it on the
+    // invoice form. A draft is not posted and may be changed in any period, as on the form.
+    if (entity === 'invoice' && changes) {
+      const [inv] = await tx.db
+        .select({ date: invoices.date, postedEntryId: invoices.postedEntryId })
+        .from(invoices)
+        .where(and(eq(invoices.id, id), eq(invoices.companyId, tx.companyId)));
+      if (inv?.postedEntryId) {
+        await assertClosedPeriodEdit(tx, { entryId: inv.postedEntryId, what: 'invoice custom fields', date: inv.date });
+      }
+    }
     const [updated] = await tx.db
       .update(table)
       .set({ customFields: merged as unknown as Record<string, string> })

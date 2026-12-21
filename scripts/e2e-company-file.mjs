@@ -77,6 +77,11 @@ function startServer({ port, prep, lock, token }) {
       BKA_MIGRATIONS_DIR: path.join(root, 'drizzle'),
       BKA_INTERNAL_TOKEN: token,
       BKA_OFFLINE: '1',
+      // Just after it starts, Next loads every route module in one go and answers nothing for
+      // several seconds (7 s here). A kept-alive connection left idle over that pause outlives
+      // Node's 5 s keep-alive timeout, and the server drops it as the next request arrives
+      // (ECONNRESET, read as a dropped connection). A longer timeout keeps such connections open.
+      KEEP_ALIVE_TIMEOUT: '120000',
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   });

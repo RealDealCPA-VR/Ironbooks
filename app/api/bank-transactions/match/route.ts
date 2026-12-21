@@ -11,11 +11,15 @@
  *   }
  *
  * Response 200: { transaction, entry }
+ *
+ * Header x-expected-updated-at (optional): the line's updatedAt as last read. When someone changed
+ * the line since, the answer is 409 and nothing is linked (lib/services/concurrency.ts).
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { ServiceError } from '@/lib/services/_base';
 import { matchTransaction } from '@/lib/services/bankCategorize';
+import { expectedVersion, withVersionCheck } from '@/lib/services/concurrency';
 import { serviceErrorStatus, requireJsonObject } from '@/lib/routeErrors';
 import { bodyValidationError } from '@/lib/validation/helpers';
 import { matchBankLineSchema } from '@/lib/validation/bankTransactions';
@@ -44,7 +48,9 @@ export async function POST(req: NextRequest) {
     const checked = matchBankLineSchema.safeParse(body);
     if (!checked.success) throw bodyValidationError(checked.error);
 
-    const result = await matchTransaction(ctx, bankTransactionId, journalEntryId);
+    const result = await withVersionCheck(ctx, 'bank_transaction', String(bankTransactionId), expectedVersion(req), (c) =>
+      matchTransaction(c, bankTransactionId, journalEntryId),
+    );
     return NextResponse.json(result);
   } catch (err) {
     if (err instanceof ServiceError) return errResponse(err);

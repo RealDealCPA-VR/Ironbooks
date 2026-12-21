@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describeRequest } from '@/lib/agent/describe';
-import { amountOf } from '@/lib/agent/facts';
+import { amountOf, factsOf } from '@/lib/agent/facts';
 import { classRank, decide, resolvePolicy } from '@/lib/agent/policy';
 import { clampForAgent } from '@/lib/permissions/agentAccess';
 import { fullAccess } from '@/lib/permissions/model';
@@ -74,7 +74,7 @@ describe('classification: banking', () => {
 describe('classification: banking, a request that does two kinds of work', () => {
   const entries = Object.entries(BANKING_CLASS_BY_INPUT);
 
-  it('keeps each such operation at the strictest class its input can give (the policy reads one class)', () => {
+  it('keeps each such operation at the strictest class its input can give, and carries the table to the operation', () => {
     expect(entries.map(([key]) => key).sort()).toEqual(['GET /api/bank-transactions/suggestions', 'PATCH /api/reconciliations/[id]']);
     for (const [key, split] of entries) {
       const [method, pattern] = key.split(' ');
@@ -82,6 +82,56 @@ describe('classification: banking, a request that does two kinds of work', () =>
       const all: RiskClass[] = [...Object.values(split!.classes), split!.otherwise];
       const strictest = all.reduce((a, b) => (classRank(b) > classRank(a) ? b : a));
       expect(o.class, key).toBe(strictest);
+      // The classification names it, and the registry hands it on, frozen, for the policy to read.
+      expect(BANKING_CLASSES[key]!.classByInput, key).toBe(split);
+      expect(o.classByInput, key).toEqual(split);
+      expect(Object.isFrozen(o.classByInput) && Object.isFrozen(o.classByInput!.classes), key).toBe(true);
+    }
+    // No other operation has one.
+    const withTable = Object.entries(BANKING_CLASSES).filter(([, c]) => c.classByInput).map(([k]) => k).sort();
+    expect(withTable).toEqual(entries.map(([key]) => key).sort());
+  });
+
+  it('judges a request to the Reconcile window by its action: ticking runs where prepare may, completing still asks', () => {
+    const recon = op('reconciliations.update');
+    const now = '2026-11-20T12:00:00.000Z';
+    const judge = (action: unknown, preset: 'ask_every_change' | 'trusted_bookkeeper' = 'ask_every_change') => {
+      const input = { params: { id: 'r1' }, body: { action } };
+      const facts = factsOf(recon, input, { closingDate: null });
+      return decide({ access: clampForAgent(fullAccess()), policy: resolvePolicy(preset, []), operation: recon, facts, grants: [], now });
+    };
+    for (const action of ['setClearedMany', 'toggleCleared', 'updateStatement']) {
+      expect(judge(action), action).toMatchObject({ outcome: 'run', effectiveClass: 'prepare' });
+    }
+    for (const action of ['complete', 'adjustments', 'something else', undefined, 1, ['setClearedMany']]) {
+      expect(judge(action), String(action)).toMatchObject({ outcome: 'ask', effectiveClass: 'change' });
+    }
+    // A policy that lets changes run lets both run.
+    expect(judge('complete', 'trusted_bookkeeper')).toMatchObject({ outcome: 'run', effectiveClass: 'change' });
+  });
+
+  it('judges local suggestions as the read they are; asking the AI model stays outside and asks', () => {
+    const sugg = op('bank-transactions.suggestions');
+    const now = '2026-11-20T12:00:00.000Z';
+    const queries: Array<Record<string, string | string[]>> = [
+      { bankAccountId: 'b1' },
+      { bankAccountId: 'b1', ai: '1' },
+      { bankAccountId: 'b1', ai: '0' },
+      { bankAccountId: 'b1', ai: 'true' },
+      // The route reads the first value only (searchParams.get), and so does the table.
+      { bankAccountId: 'b1', ai: ['1', '0'] },
+      { bankAccountId: 'b1', ai: ['0', '1'] },
+    ];
+    for (const preset of ['ask_every_change', 'read_only', 'full_with_asks'] as const) {
+      for (const query of queries) {
+        const asksAi = (Array.isArray(query.ai) ? query.ai[0] : query.ai) === '1';
+        const facts = factsOf(sugg, { query }, { closingDate: null });
+        const said = `${preset} ${JSON.stringify(query)}`;
+        expect(facts.inputClass, said).toBe(asksAi ? 'outside' : 'read');
+        const d = decide({ access: clampForAgent(fullAccess()), policy: resolvePolicy(preset, []), operation: sugg, facts, grants: [], now });
+        if (asksAi) expect(d, said).toMatchObject({ outcome: preset === 'read_only' ? 'refuse' : 'ask', effectiveClass: 'outside' });
+        else expect(d, said).toMatchObject({ outcome: 'run', effectiveClass: 'read', grantId: null });
+      }
     }
   });
 
@@ -113,9 +163,10 @@ describe('classification: banking, a request that does two kinds of work', () =>
     expect(exclude.why).toMatch(/leaves the review list/);
     expect(exclude.why).toMatch(/text outsiders wrote/);
     // Reconciling the account shows a real charge that was excluded, so the why must not say that
-    // nothing ever does; nor that ticking a reconciliation line is prepare today (it is a change).
+    // nothing ever does. Ticking a reconciliation line is prepare by its body.action, though the
+    // operation's own class stays the change it can also be.
     expect(exclude.why).not.toMatch(/no later step shows a person/);
-    expect(exclude.why).not.toMatch(/Ticking a reconciliation line is prepare/);
+    expect(exclude.why).toMatch(/the policy judges it as prepare by its body\.action/);
     expect(op('reconciliations.update').class).toBe('change');
     // Under the default preset a person is asked; prepare would have run it unasked.
     const d = decide({

@@ -13,13 +13,17 @@ import {
   ShieldAlert,
   Ban,
   Percent,
+  BookOpen,
 } from 'lucide-react';
 import { ArrowRightLeft, CalendarRange } from 'lucide-react'; // Accountant's Copy (I1), Period Copy (I7)
 import { Badge, Card, PageHeader, Table, Td, Th, Tr } from '@/components/ui';
 import { getPageContext } from '@/lib/context';
 import { formatCurrency } from '@/lib/money';
 import { accountantCenterSummary } from '@/lib/services/accountant/accountantCenter';
+import { accountantCopyStatus } from '@/lib/services/accountantCopy/client';
+import { memorizedReportHref } from '@/app/reports/_components/memorizedHref';
 import { SetClosingDateLink } from './SetClosingDateLink';
+import { CopyToolBadge } from './CopyToolBadge';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,12 +46,16 @@ const REPORTS = [
   { href: '/reports/closing-date-exceptions', icon: ShieldAlert, title: 'Closing Date Exception Report' },
   { href: '/reports/voided-deleted', icon: Ban, title: 'Voided/Deleted Transactions' },
   { href: '/reports/trial-balance', icon: Scale, title: 'Trial Balance' },
+  { href: '/reports/std/adjusting-journal-entries', icon: BookOpen, title: 'Adjusting Journal Entries' },
   { href: '/audit-trail', icon: Receipt, title: 'Audit Trail' },
 ];
 
 export default async function AccountantCenterPage() {
   const ctx = await getPageContext('/accountant');
   const s = await accountantCenterSummary(ctx);
+  // In the accountant's working copy the tool cards say which tools can't save there. The cards
+  // are still shown if the status can't be read.
+  const copyMode = (await accountantCopyStatus(ctx).catch(() => null))?.mode ?? null;
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -84,6 +92,7 @@ export default async function AccountantCenterPage() {
               <div className="flex items-center gap-2 font-semibold text-navy">
                 <t.icon className="h-5 w-5 text-electric" />
                 {t.title}
+                <CopyToolBadge href={t.href} copyMode={copyMode} />
               </div>
               <p className="mt-1 text-sm text-navy/60">{t.text}</p>
             </Card>
@@ -150,7 +159,7 @@ export default async function AccountantCenterPage() {
             <ul className="space-y-1">
               {s.memorizedReports.map((m) => (
                 <li key={m.id} className="text-sm">
-                  <Link href={`/reports/${m.reportType}?memorized=${m.id}`} className="text-navy hover:text-electric hover:underline">
+                  <Link href={memorizedReportHref({ id: m.id, reportType: m.reportType, config: { params: m.params } })} className="text-navy hover:text-electric hover:underline">
                     {m.name}
                   </Link>
                 </li>

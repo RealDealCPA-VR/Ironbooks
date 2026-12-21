@@ -45,12 +45,6 @@ export function serializeTheme(t: ThemeChoice): string {
   return `${t.mode}.${t.accent}`;
 }
 
-/** Read the theme cookie out of a `document.cookie`-style string. */
-export function themeFromCookie(cookie: string | null | undefined): ThemeChoice {
-  const m = String(cookie ?? '').match(new RegExp(`(?:^|;\\s*)${THEME_COOKIE}=([^;]*)`));
-  return parseTheme(m ? decodeURIComponent(m[1]) : null);
-}
-
 /**
  * Window colors for the desktop title bar and background, per resolved scheme. These mirror the
  * --chrome / --ink / --canvas variables in app/globals.css (a test keeps them in step).

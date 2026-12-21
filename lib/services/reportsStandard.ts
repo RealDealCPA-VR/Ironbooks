@@ -27,6 +27,7 @@ import { LedgerIntegrityError, assertBalanceSheetBalanced, assertTrialBalanceBal
 import { balanceSheet, fiscalYearStartFor, trialBalance, type BalanceSheet } from './reports';
 import { cashBasisBalanceSheet } from './balanceSheetCashBasis';
 import { cashBasisLedger } from './cashBasisLedger';
+import { classColumnIndex, classColumnPlan, loadClassTree } from './classTree';
 import { cashFlow as cashFlowData } from './reportsExtra';
 import { isCashAccount } from '@/lib/accountTypes';
 import {
@@ -272,7 +273,7 @@ export async function profitAndLossReport(
   const classId = p.classId;
   const basis = basisOf(p);
   const periodKind = p.columns && p.columns !== 'total' ? p.columns : null;
-  const compare = !periodKind && p.compare && p.compare !== 'none' ? p.compare : null;
+  const compare = p.compare && p.compare !== 'none' ? p.compare : null;
 
   let columns: StdColumn[] = [{ key: 'label', header: '' }];
   let amountKeys: string[];
@@ -290,7 +291,51 @@ export async function profitAndLossReport(
     return activityOfLines(got.lines, (l) => (byDay ? dayStr(l.date) : null));
   };
 
-  if (periodKind) {
+  if (periodKind && compare) {
+    // QB "Add subcolumns for Previous Period / Previous Year": each column, and the total, next to
+    // the same span a period or a year earlier, with $ and % change. (Compare used to be dropped
+    // without a word whenever Columns was not Total only.)
+    const periods = splitPeriods(from, to, periodKind, fye);
+    if (periods.length > 60) throw validation('Too many columns — choose a shorter date range or wider columns.');
+    const spans = [...periods, { key: 'total', label: 'TOTAL', from, to }];
+    const priorOf = (r: { from: Date; to: Date }) =>
+      compare === 'prev_year' ? { from: shiftYears(r.from, -1), to: shiftYears(r.to, -1) } : previousPeriod(r.from, r.to);
+    const priors = spans.map(priorOf);
+    // One read of the earlier activity covers every column's earlier span (they can overlap).
+    const priorFrom = new Date(Math.min(...priors.map((r) => r.from.getTime())));
+    const priorTo = new Date(Math.max(...priors.map((r) => r.to.getTime())));
+    const [cur, pri] = await Promise.all([activity({ from, to }, true), activity({ from: priorFrom, to: priorTo }, true)]);
+    amountKeys = spans.flatMap((s) => [s.key, `${s.key}_prev`]);
+    for (const [i, s] of spans.entries()) {
+      columns.push(
+        { key: s.key, header: s.label, type: 'money' },
+        { key: `${s.key}_prev`, header: rangeLabel(priors[i].from, priors[i].to), type: 'money' },
+        { key: `${s.key}_chg`, header: '$ Change', type: 'money' },
+        { key: `${s.key}_pctchg`, header: '% Change', type: 'percent' },
+      );
+    }
+    const last = spans.length - 1;
+    const tagged = [
+      ...cur.map((r) => ({ ...r, bucket: `cur|${r.bucket ?? ''}` })),
+      ...pri.map((r) => ({ ...r, bucket: `prev|${r.bucket ?? ''}` })),
+    ];
+    amounts = plAmountsFromActivity(meta, tagged, amountKeys.length, (b) => {
+      const [side, day] = (b ?? '').split('|');
+      if (side === 'cur') {
+        const i = periodIndex(periods, parseDay(day)!);
+        return i >= 0 ? [2 * i, 2 * last] : [2 * last];
+      }
+      // An earlier day counts in every column whose earlier span holds it.
+      return priors.flatMap((r, i) => (day >= dayStr(r.from) && day <= dayStr(r.to) ? [2 * i + 1] : []));
+    });
+    derive = (v) =>
+      Object.fromEntries(
+        spans.flatMap((s, i) => [
+          [`${s.key}_chg`, toAmountString(v[2 * i].minus(v[2 * i + 1]))],
+          [`${s.key}_pctchg`, pct(v[2 * i].minus(v[2 * i + 1]), v[2 * i + 1])],
+        ]),
+      );
+  } else if (periodKind) {
     const periods = splitPeriods(from, to, periodKind, fye);
     if (periods.length > 60) throw validation('Too many columns — choose a shorter date range or wider columns.');
     amountKeys = [...periods.map((x) => x.key), 'total'];
@@ -411,28 +456,27 @@ export async function profitAndLossYtdComparison(ctx: ServiceContext, p: ReportP
   };
 }
 
-/** P&L by Class: one column per class (plus Unclassified) and a total. */
+/**
+ * P&L by Class: one column per class (plus Unclassified) and a total. A parent class whose
+ * subclasses have amounts gets its subclasses' columns, "<Parent> - Other" for its own lines and
+ * "Total <Parent>" (classTree.ts classColumnPlan), as QuickBooks lays it out.
+ */
 export async function profitAndLossByClassReport(ctx: ServiceContext, p: ReportParams): Promise<StdReport> {
   const { from, to } = await resolveRange(ctx, p);
   const meta = await loadAccountMeta(ctx);
   const basis = basisOf(p);
   const act = await activityByAccount(ctx, { from, to, excludeClose: true, basis }, 'class');
-  const classRows = await ctx.db
-    .select({ id: classes.id, name: classes.name })
-    .from(classes)
-    .where(eq(classes.companyId, ctx.companyId));
   const used = new Set(act.filter((r) => isPLSection(meta.get(r.accountId)?.section ?? 'equity')).map((r) => r.bucket ?? ''));
-  const cols = classRows.filter((c) => used.has(c.id)).sort((a, b) => a.name.localeCompare(b.name));
-  const keys = cols.map((c) => c.id);
-  if (used.has('')) keys.push('');
+  const plan = classColumnPlan(await loadClassTree(ctx), used);
+  const colsOf = classColumnIndex(plan);
   const columns: StdColumn[] = [
     { key: 'label', header: '' },
-    ...cols.map((c, i) => ({ key: `c${i}`, header: c.name, type: 'money' as const })),
-    ...(used.has('') ? [{ key: `c${cols.length}`, header: 'Unclassified', type: 'money' as const }] : []),
+    ...plan.map((c, i) => ({ key: `c${i}`, header: c.header, type: 'money' as const })),
     { key: 'total', header: 'TOTAL', type: 'money' },
   ];
-  const amountKeys = [...keys.map((_, i) => `c${i}`), 'total'];
-  const amounts = plAmountsFromActivity(meta, act, amountKeys.length, (b) => [keys.indexOf(b ?? ''), keys.length]);
+  const amountKeys = [...plan.map((_, i) => `c${i}`), 'total'];
+  // A line's amount goes in its own column, in each parent's Total column and in TOTAL.
+  const amounts = plAmountsFromActivity(meta, act, amountKeys.length, (b) => [...(colsOf.get(b ?? '') ?? []), plan.length]);
   const built = buildPLRows({
     meta,
     amounts,
@@ -445,8 +489,13 @@ export async function profitAndLossByClassReport(ctx: ServiceContext, p: ReportP
     const m = /:a:([0-9a-f-]{36})(?::other)?$/.exec(r.id);
     if (!m || r.kind !== 'data') continue;
     r.hrefs = {};
-    keys.forEach((k, i) => {
-      if (k) r.hrefs![`c${i}`] = stdHref('transaction-detail-by-account', { accountId: m[1], classId: k, from: dayStr(from), to: dayStr(to), basis });
+    plan.forEach((c, i) => {
+      // A class filter takes in subclasses, so a class's own column and a parent's Total zoom to
+      // the same lines they add up. "<Parent> - Other" (the parent's lines only) has no zoom of
+      // its own: Explain on that cell lists them.
+      if (c.classId && c.kind !== 'other') {
+        r.hrefs![`c${i}`] = stdHref('transaction-detail-by-account', { accountId: m[1], classId: c.classId, from: dayStr(from), to: dayStr(to), basis });
+      }
     });
   }
   return { key: 'pl-by-class', title: 'Profit & Loss by Class', subtitle: `${rangeLabel(from, to)}${basisSuffix(basis)}`, columns, rows: built.rows };
@@ -1046,11 +1095,16 @@ export async function balanceSheetDetail(ctx: ServiceContext, p: ReportParams): 
   const f = glFilterFromParams(meta, p, { from, to });
   f.sections = f.sections ? f.sections.filter((s) => !isPLSection(s)) : [...BS_SECTIONS];
   const { lines, truncated } = await fetchGlLines(ctx, meta, f);
+  // QB "Total by" (Account by default). Beginning balances and the running balance belong to an
+  // account, so they are shown only when the report is totalled by account.
+  const groupBy: GroupKey = (p.subtotalBy as GroupKey) ?? 'account';
+  const byAccount = groupBy === 'account';
   // Beginning balances are whole-account balances: with a line filter on (a name, class, type,
   // amount …) they would add every other name's balance to the filtered lines, so — as on the
   // General Ledger — they are left out then.
   const lineFiltered = hasLineFilter(p);
-  const before = lineFiltered ? [] : await activityByAccount(ctx, { to: new Date(from.getTime() - 1), accountIds: f.accountIds, basis: f.basis });
+  const before =
+    lineFiltered || !byAccount ? [] : await activityByAccount(ctx, { to: new Date(from.getTime() - 1), accountIds: f.accountIds, basis: f.basis });
   const opening = new Map<string, Decimal>();
   for (const r of before) {
     const a = meta.get(r.accountId);
@@ -1061,15 +1115,19 @@ export async function balanceSheetDetail(ctx: ServiceContext, p: ReportParams): 
   }
   const laid = layoutDetail(lines, {
     columns: detailColumns(DEFAULT_DETAIL_KEYS),
-    groupBy: 'account',
+    groupBy,
     sortBy: p.sortBy,
     sortDir: p.sortDir,
     natural: true,
-    running: true,
-    opening,
-    openingOnlyGroups: [...opening.keys()].map((id) => ({ key: id, label: meta.get(id)!.fullName })),
+    running: byAccount,
+    ...(byAccount
+      ? {
+          opening,
+          openingOnlyGroups: [...opening.keys()].map((id) => ({ key: id, label: meta.get(id)!.fullName })),
+          hrefForGroup: (k: string) => (k ? `/registers/${k}` : undefined),
+        }
+      : {}),
     idPrefix: 'bsd',
-    hrefForGroup: (k) => (k ? `/registers/${k}` : undefined),
   });
   // Grand total in QB BS Detail is not meaningful across asset/liability signs — drop it.
   laid.rows.pop();
@@ -1083,6 +1141,7 @@ export async function balanceSheetDetail(ctx: ServiceContext, p: ReportParams): 
     notes: [
       ...detailNotes(truncated),
       ...(lineFiltered ? ['Beginning balances are left out because a filter is on.'] : []),
+      ...(!byAccount && !lineFiltered ? ['Beginning balances and running balances are shown only when the report is totalled by account.'] : []),
       'Retained Earnings and Net Income are calculated lines; see the Balance Sheet for them.',
     ],
   };

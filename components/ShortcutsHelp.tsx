@@ -6,6 +6,8 @@
  *                              keyboard shortcuts when the page has none
  *   ?                          opens it on "Keyboard shortcuts" (outside text fields)
  *   Help > Keyboard Shortcuts  the same, from the desktop menus (components/DesktopBridge.tsx)
+ *   "More about …"             in a help bubble whose page help has more points (components/Help.tsx):
+ *                              opens it on "This page" with that help, the points listed
  *
  * The shortcuts tab lists exactly the keys that work (lib/qbShortcuts.ts rows marked done; the
  * desktop menu keys only in the desktop app), under Intuit's own headings. QuickBooks keys that
@@ -22,11 +24,15 @@ import { isEditableTarget } from '@/lib/shortcuts';
 
 export type HelpTab = 'page' | 'shortcuts';
 
-/** Window event that opens the Help window: detail { tab }. */
+/** Window event that opens the Help window: detail { tab, page? }. */
 export const OPEN_HELP_EVENT = 'ironbooks:open-help';
 
-export function openHelpWindow(tab: HelpTab) {
-  window.dispatchEvent(new CustomEvent(OPEN_HELP_EVENT, { detail: { tab } }));
+/**
+ * Open the Help window. `page` shows that help on "This page" instead of the current address's:
+ * a tab's own help ('/users/agents'), which no address leads to, from its "More about …".
+ */
+export function openHelpWindow(tab: HelpTab, page?: string) {
+  window.dispatchEvent(new CustomEvent(OPEN_HELP_EVENT, { detail: { tab, page } }));
 }
 
 /** In the desktop app (its menus and window keys work there). */
@@ -57,16 +63,21 @@ export default function ShortcutsHelp() {
   const [tab, setTab] = React.useState<HelpTab | null>(null);
   const [query, setQuery] = React.useState('');
   const [desktop, setDesktop] = React.useState(false);
-  const page = pageHelpFor(pathname);
+  // The help asked for by openHelpWindow's `page`, for this opening only; otherwise the address's.
+  const [helpPath, setHelpPath] = React.useState<string | null>(null);
+  const page = pageHelpFor(helpPath ?? pathname);
   const tabIds = { page: React.useId(), shortcuts: React.useId() };
 
   React.useEffect(() => setDesktop(isDesktop()), []);
 
   React.useEffect(() => {
     function onOpen(e: Event) {
-      const want = (e as CustomEvent<{ tab?: HelpTab }>).detail?.tab ?? 'shortcuts';
+      const detail = (e as CustomEvent<{ tab?: HelpTab; page?: string }>).detail;
+      const want = detail?.tab ?? 'shortcuts';
+      const asked = typeof detail?.page === 'string' && pageHelpFor(detail.page) ? detail.page : null;
       setQuery('');
-      setTab(want === 'page' && !pageHelpFor(window.location.pathname) ? 'shortcuts' : want);
+      setHelpPath(asked);
+      setTab(want === 'page' && !pageHelpFor(asked ?? window.location.pathname) ? 'shortcuts' : want);
     }
     function onKey(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing) return;
@@ -149,6 +160,14 @@ export default function ShortcutsHelp() {
             <span className="font-semibold text-navy">First: </span>
             {page.first}
           </p>
+          {/* The few more points some screens need (lib/pageHelp.ts `more`): only this window lists them. */}
+          {page.more && page.more.length > 0 && (
+            <ul className="list-disc space-y-1 pl-5" data-help-more>
+              {page.more.map((m) => (
+                <li key={m}>{m}</li>
+              ))}
+            </ul>
+          )}
           <p className="text-navy/55">
             Press <Keys keys="?" /> for the keyboard shortcuts.{' '}
             <a href="/help" target="_blank" rel="noopener noreferrer" className="font-semibold text-electric hover:underline">

@@ -168,7 +168,7 @@ export default function PivotPage() {
         </form>
         <p className="text-xs text-navy/50 mt-2">Amounts follow each account’s normal side (income and liabilities as positive credits, expenses and assets as positive debits).</p>
       </Card>
-      <ReportToolbar table={report && t ? { filename: 'advanced-reporting', title: report.title, subtitle: report.subtitle, ...t } : null} disabled={loading} />
+      <ReportToolbar table={report && t ? { filename: 'advanced-reporting', title: report.title, subtitle: report.subtitle, ...t, notes: report.notes } : null} disabled={loading} />
       <Card className="p-0 overflow-hidden">
         {loading ? (
           <div className="flex items-center gap-2 justify-center py-16 text-navy/50 text-sm">

@@ -720,27 +720,3 @@ export async function updateWorkersCompCode(ctx: ServiceContext, id: string, inp
   await writeAudit(ctx, { action: 'update', entityType: 'workers_comp_code', entityId: id, oldValues: existing, newValues: row });
   return row;
 }
-
-/** Set (or clear with null) an employee's default workers' comp class code. */
-export async function assignWorkersCompCode(ctx: ServiceContext, employeeId: string, codeId: string | null) {
-  const employee = await getEmployee(ctx, employeeId);
-  if (codeId) {
-    const [code] = await ctx.db
-      .select({ id: workersCompCodes.id })
-      .from(workersCompCodes)
-      .where(and(eq(workersCompCodes.id, codeId), eq(workersCompCodes.companyId, ctx.companyId)));
-    if (!code) throw notFound('Workers comp code');
-  }
-  await ctx.db
-    .update(employees)
-    .set({ workersCompCodeId: codeId, updatedAt: new Date() })
-    .where(and(eq(employees.id, employeeId), eq(employees.companyId, ctx.companyId)));
-  await writeAudit(ctx, {
-    action: 'update',
-    entityType: 'employee',
-    entityId: employeeId,
-    oldValues: { workersCompCodeId: employee.workersCompCodeId ?? null },
-    newValues: { workersCompCodeId: codeId },
-  });
-  return { employeeId, workersCompCodeId: codeId };
-}

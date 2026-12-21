@@ -160,7 +160,7 @@ import { writeAudit, type ServiceContext } from '@/lib/services/_base';
 import { useGrant } from '@/lib/services/agentGrants';
 import { allOperations, operationForRoute } from './operations/registry';
 import type { Operation } from './operations/types';
-import { PREVIEW_ROW_LIMIT, type BridgeActor, type OperationInput } from './contract';
+import { PREVIEW_ROW_LIMIT, UPLOAD_MAX_BYTES, type BridgeActor, type OperationInput } from './contract';
 import { PRODUCED_SECRET_TEXT, SECRET_HEADERS, encodeSecretParts } from './guards';
 import { allowedFolder, stageAnswerFile, stageFile } from './files';
 import { postJournalEntry } from '@/lib/services/posting';
@@ -775,7 +775,9 @@ describe('effects and failures', () => {
     expect(r.outcome).toBe('error');
     expect(r.httpStatus).toBe(201);
     expect(r.error!.code).toBe('FOLDER_NOT_ALLOWED');
-    expect(r.error!.message).toMatch(/none of the emails, files or print jobs/);
+    expect(r.error!.message).toMatch(/none of the emails it asked for were sent and none of the files were saved\.$/);
+    // Printing is a request of its own (shell.print.file), never queued by work: not named here.
+    expect(r.error!.message).not.toMatch(/print/i);
     expect(sender).not.toHaveBeenCalled();
     expect(r.effects).toEqual([expect.objectContaining({ status: 'sent', ranDuringOperation: true })]);
     expect((await db.select().from(auditLogs).where(eq(auditLogs.entityId, id))).length).toBe(1);
@@ -2193,6 +2195,30 @@ describe("files are looked at only inside the agent's folders, and saved only wh
   });
 });
 
+describe('a file the work made that is larger than a staged file may be (gap audit F54-08)', () => {
+  /** A PDF answer one byte over the 50 MB a staged file may be. */
+  const bigPdf = () => {
+    const bytes = new Uint8Array(UPLOAD_MAX_BYTES + 1);
+    bytes.set([37, 80, 68, 70]);
+    return new Response(bytes, { status: 201, headers: { 'content-type': 'application/pdf' } });
+  };
+
+  it('is refused in the words of an answer, not of an upload, whether the work could be undone or not', async () => {
+    // One after the other: the edited copy is what the registry hands out once it is made.
+    for (const operation of [() => op('estimates.create'), () => edited('estimates.create', { dryRun: 'none' })]) {
+      h.handler = async () => bigPdf();
+      const r = await run(operation(), { body: estimateBody() }, 'commit');
+      expect(r.outcome).toBe('error');
+      expect(r.error).toMatchObject({ code: 'VALIDATION', details: { size: UPLOAD_MAX_BYTES + 1, limit: UPLOAD_MAX_BYTES } });
+      expect(r.error?.message).toMatch(/^The file this made is 51 MB, more than the 50 MB Ironbooks can keep for an agent/);
+      expect(r.error?.message).toMatch(/Ask for less at a time/);
+      // The agent sent no file: an upload's words would send it looking for one.
+      expect(r.error?.message).not.toMatch(/Send a smaller file/);
+      expect(r.file ?? null).toBeNull();
+    }
+  });
+});
+
 describe('a commit of work that cannot be undone (dryRun none) has a time limit of its own', () => {
   const sender = vi.fn(async () => ({ messageId: 'x' }));
   beforeEach(() => sender.mockClear());
@@ -2235,6 +2261,8 @@ describe('a commit of work that cannot be undone (dryRun none) has a time limit 
     expect(r.error).toMatchObject({ code: 'TIMEOUT', details: { seconds: 600, mayStillFinish: true } });
     expect(r.error!.message).toMatch(/longer than 10 minutes/);
     expect(r.error!.message).toMatch(/may still finish/);
+    expect(r.error!.message).toMatch(/Emails it asked for will not be sent, and files it asked for will not be saved\.$/);
+    expect(r.error!.message).not.toMatch(/print/i);
     finish();
     for (let i = 0; i < 50 && !finished; i++) await sleep(10);
     await sleep(50);

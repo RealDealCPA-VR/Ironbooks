@@ -1618,4 +1618,43 @@ domTest("the audit trail shows an entry's own words in the list and in its detai
   await unmount();
 });
 
+// Gap audit F55-06: with no mail server the ticked email notice never went out, and nothing said
+// so. Beside the checkbox: whether email can be sent from here (GET /api/email/status), and, once
+// ticked, that a notice that did not go out is noted in the audit trail.
+domTest('the email notice says when email cannot be sent from here, and where a notice that did not go out is noted', async () => {
+  const NOT_SET_UP = 'Email is not set up yet. An administrator can add the mail server under Preferences > Send Forms, then try again.';
+  const mailStatus = (configured: boolean) => ({ configured, source: configured ? 'file' : 'none', fromEmail: configured ? 'books@example.test' : '', useSenderAddress: false, passwordNotHere: false, message: configured ? '' : NOT_SET_UP });
+  let calls = stub({
+    'GET /api/agents': listed([HELPER]),
+    'GET /api/agents/a1': detailOf(),
+    'GET /api/email/status': mailStatus(false),
+  });
+  await openDetail(calls);
+  await click(button('Limits'), 'Limits');
+  const status = await until(() => $('[data-email-notice-status="not-ready"]'), 'the email status beside the notice');
+  check(textOf(status).includes("Email can't be sent from here yet, so this notice would not go out."), `it says the notice would not go out (got "${textOf(status)}")`);
+  check(textOf(status).includes(NOT_SET_UP), 'in the mail set-up’s own words');
+  check(!$('[data-email-notice-status="note"]'), 'the audit trail note waits until the notice is ticked');
+  const notify = $$<HTMLInputElement>('input[type="checkbox"]').find((c) => textOf(c.closest('label')).startsWith('Email the Admin')) ?? null;
+  check(notify && !notify.disabled && !notify.checked, 'an Admin may tick the notice');
+  await click(notify, 'the email notice');
+  const note = await until(() => $('[data-email-notice-status="note"]'), 'the note once ticked');
+  check(textOf(note).includes('is noted on this agent in the audit trail, with why'), `where a notice that did not go out is noted (got "${textOf(note)}")`);
+  equal(calls.filter((c) => c.method !== 'GET').length, 0, 'nothing was sent');
+  await unmount();
+
+  // Email works from here: nothing says it would not go out.
+  calls = stub({
+    'GET /api/agents': listed([HELPER]),
+    'GET /api/agents/a1': detailOf(),
+    'GET /api/email/status': mailStatus(true),
+  });
+  await openDetail(calls);
+  await click(button('Limits'), 'Limits');
+  await until(() => calls.some((c) => c.method === 'GET' && c.path === '/api/email/status'), 'the email status was asked');
+  await sleep(150);
+  check(!$('[data-email-notice-status="not-ready"]'), 'no warning when email can be sent');
+  await unmount();
+});
+
 void runDomTests();

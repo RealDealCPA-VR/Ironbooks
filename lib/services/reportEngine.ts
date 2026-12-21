@@ -57,6 +57,7 @@ import { notFiscalCloseEntry } from './reports';
 import { docRef } from './docNumbers';
 import { ilikeMatches, lineMemoFor, memoMayHoldAccountNumber, resolveEntityNames, searchesShownMemos } from './journal';
 import { cashActivityRows, cashBasisLedger } from './cashBasisLedger';
+import { classFilterSet, classWithSubclasses } from './classTree';
 import { homeAmounts } from './currencies';
 
 // ===========================================================================
@@ -580,7 +581,9 @@ export async function activityByAccount(
   const conds: SQL[] = [eq(journalEntries.companyId, ctx.companyId), eq(journalEntries.status, 'posted')];
   if (f.from) conds.push(gte(journalEntries.date, f.from));
   if (f.to) conds.push(lte(journalEntries.date, f.to));
-  if (f.classId) conds.push(eq(journalEntryLines.classId, f.classId));
+  // A class filter takes in the class's subclasses (QB), not only lines tagged with it exactly.
+  const classIds = f.classId ? await classWithSubclasses(ctx, f.classId) : null;
+  if (classIds) conds.push(inArray(journalEntryLines.classId, classIds));
   if (f.excludeClose) conds.push(notFiscalCloseEntry());
   if (f.accountIds) {
     if (f.accountIds.length === 0) return [];
@@ -613,7 +616,10 @@ export async function activityByAccount(
   }));
   if (f.basis === 'cash') {
     const { adjustments } = await cashBasisLedger(ctx, { to: f.to });
-    out.push(...cashActivityRows(adjustments, f, bucket));
+    // The same classes as the posted lines above (cashActivityRows matches one class exactly).
+    const inClass = classIds ? new Set(classIds) : null;
+    const mine = inClass ? adjustments.filter((a) => !!a.classId && inClass.has(a.classId)) : adjustments;
+    out.push(...cashActivityRows(mine, inClass ? { ...f, classId: undefined } : f, bucket));
   }
   return out;
 }
@@ -1503,7 +1509,8 @@ export async function fetchGlLines(
   const conds: SQL[] = [eq(journalEntries.companyId, ctx.companyId), eq(journalEntries.status, 'posted')];
   if (f.from) conds.push(gte(journalEntries.date, f.from));
   if (f.to) conds.push(lte(journalEntries.date, f.to));
-  if (f.classId) conds.push(eq(journalEntryLines.classId, f.classId));
+  // A class filter takes in the class's subclasses (QB).
+  if (f.classId) conds.push(inArray(journalEntryLines.classId, await classWithSubclasses(ctx, f.classId)));
   if (f.excludeClose) conds.push(notFiscalCloseEntry());
   let accountIds = f.accountIds;
   if (f.sections) {
@@ -1870,7 +1877,8 @@ export async function ledgerTotalsByName(
   const conds: SQL[] = [eq(journalEntries.companyId, ctx.companyId), eq(journalEntries.status, 'posted'), inArray(journalEntryLines.accountId, accountIds)];
   if (f.from) conds.push(gte(journalEntries.date, f.from));
   if (f.to) conds.push(lte(journalEntries.date, f.to));
-  if (f.classId) conds.push(eq(journalEntryLines.classId, f.classId));
+  // A class filter takes in the class's subclasses (QB).
+  if (f.classId) conds.push(inArray(journalEntryLines.classId, await classWithSubclasses(ctx, f.classId)));
   const rows = await ctx.db
     .select({
       entityType: journalEntryLines.entityType,
@@ -1940,11 +1948,13 @@ async function applyCashBasisToGlLines(
   };
   const kept = lines.filter((l) => !(deferredEntryIds.has(l.entryId) && plType(l.accountId)));
   const ids = f.accountIds ? new Set(f.accountIds) : null;
+  // The class and its subclasses, as fetchGlLines reads the posted lines.
+  const inClass = await classFilterSet(ctx, f.classId);
   const picked = adjustments.filter((a) => {
     if (!a.control && a.kind === 'defer') return false; // cancels the dropped original line
     if (f.from && a.date < f.from) return false;
     if (f.to && a.date > f.to) return false;
-    if (f.classId && a.classId !== f.classId) return false;
+    if (inClass && !(a.classId && inClass.has(a.classId))) return false;
     if (ids && !ids.has(a.accountId)) return false;
     if (f.cleared === 'cleared') return false;
     const amt = a.net.abs();

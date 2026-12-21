@@ -11,6 +11,7 @@ import {
 } from './index';
 import { navGroups, simpleNavGroups } from '@/lib/nav';
 import { navIntents } from '@/lib/nav-actions';
+import { PAGE_HELP, SUB_PAGE_HELP, TAB_HELP } from '@/lib/pageHelp';
 
 const ROOT = process.cwd();
 const pageExists = (route: string) => fs.existsSync(path.join(ROOT, 'app', ...route.split('/').filter(Boolean), 'page.tsx'));
@@ -199,5 +200,180 @@ describe('looksLikeHowTo', () => {
     ]) {
       expect(looksLikeHowTo(q), q).toBe(false);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gap audit F21-11: "Quote buttons and headings exactly as the screen shows them" (the writing
+// rules at the top of articles.ts) had no test, so a renamed button left help quoting a label
+// nobody can find. Every "quoted" text in an article or in page help must be in the source of a
+// screen it is about, written the same way (case included).
+// ---------------------------------------------------------------------------
+
+/**
+ * On every screen: the app shell with its sidebar menus (lib/nav.ts) and, in the desktop app, the
+ * menu bar and the start screen.
+ */
+const EVERYWHERE = ['components/AppShell.tsx', 'lib/nav.ts', 'electron/main.js', 'electron/menuRoutes.js', 'electron/startScreen.js'];
+
+/** The help texts themselves: a label they quote has to be found somewhere else. */
+const HELP_SOURCES = /^lib\/(kb\/|pageHelp\.ts$|glossary\.ts$|nav-actions\.ts$)/;
+
+/** Quoted text that is not a label: what people type or ask, an example name, Windows' own warning. */
+const NOT_A_LABEL = new Set([
+  'Windows protected your PC', // Windows SmartScreen, before Ironbooks runs
+  'Acme Plumbing.ironbooks', // an example company file name
+  'heater', 'Water heater flush', 'office sup', '6300 Office Supplies', // example searches in a drop-down list
+  'Write Checks', 'Memorized Transactions', 'Finance Charges', // QuickBooks names to type in Ctrl+K
+  'invoice Acme 3 hours consulting', 'show unpaid bills over 60 days', 'what did we spend on fuel in Q3?', // typed in Ctrl+K
+  'How did we do this month?', 'Who owes us money?', 'What is our cash balance?', 'How do I reconcile my bank account?',
+  'Where do I enter a bill?', 'Record a $120 bill from Office Supply Co for supplies', 'find the payment to Staples in March', 'record…', // asked of Ask AI
+  'How do I check that my data is sound?', // the title of another article
+]);
+
+/**
+ * Labels the search below cannot find by itself: built at run time, or on a screen the text names
+ * without linking to it. Each is checked in the file that shows it, as that file writes it.
+ */
+const LABEL_SOURCE: Record<string, [file: string, asWritten: string]> = {
+  'Save Check': ['app/expenses/page.tsx', 'Save ${ENTRY_LABEL[entryType]}'], // ENTRY_LABEL.check is 'Check'
+  'Approve chosen (…)…': ['app/agent-requests/page.tsx', 'Approve chosen ({chosen.length})…'],
+  'New item': ['components/ItemQuickAddModal.tsx', 'New item'], // beside "Add line" on the sales forms
+  'Add item': ['components/ItemQuickAddModal.tsx', 'Add item'],
+  '+ Add a new item…': ['app/sales-receipts/page.tsx', '+ Add a new item…'],
+  'Save & Print': ['app/invoices/page.tsx', 'Save &amp; Print'],
+};
+
+const posix = (p: string) => p.split(path.sep).join('/');
+
+function resolveImport(from: string, spec: string): string | null {
+  let base: string;
+  if (spec.startsWith('@/')) base = spec.slice(2);
+  else if (spec.startsWith('.')) base = posix(path.join(path.dirname(from), spec));
+  else return null;
+  for (const ext of ['', '.tsx', '.ts', '/index.tsx', '/index.ts']) {
+    const full = path.join(ROOT, base + ext);
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) return base + ext;
+  }
+  return null;
+}
+
+/** Source without its comments: a label named only in a comment is not on the screen. */
+function withoutComments(src: string): string {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '/' && src[i + 1] === '/' && src[i - 1] !== ':' && src[i - 1] !== '\\') {
+      while (i < src.length && src[i] !== '\n') i++;
+    } else if (c === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end < 0 ? src.length : end + 2;
+    } else if (c === "'" || c === '"' || c === '`') {
+      // Copy a string whole, so '//' or 'image/*' inside it is kept. A quote or apostrophe that
+      // does not close on its line (JSX text such as Don't) ends at the line.
+      let j = i + 1;
+      while (j < src.length && src[j] !== c && (c === '`' || src[j] !== '\n')) j += src[j] === '\\' ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
+
+/** Spelled the way the screen shows it: JSX entities decoded, {' '} and line breaks as one space. */
+const shown = (s: string) =>
+  s
+    .replace(/\{\s*(['"`])\s*\1\s*\}/g, ' ')
+    .replace(/&hellip;/g, '…')
+    .replace(/&amp;/g, '&')
+    .replace(/&(apos|#39|rsquo|lsquo);/g, "'")
+    .replace(/&(quot|ldquo|rdquo);/g, '"')
+    .replace(/\\u2026/g, '…')
+    .replace(/[’‘]/g, "'")
+    .replace(/\s+/g, ' ');
+
+const sourceCache = new Map<string, string>();
+const readShown = (rel: string) => {
+  let hit = sourceCache.get(rel);
+  if (hit === undefined) {
+    hit = shown(withoutComments(fs.readFileSync(path.join(ROOT, rel), 'utf8')));
+    sourceCache.set(rel, hit);
+  }
+  return hit;
+};
+
+/**
+ * A screen's source: its page, the app/ and components/ files it imports all the way down (not the
+ * app shell, which is in EVERYWHERE), and the lib/ modules those import directly, where labels kept
+ * as data live (the My Preferences fields in lib/preferenceFields.ts).
+ */
+function screenFiles(route: string): string[] {
+  const page = posix(path.join('app', ...route.split('/').filter(Boolean), 'page.tsx'));
+  if (!fs.existsSync(path.join(ROOT, page))) return [];
+  const ui = new Set([page]);
+  const lib = new Set<string>();
+  const queue = [page];
+  while (queue.length) {
+    const file = queue.pop()!;
+    for (const m of fs.readFileSync(path.join(ROOT, file), 'utf8').matchAll(/(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g)) {
+      const dep = resolveImport(file, m[1]);
+      if (!dep || !/\.tsx?$/.test(dep) || EVERYWHERE.includes(dep)) continue;
+      if (dep.startsWith('lib/')) {
+        if (!HELP_SOURCES.test(dep)) lib.add(dep);
+      } else if ((dep.startsWith('app/') || dep.startsWith('components/')) && !ui.has(dep)) {
+        ui.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+  return [...ui, ...lib];
+}
+
+const quotedIn = (text: string) => [...text.matchAll(/"([^"]+)"|“([^”]+)”/g)].map((m) => (m[1] ?? m[2]).trim());
+
+describe('quoted labels in help', () => {
+  const everywhere = EVERYWHERE.map(readShown).join('\n');
+  const screenText = (routes: string[]) => [...new Set(routes.flatMap(screenFiles))].map(readShown).join('\n') + '\n' + everywhere;
+
+  /** Quotes in `texts` that are on none of `routes` (nor on every screen), as 'where: "quote"'. */
+  const missing = (where: string, routes: string[], texts: string[]): string[] => {
+    const hay = screenText(routes);
+    return texts
+      .flatMap(quotedIn)
+      .filter((q) => !NOT_A_LABEL.has(q) && !(q in LABEL_SOURCE) && !hay.includes(shown(q)))
+      .map((q) => `${where} [${routes.join(' ') || 'no screen'}]: "${q}"`);
+  };
+
+  it('every button or heading an article quotes is on a screen the article links to', () => {
+    const bad = KB_ARTICLES.flatMap((a) => {
+      const routes = [...new Set(linksOf(a).map((l) => basePath(l.href)))];
+      return missing(a.id, routes, [a.summary, ...a.steps.map((s) => s.text), ...(a.notes ?? [])]);
+    });
+    expect(bad).toEqual([]);
+  });
+
+  it('every button or heading page help quotes is on that page', () => {
+    const bad: string[] = [];
+    for (const [route, h] of Object.entries({ ...PAGE_HELP, ...SUB_PAGE_HELP })) bad.push(...missing(route, [route], [h.what, h.first, ...(h.more ?? [])]));
+    // A tab's help ('/users/agents') is about the page the tab is on.
+    for (const [key, h] of Object.entries(TAB_HELP)) bad.push(...missing(key, [key.split('/').slice(0, -1).join('/')], [h.what, h.first, ...(h.more ?? [])]));
+    expect(bad).toEqual([]);
+  });
+
+  it('the labels checked by hand are where the list says', () => {
+    for (const [label, [file, asWritten]] of Object.entries(LABEL_SOURCE)) {
+      expect(fs.readFileSync(path.join(ROOT, file), 'utf8'), `${label} in ${file}`).toContain(asWritten);
+    }
+    // The search really reads the screens: a label that is there is found, one that is not is not.
+    expect(missing('t', ['/sales-receipts'], ['Click "New Sales Receipt".'])).toEqual([]);
+    expect(missing('t', ['/sales-receipts'], ['Click "New sales receipt".'])).toEqual(['t [/sales-receipts]: "New sales receipt"']);
+    expect(missing('t', ['/my-preferences'], ['Tick "Use QuickBooks names in the menu".'])).toEqual([]);
+    expect(missing('t', ['/accounts'], ['Click "Reconcile Every Account Now".'])).toHaveLength(1);
+    // A label named only in a comment is not on the screen.
+    expect(withoutComments("const a = 'image/*'; // \"Gone\"\n/* \"Also gone\" */ <p>Don't</p> \"Kept\"")).toBe("const a = 'image/*'; \n <p>Don't</p> \"Kept\"");
   });
 });

@@ -43,7 +43,7 @@ const byKey = (key: string): Operation => {
  * namedFlags): a "do it anyway" fix that sets the flag, or a warning marker it maps to one. A
  * listed flag outside this set could never be asked for, so an agent would never confirm it.
  */
-const FLAGS_THE_APP_ASKS = ['allowDuplicateNumber', 'overrideCreditLimit', 'allowOverBilling', 'allowReconciledEdit', 'removeFromDeposit'];
+const FLAGS_THE_APP_ASKS = ['allowDuplicateNumber', 'overrideCreditLimit', 'allowOverBilling', 'allowReconciledEdit', 'removeFromDeposit', 'allowOverpayment'];
 
 /**
  * A new record and its edit share one body schema, which carries the edit's flags. Only the edit

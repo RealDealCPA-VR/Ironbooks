@@ -125,7 +125,8 @@ describe('navigation and help', () => {
     expect(navGroups.flatMap((g) => g.links).some((l) => l.path === '/receipts')).toBe(true);
     expect(simpleNavGroups.flatMap((g) => g.links).some((l) => l.path === '/receipts')).toBe(true);
     expect(pageHelpFor('/receipts')?.title).toBe('Receipts');
-    expect(pageHelpFor('/receipts/phone')?.title).toBe('Receipts');
+    // The phone link page has its own help (gap audit F21-04), not the Receipts list's.
+    expect(pageHelpFor('/receipts/phone')?.title).toBe('Send receipts from your phone');
     expect(searchPages('receipts').some((r) => r.href.startsWith('/receipts'))).toBe(true);
     expect(searchPages('snap receipt photo').some((r) => r.href.startsWith('/receipts'))).toBe(true);
   });

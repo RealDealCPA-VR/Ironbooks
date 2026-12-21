@@ -1,13 +1,22 @@
 /**
  * Sales tax setup — agencies and rates. Invoices reference a taxRateId; the invoice service
  * computes tax and credits Sales Tax Payable. This service manages the rate/agency master data
- * and a sales-tax liability summary.
+ * (what is owed is read from the ledger: lib/services/accountant/salesTaxLedger.ts).
  */
-import { and, eq, sql } from 'drizzle-orm';
-import { accounts, creditMemos, taxAgencies, taxRateComponents, taxRates, invoices } from '@/lib/db/schema';
-import { Money, toAmountString } from '@/lib/money';
-import { type ServiceContext, inTransaction, notFound, validation, writeAudit } from './_base';
+import { and, count, eq, inArray, sql } from 'drizzle-orm';
+import {
+  accounts,
+  journalEntries,
+  paymentChecks,
+  salesTaxLineLinks,
+  taxAgencies,
+  taxRateComponents,
+  taxRates,
+} from '@/lib/db/schema';
+import { Money } from '@/lib/money';
+import { type ServiceContext, ServiceError, inTransaction, notFound, validation, writeAudit } from './_base';
 import { assertListDeleteAllowed } from './accountantCopy/guard';
+import { salesTaxLiabilityAccounts } from './accountant/salesTaxLedger';
 
 /**
  * A sales tax rate as a decimal fraction 0..1 (0.0825 = 8.25%). Text that is not a number used to
@@ -28,6 +37,10 @@ export function parseTaxRateFraction(value: unknown, label = 'Rate'): ReturnType
   return r;
 }
 
+/**
+ * Every agency of the company, inactive ones too (isActive false): pick-lists leave those out
+ * themselves, while saved items, components, payments and reports still need their names.
+ */
 export async function listTaxAgencies(ctx: ServiceContext) {
   return ctx.db.select().from(taxAgencies).where(eq(taxAgencies.companyId, ctx.companyId));
 }
@@ -64,6 +77,237 @@ export async function createTaxAgency(
       .returning();
     await writeAudit(tx, { action: 'create', entityType: 'tax_agency', entityId: row.id, newValues: row });
     return row;
+  });
+}
+
+/**
+ * Change a sales tax agency: rename it, and/or set its extra sales tax liability account.
+ *
+ * Rename: its sales tax items, payments and liability stay with it (they point at it by id). The
+ * vendor its Sales Tax Payment checks are made out to keeps its own name: that is renamed in the
+ * Vendor Center.
+ *
+ * Liability account: nothing posts to it. Pay Sales Tax and Sales Tax Adjustments always post to
+ * Sales Tax Payable, where the sales put the tax. It only widens what the sales tax ledger reads
+ * (accountant/salesTaxLedger.ts salesTaxLiabilityAccounts): every entry in that account counts on
+ * the Sales Tax Liability report and Pay Sales Tax, Reclassify treats it as a control account,
+ * and the report links to it. It is for books that also keep sales tax in a second account (for
+ * example, converted ones). null clears it. Changing or clearing it takes the old account's
+ * entries back out of the ledger (unless Pay Sales Tax once debited that account or another
+ * agency still names it); nothing is posted, so setting it back restores them.
+ *
+ * Inactive (isActive false): the agency leaves the agency pick-lists, new sales tax items and
+ * component rates cannot name it, and Pay Sales Tax leaves it out while nothing is owed to it. Its
+ * history (payments, adjustments, reports) stays. Refused while an Accountant's Copy is out (I1,
+ * as for sales tax items) and while an active sales tax item, or a component of one, is paid to
+ * it: new sales would keep charging tax for an agency no longer offered anywhere.
+ */
+export async function updateTaxAgency(
+  ctx: ServiceContext,
+  id: string,
+  input: { name?: string; liabilityAccountId?: string | null; isActive?: boolean },
+) {
+  const name = input.name === undefined ? undefined : (input.name ?? '').trim();
+  if (name !== undefined) {
+    if (!name) throw validation('Agency name is required.');
+    if (name.length > 255) throw validation('Agency name is too long (255 characters at most).');
+  }
+  const accountId = input.liabilityAccountId;
+  if (name === undefined && accountId === undefined && input.isActive === undefined) {
+    throw validation('Nothing to change: send a name, a liability account or isActive.');
+  }
+  return inTransaction(ctx, async (tx) => {
+    const [before] = await tx.db
+      .select()
+      .from(taxAgencies)
+      .where(and(eq(taxAgencies.id, id), eq(taxAgencies.companyId, tx.companyId)));
+    if (!before) throw notFound('Tax agency');
+    const patch: { name?: string; liabilityAccountId?: string | null; isActive?: boolean } = {};
+    if (input.isActive !== undefined && input.isActive !== before.isActive) {
+      if (!input.isActive) {
+        await assertListDeleteAllowed(tx, 'delete', 'sales tax agencies');
+        const using = await activeItemsPaidTo(tx, before.id);
+        if (using.length) {
+          throw validation(
+            `"${before.name}" can't be made inactive while active sales tax items are paid to it (${using.map((n) => `"${n}"`).join(', ')}). Make them inactive, or point them at another agency, first.`,
+          );
+        }
+      }
+      patch.isActive = input.isActive;
+    }
+    if (name !== undefined && name !== before.name) {
+      // B18: agencies are picked by name, so two with one name could not be told apart.
+      const [dup] = await tx.db
+        .select({ id: taxAgencies.id })
+        .from(taxAgencies)
+        .where(
+          and(
+            eq(taxAgencies.companyId, tx.companyId),
+            sql`lower(${taxAgencies.name}) = lower(${name})`,
+            sql`${taxAgencies.id} <> ${before.id}`,
+          ),
+        );
+      if (dup) throw validation(`A tax agency named "${name}" already exists.`);
+      patch.name = name;
+    }
+    let account: { id: string; code: string; name: string } | null = null;
+    if (accountId !== undefined && accountId !== before.liabilityAccountId) {
+      if (accountId) {
+        const [acct] = await tx.db
+          .select({ id: accounts.id, code: accounts.code, name: accounts.name })
+          .from(accounts)
+          .where(and(eq(accounts.id, accountId), eq(accounts.companyId, tx.companyId)));
+        if (!acct) throw notFound('Liability account');
+        account = acct;
+      }
+      patch.liabilityAccountId = accountId;
+    }
+    if (Object.keys(patch).length === 0) return before;
+    const [row] = await tx.db
+      .update(taxAgencies)
+      .set(patch)
+      .where(and(eq(taxAgencies.id, before.id), eq(taxAgencies.companyId, tx.companyId)))
+      .returning();
+    if (account) {
+      // The ledger reads an agency's account only when it is a plain liability account (not A/P, a
+      // credit card or payroll liabilities): any other would be stored and silently do nothing.
+      // Asked of the ledger itself, after the change, so the two rules cannot drift apart.
+      const chosen = account;
+      const scope = await salesTaxLiabilityAccounts(tx);
+      if (!scope.some((a) => a.id === chosen.id)) {
+        throw validation(
+          `${chosen.code} ${chosen.name} cannot hold sales tax. Pick a liability account that is not Accounts Payable, a credit card or payroll liabilities.`,
+        );
+      }
+    }
+    const keys = Object.keys(patch) as Array<keyof typeof patch>;
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'tax_agency',
+      entityId: before.id,
+      oldValues: Object.fromEntries(keys.map((k) => [k, before[k]])),
+      newValues: Object.fromEntries(keys.map((k) => [k, row[k]])),
+    });
+    return row;
+  });
+}
+
+/** Names of the active sales tax items paid to an agency, directly or through one of their components. */
+async function activeItemsPaidTo(ctx: ServiceContext, agencyId: string): Promise<string[]> {
+  const direct = await ctx.db
+    .select({ name: taxRates.name })
+    .from(taxRates)
+    .where(and(eq(taxRates.companyId, ctx.companyId), eq(taxRates.isActive, true), eq(taxRates.agencyId, agencyId)));
+  const viaParts = await ctx.db
+    .select({ name: taxRates.name })
+    .from(taxRateComponents)
+    .innerJoin(taxRates, eq(taxRateComponents.taxRateId, taxRates.id))
+    .where(
+      and(
+        eq(taxRateComponents.companyId, ctx.companyId),
+        eq(taxRates.isActive, true),
+        eq(taxRateComponents.agencyId, agencyId),
+      ),
+    );
+  return [...new Set([...direct, ...viaParts].map((r) => r.name))].sort((a, b) => a.localeCompare(b));
+}
+
+/** Refuses an inactive agency for a new assignment (a sales tax item or a component rate). */
+export async function assertTaxAgencyActive(ctx: ServiceContext, agencyId: string) {
+  const [agency] = await ctx.db
+    .select({ name: taxAgencies.name, isActive: taxAgencies.isActive })
+    .from(taxAgencies)
+    .where(and(eq(taxAgencies.id, agencyId), eq(taxAgencies.companyId, ctx.companyId)));
+  if (!agency) throw notFound('Tax agency');
+  if (!agency.isActive) {
+    throw validation(`The tax agency "${agency.name}" is inactive. Make it active again on the Sales Tax Items list first.`);
+  }
+}
+
+/**
+ * What still points at a sales tax agency, one plain phrase per kind ("2 sales tax items"), and
+ * whether any of it is history (payments, adjustments, assigned lines) rather than setup (items).
+ * Voided payments and adjustments count too: their entries and checks keep naming the agency.
+ */
+async function taxAgencyUses(ctx: ServiceContext, agencyId: string): Promise<{ uses: string[]; history: boolean }> {
+  const n = async (q: Promise<Array<{ n: number }>>) => Number((await q)[0]?.n ?? 0);
+  const items = await n(
+    ctx.db
+      .select({ n: count() })
+      .from(taxRates)
+      .where(and(eq(taxRates.companyId, ctx.companyId), eq(taxRates.agencyId, agencyId))),
+  );
+  const parts = await n(
+    ctx.db
+      .select({ n: count() })
+      .from(taxRateComponents)
+      .where(and(eq(taxRateComponents.companyId, ctx.companyId), eq(taxRateComponents.agencyId, agencyId))),
+  );
+  const checks = await n(
+    ctx.db
+      .select({ n: count() })
+      .from(paymentChecks)
+      .where(and(eq(paymentChecks.companyId, ctx.companyId), eq(paymentChecks.agencyId, agencyId))),
+  );
+  const entries = await n(
+    ctx.db
+      .select({ n: count() })
+      .from(journalEntries)
+      .where(
+        and(
+          eq(journalEntries.companyId, ctx.companyId),
+          inArray(journalEntries.sourceRef, [`tax_agency:${agencyId}`, `sales_tax_adj:${agencyId}`]),
+        ),
+      ),
+  );
+  const links = await n(
+    ctx.db
+      .select({ n: count() })
+      .from(salesTaxLineLinks)
+      .where(and(eq(salesTaxLineLinks.companyId, ctx.companyId), eq(salesTaxLineLinks.agencyId, agencyId))),
+  );
+  const say = (k: number, one: string, many: string) => (k ? [`${k} ${k === 1 ? one : many}`] : []);
+  return {
+    uses: [
+      ...say(items, 'sales tax item', 'sales tax items'),
+      ...say(parts, 'part of a combined rate', 'parts of combined rates'),
+      ...say(checks, 'Sales Tax Payment check', 'Sales Tax Payment checks'),
+      ...say(entries, 'sales tax payment or adjustment entry', 'sales tax payment or adjustment entries'),
+      ...say(links, 'line assigned by Fix Incorrectly Recorded Sales Tax', 'lines assigned by Fix Incorrectly Recorded Sales Tax'),
+    ],
+    history: checks + entries + links > 0,
+  };
+}
+
+/**
+ * Delete a sales tax agency that nothing uses (added by mistake, or a duplicate). Refused while an
+ * Accountant's Copy is out (I1), and while a sales tax item, a part of a combined rate, a Sales Tax
+ * Payment check, a payment or adjustment entry, or a line assigned by Fix Incorrectly Recorded
+ * Sales Tax names it: the sales tax ledger finds an agency's history by its id, so deleting one
+ * with history would turn that history into "needs review". Its vendor stays in the Vendor Center.
+ */
+export async function deleteTaxAgency(ctx: ServiceContext, id: string) {
+  await assertListDeleteAllowed(ctx, 'delete', 'sales tax agencies');
+  return inTransaction(ctx, async (tx) => {
+    const [before] = await tx.db
+      .select()
+      .from(taxAgencies)
+      .where(and(eq(taxAgencies.id, id), eq(taxAgencies.companyId, tx.companyId)));
+    if (!before) throw notFound('Tax agency');
+    const { uses, history } = await taxAgencyUses(tx, before.id);
+    if (uses.length) {
+      throw new ServiceError(
+        'CONFLICT',
+        `"${before.name}" can't be deleted: ${uses.join(', ')} still use it. ` +
+          (history
+            ? 'An agency with payments or adjustments stays, because it is part of your sales tax history.'
+            : 'Point them at another agency first (Edit on the sales tax item, or its component rates), then delete it.'),
+        { uses },
+      );
+    }
+    await tx.db.delete(taxAgencies).where(and(eq(taxAgencies.id, before.id), eq(taxAgencies.companyId, tx.companyId)));
+    await writeAudit(tx, { action: 'delete', entityType: 'tax_agency', entityId: before.id, oldValues: before });
+    return { deleted: true as const, id: before.id, name: before.name };
   });
 }
 
@@ -114,7 +358,8 @@ export async function createTaxRate(
 ) {
   const name = cleanTaxRateName(input.name);
   const rate = parseTaxRateFraction(input.rate);
-  if (input.agencyId) await assertAgencyInCompany(ctx, input.agencyId);
+  // A new item is never paid to an inactive agency (pick-lists no longer offer it).
+  if (input.agencyId) await assertTaxAgencyActive(ctx, input.agencyId);
   // The unique-name check runs in the insert's transaction (a double-clicked Save must not add
   // the item twice).
   return inTransaction(ctx, async (tx) => {
@@ -167,6 +412,24 @@ export async function updateTaxRate(
     rate = r.toFixed(6);
   }
   if (patch.agencyId) await assertAgencyInCompany(ctx, patch.agencyId);
+  // An active item is never paid to an inactive agency: moving it to another agency, or making it
+  // active again, needs an active one. An item that keeps its agency is left alone.
+  const agencyAfter = patch.agencyId !== undefined ? patch.agencyId : before.agencyId;
+  const activeAfter = patch.isActive !== undefined ? patch.isActive : before.isActive;
+  if (agencyAfter && activeAfter && (agencyAfter !== before.agencyId || !before.isActive)) {
+    await assertTaxAgencyActive(ctx, agencyAfter);
+  }
+  if (activeAfter && !before.isActive) {
+    const [part] = await ctx.db
+      .select({ name: taxAgencies.name })
+      .from(taxRateComponents)
+      .innerJoin(taxAgencies, eq(taxRateComponents.agencyId, taxAgencies.id))
+      .where(and(eq(taxRateComponents.taxRateId, id), eq(taxAgencies.isActive, false)))
+      .limit(1);
+    if (part) {
+      throw validation(`A component of this item is paid to the inactive tax agency "${part.name}". Make the agency active again first.`);
+    }
+  }
   return inTransaction(ctx, async (tx) => {
     if (name.toLowerCase() !== before.name.toLowerCase()) await assertTaxRateNameFree(tx, name, id);
     const [row] = await tx.db
@@ -193,57 +456,6 @@ export async function getTaxRate(ctx: ServiceContext, id: string) {
   return row;
 }
 
-/**
- * Total sales tax charged on invoices in a date range.
- * @deprecated Invoice headers only (misses sales receipts, credit memos, edits). Use
- * salesTaxLiabilityReport / salesTaxRevenueSummary in lib/services/accountant/salesTaxLedger.ts,
- * which read the Sales Tax Payable ledger and tie to it exactly.
- */
-export async function salesTaxLiability(ctx: ServiceContext, range?: { from?: Date; to?: Date }) {
-  const conds = [eq(invoices.companyId, ctx.companyId)];
-  if (range?.from) conds.push(sql`${invoices.date} >= ${range.from}`);
-  if (range?.to) conds.push(sql`${invoices.date} <= ${range.to}`);
-  // Only live, issued invoices owe tax to agencies. Void invoices have had their
-  // tax reversed in the GL; drafts have never been issued.
-  conds.push(sql`${invoices.status} NOT IN ('void', 'draft')`);
-  const [row] = await ctx.db
-    .select({ total: sql<string>`COALESCE(SUM(${invoices.taxAmount}), 0)` })
-    .from(invoices)
-    .where(and(...conds));
-  return { taxCollected: toAmountString(row?.total ?? 0) };
-}
-
-/**
- * Net sales-tax liability for a date range: tax charged on live invoices MINUS
- * tax credited back on live credit memos (credit memos post Dr Sales Tax
- * Payable, reversing the invoice's tax direction). This is the figure that
- * matches the 2200 GL movement once credit memos carry tax.
- *
- * @deprecated Not used by the app (wave2 accountant reconciled it): it ignores sales receipts,
- * per-line rates and agency attribution. The GL-driven engine
- * (lib/services/accountant/salesTaxLedger.ts → salesTaxLiabilityReport) supersedes it; kept only
- * for backwards compatibility of existing callers/tests.
- */
-export async function salesTaxLiabilityNet(
-  ctx: ServiceContext,
-  range?: { from?: Date; to?: Date },
-) {
-  const { taxCollected } = await salesTaxLiability(ctx, range);
-
-  const conds = [eq(creditMemos.companyId, ctx.companyId)];
-  if (range?.from) conds.push(sql`${creditMemos.date} >= ${range.from}`);
-  if (range?.to) conds.push(sql`${creditMemos.date} <= ${range.to}`);
-  // Void memos have had their tax reversal reversed in the GL.
-  conds.push(sql`${creditMemos.status} <> 'void'`);
-  const [row] = await ctx.db
-    .select({ total: sql<string>`COALESCE(SUM(${creditMemos.taxAmount}), 0)` })
-    .from(creditMemos)
-    .where(and(...conds));
-  const taxCredited = toAmountString(row?.total ?? 0);
-
-  return {
-    taxCollected,
-    taxCredited,
-    netLiability: toAmountString(Money.of(taxCollected).minus(Money.of(taxCredited))),
-  };
-}
+// Sales tax owed is read from the Sales Tax Payable ledger: salesTaxLiabilityReport and
+// salesTaxRevenueSummary in lib/services/accountant/salesTaxLedger.ts (they count sales receipts,
+// credit memos, per-line rates and edits, which the old invoice-header totals here did not).

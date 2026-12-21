@@ -1,8 +1,8 @@
 /**
  * Zod schemas for the wave-2 lists (lib/services/lists/*): the simple QB lists (Other Names, Job
- * Types, Terms, Ship Via, Payment Methods, Customer Messages, Sales Tax Codes, Vehicles), To Do,
- * Notes, Billing Rate Levels, Unit of Measure sets, Add/Edit Multiple, Clean Up and the item
- * tools (opening stock, change prices, POs from the reorder list).
+ * Types, Terms, Ship Via, Payment Methods, Customer Messages, Sales Tax Codes, Vehicles), Notes,
+ * Billing Rate Levels, Unit of Measure sets, Add/Edit Multiple, Clean Up and the item tools
+ * (change prices, POs from the reorder list).
  */
 import { z } from 'zod';
 import { zDate, zDecimal, zLenient, zUuid } from './helpers';
@@ -145,25 +145,9 @@ export const simpleListEntrySchema = z
     'Send the fields of the list named in the path: other-names, job-types, terms, ship-via, payment-methods, customer-messages, sales-tax-codes or vehicles. Each field says which lists use it; a field another list uses is ignored.',
   );
 
-// ---- To Do + Notes ----
-export const TODO_TYPES = ['call', 'fax', 'email', 'meeting', 'appointment', 'task'] as const;
-export const TODO_PRIORITIES = ['low', 'medium', 'high'] as const;
-export const TODO_STATUSES = ['open', 'done', 'inactive'] as const;
+// ---- Notes ----
+// (The To Do list's schemas are createTodoSchema / updateTodoSchema in ./prefs.)
 export const NOTE_ENTITY_TYPES = ['customer', 'vendor', 'employee', 'other_name'] as const;
-export const TODO_ENTITY_TYPES = ['customer', 'vendor', 'employee', 'other_name', 'item'] as const;
-
-export const todoSchema = z.object({
-  title: zName(255, 'Title'),
-  details: z.string().nullish(),
-  type: z.enum(TODO_TYPES).default('task'),
-  priority: z.enum(TODO_PRIORITIES).default('medium'),
-  status: z.enum(TODO_STATUSES).default('open'),
-  dueDate: zDate.nullish(),
-  entityType: z.enum(TODO_ENTITY_TYPES).nullish(),
-  entityId: zUuid.nullish(),
-  assignedUserId: zUuid.nullish(),
-});
-export const todoUpdateSchema = todoSchema.partial();
 
 export const noteSchema = z.object({
   entityType: z.enum(NOTE_ENTITY_TYPES),
@@ -242,7 +226,6 @@ export const uomSetSchema = z.object({
 });
 
 // ---- Add/Edit Multiple ----
-export const BULK_LISTS = ['customers', 'vendors', 'items'] as const;
 export const bulkSchema = z.object({
   rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))).min(1, 'Add at least one row.').max(1000, 'At most 1000 rows at a time.'),
   /** Validate only — nothing is saved. */
@@ -262,15 +245,7 @@ export const cleanupSchema = z.object({
 });
 
 // ---- Item tools ----
-export const openingStockSchema = z.object({
-  openingQuantity: zDecimal.nullish(),
-  /** Total value of the opening quantity (preferred) ... */
-  openingValue: zDecimal.nullish(),
-  /** ... or a unit cost (value = quantity × unit cost). */
-  openingUnitCost: zDecimal.nullish(),
-  openingAsOf: zDate.nullish(),
-});
-
+// (A new item's opening stock is part of POST /api/items: createItemSchema in ./items.)
 export const changeItemPricesSchema = z.object({
   itemIds: z.array(zUuid).max(5000).optional(),
   itemType: z.enum(['service', 'inventory', 'non_inventory', 'bundle', 'other_charge']).optional(),

@@ -25,7 +25,6 @@ import {
 import { Money } from '@/lib/money';
 import { billingRateLevelSchema } from '@/lib/validation/lists';
 import { type ServiceContext, inTransaction, notFound, validation, writeAudit } from '../_base';
-import { isReferenced } from './references';
 import { assertListDeleteAllowed } from '../accountantCopy/guard';
 
 function parseOrThrow<T>(r: { success: true; data: T } | { success: false; error: { issues: Array<{ path: (string | number)[]; message: string }> } }): T {
@@ -396,9 +395,4 @@ export async function resolveTimeEntryRates(
     }
   }
   return out;
-}
-
-/** Exposed for Clean Up: is the level referenced outside its own rate rows? */
-export async function billingRateLevelInUse(ctx: ServiceContext, id: string): Promise<boolean> {
-  return isReferenced(ctx, 'billing_rate_levels', id);
 }

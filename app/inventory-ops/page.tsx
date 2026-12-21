@@ -32,6 +32,7 @@ import {
 import { api, ApiError } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
 import { formatCurrency, Money } from '@/lib/money';
+import { canDoActivity, useMe } from '@/lib/usePermissions';
 import { CreatePosFromReorder, StockStatusByVendor } from '@/components/lists/ReorderTools';
 import {
   EMPTY_ADJUSTMENT_FIELDS,
@@ -677,7 +678,7 @@ function BatchCountModal({
       .finally(() => setLoading(false));
   }, [open]);
 
-  const entered = rows.filter((r) => !r.fifoTracked && counts[r.id] !== undefined && counts[r.id] !== '');
+  const entered = rows.filter((r) => counts[r.id] !== undefined && counts[r.id] !== '');
 
   async function handleApply() {
     if (entered.length === 0) {
@@ -807,6 +808,8 @@ function BatchCountModal({
             </div>
             <p className="text-xs text-navy/50 pb-2">
               Leave a row blank to skip it. Differences post as shrinkage/overage vs the adjustment account.
+              For a FIFO item, units short come out of its oldest cost layers and units found are added at
+              its current FIFO cost.
             </p>
           </div>
           <InventoryAdjustmentFields value={adjFields} onChange={setAdjFields} idPrefix="bc-adj" />
@@ -833,8 +836,8 @@ function BatchCountModal({
                       <Td className="font-medium text-navy">
                         {r.name}
                         {r.fifoTracked && (
-                          <Badge tone="warning" className="ml-2">
-                            FIFO — count via FIFO adjustments
+                          <Badge tone="info" className="ml-2">
+                            FIFO
                           </Badge>
                         )}
                       </Td>
@@ -845,9 +848,8 @@ function BatchCountModal({
                           type="number"
                           min="0"
                           step="any"
-                          disabled={r.fifoTracked}
+                          aria-label={`Counted quantity of ${r.name}`}
                           value={counted}
-                          placeholder={r.fifoTracked ? 'n/a' : ''}
                           onChange={(e) => setCounts((prev) => ({ ...prev, [r.id]: e.target.value }))}
                         />
                       </Td>
@@ -888,6 +890,9 @@ export default function InventoryOpsPage() {
   const [showPhysicalCount, setShowPhysicalCount] = useState(false);
   const [showValueAdjust, setShowValueAdjust] = useState(false);
   const [showBatchCount, setShowBatchCount] = useState(false);
+  // The count sheet file needs the Print right of Stock Status & Worksheets (the server checks it).
+  const { me } = useMe();
+  const mayPrintWorksheet = canDoActivity(me, 'reports_inventory.stock', 'print');
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -928,7 +933,12 @@ export default function InventoryOpsPage() {
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </Button>
-            <Button variant="secondary" onClick={downloadWorksheet}>
+            <Button
+              variant="secondary"
+              onClick={downloadWorksheet}
+              disabled={!mayPrintWorksheet}
+              title={mayPrintWorksheet ? undefined : 'Your role cannot print the count worksheet. Ask your administrator for access.'}
+            >
               <Printer className="h-4 w-4" />
               Count Worksheet
             </Button>

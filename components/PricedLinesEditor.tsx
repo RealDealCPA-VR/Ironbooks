@@ -11,7 +11,8 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { AmountInput, Button, Input, useGridKeys } from '@/components/ui';
+import { AmountInput, Button, Input, toast, useGridKeys } from '@/components/ui';
+import { bundlePartDescription, bundlePartQuantity, expandBundleRow, isBundle } from '@/lib/bundleLines';
 import { formatCurrency, Money } from '@/lib/money';
 import { usePriceQuotes, samePrice, type QuoteHeader } from '@/lib/usePriceQuotes';
 import { PriceSourceBadge } from '@/components/PriceSourceBadge';
@@ -45,6 +46,8 @@ export interface PricedLineValue {
   rateManual?: boolean;
   /** Class for this line (shown only when the form passes `classes`). */
   classId?: string;
+  /** Set while this row's bundle is loading its parts (lib/bundleLines.ts). */
+  expandingBundle?: string;
 }
 
 const SPECIAL = new Set(['discount', 'subtotal', 'payment', 'sales_tax']);
@@ -119,6 +122,7 @@ export function PricedLinesEditor({
   function patch(idx: number, p: Partial<PricedLineValue>) {
     const next = [...latest.current];
     next[idx] = { ...next[idx], ...p };
+    latest.current = next;
     onChange(next);
   }
   /** What picking `it` (undefined = "no item") puts on a line. */
@@ -136,7 +140,32 @@ export function PricedLinesEditor({
     };
   }
   function pickItem(idx: number, itemId: string) {
-    patch(idx, lineForItem(latest.current[idx], itemId, byId.get(itemId)));
+    const it = byId.get(itemId);
+    patch(idx, lineForItem(latest.current[idx], itemId, it));
+    // A bundle becomes its parts, one line each (lib/bundleLines.ts): stock and cost are theirs.
+    if (it && isBundle(it)) {
+      const row = latest.current[idx];
+      void expandBundleRow<PricedLineValue>({
+        bundle: it,
+        idx,
+        update: (fn) => {
+          const next = fn(latest.current);
+          latest.current = next;
+          onChange(next);
+        },
+        toLine: (c) => ({
+          ...lineForItem(
+            { ...emptyPricedLine(), ...(row?.classId ? { classId: row.classId } : {}) },
+            c.componentItemId,
+            byId.get(c.componentItemId) ?? { id: c.componentItemId, name: c.name, type: c.type, salesPrice: c.salesPrice, taxable: c.taxable },
+          ),
+          description: bundlePartDescription(it.name, c),
+          quantity: bundlePartQuantity(c),
+          rate: c.salesPrice ?? '0',
+        }),
+        notify: toast,
+      });
+    }
   }
   const addLine = () => onChange([...latest.current, emptyPricedLine()]);
 

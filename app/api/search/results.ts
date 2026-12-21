@@ -1,9 +1,10 @@
 /**
- * Pure mapping from raw search hits to palette results. Where the destination page supports
- * deep-linking (?focus=<id> — invoices/customers/vendors/items, via lib/useFocusParam), the
- * href carries the matched record's id so the page opens/highlights the actual record.
- * Types without focus support link to their list page. Kept separate from route.ts so it can
- * be unit-tested (route files may only export HTTP handlers).
+ * Pure mapping from raw search hits to palette results. Every destination page supports
+ * deep-linking (?focus=<id>, via lib/useFocusParam: customers, vendors, items, invoices, bills,
+ * payments, employees, journal entries, expenses, accounts and the numbered sales / purchase
+ * forms), so the href carries the matched record's id and the page opens/highlights the actual
+ * record. Kept separate from route.ts so it can be unit-tested (route files may only export HTTP
+ * handlers).
  *
  * Accepts Partial<SearchHits> so callers (and older tests) can pass just the groups they have.
  */
@@ -61,7 +62,7 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
     ...(hits.bill ?? []).map((b) => ({
       type: 'Bill',
       label: b.num ? `Bill ${b.num}` : 'Bill (no number)',
-      href: '/bills',
+      href: `/bills?focus=${b.id}`,
       id: b.id,
     })),
     ...(hits.pay ?? []).map((p) => ({
@@ -69,31 +70,31 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
       label: p.reference
         ? `Payment ref ${p.reference} — ${formatCurrency(p.amount)}`
         : `Payment — ${formatCurrency(p.amount)}`,
-      href: '/payments',
+      href: `/payments?focus=${p.id}`,
       id: p.id,
     })),
     ...(hits.emp ?? []).map((e) => ({
       type: 'Employee',
       label: e.name,
-      href: '/employees',
+      href: `/employees?focus=${e.id}`,
       id: e.id,
     })),
     ...(hits.acct ?? []).map((a) => ({
       type: 'Account',
       label: `${a.code} · ${a.name}`,
-      href: '/accounts',
+      href: `/accounts?focus=${a.id}`,
       id: a.id,
     })),
     ...(hits.je ?? []).map((j) => ({
       type: 'Journal Entry',
       label: `JE #${j.entryNumber} — ${j.description}`,
-      href: '/journal',
+      href: `/journal?focus=${j.id}`,
       id: j.id,
     })),
     ...(hits.docs ?? []).map((d) => ({
       type: DOC_KIND_LABEL[d.kind],
       label: `${DOC_KIND_LABEL[d.kind]} #${d.num}`,
-      href: DOC_KIND_HREF[d.kind],
+      href: `${DOC_KIND_HREF[d.kind]}?focus=${d.id}`,
       id: d.id,
     })),
     // Exact-amount hits (duplicates of number matches are removed below).
@@ -106,7 +107,7 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
     ...(hits.amtBill ?? []).map((b) => ({
       type: 'Bill',
       label: b.num ? `Bill ${b.num} — ${formatCurrency(b.total)}` : `Bill — ${formatCurrency(b.total)}`,
-      href: '/bills',
+      href: `/bills?focus=${b.id}`,
       id: b.id,
     })),
     ...(hits.amtExp ?? []).map((e) => ({
@@ -114,7 +115,7 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
       label: e.payee
         ? `Expense — ${e.payee} — ${formatCurrency(e.total)}`
         : `Expense — ${formatCurrency(e.total)}`,
-      href: '/expenses',
+      href: `/expenses?focus=${e.id}`,
       id: e.id,
     })),
   ];

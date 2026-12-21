@@ -1,6 +1,7 @@
 /**
  * Zod schemas for the inventory quantity and value changes (/api/inventory adjust and cogs,
- * /api/inventory/physical-count, /api/inventory/value-adjust, /api/fifo receive and consume;
+ * /api/inventory/physical-count, /api/inventory/batch-count, /api/inventory/value-adjust, /api/fifo
+ * receive and consume;
  * lib/services/inventorySiteOps.ts and inventoryOps.ts).
  *
  * These routes read their body by hand, and their own checks answer first with the messages they
@@ -71,6 +72,26 @@ export const physicalCountSchema = z.object({
   itemId,
   countedQty: quantity.describe('Quantity counted on the shelf, as decimal text such as "42"; the quantity on hand becomes this.'),
   date: day('Date of the count'),
+  ...adjustmentEntryFields,
+});
+
+/**
+ * POST /api/inventory/batch-count — a whole count sheet at once (lib/services/inventoryOps.ts
+ * batchPhysicalCount). An item the service refuses (a counted quantity it cannot read, an item
+ * that is not there) comes back in `skipped` instead of failing the sheet, so countedQty is
+ * zLenient.
+ */
+export const batchCountSchema = z.object({
+  date: day('Date of the count, for every item on the sheet'),
+  counts: z
+    .array(
+      z.object({
+        itemId,
+        countedQty: zLenient(quantity).describe('Quantity counted on the shelf, as decimal text such as "42"; the quantity on hand becomes this.'),
+      }),
+    )
+    .min(1)
+    .describe('One row per item counted, each item once; an item whose count is refused is listed in the answer under skipped, with the reason.'),
   ...adjustmentEntryFields,
 });
 

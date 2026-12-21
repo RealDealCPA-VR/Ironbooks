@@ -396,7 +396,8 @@ async function writeWorkingCopyAs(workDir, target, { companyName, appVersion, fi
       appVersion: appVersion || undefined,
     },
     entries,
-    // A copy of a protected file is protected the same way (same file key and key slots).
+    // A copy of a protected file is protected with what the caller gives: the file's key and key
+    // slots, or a key of its own (lib/services/fileProtection.ts unsavedCopyProtection).
     protection: protection || null,
   });
   return { saveId };

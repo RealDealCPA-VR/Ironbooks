@@ -60,6 +60,11 @@ export const createCreditMemoSchema = z.object({
   lines: zLines(creditMemoLineSchema).describe('Credit memo lines; at least one.'),
   ...sendFlagFields,
   ...customerMessageField,
+  poNumber: z
+    .string()
+    .max(100)
+    .nullish()
+    .describe("The customer's P.O. number printed on the credit memo; on an edit, leave out to keep it."),
 });
 export type CreateCreditMemoBody = z.infer<typeof createCreditMemoSchema>;
 

@@ -10,6 +10,9 @@
  *   - Suggested  — everyday phrases ("I got paid" → Receive Payments)
  *   - Actions    — new invoice, pay bills, reconcile, record deposit…
  *   - Pages      — the sidebar's page search (lib/nav.ts searchPages)
+ *   - Reports    — every report by its name: the Report Center's cards and the standard catalog
+ *                  (lib/reports/reportSearch.ts). A report named in full ("trial balance", "go to
+ *                  general ledger") comes right after the command, so Enter opens it.
  *   - Records    — customers, vendors, items, invoices/bills by number (GET /api/search)
  * plus "Ask: <text>" which also lets the company's AI model (if one is configured) interpret
  * the request into the same structured command. Everything works with AI off.
@@ -37,6 +40,14 @@ import { PREFILL_EVENT, stashPrefill, type FormPrefill } from '@/lib/commands/pr
 import type { Area } from '@/lib/permissions/model';
 import { toast } from '@/components/ui';
 import { globalShortcutFor, isEditableTarget, navigateGuarded } from '@/lib/shortcuts';
+import { searchReports, type ReportSearchResult } from '@/lib/reports/reportSearch';
+import { reportActivity, reportFeatureOff } from '@/lib/reports/catalog';
+import { canUseActivity } from '@/lib/permissions/pageAccess';
+import { usePreferences } from '@/lib/usePreferences';
+import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
+
+/** The Report Center's cards, searched by name with the catalog (one list, made once). */
+const REPORT_CARDS = REPORT_CENTER_SECTIONS.flatMap((s) => s.cards);
 
 /** Fired on window to open the command bar from anywhere (e.g. the header button). */
 export const OPEN_COMMAND_BAR_EVENT = 'ironbooks:open-command-bar';
@@ -134,6 +145,9 @@ export default function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const perms: PermissionMap = permissions;
+  // A catalog report of a feature switched off (inventory, payroll, sales tax) is not offered,
+  // as in the Report Center. The shell has loaded these already (shared cache).
+  const prefs = usePreferences();
 
   const reset = useCallback(() => {
     setPanel(null);
@@ -380,6 +394,28 @@ export default function CommandPalette({
     return page && AGENT_ONLY_PATHS.has(basePath(page.href)) ? page.href : null;
   }
 
+  /** Reports named by `text` that this person may open (the Report Center's own rules). */
+  function findReports(text: string, limit = 5): ReportSearchResult[] {
+    return searchReports(text, {
+      cards: REPORT_CARDS,
+      canOpen: (href) => canOpenHref(href, perms) && !isHidden(href),
+      canView: (e) => canUseActivity(perms as Partial<Record<string, readonly string[]>>, reportActivity(e), 'view'),
+      off: (e) => reportFeatureOff(e, prefs.company),
+      limit,
+    });
+  }
+
+  /**
+   * "Go to trial balance": the report when the words are a report's whole name, opened here
+   * without a round trip. The server's "go to …" (lib/services/commandBar.ts executeNavigate)
+   * searches the reports by name the same way, for "Ask: …" and AI answers.
+   */
+  function reportTarget(intent: CommandIntent | null): string | null {
+    if (!intent || intent.kind !== 'navigate') return null;
+    const [report] = findReports(intent.target, 1);
+    return report?.exact ? report.href : null;
+  }
+
   /** Open a page shown only with an agent, or say why it is not on and where to turn it on. */
   function openAgentOnly(href: string) {
     if (!isHidden(href)) {
@@ -405,6 +441,7 @@ export default function CommandPalette({
     };
     if (parsed) {
       const agentPage = agentOnlyTarget(parsed);
+      const reportPage = agentPage ? null : reportTarget(parsed);
       add(
         {
           id: 'command',
@@ -412,12 +449,25 @@ export default function CommandPalette({
           label: describeIntent(parsed),
           description: 'Press Enter — nothing is saved until you confirm it',
           badge: 'Enter',
-          run: agentPage ? () => openAgentOnly(agentPage) : () => void runCommand({ text }),
+          run: agentPage
+            ? () => openAgentOnly(agentPage)
+            : reportPage
+              ? () => go(reportPage)
+              : () => void runCommand({ text }),
         },
         'command',
       );
     }
     const allowedHref = (href: string) => canOpenHref(href, perms) && !isHidden(href);
+    const reports = text ? findReports(text) : [];
+    const addReport = (r: ReportSearchResult) =>
+      add({ id: `report-${r.href}`, group: 'Reports', label: r.label, description: r.description, run: () => go(r.href) }, basePath(r.href));
+    // A report named in full ("trial balance") is what was asked for: the reports come right
+    // after the command (exact first; results are best first), so Enter opens it. Otherwise they
+    // follow the pages. The group stays in one piece so the arrow keys move down the list as it
+    // is drawn.
+    const reportsFirst = reports.some((r) => r.exact);
+    if (reportsFirst) reports.forEach(addReport);
     if (text) {
       for (const i of matchIntents(text)) {
         if (!allowedHref(i.href)) continue;
@@ -432,6 +482,7 @@ export default function CommandPalette({
       for (const p of searchPages(text, { permissions: perms, hiddenPaths, hasAgents, limit: 6 })) {
         add({ id: `page-${p.href}`, group: 'Pages', label: p.label, description: p.description, run: () => go(p.href) }, basePath(p.href));
       }
+      if (!reportsFirst) reports.forEach(addReport);
       records.forEach((r, i) =>
         add(
           { id: `rec-${i}`, group: 'Records', label: r.label, description: r.description, badge: r.type, run: () => go(r.href) },

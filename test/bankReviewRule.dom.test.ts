@@ -14,3 +14,9 @@ describe('create a rule from a bank line in the browser', () => {
     expectAllPassed(results);
   }, 180_000);
 });
+
+describe('Accept selected on the bank review screen in the browser', () => {
+  it('matches a line set to Match instead of adding it again; adds a line set to Add by hand', async () => {
+    expectAllPassed(await runDomFile('test/dom/bankReviewAccept.dom.tsx'));
+  }, 180_000);
+});

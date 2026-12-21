@@ -4,8 +4,11 @@
  *   Learned-categorizer suggestion per unreviewed feed line (rules win; source 'rule'|'model').
  *
  * POST /api/ai/bank-suggestions
- *   { action: 'auto-apply', bankAccountId } → AutoApplyResult — posts lines at/above the
- *       company threshold through the normal categorize service.
+ *   { action: 'auto-apply', bankAccountId, bankTransactionIds? } → AutoApplyResult — posts lines
+ *       at/above the company threshold through the normal categorize service (only the listed
+ *       lines when bankTransactionIds is given); its bankTransactionIds are the lines it posted.
+ *   { action: 'auto-apply-preview', bankAccountId, bankTransactionIds? } → AutoApplyPreview —
+ *       what auto-apply would post now, tried and rolled back; nothing is saved.
  *   { action: 'llm', bankTransactionId }   → LlmCategorySuggestion — ask the AI router for a
  *       second opinion on a low-confidence line (existing accounts only; nothing is posted).
  */
@@ -15,6 +18,7 @@ import { getServerContext } from '@/lib/context';
 import {
   autoApplyBankSuggestions,
   llmSuggestBankCategory,
+  previewAutoApplyBankSuggestions,
   suggestBankCategories,
 } from '@/lib/services/aiCategorizer';
 import { zodErrorBody } from '@/lib/validation/helpers';
@@ -40,7 +44,12 @@ export async function POST(req: NextRequest) {
     const parsed = bankSuggestionActionSchema.safeParse(await req.json().catch(() => ({})));
     if (!parsed.success) return NextResponse.json(zodErrorBody(parsed.error), { status: 400 });
     if (parsed.data.action === 'auto-apply') {
-      return NextResponse.json(await autoApplyBankSuggestions(ctx, parsed.data.bankAccountId));
+      const { bankAccountId, bankTransactionIds } = parsed.data;
+      return NextResponse.json(await autoApplyBankSuggestions(ctx, bankAccountId, { bankTransactionIds }));
+    }
+    if (parsed.data.action === 'auto-apply-preview') {
+      const { bankAccountId, bankTransactionIds } = parsed.data;
+      return NextResponse.json(await previewAutoApplyBankSuggestions(ctx, bankAccountId, { bankTransactionIds }));
     }
     return NextResponse.json(await llmSuggestBankCategory(ctx, parsed.data.bankTransactionId));
   } catch (err) {

@@ -25,7 +25,6 @@ import { trialBalance, balanceSheet } from './reports';
 import { postJournalEntry } from './posting';
 import { createEmployee, editPaycheck, runPaycheck, updateEmployee, voidPaycheck } from './payroll';
 import {
-  assignWorkersCompCode,
   createLiabilityAdjustment,
   createWorkersCompCode,
   createYtdAdjustment,
@@ -95,7 +94,7 @@ describe('wave-2 payroll — re-test adversarial QA', { timeout: 180_000 }, () =
     const a = await createEmployee(ctx, { firstName: 'Ana', lastName: 'Tie', payType: 'hourly', payRate: '30' });
     const b = await createEmployee(ctx, { firstName: 'Ben', lastName: 'Tie', payType: 'salary', payRate: '90000' });
     await updateEmployee(ctx, a.id, { address: { line1: '1 Main', city: 'LA', state: 'CA', zip: '90001' } });
-    await assignWorkersCompCode(ctx, a.id, wc.id);
+    await updateEmployee(ctx, a.id, { workersCompCodeId: wc.id });
 
     const c1 = await runPaycheck(ctx, { employeeId: a.id, payDate: d('2026-03-06'), grossPay: '2400.00' });
     const c2 = await runPaycheck(ctx, { employeeId: b.id, payDate: d('2026-03-06'), grossPay: '3461.54' });

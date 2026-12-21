@@ -2,7 +2,7 @@
  * Inventory completion suite — integration tests for:
  *   - adjustInventoryValue (average-cost + FIFO layer revaluation)
  *   - physicalWorksheet / batchPhysicalCount (FIFO items skipped with a note)
- *   - committedQuantity / stockStatus (open SO commitment, open PO on-order)
+ *   - stockStatus (open SO commitment, open PO on-order)
  *   - pending builds (create / shortage block / finalize / cancel)
  *   - inventoryValuationAsOf + inventoryValuationDetail (GL reconstruction)
  *
@@ -39,7 +39,6 @@ import { createAccount } from './accounts';
 import { trialBalance } from './reports';
 import {
   adjustInventory,
-  committedQuantity,
   stockStatus,
   inventoryValuationAsOf,
   inventoryValuationDetail,
@@ -219,23 +218,25 @@ describe('inventory suite (value adjust, counts, commitment, pending builds, val
     expect(byId.has(asmId)).toBe(true); // inventory-type items only, all included
   });
 
-  it('batchPhysicalCount applies avg counts and skips FIFO items with a clear note', async () => {
+  it('batchPhysicalCount applies avg counts and counts FIFO items too', async () => {
     const result = await batchPhysicalCount(ctx, {
       date: new Date('2025-03-01'),
       counts: [
         { itemId: avgId, countedQty: '8' }, // delta -2 @ avg 6 => $12 shrinkage
-        { itemId: fifoId, countedQty: '19' }, // FIFO-tracked -> skipped by the guard
+        // FIFO-tracked: counted through its layers (gap audit F40-03; it used to be skipped). It
+        // agrees with the books here, so nothing moves and the later valuation tests still hold;
+        // assemblies.fifo.gap.test.ts covers FIFO shortages and overages.
+        { itemId: fifoId, countedQty: '20' },
       ],
     });
 
-    expect(result.applied).toHaveLength(1);
+    expect(result.applied).toHaveLength(2);
     expect(result.applied[0].itemId).toBe(avgId);
     expect(result.applied[0].delta).toBe('-2.0000');
     expect(result.applied[0].glAmount).toBe('12.00');
+    expect(result.applied[1]).toMatchObject({ itemId: fifoId, delta: '0.0000', glAmount: '0.00' });
 
-    expect(result.skipped).toHaveLength(1);
-    expect(result.skipped[0].itemId).toBe(fifoId);
-    expect(result.skipped[0].reason).toMatch(/FIFO/i);
+    expect(result.skipped).toHaveLength(0);
 
     const [row] = await db.select().from(items).where(eq(items.id, avgId));
     expect(row.quantityOnHand).toBe('8.0000');
@@ -261,7 +262,7 @@ describe('inventory suite (value adjust, counts, commitment, pending builds, val
 
   // ── SO commitment + stock status ───────────────────────────────────────────
 
-  it('committedQuantity / stockStatus: open SOs commit stock, open POs add on-order', async () => {
+  it('stockStatus: open SOs commit stock, open POs add on-order', async () => {
     const [customer] = await db
       .insert(customers)
       .values({ companyId: ctx.companyId, displayName: 'Stock Customer' })
@@ -329,8 +330,6 @@ describe('inventory suite (value adjust, counts, commitment, pending builds, val
       rate: '5',
       amount: '25.00',
     });
-
-    expect(await committedQuantity(ctx, avgId)).toBe('3.0000');
 
     const status = await stockStatus(ctx);
     const row = status.rows.find((r) => r.id === avgId);

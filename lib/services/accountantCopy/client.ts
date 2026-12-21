@@ -70,6 +70,7 @@ import {
   type AccountPayload,
   type ChangesFile,
   type DepositPayload,
+  type DepositReceivedFrom,
   type DocChange,
   type DocType,
   type ExpensePayload,
@@ -452,6 +453,7 @@ async function nameMaps(ctx: ServiceContext, file: ChangesFile): Promise<NameMap
       for (const id of t.after.paymentIds) payIds.add(id);
       for (const id of t.after.salesReceiptIds) srIds.add(id);
       for (const id of t.after.invoicePaymentIds ?? []) invPayIds.add(id);
+      for (const l of t.after.extraLines) if (l.entityId) ids.add(l.entityId);
     }
   }
   const fileDocs = (file.documents ?? []).filter(
@@ -611,7 +613,11 @@ function depositText(m: NameMaps, p: DepositPayload): string[] {
   return [
     `Deposit to ${acctLabel(m, p.depositAccountId)}`,
     ...depositHeldIds(p).map((id) => m.docs.get(id) ?? 'A payment that is not in your file'),
-    ...p.extraLines.map((l) => `${acctLabel(m, l.accountId)} — ${formatCurrency(l.amount)}${l.description ? ` (${l.description})` : ''}`),
+    ...p.extraLines.map(
+      (l) =>
+        `${acctLabel(m, l.accountId)} — ${formatCurrency(l.amount)}${l.description ? ` (${l.description})` : ''}` +
+        (l.entityId ? `, received from ${m.names.get(l.entityId) ?? 'a name that is not in your file'}` : ''),
+    ),
     ...(p.cashBack ? [`Cash back to ${acctLabel(m, p.cashBack.accountId)} — ${formatCurrency(p.cashBack.amount)}`] : []),
     ...(p.memo ? [`Memo: ${p.memo}`] : []),
   ];
@@ -648,7 +654,16 @@ export async function depositPayloadOf(ctx: ServiceContext, id: string): Promise
     else if (desc.startsWith(CASHBACK_LINE_PREFIX)) {
       cashBack = { accountId: desc.slice(CASHBACK_LINE_PREFIX.length), amount: toAmountString(Money.abs(l.amount)), memo: null };
     } else if (l.accountId) {
-      extraLines.push({ accountId: l.accountId, amount: toAmountString(l.amount), description: l.description });
+      // The Received From name travels with the line (null when it has none, so an edit that took
+      // the name off reaches the client too).
+      const named = Boolean(l.entityType && l.entityId);
+      extraLines.push({
+        accountId: l.accountId,
+        amount: toAmountString(l.amount),
+        description: l.description,
+        entityType: named ? (l.entityType as DepositReceivedFrom) : null,
+        entityId: named ? l.entityId : null,
+      });
     }
   }
   if (cashBack && dep.postedEntryId) {
@@ -689,10 +704,12 @@ async function currentDeposit(ctx: ServiceContext, m: NameMaps, id: string) {
   const [x] = await ctx.db.select().from(deposits).where(and(eq(deposits.id, id), eq(deposits.companyId, ctx.companyId)));
   if (!x) return null;
   const p = await depositPayloadOf(ctx, id);
-  if (depositHeldIds(p).some((d) => !m.docs.has(d))) {
-    // Label the payments this deposit holds now (the file only names those of the accountant's version).
+  if (depositHeldIds(p).some((d) => !m.docs.has(d)) || p.extraLines.some((l) => l.entityId && !m.names.has(l.entityId))) {
+    // Label the payments and Received From names this deposit has now (the file only names those
+    // of the accountant's version).
     const now = await nameMaps(ctx, { accounts: [], classes: [], transactions: [{ op: 'add', type: 'deposit', id, after: p }] } as unknown as ChangesFile);
     for (const [k, v] of now.docs) m.docs.set(k, v);
+    for (const [k, v] of now.names) if (!m.names.has(k)) m.names.set(k, v);
   }
   return { row: x, text: [`${day(x.date)}${x.voidedAt ? ' (void)' : ''}`, ...depositText(m, p)] };
 }
@@ -1992,7 +2009,11 @@ export async function importChangesFile(ctx: ServiceContext, buffer: Buffer, opt
               if (t.op === 'add') idMap.set(t.id, (await createDeposit(c, depositInput(t.after))).id);
               else if (t.op === 'edit') {
                 const after = t.after;
-                await withVersionCheck(c, 'deposit', t.id, t.baseVersion, (cc) => updateDeposit(cc, t.id, depositInput(after)));
+                // A changes file made before deposit lines carried their Received From name has no
+                // such fields. The edit rewrites every line, so a kept line keeps the client's name.
+                const older = after.extraLines.some((l) => l.entityType === undefined && l.entityId === undefined);
+                const clientLines = older ? ((await depositPayloadOf(c, t.id).catch(() => null))?.extraLines ?? []) : [];
+                await withVersionCheck(c, 'deposit', t.id, t.baseVersion, (cc) => updateDeposit(cc, t.id, depositInput(after, clientLines)));
               } else await withVersionCheck(c, 'deposit', t.id, t.baseVersion, (cc) => voidDeposit(cc, t.id));
             } else {
               if (t.op === 'add') idMap.set(t.id, (await createExpense(c, expenseInput(t.after))).id);
@@ -2074,7 +2095,28 @@ export async function importChangesFile(ctx: ServiceContext, buffer: Buffer, opt
           homeAmount: p.homeAmount,
         };
       }
-      function depositInput(p: DepositPayload): CreateDepositInput {
+      function depositInput(p: DepositPayload, clientLines: DepositPayload['extraLines'] = []): CreateDepositInput {
+        // Older files: the client's line with the same account, amount and description (else the
+        // same account) lends its Received From name, each client line once.
+        const unused = [...clientLines];
+        const takeClientName = (l: DepositPayload['extraLines'][number]) => {
+          let i = unused.findIndex((u) => u.accountId === l.accountId && Money.eq(u.amount, l.amount) && (u.description ?? null) === (l.description ?? null));
+          if (i < 0) i = unused.findIndex((u) => u.accountId === l.accountId);
+          if (i < 0) return { entityType: null, entityId: null };
+          const [u] = unused.splice(i, 1);
+          return { entityType: u.entityType ?? null, entityId: u.entityId ?? null };
+        };
+        const extraLines = p.extraLines.map((l) => {
+          const name = l.entityType === undefined && l.entityId === undefined ? takeClientName(l) : { entityType: l.entityType ?? null, entityId: l.entityId ?? null };
+          return {
+            accountId: mapId(l.accountId),
+            amount: l.amount,
+            description: l.description,
+            entityType: name.entityType,
+            // A customer, vendor or other name the accountant added maps to the one the import made.
+            entityId: mapId(name.entityId),
+          };
+        });
         return {
           date: toDate(p.date),
           depositAccountId: mapId(p.depositAccountId),
@@ -2083,7 +2125,7 @@ export async function importChangesFile(ctx: ServiceContext, buffer: Buffer, opt
           paymentIds: p.paymentIds.map((x) => mapId(x)),
           salesReceiptIds: p.salesReceiptIds.map((x) => mapId(x)),
           invoicePaymentIds: (p.invoicePaymentIds ?? []).map((x) => mapId(x)),
-          extraLines: p.extraLines.map((l) => ({ accountId: mapId(l.accountId), amount: l.amount, description: l.description })),
+          extraLines,
           cashBack: p.cashBack ? { accountId: mapId(p.cashBack.accountId), amount: p.cashBack.amount, memo: p.cashBack.memo } : null,
         };
       }

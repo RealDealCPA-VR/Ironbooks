@@ -1,8 +1,10 @@
 /**
  * Single source of truth for app navigation. The sidebar (components/AppShell.tsx) renders
- * `navGroups` (Advanced mode) or `simpleNavGroups` (Simple mode, the default for new users); the
- * command palette (components/CommandPalette.tsx) and the sidebar search box (`searchPages`)
- * derive their destinations from the same data so they can never drift apart.
+ * `navGroups` (Advanced mode, "All menus": what new users start with, as in QuickBooks; see
+ * DEFAULT_MY_PREFERENCES.navMode) or `simpleNavGroups` (Simple mode, chosen in the menu); the
+ * command palette (components/CommandPalette.tsx) and the sidebar search box (`searchPages`, plus
+ * reports by name in lib/screenSearch.ts) derive their destinations from the same data so they
+ * can never drift apart.
  *
  * Labels are plain language. Where QuickBooks uses another name, it is kept in `qb` — shown as
  * the link's tooltip and matched by search — so a QuickBooks user still finds "Finance Charges".
@@ -43,6 +45,7 @@ import { CalendarCheck } from 'lucide-react'; // month-end close
 import { KeyRound } from 'lucide-react'; // gapsb K: Change My Password
 import { FlaskConical } from 'lucide-react'; // sandbox mode: Try it on a copy
 import { Bot } from 'lucide-react'; // agent full access: Agent requests
+import { ShieldAlert, Trash2 } from 'lucide-react'; // the Accountant Center's tools on the menu (gap audit F53-07)
 
 export interface NavLink {
   icon: ComponentType<{ className?: string }>;
@@ -181,12 +184,16 @@ export const navGroups: NavGroup[] = [
       { icon: Percent, label: 'Sales Tax Liability', path: '/reports/sales-tax', qb: 'Sales Tax Liability', keywords: 'sales tax owed' }, // wave2 accountant
       { icon: Network, label: 'Combined company reports', path: '/reports/consolidated', qb: 'Combine Reports from Multiple Companies', keywords: 'consolidated' },
       { icon: Bookmark, label: 'Saved reports', path: '/reports/memorized', qb: 'Memorized Reports', keywords: 'memorized' },
+      // Gap audit F41-11: it was reachable only from a Report Center card and Saved reports. Not
+      // named "Scheduled …": a name starting with "schedule" would take that word from Calendar.
+      { icon: CalendarClock, label: 'Report schedules', path: '/reports/schedules', keywords: 'scheduled reports automatic email export daily weekly monthly' },
       { icon: ClipboardCheck, label: 'Conversion Report Card', path: '/reports/conversion-report-card', qb: 'Conversion proof', keywords: 'quickbooks conversion migrate proof tie out trial balance report card' },
       { icon: MessageSquare, label: 'Commented reports', path: '/reports/commented', qb: 'Commented Reports', keywords: 'comment notes report' }, // reports
       { icon: LineChart, label: 'Graphs', path: '/reports/graphs', qb: 'Graphs', keywords: 'chart' },
       { icon: Grid3x3, label: 'Advanced Reporting', path: '/reports/pivot', qb: 'Advanced Reporting', keywords: 'pivot' },
       { icon: Search, label: 'Find Transactions', path: '/find', qb: 'Find', keywords: 'search lookup' },
-      { icon: AlertTriangle, label: 'Error Review', path: '/errors', qb: 'Client Data Review', keywords: 'errors mistakes problems ai review checks' },
+      // No QuickBooks name: QuickBooks' Client Data Review is its own screen (Admin, below), not this one.
+      { icon: AlertTriangle, label: 'Error Review', path: '/errors', keywords: 'errors mistakes problems ai review checks' },
     ],
   },
   {
@@ -194,6 +201,16 @@ export const navGroups: NavGroup[] = [
     links: [
       { icon: FileClock, label: 'Audit Trail', path: '/audit-trail', qb: 'Audit Trail', keywords: 'history who changed' },
       { icon: BriefcaseIcon, label: 'Accountant Center', path: '/accountant', qb: 'Accountant Center', keywords: 'accountant' }, // wave2 accountant
+      // The Accountant Center's tools, as on QuickBooks' Accountant menu (and the desktop app's,
+      // electron/menuRoutes.js). They were reachable only from that page (gap audit F53-07).
+      { icon: ClipboardCheck, label: 'Client Data Review', path: '/accountant/client-data-review', qb: 'Client Data Review', keywords: 'accountant clean up cleanup unapplied payments undeposited funds changed balances' },
+      { icon: ArrowLeftRight, label: 'Reclassify transactions', path: '/accountant/reclassify', qb: 'Reclassify Transactions', keywords: 'wrong account class move lines recategorize' },
+      { icon: Scale, label: 'Working Trial Balance', path: '/accountant/working-trial-balance', qb: 'Working Trial Balance', keywords: 'adjusting entries workpaper notes ending balance' },
+      { icon: Trash2, label: 'Void or delete many', path: '/accountant/batch-void', qb: 'Batch Delete/Void Transactions', keywords: 'batch void delete bulk transactions' },
+      { icon: FileX, label: 'Write off unpaid invoices', path: '/accountant/write-off', qb: 'Write Off Invoices', keywords: 'bad debt uncollectible' },
+      { icon: ListChecks, label: 'Review list changes', path: '/accountant/list-changes', qb: 'Review List Changes', keywords: 'who changed accounts items customers vendors' },
+      { icon: ShieldAlert, label: 'Fix recorded sales tax', path: '/accountant/fix-sales-tax', qb: 'Fix Incorrectly Recorded Sales Tax', keywords: 'sales tax paid by check journal entry agency' },
+      { icon: SlidersHorizontal, label: 'Adjust sales tax due', path: '/accountant/sales-tax-adjustment', qb: 'Adjust Sales Tax Due', keywords: 'sales tax adjustment discount rounding penalty interest agency' },
       { icon: CalendarCheck, label: 'Close the month', path: '/month-end', qb: 'Month-End Close / Set Closing Date', keywords: 'month end close checklist books closing' }, // month-end close
       { icon: ArrowLeftRight, label: "Accountant's Copy", path: '/accountant/accountants-copy', qb: "Accountant's Copy", keywords: 'send books to accountant dividing date transfer changes import' }, // I1
       { icon: ScrollText, label: 'Transaction Log', path: '/transaction-log', qb: 'Transaction Log', keywords: 'log' },
@@ -204,7 +221,7 @@ export const navGroups: NavGroup[] = [
       { icon: BadgeCheck, label: 'Data Integrity', path: '/integrity', qb: 'Verify Data', keywords: 'verify rebuild' },
       { icon: GitMerge, label: 'Merge Records', path: '/merge', qb: 'Merge', keywords: 'duplicate combine' },
       { icon: Eraser, label: 'Clean Up Lists', path: '/lists/cleanup', qb: 'Clean Up Company Data', keywords: 'condense' },
-      { icon: FileX, label: '1099 E-File', path: '/reports/1099-efile', qb: '1099 Wizard', keywords: '1099 contractor' },
+      { icon: FileX, label: '1099 Data File', path: '/reports/1099-efile', qb: '1099 Wizard', keywords: '1099 contractor nec e-file efile xml' },
       { icon: Clock, label: 'Estimate Follow-up', path: '/estimates-followup', qb: 'Estimates follow-up', keywords: 'quotes follow up' },
     ],
   },
@@ -245,7 +262,7 @@ export const navGroups: NavGroup[] = [
       { icon: Users, label: 'Multi-user', path: '/multi-user', qb: 'Multi-user mode', keywords: 'network share host' },
       { icon: Settings, label: 'Preferences', path: '/settings', qb: 'Edit > Preferences', keywords: 'settings options company info' },
       { icon: Settings, label: 'My Preferences', path: '/my-preferences', qb: 'Edit > Preferences > My Preferences', keywords: 'my settings send from email address bcc me menu spelling' }, // prefsperms: open to every user
-      { icon: KeyRound, label: 'System Accounts', path: '/system-accounts', qb: 'Accounts Ironbooks posts to (A/P, Inventory, COGS, Sales Tax, Payroll)', keywords: 'accounts payable inventory asset cost of goods sold sales tax payable payroll liabilities chart converted quickbooks numbering' }, // feature round (accountant)
+      { icon: KeyRound, label: 'System Accounts', path: '/system-accounts', qb: 'Accounts Ironbooks posts to (A/R, A/P, Inventory, COGS, Sales Tax, Payroll)', keywords: 'accounts receivable accounts payable inventory asset cost of goods sold sales tax payable payroll liabilities chart converted quickbooks numbering' }, // feature round (accountant)
       { icon: ClipboardCheck, label: 'Setup Interview', path: '/onboarding', qb: 'EasyStep Interview', keywords: 'setup wizard new company start' }, // P1 setup: run it again
       { icon: ListChecks, label: 'Document Numbers', path: '/doc-numbers', qb: 'Document numbering', keywords: 'numbering' }, // wave2 foundation
       { icon: LayoutTemplate, label: 'Form Templates', path: '/templates', qb: 'Templates / Layout Designer', keywords: 'invoice design logo' },
@@ -422,6 +439,30 @@ export const EXTRA_DESTINATIONS: { label: string; href: string }[] = [
   { label: 'Transactions', href: '/transactions' },
 ];
 
+/**
+ * Screens no menu lists that a menu page (`via`) opens: the tools beside the invoice list and on
+ * the Lists page, phone receipts and what the AI posted. Help says search reaches every screen,
+ * so the page search finds them too (gap audit F29-01), under the menu group of the page they are
+ * opened from. Reports are found by name from the Report Center's own list instead
+ * (lib/reports/reportSearch.ts, used by the command bar and the sidebar search box).
+ * lib/nav.searchReach.gap.test.ts checks each `via` page still links here.
+ */
+export const SEARCH_ONLY_DESTINATIONS: readonly { label: string; path: string; via: string; qb?: string; keywords?: string }[] = [
+  { label: 'Retainage', path: '/invoices/retainage', via: '/invoices', keywords: 'retention held back holdback bill retainage' },
+  { label: 'Statement Charges', path: '/invoices/statement-charges', via: '/invoices', qb: 'Enter Statement Charges', keywords: 'statement charge customer owes' },
+  { label: 'Print & Send Forms', path: '/invoices/send-forms', via: '/invoices', qb: 'Print Forms / Send Forms', keywords: 'to be printed to be emailed email batch' },
+  { label: 'Billing Rate Levels', path: '/lists/billing-rates', via: '/lists', qb: 'Billing Rate Level List', keywords: 'hourly rate time billing' },
+  { label: 'Units of Measure', path: '/lists/uom', via: '/lists', keywords: 'uom unit each case box' },
+  { label: 'Change Item Prices', path: '/lists/item-prices', via: '/lists', qb: 'Change Item Prices', keywords: 'raise lower many prices' },
+  { label: 'Send receipts from your phone', path: '/receipts/phone', via: '/receipts', keywords: 'phone mobile camera photo link' },
+  { label: 'What the AI posted', path: '/ai-posts', via: '/ai-settings', keywords: 'ai posted automatically undo bank feeds' },
+];
+
+/** The menu group a menu page sits in ('Sales' for '/invoices'). */
+function menuGroupOf(path: string): string {
+  return navGroups.find((g) => g.links.some((l) => l.path === path))?.heading || 'More';
+}
+
 /** Flat list of palette destinations, derived from the sidebar so the two never drift. */
 export const paletteDestinations: { label: string; href: string }[] = [
   ...navGroups.flatMap((g) => g.links.map((l) => ({ label: l.label, href: l.path }))),
@@ -464,6 +505,8 @@ interface Candidate {
   qb?: string;
   keywords?: string;
   group: string;
+  /** A screen no menu lists (SEARCH_ONLY_DESTINATIONS). */
+  offMenu?: boolean;
 }
 
 const CANDIDATES: Candidate[] = [
@@ -474,6 +517,7 @@ const CANDIDATES: Candidate[] = [
     g.links.map((l) => ({ label: l.label, href: linkHref(l), path: l.path, qb: l.qb, keywords: l.keywords, group: g.heading || 'Home' })),
   ),
   ...EXTRA_DESTINATIONS.map((d) => ({ label: d.label, href: d.href, path: d.href, group: 'More' })),
+  ...SEARCH_ONLY_DESTINATIONS.map((d) => ({ label: d.label, href: d.path, path: d.path, qb: d.qb, keywords: d.keywords, group: menuGroupOf(d.via), offMenu: true })),
   { label: 'Help & glossary', href: '/help', path: '/help', keywords: 'help explain what does mean glossary', group: 'More' },
 ];
 
@@ -550,7 +594,14 @@ export function searchPages(
     out.push(r);
   };
   const qWords = words(q);
-  const ranked = CANDIDATES.map((c, order) => ({ c, order, score: scoreCandidate(q, qWords, c) }))
+  // A screen no menu lists is found by its name, but unless that name is what was typed, a menu
+  // page that answers to every word keeps the first place ("statement" is Reconcile's, "statement
+  // charges" opens Statement Charges): it ranks with the full keyword matches, below them.
+  const scoreOf = (c: Candidate) => {
+    const s = scoreCandidate(q, qWords, c);
+    return c.offMenu && s < 100 ? Math.min(s, 50) : s;
+  };
+  const ranked = CANDIDATES.map((c, order) => ({ c, order, score: scoreOf(c) }))
     .filter((s) => s.score > 0 && allowed(s.c.path))
     .sort((a, b) => b.score - a.score || a.order - b.order);
   const pushPage = ({ c }: (typeof ranked)[number]) =>
