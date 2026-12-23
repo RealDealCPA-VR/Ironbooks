@@ -19,6 +19,9 @@ const OS_FILE_TYPES = Object.freeze([
   { ext: '.ibac', kind: 'accountantCopy' }, // open an Accountant's Copy as the accountant's working copy
   { ext: '.ibcx', kind: 'accountantChanges' }, // import an accountant's changes into the open company file
   { ext: '.ironbooks', kind: 'company' }, // open the company file
+  { ext: '.ofx', kind: 'webConnect' }, // import OFX bank feed into Banking
+  { ext: '.qbo', kind: 'webConnect' }, // import QuickBooks Web Connect (.qbo) into Banking
+  { ext: '.qfx', kind: 'webConnect' }, // import Quicken Web Connect (.qfx) into Banking
 ]);
 
 const EXT_PATTERN = new RegExp(`(${OS_FILE_TYPES.map((t) => t.ext.replace('.', '\\.')).join('|')})$`, 'i');

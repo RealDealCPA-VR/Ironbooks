@@ -61,7 +61,7 @@ describe('Pure Wave 3 parser & helper hardening', () => {
   });
 
   it('parses DD/MM/YYYY, ISO, and DD Month YYYY periods and strips QBO "Total for" group footers', () => {
-    expect(parseQbDate('25/03/2026')).toBe('2026-03-25');
+    expect(parseQbDate('25/03/2026', 'dmy')).toBe('2026-03-25');
     expect(parsePeriodLabel('1 January 2025 through 31 December 2025')).toEqual({
       start: '2025-01-01',
       end: '2025-12-31',

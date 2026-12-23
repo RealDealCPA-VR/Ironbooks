@@ -38,7 +38,7 @@ import {
 } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
 import { type ServiceContext, validation } from './_base';
-import { taxIdFor } from './access';
+import { accountNumberFor, taxIdFor } from './access';
 import { exportOtherListSections } from './qbIifLists';
 
 // ---------------------------------------------------------------------------
@@ -379,6 +379,7 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
         .map((v) => {
           const a = addressLines(v.address);
           const tin = taxIdFor(ctx, v.taxId ?? null);
+          const acctNum = v.accountNumber ? accountNumberFor(ctx, v.accountNumber) : '';
           return {
             NAME: v.displayName,
             COMPANYNAME: v.companyName,
@@ -387,11 +388,11 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
             PHONE1: v.phone,
             EMAIL: v.email,
             TERMS: (v.termsId && termName.get(v.termsId)) || displayTerms(v.terms),
-            // Never write a masked value: blank when the user may not see the full TIN.
+            // Never write a masked value: blank when the user may not see the full TIN or account number.
             TAXID: tin && !/[*•]/.test(tin) ? tin : '',
             '1099': v.is1099 ? 'Y' : 'N',
             PRINTAS: v.printOnCheckAs ?? '',
-            ACCNUM: v.accountNumber ?? '',
+            ACCNUM: acctNum && !/[*•]/.test(acctNum) ? acctNum : '',
             NOTE: v.notes,
             HIDDEN: v.isActive ? 'N' : 'Y',
             ...customFieldCells(v.customFields ?? null),
@@ -555,7 +556,7 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
     if (groups.length) {
       const line = (r: Record<string, unknown>) => ['INVITEM', ...itemCols.map((c) => iifCell(r[c]))].join('\t');
       w.raw(`!INVITEM\t${itemCols.join('\t')}`);
-      w.raw('!ENDTAX');
+      w.raw('!ENDGRP');
       for (const g of groups) {
         w.raw(line(itemRow(g)));
         for (const m of groupMembers.get(g.id)!) w.raw(line({ NAME: m, INVITEMTYPE: 'COMPTAX' }));

@@ -117,7 +117,7 @@ domTest('Purchase order: a new order sends the Ship Via typed, and leaves out a 
   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(accountSelect, EXPENSE);
   accountSelect!.dispatchEvent(new Event('change', { bubbles: true }));
   await settle();
-  const numberInputs = Array.from(dialog()?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? []);
+  const numberInputs = Array.from(dialog()?.querySelectorAll<HTMLInputElement>('input[inputmode="decimal"], input[type="number"]') ?? []);
   check(numberInputs.length >= 2, 'the line quantity and rate');
   await setField(numberInputs[0], '2', 'quantity');
   await setField(numberInputs[1], '5', 'rate');

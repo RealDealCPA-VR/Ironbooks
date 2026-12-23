@@ -913,6 +913,10 @@ export const BODY_OF: Record<string, (s: CaseSources) => unknown> = {
   }),
   'form-templates.preview': () => ({ formType: 'invoice' }),
   'import.csv-preview': () => ({ content: 'Date,Description,Amount\n2026-01-05,Coffee,-4.50\n', csvMapping: { dateCol: 0, descriptionCol: 1, amountCol: 2 } }),
+  'import.ofx-preview': () => ({
+    fileType: 'ofx',
+    content: '<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260105<TRNAMT>-4.50<FITID>A1<NAME>COFFEE</STMTTRN></BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>',
+  }),
   'landed-cost.preview': (s) => ({
     billId: idOf(s, 'landedCostBill'),
     billLineId: idOf(s, 'landedCostDutyLine'),

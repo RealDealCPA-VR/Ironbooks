@@ -221,7 +221,7 @@ function isUnreadableAmount(raw: string): boolean {
   return !BLANK_AMOUNT.test(plainAmountText(s)) && !FOOTER_TEXT.test(s);
 }
 
-/** Parse a QB date cell ('01/15/2024', '1/5/24', '25/03/2026', '2024-01-15') → 'YYYY-MM-DD', or null. */
+/** Parse a QB date cell ('01/15/2024', '1/5/24', '2024-01-15', or DD/MM/YYYY with order='dmy') → 'YYYY-MM-DD', or null. */
 export function parseQbDate(raw: string | null | undefined, order: 'mdy' | 'dmy' = 'mdy'): string | null {
   const s = (raw ?? '').trim();
   if (!s) return null;
@@ -238,13 +238,7 @@ export function parseQbDate(raw: string | null | undefined, order: 'mdy' | 'dmy'
     if (!match) return null;
     const a = Number(match[1]);
     const b = Number(match[2]);
-    if (a > 12 && b <= 12) {
-      d = a;
-      m = b;
-    } else if (b > 12 && a <= 12) {
-      m = a;
-      d = b;
-    } else if (order === 'dmy') {
+    if (order === 'dmy') {
       d = a;
       m = b;
     } else {

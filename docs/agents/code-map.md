@@ -187,8 +187,8 @@ QuickBooks: Enter Bills · Menu: Purchases › Enter Bills · Guides: `paying-bi
 QuickBooks: Write Checks · Menu: Purchases › Write Checks · Guides: `paying-bills`, `write-check`, `credit-card-charges`
 
 - **UI:** `app/expenses/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/ErrorFixPanel.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`
-- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/classes`, `/api/customers`, `/api/expenses`, `/api/expenses/[id]`, `/api/items`, `/api/lists/[list]`, `/api/recurring`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/expenses.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/recurring.ts`, `lib/services/vendors.ts`
+- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/classes`, `/api/customers`, `/api/expenses`, `/api/expenses/[id]`, `/api/items`, `/api/jobs`, `/api/lists/[list]`, `/api/recurring`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/expenses.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/recurring.ts`, `lib/services/vendors.ts`
 
 ### Receive Items · `/item-receipts`
 
@@ -227,7 +227,7 @@ QuickBooks: Create Purchase Orders · Menu: Purchases › Purchase Orders · Gui
 QuickBooks: Doc Center (receipts) · Menu: Purchases › Receipts · Guides: `capture-receipts`
 
 - **UI:** `app/receipts/page.tsx` + `components/ReceiptDropZone.tsx`, `components/ReceiptStatus.tsx`
-- **API:** `/api/receipts`, `/api/receipts/[id]`, `/api/receipts/[id]/extract`, `/api/receipts/settings`
+- **API:** `/api/receipts`, `/api/receipts/[id]`, `/api/receipts/[id]/extract`, `/api/receipts/reread-failed`, `/api/receipts/settings`
 - **Logic:** `lib/services/receipts.ts`
 
 ### Bill for received items · `/receive-bill`
@@ -283,8 +283,8 @@ QuickBooks: Bank Feeds · Menu: Banking › Bank Feeds · Guides: `credit-card-c
 QuickBooks: Bank Feeds Center (review) · Menu: Banking › Review bank transactions · Guides: `import-bank-statement`, `review-bank-transactions`, `bank-rules`, `try-it-on-a-copy`, `ai-auto-categorize`
 
 - **UI:** `app/bank-review/page.tsx` + `components/AccountSelect.tsx`, `components/BankRuleEditor.tsx`, `components/SampleBankLines.tsx`
-- **API:** `/api/accounts`, `/api/ai/bank-suggestions`, `/api/bank-accounts`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/offers`, `/api/bank-rules/run`, `/api/bank-rules/test`, `/api/bank-transactions`, `/api/bank-transactions/[id]/matches`, `/api/bank-transactions/bulk`, `/api/bank-transactions/bulk-accept`, `/api/bank-transactions/categorize`, `/api/bank-transactions/exclude`, `/api/bank-transactions/match`, `/api/bank-transactions/matches`, `/api/bank-transactions/suggestions`, `/api/bank-transactions/unmatch`, `/api/classes`, `/api/demo-feed`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/bankSuggest.ts`, `lib/services/concurrency.ts`, `lib/services/demoFeed.ts`, `lib/services/dimensions.ts`
+- **API:** `/api/accounts`, `/api/ai/bank-suggestions`, `/api/bank-accounts`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/offers`, `/api/bank-rules/run`, `/api/bank-rules/test`, `/api/bank-transactions`, `/api/bank-transactions/[id]/matches`, `/api/bank-transactions/bulk`, `/api/bank-transactions/bulk-accept`, `/api/bank-transactions/categorize`, `/api/bank-transactions/exclude`, `/api/bank-transactions/match`, `/api/bank-transactions/matches`, `/api/bank-transactions/suggestions`, `/api/bank-transactions/unmatch`, `/api/classes`, `/api/demo-feed`, `/api/lists/[list]`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/bankSuggest.ts`, `lib/services/concurrency.ts`, `lib/services/demoFeed.ts`, `lib/services/dimensions.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/vendors.ts`
 
 ### Bank rules · `/bank-rules`
 
@@ -298,9 +298,9 @@ QuickBooks: Bank Feeds Rules · Menu: Banking › Bank rules · Guides: `bank-ru
 
 QuickBooks: Banking · Menu: Banking › Bank accounts · Guides: `add-bank-account`
 
-- **UI:** `app/banking/page.tsx` + `components/BankRuleEditor.tsx`, `components/ImportHistory.tsx`, `components/StatementReview.tsx`
-- **API:** `/api/accounts`, `/api/bank-accounts`, `/api/bank-accounts/[id]`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/test`, `/api/bank-transactions`, `/api/banking/account-currency`, `/api/classes`, `/api/currencies`, `/api/import`, `/api/import/csv-preview`, `/api/import/extract`, `/api/import/history`, `/api/import/statement-assist`, `/api/rules`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/concurrency.ts`, `lib/services/currencies.ts`, `lib/services/dimensions.ts`, `lib/services/import.ts`, `lib/services/rules.ts`, `lib/services/statementImport.ts`
+- **UI:** `app/banking/page.tsx` + `components/BankRuleEditor.tsx`, `components/ImportHistory.tsx`, `components/ReceiptDropZone.tsx`, `components/StatementReview.tsx`
+- **API:** `/api/accounts`, `/api/bank-accounts`, `/api/bank-accounts/[id]`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/test`, `/api/bank-transactions`, `/api/banking/account-currency`, `/api/classes`, `/api/currencies`, `/api/import`, `/api/import/csv-preview`, `/api/import/extract`, `/api/import/history`, `/api/import/history/[id]`, `/api/import/ofx-preview`, `/api/import/statement-assist`, `/api/receipts`, `/api/rules`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/concurrency.ts`, `lib/services/currencies.ts`, `lib/services/dimensions.ts`, `lib/services/import.ts`, `lib/services/receipts.ts`, `lib/services/rules.ts`, `lib/services/statementImport.ts`
 
 ### Make Deposits · `/deposits`
 
@@ -654,9 +654,9 @@ QuickBooks: Accountant's Copy · Menu: Admin › Accountant's Copy · Guides: `a
 
 QuickBooks: Batch Delete/Void Transactions · Menu: Admin › Void or delete many · Guides: `batch-void`
 
-- **UI:** `app/accountant/batch-void/page.tsx`
-- **API:** `/api/accountant/batch-void`, `/api/accountant/batch-void/restore`
-- **Logic:** `lib/services/accountant/batchVoid.ts`
+- **UI:** `app/accountant/batch-void/page.tsx` + `components/EntryDetailModal.tsx`
+- **API:** `/api/accountant/batch-void`, `/api/accountant/batch-void/restore`, `/api/bill-payments/journal-items`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/journal-entries/for-source`, `/api/payments/journal-items`
+- **Logic:** `lib/services/accountant/batchVoid.ts`, `lib/services/concurrency.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`
 
 ### Client Data Review · `/accountant/client-data-review`
 
@@ -686,9 +686,9 @@ QuickBooks: Review List Changes · Menu: Admin › Review list changes
 
 QuickBooks: Reclassify Transactions · Menu: Admin › Reclassify transactions · Guides: `reclassify-transactions`, `fix-a-mistake`
 
-- **UI:** `app/accountant/reclassify/page.tsx`
-- **API:** `/api/accountant/reclassify`, `/api/accounts`, `/api/classes`
-- **Logic:** `lib/services/access.ts`, `lib/services/accountant/reclassify.ts`, `lib/services/accounts.ts`, `lib/services/dimensions.ts`
+- **UI:** `app/accountant/reclassify/page.tsx` + `components/EntryDetailModal.tsx`
+- **API:** `/api/accountant/reclassify`, `/api/accounts`, `/api/bill-payments/journal-items`, `/api/classes`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/payments/journal-items`
+- **Logic:** `lib/services/access.ts`, `lib/services/accountant/reclassify.ts`, `lib/services/accounts.ts`, `lib/services/concurrency.ts`, `lib/services/dimensions.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`
 
 ### Adjust sales tax due · `/accountant/sales-tax-adjustment`
 
@@ -849,8 +849,8 @@ QuickBooks: FIFO cost · Menu: Operations › FIFO Inventory
 QuickBooks: Fixed Asset Item List · Menu: Operations › Fixed Assets · Guides: `fixed-assets`
 
 - **UI:** `app/fixed-assets/page.tsx`
-- **API:** `/api/fixed-assets`, `/api/fixed-assets/[id]`
-- **Logic:** `lib/services/fixedAssets.ts`
+- **API:** `/api/accounts`, `/api/fixed-assets`, `/api/fixed-assets/[id]`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/fixedAssets.ts`
 
 ### Inventory Center · `/inventory-center`
 
@@ -1202,8 +1202,8 @@ QuickBooks: QuickBooks Desktop Login · Guides: `forgot-password`
 ### `/receipts/[id]`
 
 - **UI:** `app/receipts/[id]/page.tsx` + `components/ReceiptStatus.tsx`
-- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments/[id]`, `/api/receipts/[id]`, `/api/receipts/[id]/extract`, `/api/receipts/[id]/save`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/receipts.ts`, `lib/services/vendors.ts`
+- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments/[id]`, `/api/classes`, `/api/customers`, `/api/receipts`, `/api/receipts/[id]`, `/api/receipts/[id]/attach`, `/api/receipts/[id]/extract`, `/api/receipts/[id]/save`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/receipts.ts`, `lib/services/vendors.ts`
 
 ### Send receipts from your phone · `/receipts/phone`
 

@@ -144,6 +144,20 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
     why: RECEIPT_TEXT_HIDDEN,
     sensitiveFields: ['receipt.rawText'],
   },
+  'POST /api/receipts/[id]/attach': {
+    class: 'change',
+    describe: 'Attach receipt {id} to {entityType} {entityId}',
+    why: `Files an existing inbox receipt onto an already-recorded expense or bill and marks the receipt saved; nothing new is posted. ${RECEIPT_TEXT_HIDDEN}`,
+    sensitiveFields: ['receipt.rawText'],
+  },
+  'POST /api/receipts/reread-failed': {
+    class: 'outside',
+    describe: 'Re-read failed receipts in the receipt inbox',
+    body: 'none',
+    effects: ['network'],
+    dryRun: 'none',
+    why: 'Re-runs offline OCR or the company vision model on unread or failed inbox receipts; with a vision model set, pictures are sent to that local or tailnet model (never cloud AI).',
+  },
   'GET /api/receipts/settings': {
     class: 'outside',
     describe: 'Show receipt reading settings (looks up any *.ts.net AI server address in DNS)',
@@ -483,10 +497,20 @@ export const DOCUMENTS_CLASSES: ClassificationMap = {
     describe: 'Preview a CSV column mapping',
     why: 'Reads the CSV text it is sent with the mapping and returns the first rows; nothing is saved.',
   },
+  'POST /api/import/ofx-preview': {
+    class: 'read',
+    describe: 'Preview a Web Connect or bank file ({fileType}) before importing',
+    why: 'Parses the OFX, QFX, QBO or QIF text in memory to show statements, balances and sample rows; nothing is saved.',
+  },
   'GET /api/import/history': {
     class: 'read',
     describe: 'List the bank files imported',
     why: 'Reads the import history (file name, counts, the lines left out and why, the bank account); nothing is saved.',
+  },
+  'DELETE /api/import/history/[id]': {
+    class: 'remove',
+    describe: 'Undo bank file import {id} and remove its unreviewed lines',
+    why: 'Deletes unreviewed bank feed lines staged by this import batch and removes the import history record; matched or categorized transactions are protected and refused.',
   },
   'POST /api/import/extract': {
     class: 'outside',

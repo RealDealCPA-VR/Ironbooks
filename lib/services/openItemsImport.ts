@@ -360,6 +360,23 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
   // block also holds the company's name ("Accounts Payable Solutions LLC").
   let side: LedgerSide | null = forceSide ?? sideOfTitle(titleText, REPORT_NAME_SIDE);
 
+  // Detect column date order (UK/AU/EU DD/MM/YYYY vs US MM/DD/YYYY) from unambiguous date cells
+  // so impossible US dates aren't silently flipped row-by-row while genuine DD/MM exports parse cleanly.
+  let dmyHits = 0;
+  let mdyHits = 0;
+  for (const r of rows.slice(hi + 1)) {
+    for (const cIdx of [col.date, col.due]) {
+      if (cIdx < 0) continue;
+      const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](?:\d{2}|\d{4})$/.exec((r.cells[cIdx] ?? '').trim());
+      if (!m) continue;
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      if (a > 12 && b >= 1 && b <= 12) dmyHits++;
+      else if (b > 12 && a >= 1 && a <= 12) mdyHits++;
+    }
+  }
+  const dateOrder: 'mdy' | 'dmy' = dmyHits > 0 && dmyHits > mdyHits ? 'dmy' : 'mdy';
+
   const stack: Array<{ level: number; name: string }> = [];
   const items: OpenItem[] = [];
   let apHits = 0;
@@ -404,7 +421,7 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
     }
     const amt = parseAmount(cells[amountCol]);
     if (amt === null || amt.isZero()) continue;
-    const date = parseQbDate(cells[col.date]);
+    const date = parseQbDate(cells[col.date], dateOrder);
     if (!date) {
       warnings.push(`Skipped a ${typeCell} row without a readable date.`);
       continue;
@@ -427,7 +444,7 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
       kind: amt.isNegative() ? 'credit_memo' : 'invoice', // mapped to bill / vendor credit below for A/P
       name,
       date,
-      dueDate: col.due >= 0 ? parseQbDate(cells[col.due]) : null,
+      dueDate: col.due >= 0 ? parseQbDate(cells[col.due], dateOrder) : null,
       number: col.num >= 0 ? (cells[col.num] ?? '').trim() || null : null,
       qbType: typeCell,
       terms: col.terms >= 0 ? (cells[col.terms] ?? '').trim() || null : null,

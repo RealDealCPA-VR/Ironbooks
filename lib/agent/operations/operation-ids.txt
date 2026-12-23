@@ -376,6 +376,8 @@ POST /api/import -> import
 POST /api/import/csv-preview -> import.csv-preview
 POST /api/import/extract -> import.extract
 GET /api/import/history -> import.history
+DELETE /api/import/history/[id] -> import.history.delete
+POST /api/import/ofx-preview -> import.ofx-preview
 POST /api/import/qb -> import.qb
 GET /api/import/rebuild -> import.rebuild
 POST /api/import/rebuild -> import.rebuild.run
@@ -627,10 +629,12 @@ GET /api/receipts -> receipts.list
 POST /api/receipts -> receipts.create
 GET /api/receipts/[id] -> receipts.get
 DELETE /api/receipts/[id] -> receipts.delete
+POST /api/receipts/[id]/attach -> receipts.attach
 POST /api/receipts/[id]/extract -> receipts.extract
 POST /api/receipts/[id]/save -> receipts.save
 GET /api/receipts/mobile/[token] -> receipts.mobile.get
 POST /api/receipts/mobile/[token] -> receipts.mobile.action
+POST /api/receipts/reread-failed -> receipts.reread-failed
 GET /api/receipts/settings -> receipts.settings
 PUT /api/receipts/settings -> receipts.settings.update
 GET /api/receipts/upload-links -> receipts.upload-links.list

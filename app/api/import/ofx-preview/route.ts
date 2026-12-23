@@ -1,16 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
 import { previewOFX } from '@/lib/services/import';
+import { previewOfxSchema } from '@/lib/validation/bankImport';
 import { ServiceError } from '@/lib/services/_base';
 import { requireJsonObject, serviceErrorStatus } from '@/lib/routeErrors';
 
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getServerContext();
-    const body = await requireJsonObject(req);
-    if (typeof body.content !== 'string' || !body.content.trim()) {
+    const raw = await requireJsonObject(req);
+    if (typeof raw.content !== 'string' || !raw.content.trim()) {
       return NextResponse.json({ error: 'content is required', code: 'VALIDATION' }, { status: 400 });
     }
+    const parsed = previewOfxSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request', code: 'VALIDATION' }, { status: 400 });
+    }
+    const body = parsed.data;
     const fileType =
       body.fileType === 'ofx' || body.fileType === 'qfx' || body.fileType === 'qbo' || body.fileType === 'qif'
         ? body.fileType

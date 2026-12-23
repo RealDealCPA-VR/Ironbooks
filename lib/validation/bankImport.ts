@@ -67,3 +67,12 @@ export const importBankFileSchema = z.object({
   ).describe('rows only, and needed there: the statement the rows must tie out to.'),
   filename: zLenient(z.string()).describe('Name of the file, kept with the import; leave out for none.'),
 });
+
+/** POST /api/import/ofx-preview — parse a QBO/OFX/QFX/QIF file in memory without saving. */
+export const previewOfxSchema = z.object({
+  content: z.string().min(1, 'content is required').describe('Raw text of the QBO, OFX, QFX, or QIF file to preview.'),
+  fileType: zLenient(z.enum(['ofx', 'qfx', 'qbo', 'qif'])).describe('File format: ofx, qfx, qbo, or qif (defaults to ofx).'),
+  bankAccountId: zLenient(z.string().nullable()).describe('Optional linked bank account id to check for duplicates against.'),
+  statementIndex: zLenient(z.number().int().min(0)).describe('0-based statement index to preview when the file contains multiple statements.'),
+  flipSign: zLenient(z.boolean()).describe('true flips transaction signs in the preview (for cards that export charges as positive).'),
+});

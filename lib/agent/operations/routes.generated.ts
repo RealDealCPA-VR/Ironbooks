@@ -1881,7 +1881,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/import/ofx-preview/route.ts',
     params: [],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['bankAccountId', 'content', 'fileType', 'flipSign', 'statementIndex'] },
+      POST: { bodySchema: '@/lib/validation/bankImport#previewOfxSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/import/qb': {
@@ -3105,7 +3105,7 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     file: 'app/api/receipts/[id]/attach/route.ts',
     params: ['id'],
     methods: {
-      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['entityId', 'entityType', 'version'] },
+      POST: { bodySchema: '@/lib/validation/receipts#attachReceiptSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/receipts/[id]/extract': {

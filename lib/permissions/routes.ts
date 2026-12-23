@@ -305,7 +305,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/import/csv-preview': r('banking', 'POST'),
   '/api/import/ofx-preview': r('banking', 'POST'),
   '/api/import/history': r('banking', 'GET'),
-  '/api/import/history/[id]': r('banking', 'DELETE'),
+  '/api/import/history/[id]': r('banking', 'DELETE:modify'),
   '/api/import/extract': r('banking', 'POST'),
   '/api/import/statement-assist': r('banking', 'POST'),
   '/api/import/qb': r('file_utilities', 'POST'),

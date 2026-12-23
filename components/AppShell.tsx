@@ -762,7 +762,7 @@ function SidebarQuickBar({
             type="button"
             onClick={() => setFavOpen((v) => !v)}
             aria-expanded={favOpen}
-            className="flex items-center gap-1.5 text-[11px] font-semibold text-navy/50 hover:text-navy outline-none"
+            className="flex items-center gap-1.5 rounded text-[11px] font-semibold text-navy/50 hover:text-navy outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
           >
             {favOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             <Star className="h-3 w-3 text-gold" aria-hidden="true" />
@@ -816,7 +816,7 @@ function SidebarQuickBar({
             type="button"
             onClick={() => setWinOpen((v) => !v)}
             aria-expanded={winOpen}
-            className="flex w-full items-center gap-1.5 px-2 py-1 text-[11px] font-semibold text-navy/50 hover:text-navy outline-none"
+            className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-[11px] font-semibold text-navy/50 hover:text-navy outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
           >
             {winOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             <Layers className="h-3 w-3 text-electric/75" aria-hidden="true" />

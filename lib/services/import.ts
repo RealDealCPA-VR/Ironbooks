@@ -2100,18 +2100,6 @@ export async function listFileImports(ctx: ServiceContext, opts: { limit?: numbe
     countsOf.set(s.fileImportId, c);
   }
 
-  // Fallback to file_imports.bank_account_id for 0-row / all-duplicate / failed imports.
-  const missingBankIds = [...new Set(rows.map((r) => r.imp.bankAccountId).filter((id): id is string => Boolean(id)))];
-  const baLookup = new Map<string, { id: string; bankName: string; accountName: string }>();
-  if (missingBankIds.length > 0) {
-    const bas = await ctx.db
-      .select({ id: bankAccounts.id, bankName: bankAccounts.bankName, accountName: accounts.name })
-      .from(bankAccounts)
-      .innerJoin(accounts, eq(accounts.id, bankAccounts.accountId))
-      .where(and(eq(bankAccounts.companyId, ctx.companyId), inArray(bankAccounts.id, missingBankIds)));
-    for (const b of bas) baLookup.set(b.id, b);
-  }
-
   return rows.map(({ imp, importedBy }) => {
     const log = Array.isArray(imp.errorLog) ? (imp.errorLog as FileImportHistoryRow['errorRows']) : [];
     // A file that could not be read is logged as line 0 (importTransactions); lines start at 1.
@@ -2139,7 +2127,7 @@ export async function listFileImports(ctx: ServiceContext, opts: { limit?: numbe
       matchedCount: counts.matched,
       unmatchedCount: counts.unmatched,
       canUndo: counts.matched === 0 && (counts.unmatched > 0 || imp.status === 'failed'),
-      bankAccount: accountOf.get(imp.id) ?? (imp.bankAccountId ? baLookup.get(imp.bankAccountId) ?? null : null),
+      bankAccount: accountOf.get(imp.id) ?? null,
     };
   });
 }

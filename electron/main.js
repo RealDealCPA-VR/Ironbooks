@@ -899,7 +899,19 @@ app.on('open-file', (event, filePath) => {
     deliverPendingBkp();
     return;
   }
-  if (lower.endsWith('.qbo') || lower.endsWith('.ofx') || lower.endsWith('.qfx')) {
+  if (lower.endsWith('.qbo')) {
+    event.preventDefault();
+    pendingWebConnectPath = filePath;
+    deliverPendingWebConnect();
+    return;
+  }
+  if (lower.endsWith('.ofx')) {
+    event.preventDefault();
+    pendingWebConnectPath = filePath;
+    deliverPendingWebConnect();
+    return;
+  }
+  if (lower.endsWith('.qfx')) {
     event.preventDefault();
     pendingWebConnectPath = filePath;
     deliverPendingWebConnect();

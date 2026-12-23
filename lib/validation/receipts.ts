@@ -35,6 +35,7 @@ export const RECEIPT_FIELD_TEXTS: Readonly<Record<string, string>> = {
   dueDate: 'Bills only: date the bill is due, YYYY-MM-DD; leave out for the due date a new bill gets by default.',
   classId: 'Id of a class (class list) for reports by class; leave out for none.',
   customerId: 'Id of a customer (customer list) the purchase is for, for job costing; leave out for none.',
+  lines: 'Optional split lines (accountId, amount, description, classId, customerId) summing to total minus tax; overrides single accountId when given.',
   allowDuplicateNumber: 'Send true only after the app warned that this check or bill number is already used, to save it anyway.',
 };
 
@@ -65,3 +66,10 @@ function withFieldDescriptions<T extends z.ZodTypeAny>(schema: T, texts: Readonl
 }
 
 export const saveReceiptBodySchema = withFieldDescriptions(saveReceiptSchema, RECEIPT_FIELD_TEXTS);
+
+/** POST /api/receipts/:id/attach — file an inbox receipt onto an existing expense or bill. */
+export const attachReceiptSchema = z.object({
+  entityType: z.enum(['expense', 'bill']).describe('Kind of existing transaction to attach the receipt to: expense or bill.'),
+  entityId: z.string().min(1, 'entityId is required').describe('Id of the existing expense or bill to file the receipt onto.'),
+  version: z.number().int().optional().describe("The receipt's version as last read (optional optimistic concurrency check)."),
+});

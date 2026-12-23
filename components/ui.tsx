@@ -215,7 +215,7 @@ export const AmountInput = React.forwardRef<HTMLInputElement, AmountInputProps>(
       // QuickMath worked out (exact decimals, cents half-up), or "$1,250.50" made a bare
       // "1250.50" so the page's sums and the API read it. Plain numbers are left untouched;
       // text that is not an amount stays as typed for the page's validation.
-      const next = committedAmountText(raw, decimals ?? 2);
+      const next = decimals === undefined ? committedAmountText(raw) : committedAmountText(raw, decimals);
       if (next === null) return false;
       setNativeInputValue(el, next);
       onValueCommit?.(next);
