@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { MAIL_LINK_PROPS } from '@/lib/mailLink';
 import { CustomFieldInputs, saveCustomFieldValues, useCustomFieldNames } from '@/components/CustomFieldInputs';
 import {
@@ -12,6 +12,7 @@ import {
   Mail,
   Download,
   UserCheck,
+  Search,
 } from 'lucide-react';
 import {
   AmountInput,
@@ -442,14 +443,31 @@ function VendorsPageContent() {
   const vendorTerms = (v: (typeof vendors)[number]) =>
     (v.termsId ? termsList.find((t) => t.id === v.termsId)?.name : undefined) ?? termsLabel(v.terms);
 
+  const [search, setSearch] = useState('');
+  const [vendorView, setVendorView] = useState<'all' | 'open' | '1099'>('all');
+  const visibleVendors = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return vendors.filter((v) => {
+      if (vendorView === 'open' && Number(v.balance ?? 0) === 0) return false;
+      if (vendorView === '1099' && !v.is1099) return false;
+      if (!q) return true;
+      return (
+        v.displayName.toLowerCase().includes(q) ||
+        (v.companyName ?? '').toLowerCase().includes(q) ||
+        (v.email ?? '').toLowerCase().includes(q) ||
+        (v.phone ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [vendors, search, vendorView]);
+
   // QB Vendor Center: the list on the left, the chosen vendor's transactions on the right.
   const [layout, setLayout] = useCenterLayout();
   const wide = layout === 'list';
   const center = useCenterSelection(
-    vendors.map((v) => v.id),
+    visibleVendors.map((v) => v.id),
     !wide && !loading,
   );
-  const selected = vendors.find((v) => v.id === center.selectedId) ?? null;
+  const selected = visibleVendors.find((v) => v.id === center.selectedId) ?? null;
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -495,6 +513,37 @@ function VendorsPageContent() {
         }
       />
 
+      {!loading && vendors.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px] max-w-md">
+            <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <Input
+              id="vendors-search"
+              aria-label="Search vendors"
+              className="pl-9 bg-white"
+              placeholder="Search vendors by name, company, email, phone…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Select
+            aria-label="Vendor view filter"
+            value={vendorView}
+            onChange={(e) => setVendorView(e.target.value as 'all' | 'open' | '1099')}
+            className="w-52 bg-white"
+          >
+            <option value="all">All vendors ({vendors.length})</option>
+            <option value="open">Vendors with open balance</option>
+            <option value="1099">1099 vendors only</option>
+          </Select>
+          {(search || vendorView !== 'all') && (
+            <span className="text-xs text-navy/50">
+              Showing {visibleVendors.length} of {vendors.length}
+            </span>
+          )}
+        </div>
+      )}
+
       <div ref={center.ref} className={wide ? undefined : 'grid items-start gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]'}>
       <Card className={wide ? 'p-0 overflow-hidden' : 'p-0 max-h-[80vh] overflow-auto'}>
         {loading ? (
@@ -518,6 +567,20 @@ function VendorsPageContent() {
               </Button>
             }
           />
+        ) : visibleVendors.length === 0 ? (
+          <div className="py-12 text-center text-sm text-navy/50">
+            No vendors match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setVendorView('all');
+              }}
+            >
+              Reset
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -536,13 +599,15 @@ function VendorsPageContent() {
               </tr>
             </thead>
             <tbody>
-              {vendors.map((v) => (
+              {visibleVendors.map((v) => (
                 <Tr
                   key={v.id}
                   {...{ [CENTER_ROW_ATTR]: v.id }}
                   data-list-label={v.displayName}
                   data-quick-report={quickReportHref('vendor', v.id)}
                   data-use-prefill={listItemPrefill({ vendorId: v.id })}
+                  onDoubleClick={() => openEdit(v)}
+                  title="Double-click to edit vendor"
                 >
                   <Td>
                     <div className="font-semibold text-navy">

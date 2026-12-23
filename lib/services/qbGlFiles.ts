@@ -613,8 +613,18 @@ export function plainAmountText(raw: string): string {
 
 const PAGE_FOOTER = /^(page\s*)?\d+(\s*(of|\/)\s*\d+)?$/i;
 
-/** Header tokens recognised in QuickBooks reports (GL, Trial Balance, Account Listing). */
-const NUMERIC_HEADERS = new Set(['debit', 'credit', 'amount', 'balance', 'balance total']);
+/** Header tokens recognised in QuickBooks reports (GL, Trial Balance, Account Listing, Open Invoices / Unpaid Bills). */
+const NUMERIC_HEADERS = new Set([
+  'debit',
+  'credit',
+  'amount',
+  'balance',
+  'balance total',
+  'open balance',
+  'open bal',
+  'amount due',
+  'open amount',
+]);
 
 function lineText(line: PdfLine): string {
   return line.items.map((i) => i.str.trim()).join(' ').trim();

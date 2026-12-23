@@ -930,7 +930,7 @@ function PastImports() {
                   <Td>
                     <div className="font-medium">{g.fileName}</div>
                     {!isZero(g.varianceAmount) && (
-                      <div className="text-xs text-yellow-800">{drCr(g.varianceAmount!)} posted to QB Import Suspense</div>
+                      <div className="text-xs text-yellow-800">{drCr(g.varianceAmount!)} posted to QB Import Suspense (variance)</div>
                     )}
                   </Td>
                   <Td>{g.periodStart ? `${dayOf(g.periodStart)} to ${dayOf(g.periodEnd)}` : `To ${dayOf(g.periodEnd)}`}</Td>

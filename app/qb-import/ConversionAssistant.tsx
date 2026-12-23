@@ -257,9 +257,16 @@ export function ConversionAssistant() {
   const dropCodeChoices = () => setChoices((prev) => Object.fromEntries(Object.entries(prev).filter(([, v]) => !byCode(v))));
 
   async function add(list: FileList | File[]) {
+    const arr = Array.from(list);
+    const MAX_BYTES = 60 * 1024 * 1024;
+    const oversized = arr.find((f) => f.size > MAX_BYTES);
+    if (oversized) {
+      setError(`"${oversized.name}" is larger than 60 MB. Export a smaller date range or split the file in QuickBooks.`);
+      return;
+    }
     setReading((n) => n + 1);
     try {
-      const read = await Promise.all(Array.from(list).map(async (f) => ({ name: f.name, data: await readBase64(f) })));
+      const read = await Promise.all(arr.map(async (f) => ({ name: f.name, data: await readBase64(f) })));
       inputsRev.current++;
       // From the files as they are now, not as they were when this drop began: two drops read at
       // the same time both stay.

@@ -1377,10 +1377,12 @@ async function runGlImportUnanalyzed(
       const namedAccounts = (ids: string[]) =>
         `${ids.slice(0, 3).map((id) => `"${allBk.get(id)?.name ?? ''}"`).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''}`;
       const anyBeginning = [...expectedBegin.values()].some((v) => !v.isZero());
-      if (anyBeginning) {
+      const priorImported = periodStart ? await importedBalances(tx, endOfDay(dayBefore(periodStart))) : new Map<string, Decimal>();
+      const anyPriorImported = [...priorImported.values()].some((v) => !v.isZero());
+      if (anyBeginning || anyPriorImported) {
         if (!periodStart) throw validation('Enter the report start date so the opening balances can be dated.');
         const openDate = dayBefore(periodStart);
-        const allTimeBefore = await importedBalances(tx, endOfDay(openDate));
+        const allTimeBefore = priorImported;
         closed = await beginningBalanceReading(tx, periodStart, allTimeBefore, expectedBegin, allBk, fyAccounts, p.ironbooksLedger);
         if (closed.prior && closed.guessedRetained && closed.retainedId) {
           const name = allBk.get(closed.retainedId)?.name ?? '';

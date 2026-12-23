@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { ArchiveRestore, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArchiveRestore, Search, Trash2 } from 'lucide-react';
 import {
   Badge, Button, Card, ConfirmDialog, EmptyState, Input, Label, PageHeader, Select, Table, Td, Th, Tr, toast, toastError,
 } from '@/components/ui';
+import EntryDetailModal from '@/components/EntryDetailModal';
 import { api } from '@/lib/client';
 import { BackToCenter, money, monthsAgo, today } from '../_shared';
 
@@ -60,8 +61,11 @@ export default function BatchVoidPage() {
   const [from, setFrom] = useState(monthsAgo(1));
   const [to, setTo] = useState(today());
   const [type, setType] = useState('');
+  const [search, setSearch] = useState('');
   const [rows, setRows] = useState<Txn[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const lastIdxRef = useRef<number | null>(null);
+  const [detailEntryId, setDetailEntryId] = useState<string | null>(null);
   const [results, setResults] = useState<Map<string, VoidResult>>(new Map());
   const [loading, setLoading] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -113,6 +117,7 @@ export default function BatchVoidPage() {
       const res = await api.get<{ transactions: Txn[] }>(`/api/accountant/batch-void?${qs}`);
       setRows(res.transactions);
       setSelected(new Set());
+      lastIdxRef.current = null;
     } catch (err) {
       toastError(err, 'Could not load transactions.');
     } finally {
@@ -150,6 +155,78 @@ export default function BatchVoidPage() {
     }
   }
 
+  const visibleRows = useMemo(() => {
+    if (!rows) return null;
+    const q = search.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (r) =>
+        r.description.toLowerCase().includes(q) ||
+        r.typeLabel.toLowerCase().includes(q) ||
+        String(r.entryNumber ?? '').includes(q) ||
+        r.amount.includes(q),
+    );
+  }, [rows, search]);
+
+  const toggleRow = (idx: number, key: string, shiftKey: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const checked = !next.has(key);
+      if (shiftKey && lastIdxRef.current !== null && visibleRows) {
+        const lo = Math.min(lastIdxRef.current, idx);
+        const hi = Math.max(lastIdxRef.current, idx);
+        for (let k = lo; k <= hi; k++) {
+          const id = visibleRows[k]?.key;
+          if (!id) continue;
+          if (checked) next.add(id);
+          else next.delete(id);
+        }
+      } else {
+        if (checked) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+    lastIdxRef.current = idx;
+  };
+
+  async function inspectTxn(key: string) {
+    const colon = key.indexOf(':');
+    if (colon < 0) return;
+    const kind = key.slice(0, colon);
+    const id = key.slice(colon + 1);
+    if (kind === 'journal') {
+      setDetailEntryId(id);
+      return;
+    }
+    const sourceMap: Record<string, string> = {
+      invoice: 'invoice',
+      bill: 'bill',
+      check: 'expense',
+      sales_receipt: 'salesreceipt',
+      credit_memo: 'credit_memo',
+      payment: 'payment',
+      deposit: 'deposit',
+      vendor_credit: 'vendor_credit',
+      paycheck: 'paycheck',
+      bill_payment: 'bill_payment',
+    };
+    const prefix = sourceMap[kind];
+    if (!prefix) {
+      toast('This transaction type does not post a general ledger entry.', 'info');
+      return;
+    }
+    try {
+      const r = await api.get<{ entryId?: string }>(`/api/journal-entries/for-source?ref=${encodeURIComponent(`${prefix}:${id}`)}`);
+      if (r.entryId) setDetailEntryId(r.entryId);
+    } catch {
+      toast('No posted journal entry found for this transaction.', 'info');
+    }
+  }
+
+  const allVisibleSelected =
+    visibleRows !== null && visibleRows.length > 0 && visibleRows.every((r) => selected.has(r.key));
+
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <BackToCenter />
@@ -182,10 +259,27 @@ export default function BatchVoidPage() {
           <Button variant="secondary" loading={loading} onClick={load}>Show transactions</Button>
         </div>
       </Card>
-      {rows !== null && (
+      {visibleRows !== null && (
         <Card className="p-6">
-          {rows.length === 0 ? (
-            <EmptyState icon={Trash2} title="No transactions" message="Nothing matches these dates and type." />
+          {rows && rows.length > 0 && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <Input
+                  aria-label="Filter transactions"
+                  className="pl-9"
+                  placeholder="Filter by description, type, #, amount…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <span className="text-xs text-navy/50">
+                Tip: Shift+Click to select a range · Double-click a row to inspect
+              </span>
+            </div>
+          )}
+          {visibleRows.length === 0 ? (
+            <EmptyState icon={Trash2} title="No transactions" message="Nothing matches these dates and filters." />
           ) : (
             <>
               <Table>
@@ -195,8 +289,18 @@ export default function BatchVoidPage() {
                       <input
                         type="checkbox"
                         aria-label="Select all"
-                        checked={selected.size === rows.length}
-                        onChange={(e) => setSelected(e.target.checked ? new Set(rows.map((r) => r.key)) : new Set())}
+                        checked={allVisibleSelected}
+                        onChange={() => {
+                          setSelected((prev) => {
+                            const next = new Set(prev);
+                            if (allVisibleSelected) {
+                              for (const r of visibleRows) next.delete(r.key);
+                            } else {
+                              for (const r of visibleRows) next.add(r.key);
+                            }
+                            return next;
+                          });
+                        }}
                       />
                     </Th>
                     <Th>Date</Th>
@@ -209,21 +313,24 @@ export default function BatchVoidPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => {
+                  {visibleRows.map((r, idx) => {
                     const res = results.get(r.key);
+                    const isJournal = r.key.startsWith('journal:');
                     return (
-                      <Tr key={r.key}>
+                      <Tr
+                        key={r.key}
+                        data-journal-entry={isJournal ? r.key.slice(8) : undefined}
+                        onDoubleClick={() => void inspectTxn(r.key)}
+                        title="Double-click to inspect transaction"
+                        className="cursor-pointer"
+                      >
                         <Td>
                           <input
                             type="checkbox"
                             aria-label={`Select ${r.typeLabel} ${r.entryNumber ?? ''}`}
                             checked={selected.has(r.key)}
-                            onChange={() => {
-                              const n = new Set(selected);
-                              if (n.has(r.key)) n.delete(r.key);
-                              else n.add(r.key);
-                              setSelected(n);
-                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => toggleRow(idx, r.key, (e.nativeEvent as MouseEvent).shiftKey)}
                           />
                         </Td>
                         <Td>{r.date.slice(0, 10)}</Td>
@@ -330,6 +437,7 @@ export default function BatchVoidPage() {
         onConfirm={run}
         onClose={() => setConfirm(false)}
       />
+      <EntryDetailModal entryId={detailEntryId} onClose={() => setDetailEntryId(null)} />
     </main>
   );
 }

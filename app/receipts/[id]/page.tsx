@@ -6,10 +6,10 @@
  * until the person checks the details and clicks Save; the receipt is then attached to the new
  * transaction (and leaves the inbox).
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, Receipt, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Link2, Plus, Receipt, RefreshCw, RotateCw, Split, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Badge,
@@ -27,13 +27,23 @@ import {
 } from '@/components/ui';
 import { ReceiptStatusBadge, type ReceiptRow } from '@/components/ReceiptStatus';
 import { api, ApiError } from '@/lib/client';
-import { todayISO } from '@/lib/dates';
 import { isBankAccount, isCreditCardAccount } from '@/lib/accountTypes';
 import { PREFILL_SOURCE_LABEL } from '@/lib/aiClient';
 import { formatCurrency, Money } from '@/lib/money';
 import { canDo, useMe } from '@/lib/usePermissions';
+import { usePreferences } from '@/lib/usePreferences';
 
 type Kind = 'expense' | 'check' | 'credit_card' | 'bill';
+
+interface PossibleDuplicate {
+  txnType: 'expense' | 'bill' | 'receipt' | 'bank_transaction';
+  txnId: string;
+  date: string;
+  amount: string;
+  payee: string | null;
+  bankAccountId?: string;
+  exactFile?: boolean;
+}
 
 interface Suggestions {
   vendor: { vendorId: string; vendorName: string; score: number } | null;
@@ -41,8 +51,28 @@ interface Suggestions {
   accountSource: 'vendor-default' | 'last-used' | 'learned' | 'none';
   paymentAccountId: string | null;
   kind: Kind;
-  /** Expenses / bills already booked for this amount around this date. */
-  possibleDuplicates?: Array<{ txnType: 'expense' | 'bill'; txnId: string; date: string; amount: string; payee: string | null }>;
+  /** Expenses / bills / open receipts / bank-feed rows matching this receipt. */
+  possibleDuplicates?: PossibleDuplicate[];
+}
+
+interface ClassRow {
+  id: string;
+  name: string;
+  isActive?: boolean;
+}
+
+interface CustomerRow {
+  id: string;
+  displayName: string;
+  isActive?: boolean;
+}
+
+interface SplitLineDraft {
+  accountId: string;
+  amount: string;
+  description: string;
+  classId: string;
+  customerId: string;
 }
 
 interface Vendor {
@@ -83,12 +113,21 @@ export default function ReviewReceiptPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { me } = useMe();
+  const prefs = usePreferences();
   const [receipt, setReceipt] = useState<ReceiptRow | null>(null);
   const [suggestions, setSuggestions] = useState<Suggestions | null>(null);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [classes, setClasses] = useState<ClassRow[]>([]);
+  const [customers, setCustomers] = useState<CustomerRow[]>([]);
+  const [nextReceiptId, setNextReceiptId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [initialized, setInitialized] = useState(false);
+
+  // Image preview rotation (0 / 90 / 180 / 270)
+  const [rotation, setRotation] = useState(0);
+  // Prevent duplicate extract POSTs during the polling effect
+  const extractStartedRef = useRef(false);
 
   // Form
   const [kind, setKind] = useState<Kind>('expense');
@@ -101,11 +140,17 @@ export default function ReviewReceiptPage() {
   const [splitTax, setSplitTax] = useState(false);
   const [taxAccountId, setTaxAccountId] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [classId, setClassId] = useState('');
+  const [customerId, setCustomerId] = useState('');
+  // Multi-line splits
+  const [splitMode, setSplitMode] = useState(false);
+  const [splitLines, setSplitLines] = useState<SplitLineDraft[]>([]);
   const [paymentAccountId, setPaymentAccountId] = useState('');
   const [reference, setReference] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [memo, setMemo] = useState('');
   const [saving, setSaving] = useState(false);
+  const [attachingId, setAttachingId] = useState<string | null>(null);
   const [rereading, setRereading] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [duplicate, setDuplicate] = useState<string | null>(null);
@@ -124,23 +169,38 @@ export default function ReviewReceiptPage() {
   }, [id]);
 
   useEffect(() => {
+    extractStartedRef.current = false;
+    setInitialized(false);
+    setRotation(0);
+    setSaved(null);
     load();
     api.get<Vendor[]>('/api/vendors').then((v) => setVendors(v.filter((x) => x.isActive !== false))).catch(() => setVendors([]));
     api.get<Account[]>('/api/accounts').then((a) => setAccounts(a.filter((x) => x.isActive !== false))).catch(() => setAccounts([]));
-  }, [load]);
+    api.get<ClassRow[]>('/api/classes').then((c) => setClasses(Array.isArray(c) ? c.filter((x) => x.isActive !== false) : [])).catch(() => setClasses([]));
+    api.get<CustomerRow[]>('/api/customers').then((c) => setCustomers(Array.isArray(c) ? c.filter((x) => x.isActive !== false) : [])).catch(() => setCustomers([]));
+    api
+      .get<{ receipts: ReceiptRow[] }>('/api/receipts?status=open&limit=20')
+      .then((res) => {
+        const next = res.receipts.find((r) => r.id !== id);
+        setNextReceiptId(next?.id ?? null);
+      })
+      .catch(() => setNextReceiptId(null));
+  }, [load, id]);
 
-  // Still being read: ask to read it now (no-op when someone else is already reading) and poll.
-  // An abandoned read is reported as 'pending' by the server (effectiveReceiptStatus), so it restarts.
+  // Still being read: kick off extract once per receipt (guarded by ref) and poll until done.
   useEffect(() => {
     if (!receipt || (receipt.status !== 'pending' && receipt.status !== 'processing')) return;
     let cancelled = false;
-    if (receipt.status === 'pending') {
+    if (receipt.status === 'pending' && !extractStartedRef.current) {
+      extractStartedRef.current = true;
       api
         .post(`/api/receipts/${id}/extract`, {})
         .then(() => {
           if (!cancelled) void load();
         })
-        .catch(() => {});
+        .catch(() => {
+          extractStartedRef.current = false;
+        });
     }
     const t = setTimeout(() => !cancelled && load(), 2000);
     return () => {
@@ -149,7 +209,8 @@ export default function ReviewReceiptPage() {
     };
   }, [receipt, id, load]);
 
-  // Prefill the form once, when the receipt has been read.
+  // Prefill the form once, when the receipt has been read. Leave date blank if unreadable so
+  // users never accidentally post an old receipt on today's date!
   const applyPrefill = useCallback(
     (r: ReceiptRow, s: Suggestions | null) => {
       setKind(s?.kind ?? 'expense');
@@ -158,14 +219,20 @@ export default function ReviewReceiptPage() {
         setVendorChoice(NEW_VENDOR);
         setNewName(r.vendorName);
       } else setVendorChoice(NO_VENDOR);
-      setDate(r.date ?? todayISO());
+      setDate(r.date ?? '');
+      setDueDate(r.dueDate ?? '');
       setTotal(r.total ?? '');
       setTax(r.tax ?? '');
       setSplitTax(false);
+      setSplitMode(false);
+      setSplitLines([]);
       setAccountId(s?.accountId ?? '');
       setPaymentAccountId(s?.paymentAccountId ?? '');
       setReference(r.reference ?? '');
-      setMemo(r.cardLast4 ? `${r.cardBrand ?? 'Card'} ending ${r.cardLast4}` : '');
+      const memoParts: string[] = [];
+      if (r.cardLast4) memoParts.push(`${r.cardBrand ?? 'Card'} ending ${r.cardLast4}`);
+      if (r.tip) memoParts.push(`Includes tip ${formatCurrency(r.tip)}`);
+      setMemo(memoParts.join(' · '));
     },
     [],
   );
@@ -219,6 +286,42 @@ export default function ReviewReceiptPage() {
     }
   }
 
+  async function attachToExisting(dup: PossibleDuplicate) {
+    if (!receipt || (dup.txnType !== 'expense' && dup.txnType !== 'bill')) return;
+    setAttachingId(dup.txnId);
+    try {
+      const res = await api.post<{ txnType: string; txnId: string }>(`/api/receipts/${id}/attach`, {
+        entityType: dup.txnType,
+        entityId: dup.txnId,
+        version: receipt.version,
+      });
+      setSaved(res);
+      toast(`Receipt attached to existing ${dup.txnType}.`, 'success');
+      void load();
+    } catch (err) {
+      toastError(err, 'Could not attach receipt to that transaction.');
+    } finally {
+      setAttachingId(null);
+    }
+  }
+
+  function enableSplitMode() {
+    setSplitMode(true);
+    setSplitTax(false);
+    setSplitLines([
+      { accountId: accountId || '', amount: total || '', description: memo, classId, customerId },
+      { accountId: '', amount: '', description: '', classId: '', customerId: '' },
+    ]);
+  }
+
+  const splitSum = useMemo(() => {
+    try {
+      return splitLines.reduce((acc, l) => (l.amount.trim() ? acc.plus(Money.of(l.amount)) : acc), Money.zero());
+    } catch {
+      return null;
+    }
+  }, [splitLines]);
+
   async function save(allowDuplicateNumber = false) {
     if (!receipt) return;
     const isNew = vendorChoice === NEW_VENDOR;
@@ -231,6 +334,25 @@ export default function ReviewReceiptPage() {
       toast('Who did you pay? Pick a vendor or type a name.', 'danger');
       return;
     }
+    if (!date) {
+      toast('Enter the receipt date.', 'danger');
+      return;
+    }
+    const cleanSplitLines = splitMode
+      ? splitLines
+          .filter((l) => l.accountId || l.amount.trim())
+          .map((l) => ({
+            accountId: l.accountId,
+            amount: l.amount.trim(),
+            description: l.description.trim() || null,
+            classId: l.classId || null,
+            customerId: l.customerId || null,
+          }))
+      : null;
+    if (cleanSplitLines && cleanSplitLines.length < 1) {
+      toast('Enter at least one split line.', 'danger');
+      return;
+    }
     const body = {
       version: receipt.version,
       kind,
@@ -239,9 +361,15 @@ export default function ReviewReceiptPage() {
       payeeName: isNew && !(addToList || kind === 'bill') ? name : null,
       date,
       total,
-      tax: taxAmount || null,
-      taxAccountId: taxAmount ? taxAccountId || null : null,
-      accountId,
+      ...(cleanSplitLines
+        ? { lines: cleanSplitLines }
+        : {
+            tax: taxAmount || null,
+            taxAccountId: taxAmount ? taxAccountId || null : null,
+            accountId,
+          }),
+      classId: classId || null,
+      customerId: customerId || null,
       paymentAccountId: kind === 'bill' ? null : paymentAccountId || null,
       reference: reference.trim() || null,
       dueDate: kind === 'bill' && dueDate ? dueDate : null,
@@ -320,10 +448,29 @@ export default function ReviewReceiptPage() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="overflow-hidden p-0">
-          <div className="border-b border-slate-100 px-4 py-2 text-sm text-navy/60">{receipt.filename}</div>
+          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2 text-sm text-navy/60">
+            <span className="truncate">{receipt.filename}</span>
+            {isImage && (
+              <button
+                type="button"
+                onClick={() => setRotation((r) => (r + 90) % 360)}
+                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold text-navy/70 hover:bg-slate-100 hover:text-navy"
+                title="Rotate image 90°"
+              >
+                <RotateCw className="h-3.5 w-3.5" /> Rotate
+              </button>
+            )}
+          </div>
           {isImage ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={fileUrl} alt={`Receipt ${receipt.filename}`} className="max-h-[75vh] w-full object-contain bg-slate-50" />
+            <div className="flex max-h-[75vh] items-center justify-center overflow-auto bg-slate-50 p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={fileUrl}
+                alt={`Receipt ${receipt.filename}`}
+                className="max-h-[72vh] w-full object-contain transition-transform"
+                style={rotation ? { transform: `rotate(${rotation}deg)` } : undefined}
+              />
+            </div>
           ) : isPdf ? (
             <iframe src={fileUrl} title={`Receipt ${receipt.filename}`} className="h-[75vh] w-full bg-slate-50" />
           ) : (
@@ -350,8 +497,11 @@ export default function ReviewReceiptPage() {
                 <Link href={txnHref(done)} className="font-semibold text-electric hover:underline">
                   {done.txnType === 'bill' ? 'Open Enter Bills' : 'Open Write Checks'}
                 </Link>
-                <Link href="/receipts" className="font-semibold text-electric hover:underline">
-                  Next receipt
+                <Link
+                  href={nextReceiptId ? `/receipts/${nextReceiptId}` : '/receipts'}
+                  className="font-semibold text-electric hover:underline"
+                >
+                  {nextReceiptId ? 'Next receipt →' : 'Back to receipts'}
                 </Link>
               </div>
             </Card>
@@ -364,19 +514,56 @@ export default function ReviewReceiptPage() {
               )}
               {(suggestions?.possibleDuplicates?.length ?? 0) > 0 && (
                 <div role="alert" className="mb-4 rounded-lg bg-gold/15 px-3 py-2 text-sm text-yellow-900">
-                  <p className="font-semibold">This purchase may already be in your books:</p>
-                  <ul className="mt-1 list-disc pl-5">
+                  <p className="font-semibold">Possible match already found:</p>
+                  <ul className="mt-1 space-y-1.5">
                     {suggestions!.possibleDuplicates!.map((d) => (
-                      <li key={d.txnId}>
-                        {d.txnType === 'bill' ? 'Bill' : 'Expense'} {d.date}
-                        {d.payee ? ` · ${d.payee}` : ''} · {formatCurrency(d.amount)}{' '}
-                        <Link href={txnHref(d)} className="font-semibold text-electric hover:underline">
-                          Open
-                        </Link>
+                      <li key={`${d.txnType}-${d.txnId}`} className="flex flex-wrap items-center gap-2">
+                        <span>
+                          {d.txnType === 'bill'
+                            ? 'Bill'
+                            : d.txnType === 'expense'
+                              ? 'Expense'
+                              : d.txnType === 'bank_transaction'
+                                ? 'Unreviewed bank feed'
+                                : d.exactFile
+                                  ? 'Duplicate receipt file'
+                                  : 'Open receipt'}{' '}
+                          {d.date}
+                          {d.payee ? ` · ${d.payee}` : ''}
+                          {d.amount && d.amount !== '0.00' ? ` · ${formatCurrency(d.amount)}` : ''}
+                        </span>
+                        {(d.txnType === 'expense' || d.txnType === 'bill') && (
+                          <>
+                            <Link href={txnHref(d)} className="font-semibold text-electric hover:underline">
+                              Open
+                            </Link>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              loading={attachingId === d.txnId}
+                              onClick={() => void attachToExisting(d)}
+                            >
+                              <Link2 className="h-3.5 w-3.5" /> Attach to this {d.txnType}
+                            </Button>
+                          </>
+                        )}
+                        {d.txnType === 'bank_transaction' && (
+                          <Link
+                            href={d.bankAccountId ? `/bank-review?bankAccountId=${d.bankAccountId}` : '/bank-review'}
+                            className="font-semibold text-electric hover:underline"
+                          >
+                            Review in Bank Feeds
+                          </Link>
+                        )}
+                        {d.txnType === 'receipt' && (
+                          <Link href={`/receipts/${d.txnId}`} className="font-semibold text-electric hover:underline">
+                            Open receipt
+                          </Link>
+                        )}
                       </li>
                     ))}
                   </ul>
-                  <p className="mt-1">If it is the same purchase, attach this receipt to it from the Doc Center instead of saving it again.</p>
                 </div>
               )}
               <form
@@ -462,54 +649,202 @@ export default function ReviewReceiptPage() {
                   </div>
                 </div>
 
-                <div>
-                  <Label htmlFor="account">What was it for? (account)</Label>
-                  <Select id="account" value={accountId} onChange={(e) => setAccountId(e.target.value)} required>
-                    <option value="">Pick an account…</option>
-                    {lineAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </Select>
-                  {suggestions?.accountId && accountId === suggestions.accountId && suggestions.accountSource !== 'none' && (
-                    <p className="mt-1 text-xs text-navy/50">Suggested {PREFILL_SOURCE_LABEL[suggestions.accountSource]}.</p>
-                  )}
-                </div>
+                {(receipt.subtotal || receipt.tip || receipt.currency) && (
+                  <div className="flex flex-wrap gap-3 text-xs text-navy/60">
+                    {receipt.subtotal && <span>Subtotal: {formatCurrency(receipt.subtotal)}</span>}
+                    {receipt.tax && <span>Tax: {formatCurrency(receipt.tax)}</span>}
+                    {receipt.tip && <span>Tip: {formatCurrency(receipt.tip)}</span>}
+                    {receipt.currency && <span>Currency: {receipt.currency}</span>}
+                  </div>
+                )}
 
-                <div className="rounded-lg border border-slate-100 p-3">
-                  <label className="flex items-center gap-2 text-sm text-navy/80">
-                    <input type="checkbox" checked={splitTax} onChange={(e) => setSplitTax(e.target.checked)} />
-                    Record the sales tax on its own line
-                    {receipt.tax && <span className="text-navy/50">({formatCurrency(receipt.tax)} on the receipt)</span>}
-                  </label>
-                  {splitTax && (
-                    <div className="mt-3 grid gap-4 sm:grid-cols-2">
-                      <div>
-                        <Label htmlFor="tax">
-                          Sales tax <CheckNote confidence={conf.tax} />
-                        </Label>
-                        <AmountInput id="tax" inputMode="decimal" value={tax} onChange={(e) => setTax(e.target.value)} />
+                {!splitMode ? (
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="account">What was it for? (account)</Label>
+                      <button
+                        type="button"
+                        onClick={enableSplitMode}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-electric hover:underline"
+                      >
+                        <Split className="h-3.5 w-3.5" /> Split across accounts
+                      </button>
+                    </div>
+                    <Select id="account" value={accountId} onChange={(e) => setAccountId(e.target.value)} required>
+                      <option value="">Pick an account…</option>
+                      {lineAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </Select>
+                    {suggestions?.accountId && accountId === suggestions.accountId && suggestions.accountSource !== 'none' && (
+                      <p className="mt-1 text-xs text-navy/50">Suggested {PREFILL_SOURCE_LABEL[suggestions.accountSource]}.</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-semibold text-navy">Split lines</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSplitMode(false);
+                          setSplitLines([]);
+                        }}
+                        className="text-xs font-semibold text-navy/60 hover:text-navy"
+                      >
+                        Use single account
+                      </button>
+                    </div>
+                    {splitLines.map((line, idx) => (
+                      <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <div className="sm:col-span-5">
+                          <Select
+                            aria-label={`Split line ${idx + 1} account`}
+                            value={line.accountId}
+                            onChange={(e) =>
+                              setSplitLines((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, accountId: e.target.value } : x)),
+                              )
+                            }
+                            required
+                          >
+                            <option value="">Account…</option>
+                            {lineAccounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <AmountInput
+                            aria-label={`Split line ${idx + 1} amount`}
+                            placeholder="0.00"
+                            value={line.amount}
+                            onChange={(e) =>
+                              setSplitLines((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, amount: e.target.value } : x)),
+                              )
+                            }
+                            required
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <Input
+                            aria-label={`Split line ${idx + 1} memo`}
+                            placeholder="Line memo"
+                            value={line.description}
+                            onChange={(e) =>
+                              setSplitLines((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)),
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="sm:col-span-1 text-right">
+                          {splitLines.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Remove split line ${idx + 1}`}
+                              onClick={() => setSplitLines((prev) => prev.filter((_, i) => i !== idx))}
+                              className="text-red-500 hover:text-red-700"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
+                    ))}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSplitLines((prev) => [
+                            ...prev,
+                            { accountId: '', amount: '', description: '', classId: '', customerId: '' },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 font-semibold text-electric hover:underline"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add split line
+                      </button>
+                      {splitSum && total && (
+                        <span className={splitSum.eq(Money.of(total || '0')) ? 'text-emerald-700 font-semibold' : 'text-red-600 font-semibold'}>
+                          Split total: {formatCurrency(splitSum.toFixed(2))} / {formatCurrency(total)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!splitMode && (
+                  <div className="rounded-lg border border-slate-100 p-3">
+                    <label className="flex items-center gap-2 text-sm text-navy/80">
+                      <input type="checkbox" checked={splitTax} onChange={(e) => setSplitTax(e.target.checked)} />
+                      Record the sales tax on its own line
+                      {receipt.tax && <span className="text-navy/50">({formatCurrency(receipt.tax)} on the receipt)</span>}
+                    </label>
+                    {splitTax && (
+                      <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                        <div>
+                          <Label htmlFor="tax">
+                            Sales tax <CheckNote confidence={conf.tax} />
+                          </Label>
+                          <AmountInput id="tax" inputMode="decimal" value={tax} onChange={(e) => setTax(e.target.value)} />
+                        </div>
+                        <div>
+                          <Label htmlFor="tax-account">Tax account</Label>
+                          <Select id="tax-account" value={taxAccountId} onChange={(e) => setTaxAccountId(e.target.value)} required={Boolean(taxAmount)}>
+                            <option value="">Pick an account…</option>
+                            {lineAccounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        {netAmount && (
+                          <p className="sm:col-span-2 text-xs text-navy/50">
+                            {formatCurrency(netAmount)} goes to the account above and {formatCurrency(taxAmount || '0')} to the tax account.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {((classes.length > 0 && prefs.company.classTrackingEnabled) || customers.length > 0) && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {classes.length > 0 && prefs.company.classTrackingEnabled && (
                       <div>
-                        <Label htmlFor="tax-account">Tax account</Label>
-                        <Select id="tax-account" value={taxAccountId} onChange={(e) => setTaxAccountId(e.target.value)} required={Boolean(taxAmount)}>
-                          <option value="">Pick an account…</option>
-                          {lineAccounts.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name}
+                        <Label htmlFor="receipt-class">Class (optional)</Label>
+                        <Select id="receipt-class" value={classId} onChange={(e) => setClassId(e.target.value)}>
+                          <option value="">None</option>
+                          {classes.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
                             </option>
                           ))}
                         </Select>
                       </div>
-                      {netAmount && (
-                        <p className="sm:col-span-2 text-xs text-navy/50">
-                          {formatCurrency(netAmount)} goes to the account above and {formatCurrency(taxAmount || '0')} to the tax account.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
+                    )}
+                    {customers.length > 0 && (
+                      <div>
+                        <Label htmlFor="receipt-customer">Customer / Job (optional)</Label>
+                        <Select id="receipt-customer" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+                          <option value="">None</option>
+                          {customers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.displayName}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {kind !== 'bill' ? (
                   <div className="grid gap-4 sm:grid-cols-2">

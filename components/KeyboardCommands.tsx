@@ -76,8 +76,12 @@ function journalEntryOf(target: HTMLElement | null, dialog: HTMLElement | null):
   return marked?.getAttribute('data-journal-entry') || null;
 }
 
-/** The saved document an open form shows ("invoice:<id>"), when its toolbar names it. */
+/** The saved document a selected row or open form shows ("invoice:<id>"). */
 function sourceRefOf(target: HTMLElement | null, dialog: HTMLElement | null): string | null {
+  const own = target?.closest?.('[data-source-ref]')?.getAttribute('data-source-ref');
+  if (own) return own;
+  const fromRow = selectedRow(target, dialog)?.getAttribute('data-source-ref');
+  if (fromRow) return fromRow;
   const form = formScope(target, dialog);
   return form?.querySelector('[data-source-ref]')?.getAttribute('data-source-ref') || null;
 }

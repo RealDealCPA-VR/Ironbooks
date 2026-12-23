@@ -23,10 +23,10 @@
  * blank line pastes it (useListKeys + components/KeyboardCommands.tsx).
  */
 import { SUBTYPE_LABELS } from '@/lib/accountTypes';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Ban, BookOpen, ChevronDown, Plus, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Ban, BookOpen, ChevronDown, FileText, Plus, Scale, Search, Trash2 } from 'lucide-react';
 import {
   Button,
   Card,
@@ -34,6 +34,7 @@ import {
   Input,
   Label,
   PageHeader,
+  Select,
   Spinner,
   Th,
   Td,
@@ -41,12 +42,13 @@ import {
   toastError,
   useListKeys,
 } from '@/components/ui';
-import { setActiveListRow } from '@/lib/shortcuts';
+import { quickReportHref, setActiveListRow } from '@/lib/shortcuts';
 import { usePickerKeys } from '@/lib/menuKeys';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import EntryDetailModal, { sourceRefLink } from '@/components/EntryDetailModal';
+import { registerReturnHref, withBackHref } from '@/lib/returnNav';
 import { RegisterEntryRow } from '@/components/RegisterEntryRow';
 import WhyChanged from '@/components/WhyChanged';
 import { clearedMark, copyOfRow, registerBody, registerTypeCode, showEntryRow, transferHref } from './registerView';
@@ -194,7 +196,7 @@ const NEW_TRANSACTION_LINKS = [
   { href: '/journal', label: 'Journal Entry' },
 ];
 
-function NewTransactionMenu({ accountId }: { accountId?: string }) {
+function NewTransactionMenu({ accountId, back }: { accountId?: string; back?: string }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -203,10 +205,10 @@ function NewTransactionMenu({ accountId }: { accountId?: string }) {
 
   const links = accountId
     ? [
-        { href: `/expenses?paymentAccountId=${encodeURIComponent(accountId)}`, label: 'Write Check' },
-        { href: `/deposits?depositAccountId=${encodeURIComponent(accountId)}`, label: 'Make Deposit' },
-        { href: `/transfers?fromAccountId=${encodeURIComponent(accountId)}`, label: 'Transfer Funds' },
-        { href: '/journal', label: 'Journal Entry' },
+        { href: withBackHref(`/expenses?paymentAccountId=${encodeURIComponent(accountId)}`, back), label: 'Write Check' },
+        { href: withBackHref(`/deposits?depositAccountId=${encodeURIComponent(accountId)}`, back), label: 'Make Deposit' },
+        { href: withBackHref(`/transfers?fromAccountId=${encodeURIComponent(accountId)}`, back), label: 'Transfer Funds' },
+        { href: withBackHref('/journal', back), label: 'Journal Entry' },
       ]
     : NEW_TRANSACTION_LINKS;
 
@@ -287,6 +289,8 @@ function RegisterPageInner() {
   const [from, setFrom] = useState(searchParams.get('from') ?? '');
   const [to, setTo] = useState(searchParams.get('to') ?? '');
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'date' | 'number' | 'payee' | 'amount'>('date');
+  const [switcherAccounts, setSwitcherAccounts] = useState<RegisterAccount[]>([]);
 
   const [result, setResult] = useState<RegisterResult | null>(null);
   /** The 'from' the current result was loaded with (drives the opening-balance row). */
@@ -341,6 +345,25 @@ function RegisterPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
 
+  // Load active balance-sheet accounts for the QBD-style register account switcher.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<RegisterAccount[]>('/api/accounts')
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        setSwitcherAccounts(
+          list
+            .filter((a) => a.isActive !== false && ['asset', 'liability', 'equity'].includes(a.type))
+            .sort((a, b) => a.code.localeCompare(b.code)),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Newest at bottom: keep the register scrolled to the latest transaction — unless Ctrl+G in
   // another register opened this one at a transaction (?entry=), which is highlighted instead.
   const focusEntry = searchParams.get('entry');
@@ -364,7 +387,12 @@ function RegisterPageInner() {
   }, [result, focusEntry, loading, accountId]);
 
   const handleRowClick = (row: RegisterRow) => {
-    const source = sourceRefLink(row.sourceRef, row.journalEntryId, `/registers/${accountId}`);
+    const back = registerReturnHref(accountId, {
+      from: resultFrom || undefined,
+      to: resultTo || undefined,
+      entryId: row.journalEntryId,
+    });
+    const source = sourceRefLink(row.sourceRef, row.journalEntryId, back);
     if (source) {
       router.push(source.href);
     } else {
@@ -376,6 +404,25 @@ function RegisterPageInner() {
   const config = columnConfig(account?.subtype ?? '');
   // p1 fx: a foreign-currency bank / card register is shown in the account's currency.
   const fxCur = result?.currency ?? null;
+  const displayRows = useMemo(() => {
+    const rows = result?.rows ?? [];
+    if (sortBy === 'date') return rows;
+    const copy = rows.slice();
+    const rowAmt = (r: RegisterRow) => Math.abs(Number(r.debit ?? r.credit ?? 0));
+    copy.sort((a, b) => {
+      if (sortBy === 'number') {
+        const na = (a.reference ?? String(a.entryNumber)).trim();
+        const nb = (b.reference ?? String(b.entryNumber)).trim();
+        return na.localeCompare(nb, undefined, { numeric: true }) || String(a.date).localeCompare(String(b.date));
+      }
+      if (sortBy === 'payee') {
+        return a.description.localeCompare(b.description) || String(a.date).localeCompare(String(b.date));
+      }
+      return rowAmt(b) - rowAmt(a) || String(a.date).localeCompare(String(b.date));
+    });
+    return copy;
+  }, [result?.rows, sortBy]);
+  const canReconcile = !!account && ['checking', 'savings', 'credit_card', 'bank', 'cash'].includes(account.subtype);
   // QB View Balance: the server blanked every balance for this role (lib/permissions/balances.ts).
   const balancesHidden = Boolean(
     (result as { balanceHidden?: boolean } | null)?.balanceHidden || (account as { balanceHidden?: boolean } | null)?.balanceHidden,
@@ -387,17 +434,61 @@ function RegisterPageInner() {
       <PageHeader
         title={account ? `Register: ${account.name}` : 'Account Register'}
         icon={BookOpen}
-        action={<NewTransactionMenu accountId={accountId} />}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {account && (
+              <Link href={quickReportHref('account', account.id)}>
+                <Button variant="secondary" size="sm" title="Run QuickReport for this account">
+                  <FileText className="h-4 w-4" /> QuickReport
+                </Button>
+              </Link>
+            )}
+            {canReconcile && account && (
+              <Link href={`/reconcile?accountId=${encodeURIComponent(account.id)}`}>
+                <Button variant="secondary" size="sm" title="Reconcile this account">
+                  <Scale className="h-4 w-4" /> Reconcile
+                </Button>
+              </Link>
+            )}
+            <NewTransactionMenu
+              accountId={accountId}
+              back={registerReturnHref(accountId, { from: resultFrom || undefined, to: resultTo || undefined })}
+            />
+          </div>
+        }
       />
 
-      {/* Account summary line */}
-      <div className="flex items-center gap-3 mb-4 text-sm">
+      {/* Account summary line + QBD Account Switcher */}
+      <div className="flex flex-wrap items-center gap-3 mb-4 text-sm">
         <Link
           href="/registers"
           className="inline-flex items-center gap-1 text-electric font-medium hover:underline"
         >
           <ArrowLeft className="h-3.5 w-3.5" /> All registers
         </Link>
+        {switcherAccounts.length > 1 && (
+          <>
+            <span className="text-navy/30">|</span>
+            <label className="inline-flex items-center gap-1.5 text-xs text-navy/60">
+              Switch account
+              <Select
+                aria-label="Switch register account"
+                value={accountId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (nextId && nextId !== accountId) router.push(`/registers/${encodeURIComponent(nextId)}`);
+                }}
+                className="w-auto min-w-[200px] py-1 text-xs"
+              >
+                {switcherAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code} — {a.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </>
+        )}
         {account && (
           <>
             <span className="text-navy/30">|</span>
@@ -452,6 +543,15 @@ function RegisterPageInner() {
               }}
             />
           </div>
+        </div>
+        <div className="min-w-[160px]">
+          <Label htmlFor="reg-sort">Sort by</Label>
+          <Select id="reg-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value as 'date' | 'number' | 'payee' | 'amount')}>
+            <option value="date">Date (default)</option>
+            <option value="number">Number</option>
+            <option value="payee">Payee / Description</option>
+            <option value="amount">Amount (largest)</option>
+          </Select>
         </div>
         <Button onClick={() => load(from, to, search)} loading={loading}>
           Apply
@@ -560,15 +660,23 @@ function RegisterPageInner() {
                     </tr>
                   )}
 
-                  {result.rows.map((row) => {
+                  {displayRows.map((row) => {
                     const source = sourceRefLink(row.sourceRef);
                     const copy = copyOfRow(row, result.account.type, !!fxCur);
                     return (
                       <tr
                         key={row.lineId}
-                        onClick={() => handleRowClick(row)}
+                        onClick={(e) => {
+                          if (scrollRef.current) setActiveListRow(scrollRef.current, e.currentTarget, false);
+                        }}
+                        onDoubleClick={() => handleRowClick(row)}
                         className="hover:bg-electric/5 cursor-pointer"
-                        title={source ? `Open ${source.label}` : 'View journal entry'}
+                        title={
+                          source
+                            ? `Double-click or press Enter to open ${source.label}`
+                            : 'Double-click or press Enter to view journal entry'
+                        }
+                        data-row-open=""
                         data-journal-entry={row.journalEntryId}
                         data-list-label={row.description}
                         data-row-date={String(row.date).slice(0, 10)}
@@ -666,6 +774,8 @@ function RegisterPageInner() {
               <span className="text-xs text-navy/50">
                 {result.totalRows} transaction{result.totalRows === 1 ? '' : 's'}
                 {resultSearch.trim() ? ' (filtered)' : ''}
+                {sortBy !== 'date' ? ' · Sorted view (running balance reflects date order)' : ''}
+                {' · Double-click or press Enter to open'}
               </span>
               <span className="font-bold text-navy">
                 Ending Balance:{' '}
@@ -687,7 +797,19 @@ function RegisterPageInner() {
         )}
       </Card>
 
-      <EntryDetailModal entryId={detailId} onClose={() => setDetailId(null)} />
+      <EntryDetailModal
+        entryId={detailId}
+        onClose={() => setDetailId(null)}
+        back={
+          detailId
+            ? registerReturnHref(accountId, {
+                from: resultFrom || undefined,
+                to: resultTo || undefined,
+                entryId: detailId,
+              })
+            : undefined
+        }
+      />
       <ConfirmDialog
         open={removal !== null}
         title={removal?.action === 'delete' ? 'Delete this transaction?' : 'Void this transaction?'}

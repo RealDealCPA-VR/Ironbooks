@@ -197,11 +197,15 @@ export function createOllamaProvider(cfg: ProviderRuntimeConfig, deps: ProviderD
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`; // reverse-proxy auth, optional
 
+  const loc = localityOf(cfg);
   return withNetworkEffects({
     id: cfg.id,
     kind: 'ollama',
-    locality: localityOf(cfg),
+    locality: loc,
     async chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<ChatResult> {
+      if (loc === 'cloud' && messages.some((m) => Array.isArray(m.images) && m.images.length > 0)) {
+        throw new AiError('POLICY', 'Images cannot be sent to cloud AI providers.');
+      }
       const body: Record<string, unknown> = {
         model: cfg.model,
         messages,

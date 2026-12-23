@@ -1,6 +1,6 @@
 {
   "name": "ironbooks",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "private": true,
   "license": "MIT",
   "description": "Ironbooks: open-source desktop accounting — a QuickBooks competitor with AI-powered error correction.",
@@ -131,6 +131,24 @@
         "name": "Ironbooks Accountant's Changes",
         "description": "Ironbooks Accountant's Changes File",
         "role": "Editor"
+      },
+      {
+        "ext": "qbo",
+        "name": "QuickBooks Web Connect File",
+        "description": "QuickBooks Web Connect Bank Statement File",
+        "role": "Viewer"
+      },
+      {
+        "ext": "ofx",
+        "name": "OFX Financial Exchange File",
+        "description": "Open Financial Exchange Bank Statement File",
+        "role": "Viewer"
+      },
+      {
+        "ext": "qfx",
+        "name": "Quicken Web Connect File",
+        "description": "Quicken Web Connect Bank Statement File",
+        "role": "Viewer"
       }
     ],
     "files": [

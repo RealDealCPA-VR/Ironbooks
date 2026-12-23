@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { CheckSquare, ExternalLink } from 'lucide-react';
 import { sourceFormHref } from '@/lib/reports/drilldown';
 import {
+  AmountInput,
   Badge,
   Button,
   Card,
@@ -99,6 +100,9 @@ interface ReconcileInfo {
   beginningBalance: string;
   recomputedBalance: string;
   discrepancy: string;
+  /** Latest downloaded bank balance from a Web Connect (.qbo/.ofx/.qfx) import, if present. */
+  lastFeedBalance?: string | null;
+  lastFeedBalanceDate?: string | null;
   /** p1 fx: account currency (null = home) — every amount on this page is in it. */
   currency?: string | null;
 }
@@ -341,6 +345,29 @@ function StartForm({
               <span className="text-navy/60">Last Reconciled</span>
               <span className="text-navy">{fmtDate(info.lastReconciledDate)}</span>
             </div>
+            {info.lastFeedBalance != null && (
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+                <span className="text-navy/60">
+                  Downloaded Bank Balance
+                  {info.lastFeedBalanceDate ? ` (${fmtDate(info.lastFeedBalanceDate)})` : ''}
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="font-mono font-semibold text-navy">{fmt(info.lastFeedBalance)}</span>
+                  <button
+                    type="button"
+                    className="text-xs font-semibold text-electric hover:underline"
+                    onClick={() => {
+                      setStatementBalance(info.lastFeedBalance ?? '');
+                      if (info.lastFeedBalanceDate && /^\d{4}-\d{2}-\d{2}/.test(info.lastFeedBalanceDate)) {
+                        setStatementDate(info.lastFeedBalanceDate.slice(0, 10));
+                      }
+                    }}
+                  >
+                    Use
+                  </button>
+                </span>
+              </div>
+            )}
             {info.isCreditCard && (
               <div className="pt-1">
                 <Badge tone="info">Credit Card Account</Badge>
@@ -385,10 +412,8 @@ function StartForm({
           <Label htmlFor="recon-statement-balance" required>
             Statement Ending Balance <Help term="statement-ending-balance" />
           </Label>
-          <Input
+          <AmountInput
             id="recon-statement-balance"
-            type="number"
-            step="0.01"
             placeholder="0.00"
             value={statementBalance}
             onChange={(e) => setStatementBalance(e.target.value)}
@@ -800,10 +825,8 @@ function ReconcileSession({
             </div>
             <div>
               <Label htmlFor="recon-correct-balance">Correct Statement Balance</Label>
-              <Input
+              <AmountInput
                 id="recon-correct-balance"
-                type="number"
-                step="0.01"
                 placeholder={progress?.statementBalance ?? '0.00'}
                 value={editBalance}
                 onChange={(e) => setEditBalance(e.target.value)}
@@ -872,11 +895,8 @@ function ReconcileSession({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-2">
               <Label htmlFor="recon-service-charge">Service Charge</Label>
-              <Input
+              <AmountInput
                 id="recon-service-charge"
-                type="number"
-                step="0.01"
-                min="0"
                 placeholder="0.00"
                 value={chargeAmount}
                 onChange={(e) => setChargeAmount(e.target.value)}
@@ -898,11 +918,8 @@ function ReconcileSession({
             </div>
             <div className="space-y-2">
               <Label htmlFor="recon-interest-earned">Interest Earned</Label>
-              <Input
+              <AmountInput
                 id="recon-interest-earned"
-                type="number"
-                step="0.01"
-                min="0"
                 placeholder="0.00"
                 value={interestAmount}
                 onChange={(e) => setInterestAmount(e.target.value)}
@@ -1013,11 +1030,8 @@ function ReconcileSession({
           </div>
           <div>
             <Label htmlFor="recon-pay-amount">Amount</Label>
-            <Input
+            <AmountInput
               id="recon-pay-amount"
-              type="number"
-              step="0.01"
-              min="0"
               value={payAmount}
               onChange={(e) => setPayAmount(e.target.value)}
             />

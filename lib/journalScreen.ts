@@ -48,7 +48,11 @@ export function isJournalScreenEntry(sourceRef: string | null | undefined, op: '
   if (JOURNAL_SCREEN_EXACT.has(sourceRef)) return true;
   if (
     op === 'void' &&
-    (sourceRef.startsWith('refund:') || sourceRef.startsWith('fixed_asset:') || sourceRef.startsWith('reconciliation:'))
+    (sourceRef.startsWith('refund:') ||
+      sourceRef.startsWith('fixed_asset:') ||
+      sourceRef.startsWith('reconciliation:') ||
+      sourceRef.startsWith('iif:') ||
+      sourceRef.startsWith('qbtb:'))
   ) {
     return true;
   }

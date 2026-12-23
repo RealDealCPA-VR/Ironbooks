@@ -373,7 +373,7 @@ export function parseOpenItemsGrid(rows: GridRow[], forceSide?: LedgerSide | nul
     if (!typeCell) {
       if (firstIdx < col.type || (col.type === 0 && firstIdx === 0)) {
         if (/^total\b/i.test(label)) {
-          const closed = label.replace(/^total\s+/i, '').trim().toLowerCase();
+          const closed = label.replace(/^total\s+(?:for\s+)?/i, '').trim().toLowerCase();
           const at = stack.map((s) => s.name.toLowerCase()).lastIndexOf(closed);
           // A customer, vendor or job can be NAMED "Total …" ("Total Wine & More", the job "Total
           // Remodel"): QuickBooks prints that name as the group heading and "Total Total Wine &

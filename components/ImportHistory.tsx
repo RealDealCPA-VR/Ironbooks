@@ -7,9 +7,10 @@
  * imported; this is where an earlier import's refused lines can be looked up again.
  */
 import { Fragment, useEffect, useState } from 'react';
-import { Badge, Button, EmptyState, Modal, Spinner, Table, Td, Th, Tr } from '@/components/ui';
+import { Badge, Button, ConfirmDialog, EmptyState, Modal, Spinner, Table, Td, Th, Tr, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatDate } from '@/lib/dates';
+import { formatCurrency } from '@/lib/money';
 
 /** lib/services/import.ts FileImportHistoryRow, as the route sends it. */
 export interface FileImportHistoryRow {
@@ -26,6 +27,11 @@ export interface FileImportHistoryRow {
   importedBy: string | null;
   createdAt: string;
   completedAt: string | null;
+  ledgerBalance?: string | null;
+  ledgerBalanceDate?: string | null;
+  matchedCount?: number;
+  unmatchedCount?: number;
+  canUndo?: boolean;
   bankAccount: { id: string; bankName: string; accountName: string } | null;
 }
 
@@ -38,25 +44,60 @@ function statusBadge(r: FileImportHistoryRow) {
   return <Badge tone="neutral">Did not finish</Badge>;
 }
 
-export function ImportHistoryModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function ImportHistoryModal({
+  open,
+  onClose,
+  onUndone,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onUndone?: () => void;
+}) {
   const [rows, setRows] = useState<FileImportHistoryRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [undoTarget, setUndoTarget] = useState<FileImportHistoryRow | null>(null);
+  const [undoing, setUndoing] = useState(false);
+
+  async function reload() {
+    setRows(null);
+    setError(null);
+    try {
+      const res = await api.get<{ imports: FileImportHistoryRow[] }>('/api/import/history');
+      setRows(res.imports);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'The import history could not be loaded.');
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
-    let live = true;
-    setRows(null);
-    setError(null);
     setOpenId(null);
-    api
-      .get<{ imports: FileImportHistoryRow[] }>('/api/import/history')
-      .then((res) => live && setRows(res.imports))
-      .catch((err) => live && setError(err instanceof ApiError ? err.message : 'The import history could not be loaded.'));
-    return () => {
-      live = false;
-    };
+    setUndoTarget(null);
+    void reload();
   }, [open]);
+
+  async function handleConfirmUndo() {
+    if (!undoTarget) return;
+    setUndoing(true);
+    try {
+      const res = await api.del<{ filename: string; removedTransactions: number }>(
+        `/api/import/history/${undoTarget.id}`,
+      );
+      toast(
+        `Undid "${res.filename}" — removed ${res.removedTransactions} staged transaction${res.removedTransactions === 1 ? '' : 's'}.`,
+        'success',
+      );
+      setUndoTarget(null);
+      await reload();
+      onUndone?.();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not undo this import.', 'danger');
+      setUndoTarget(null);
+    } finally {
+      setUndoing(false);
+    }
+  }
 
   return (
     <Modal
@@ -113,25 +154,46 @@ export function ImportHistoryModal({ open, onClose }: { open: boolean; onClose: 
                         {new Date(r.createdAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}
                         {r.importedBy ? <span className="block text-xs text-navy/50">by {r.importedBy}</span> : null}
                       </Td>
-                      <Td className="break-all">{r.filename}</Td>
+                      <Td className="break-all">
+                        {r.filename}
+                        {r.ledgerBalance != null && (
+                          <span className="block text-xs text-navy/50">
+                            Bank balance: {formatCurrency(r.ledgerBalance)}
+                            {r.ledgerBalanceDate ? ` (${formatDate(r.ledgerBalanceDate)})` : ''}
+                          </span>
+                        )}
+                      </Td>
                       <Td>{r.bankAccount ? `${r.bankAccount.bankName} (${r.bankAccount.accountName})` : '—'}</Td>
                       <Td>{statusBadge(r)}</Td>
                       <Td numeric>{r.total}</Td>
                       <Td numeric>{r.imported}</Td>
                       <Td numeric>{r.duplicates}</Td>
                       <Td numeric>{r.failed}</Td>
-                      <Td className="text-right">
-                        {hasDetail ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-expanded={shown}
-                            aria-label={`${shown ? 'Hide' : 'Show'} why for ${r.filename}`}
-                            onClick={() => setOpenId(shown ? null : r.id)}
-                          >
-                            {shown ? 'Hide' : 'Why?'}
-                          </Button>
-                        ) : null}
+                      <Td className="text-right whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1">
+                          {hasDetail ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-expanded={shown}
+                              aria-label={`${shown ? 'Hide' : 'Show'} why for ${r.filename}`}
+                              onClick={() => setOpenId(shown ? null : r.id)}
+                            >
+                              {shown ? 'Hide' : 'Why?'}
+                            </Button>
+                          ) : null}
+                          {r.canUndo ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-red-600 hover:text-red-700"
+                              aria-label={`Undo import ${r.filename}`}
+                              onClick={() => setUndoTarget(r)}
+                            >
+                              Undo
+                            </Button>
+                          ) : null}
+                        </span>
                       </Td>
                     </Tr>
                     {shown && (
@@ -171,6 +233,20 @@ export function ImportHistoryModal({ open, onClose }: { open: boolean; onClose: 
           </Table>
         </>
       )}
+      <ConfirmDialog
+        open={undoTarget !== null}
+        title="Undo bank file import?"
+        message={
+          undoTarget
+            ? `Remove "${undoTarget.filename}" and its ${undoTarget.unmatchedCount ?? undoTarget.imported} unreviewed staged transaction${(undoTarget.unmatchedCount ?? undoTarget.imported) === 1 ? '' : 's'}? You can re-import the file afterward.`
+            : undefined
+        }
+        confirmLabel="Undo import"
+        tone="danger"
+        loading={undoing}
+        onConfirm={() => void handleConfirmUndo()}
+        onClose={() => setUndoTarget(null)}
+      />
     </Modal>
   );
 }

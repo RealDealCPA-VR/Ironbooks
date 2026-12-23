@@ -493,8 +493,8 @@ export async function listIdMaps(ctx: ServiceContext) {
   const codes = await listEntries(ctx, 'sales-tax-codes', { includeInactive: true });
   const jt = await ctx.db.select({ id: jobTypes.id, name: jobTypes.name }).from(jobTypes).where(and(eq(jobTypes.companyId, ctx.companyId)));
   return {
-    termsByName: new Map(terms.filter((t) => t.isActive).map((t) => [String(t.name).toLowerCase(), t.id])),
-    taxCodeByCode: new Map(codes.filter((c) => c.isActive).map((c) => [String(c.code).toLowerCase(), { id: c.id, taxable: c.taxable === true }])),
+    termsByName: new Map(terms.map((t) => [String(t.name).toLowerCase(), t.id])),
+    taxCodeByCode: new Map(codes.map((c) => [String(c.code).toLowerCase(), { id: c.id, taxable: c.taxable === true }])),
     jobTypeByName: new Map(jt.map((j) => [j.name.toLowerCase(), j.id])),
   };
 }

@@ -175,6 +175,11 @@ export const bankAccounts = pgTable('bank_accounts', {
   accountNumber: text('account_number').notNull(),
   lastReconciledDate: timestamp('last_reconciled_date'),
   lastReconciledBalance: decimal('last_reconciled_balance', { precision: 15, scale: 2 }),
+  /** Web Connect (.qbo/.ofx/.qfx) ending ledger balance & as-of date (0112). */
+  lastFeedBalance: decimal('last_feed_balance', { precision: 15, scale: 2 }),
+  lastFeedBalanceDate: timestamp('last_feed_balance_date'),
+  lastAvailableBalance: decimal('last_available_balance', { precision: 15, scale: 2 }),
+  lastAvailableBalanceDate: timestamp('last_available_balance_date'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -246,6 +251,10 @@ export const fileImports = pgTable('file_imports', {
   importedTransactions: integer('imported_transactions').default(0),
   failedTransactions: integer('failed_transactions').default(0),
   errorLog: jsonb('error_log').$type<Array<{ line: number; error: string }>>(),
+  /** Target bank account + statement ending balance from Web Connect imports (0112). */
+  bankAccountId: uuid('bank_account_id').references(() => bankAccounts.id),
+  ledgerBalance: decimal('ledger_balance', { precision: 15, scale: 2 }),
+  ledgerBalanceDate: timestamp('ledger_balance_date'),
   uploadedBy: uuid('uploaded_by').references(() => users.id).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   completedAt: timestamp('completed_at'),
@@ -984,6 +993,10 @@ export const bankTransactions = pgTable('bank_transactions', {
    * before 0111.
    */
   bankPayee: varchar('bank_payee', { length: 255 }),
+  /** Check number or reference (<CHECKNUM>/<REFNUM>, CSV check column, QIF N) (0112). */
+  checkNumber: varchar('check_number', { length: 100 }),
+  /** OFX transaction type (<TRNTYPE>: CHECK, DEBIT, CREDIT, DEP, POS, XFER, etc.) (0112). */
+  trnType: varchar('trn_type', { length: 32 }),
   amount: decimal('amount', { precision: 15, scale: 2 }).notNull(),
   matched: boolean('matched').notNull().default(false),
   matchedEntryId: uuid('matched_entry_id').references(() => journalEntries.id),
@@ -3049,6 +3062,12 @@ export const receiptScans = pgTable('receipt_scans', {
   total: decimal('total', { precision: 15, scale: 2 }),
   subtotal: decimal('subtotal', { precision: 15, scale: 2 }),
   tax: decimal('tax', { precision: 15, scale: 2 }),
+  /** Tip/gratuity, invoice due date, ISO currency, payment method, and file SHA-256 hash (0112). */
+  tip: decimal('tip', { precision: 15, scale: 2 }),
+  dueDate: varchar('due_date', { length: 10 }),
+  currency: varchar('currency', { length: 3 }),
+  paymentMethod: varchar('payment_method', { length: 40 }),
+  contentHash: varchar('content_hash', { length: 64 }),
   cardLast4: varchar('card_last4', { length: 4 }),
   cardBrand: varchar('card_brand', { length: 40 }),
   reference: varchar('reference', { length: 60 }),

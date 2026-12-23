@@ -160,7 +160,7 @@ export async function getOcrEngine(): Promise<OcrEngine | null> {
     return job;
   }
   return {
-    recognize: (image: Buffer) => run(async (w) => (await w.recognize(image)).data.text ?? ''),
+    recognize: (image: Buffer) => run(async (w) => (await w.recognize(image, { rotateAuto: true })).data.text ?? ''),
     recognizeWords: (image: Buffer) =>
       run(async (w) => {
         const res = await w.recognize(image, { rotateAuto: true }, { text: true, blocks: true });

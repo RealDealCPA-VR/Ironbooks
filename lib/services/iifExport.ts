@@ -357,6 +357,7 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
             SALESTAXCODE: c.salesTaxCodeId ? codeName.get(c.salesTaxCodeId) ?? '' : '',
             PRICELEVEL: c.priceLevelId ? levelName.get(c.priceLevelId) ?? '' : '',
             LIMIT: c.creditLimit ? toAmountString(c.creditLimit) : '',
+            RESALENUM: c.resaleNumber ?? '',
             NOTE: c.notes,
             HIDDEN: c.isActive ? 'N' : 'Y',
             ...customFieldCells(c.customFields ?? null),
@@ -370,7 +371,7 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
       'VEND',
       [
         'NAME', 'COMPANYNAME', 'ADDR1', 'ADDR2', 'ADDR3', 'ADDR4', 'ADDR5', 'VTYPE', 'CONT1', 'CONT2',
-        'PHONE1', 'PHONE2', 'FAXNUM', 'EMAIL', 'TERMS', 'TAXID', '1099', 'PRINTAS',
+        'PHONE1', 'PHONE2', 'FAXNUM', 'EMAIL', 'TERMS', 'TAXID', '1099', 'PRINTAS', 'ACCNUM',
         'SALUTATION', 'FIRSTNAME', 'MIDINIT', 'LASTNAME', 'NOTE', 'HIDDEN', ...custFldCols,
       ],
       [...vendRows]
@@ -389,6 +390,8 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
             // Never write a masked value: blank when the user may not see the full TIN.
             TAXID: tin && !/[*•]/.test(tin) ? tin : '',
             '1099': v.is1099 ? 'Y' : 'N',
+            PRINTAS: v.printOnCheckAs ?? '',
+            ACCNUM: v.accountNumber ?? '',
             NOTE: v.notes,
             HIDDEN: v.isActive ? 'N' : 'Y',
             ...customFieldCells(v.customFields ?? null),
@@ -490,8 +493,14 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
       return agencyId ? agencyById.get(agencyId) : undefined;
     };
 
+    const allVendors = await ctx.db
+      .select({ id: vendors.id, displayName: vendors.displayName })
+      .from(vendors)
+      .where(eq(vendors.companyId, ctx.companyId));
+    const vendorNameOf = new Map(allVendors.map((v) => [v.id, v.displayName]));
+
     const itemCols = [
-      'NAME', 'INVITEMTYPE', 'DESC', 'ACCNT', 'ASSETACCNT', 'COGSACCNT', 'PRICE', 'COST', 'TAXABLE', 'REORDERPOINT', 'HIDDEN', 'QNTY', 'VALUE',
+      'NAME', 'INVITEMTYPE', 'DESC', 'ACCNT', 'ASSETACCNT', 'COGSACCNT', 'PRICE', 'COST', 'TAXABLE', 'REORDERPOINT', 'PREFVEND', 'HIDDEN', 'QNTY', 'VALUE',
       'TAXVEND',
       ...itemLabels.map((_, n) => `CUSTFLD${n + 1}`),
     ];
@@ -516,11 +525,29 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
       COST: i.purchaseCost ? toAmountString(i.purchaseCost) : '',
       TAXABLE: i.taxable ? 'Y' : 'N',
       REORDERPOINT: i.reorderPoint ?? '',
+      PREFVEND: i.preferredVendorId ? vendorNameOf.get(i.preferredVendorId) ?? '' : '',
       HIDDEN: i.isActive ? 'N' : 'Y',
       // A group's parts carry their members' agencies (its members' own rows name them).
       TAXVEND: agencyOf(i)?.name ?? '',
     });
-    w.section('INVITEM', itemCols, rows.filter((i) => !groupMembers.has(i.id)).map(itemRow));
+    const bundleIds = new Set(rows.filter((i) => i.type === 'bundle' && hasBom.has(i.id)).map((i) => i.id));
+    w.section('INVITEM', itemCols, rows.filter((i) => !groupMembers.has(i.id) && !bundleIds.has(i.id)).map(itemRow));
+    // QB-native GRP ... ENDGRP blocks for bundles/item groups (so QuickBooks Desktop reads group
+    // membership cleanly in addition to our INVITEMCOMP section for assemblies).
+    const bundles = rows.filter((i) => bundleIds.has(i.id));
+    if (bundles.length) {
+      const line = (r: Record<string, unknown>) => ['INVITEM', ...itemCols.map((c) => iifCell(r[c]))].join('\t');
+      w.raw(`!INVITEM\t${itemCols.join('\t')}`);
+      w.raw('!ENDGRP');
+      for (const b of bundles) {
+        w.raw(line(itemRow(b)));
+        for (const comp of bom.filter((c) => c.assemblyItemId === b.id)) {
+          const memberName = nameOf.get(comp.componentItemId);
+          if (memberName) w.raw(line({ NAME: memberName, QNTY: Money.of(comp.quantity).toString() }));
+        }
+        w.raw('ENDGRP');
+      }
+    }
     // Second item block, as QuickBooks' own list export writes it: each sales tax group followed by
     // one row per member (its name and type; the member's own row with its rate is in the first
     // block) and an ENDTAX row. qbImport parseIIF reads it the same way (memberBlockEnd).
@@ -528,7 +555,7 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
     if (groups.length) {
       const line = (r: Record<string, unknown>) => ['INVITEM', ...itemCols.map((c) => iifCell(r[c]))].join('\t');
       w.raw(`!INVITEM\t${itemCols.join('\t')}`);
-      w.raw('!ENDGRP');
+      w.raw('!ENDTAX');
       for (const g of groups) {
         w.raw(line(itemRow(g)));
         for (const m of groupMembers.get(g.id)!) w.raw(line({ NAME: m, INVITEMTYPE: 'COMPTAX' }));
@@ -539,7 +566,7 @@ export async function exportListsIif(ctx: ServiceContext, lists: IifListName[] =
       'INVITEMCOMP',
       ['PARENT', 'COMPONENT', 'QNTY'],
       bom
-        .filter((b) => nameOf.has(b.assemblyItemId) && nameOf.has(b.componentItemId))
+        .filter((b) => nameOf.has(b.assemblyItemId) && nameOf.has(b.componentItemId) && !bundleIds.has(b.assemblyItemId))
         .map((b) => ({ PARENT: nameOf.get(b.assemblyItemId), COMPONENT: nameOf.get(b.componentItemId), QNTY: Money.of(b.quantity).toString() })),
     );
   }
@@ -623,6 +650,7 @@ export async function exportJournalIif(ctx: ServiceContext, range: { from: Date;
       and(
         eq(journalEntries.companyId, ctx.companyId),
         eq(journalEntries.status, 'posted'),
+        isNull(journalEntries.deletedAt),
         gte(journalEntries.date, range.from),
         lte(journalEntries.date, range.to),
         // Account opening balances travel as ACCNT OBAMOUNT in the list export (QB's own
@@ -666,7 +694,7 @@ export async function exportJournalIif(ctx: ServiceContext, range: { from: Date;
         classPath(l.classId),
         toAmountString(signed),
         e.reference ?? String(e.entryNumber),
-        i === 0 ? e.description : l.memo ?? '',
+        i === 0 ? (l.memo && l.memo !== e.description ? `${e.description} — ${l.memo}` : e.description) : l.memo ?? '',
       ].map(iifCell);
       w.raw([i === 0 ? 'TRNS' : 'SPL', ...cells].join('\t'));
     });

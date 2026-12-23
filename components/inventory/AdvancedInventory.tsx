@@ -8,9 +8,10 @@
  *   - <BarcodeScanInput>       scan-to-add box: keyboard-wedge scanners type the code + Enter
  */
 import * as React from 'react';
-import { ScanBarcode, X } from 'lucide-react';
+import { AlertTriangle, ScanBarcode, Search, X } from 'lucide-react';
 import { Input, Select, toast } from '@/components/ui';
 import { api } from '@/lib/client';
+import { lotExpired } from '@/lib/reports/dates';
 import { cn } from '@/lib/utils';
 
 export interface InventorySite {
@@ -172,6 +173,8 @@ export function InventoryLineFields({
   const siteId = v.siteId || adv.defaultSiteId || '';
   const siteBins = adv.bins.filter((b) => b.siteId === siteId && b.isActive);
   const [serialText, setSerialText] = React.useState((v.serialNumbers ?? []).join('\n'));
+  const [serialSearch, setSerialSearch] = React.useState('');
+  const [showAllSerials, setShowAllSerials] = React.useState(false);
   const [stockSerials, setStockSerials] = React.useState<InStockSerial[]>([]);
   const [stockLots, setStockLots] = React.useState<InStockLot[]>([]);
 
@@ -269,32 +272,88 @@ export function InventoryLineFields({
               set({ serialNumbers: parseSerials(e.target.value) });
             }}
           />
-          {direction === 'out' && stockSerials.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              <span className="text-navy/40">In stock:</span>
-              {stockSerials
-                .filter((s) => !serials.includes(s.serialNumber))
-                .slice(0, 30)
-                .map((s) => (
-                  <button
-                    type="button"
-                    key={s.serialNumber}
-                    className="rounded bg-white px-1.5 py-0.5 font-mono text-navy ring-1 ring-slate-200 hover:ring-electric"
-                    onClick={() => {
-                      const next = [...serials, s.serialNumber];
-                      setSerialText(next.join('\n'));
-                      set({ serialNumbers: next });
-                    }}
-                    title={s.binName ? `Bin ${s.binName}` : undefined}
-                  >
-                    {s.serialNumber}
-                  </button>
-                ))}
-            </div>
-          )}
+          {direction === 'out' && stockSerials.length > 0 && (() => {
+            const remaining = stockSerials.filter((s) => !serials.includes(s.serialNumber));
+            const q = serialSearch.trim().toLowerCase();
+            const matched = q
+              ? remaining.filter(
+                  (s) =>
+                    s.serialNumber.toLowerCase().includes(q) ||
+                    (s.binName ?? '').toLowerCase().includes(q),
+                )
+              : remaining;
+            const visible = showAllSerials ? matched : matched.slice(0, 30);
+            const pickSerial = (sn: string) => {
+              const next = [...serials, sn];
+              setSerialText(next.join('\n'));
+              set({ serialNumbers: next });
+            };
+            return (
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-navy/40">In stock ({remaining.length}):</span>
+                  {remaining.length > 8 && (
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-navy/35" />
+                      <input
+                        type="text"
+                        aria-label="Filter or scan serial number"
+                        placeholder="Filter or scan serial + Enter…"
+                        value={serialSearch}
+                        onChange={(e) => setSerialSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const exact = remaining.find((s) => s.serialNumber.toLowerCase() === q);
+                            const candidate = exact ?? (matched.length === 1 ? matched[0] : null);
+                            if (candidate) {
+                              pickSerial(candidate.serialNumber);
+                              setSerialSearch('');
+                            }
+                          }
+                        }}
+                        className="h-6 w-48 rounded border border-slate-200 bg-white pl-5 pr-2 text-xs text-navy outline-none focus:border-electric"
+                      />
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                  {visible.map((s) => (
+                    <button
+                      type="button"
+                      key={s.serialNumber}
+                      className="rounded bg-white px-1.5 py-0.5 font-mono text-navy ring-1 ring-slate-200 hover:ring-electric"
+                      onClick={() => pickSerial(s.serialNumber)}
+                      title={s.binName ? `Bin ${s.binName}` : undefined}
+                    >
+                      {s.serialNumber}
+                    </button>
+                  ))}
+                  {!showAllSerials && matched.length > 30 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllSerials(true)}
+                      className="rounded px-1.5 py-0.5 text-xs font-semibold text-electric hover:underline"
+                    >
+                      Show all {matched.length}
+                    </button>
+                  )}
+                  {matched.length === 0 && q && (
+                    <span className="text-navy/40 italic">No matching serial in stock.</span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
-      {tracking === 'lot' && (
+      {tracking === 'lot' && (() => {
+        const pickedLot = direction === 'out' && v.lotNumber
+          ? stockLots.find((l) => l.lotNumber.toLowerCase() === v.lotNumber!.trim().toLowerCase())
+          : undefined;
+        const isExpiredLot = pickedLot ? lotExpired(pickedLot.expirationDate) : false;
+        return (
         <>
           <label className="flex items-center gap-1">
             <span className="text-navy/50">Lot</span>
@@ -307,14 +366,23 @@ export function InventoryLineFields({
             />
             {direction === 'out' && item && (
               <datalist id={`lots-${item.id}-${siteId}`}>
-                {stockLots.map((l) => (
-                  <option key={`${l.lotNumber}-${l.siteId}`} value={l.lotNumber}>
-                    {`${Number(l.quantity)} on hand${l.expirationDate ? `, exp ${l.expirationDate.slice(0, 10)}` : ''}`}
-                  </option>
-                ))}
+                {stockLots.map((l) => {
+                  const exp = lotExpired(l.expirationDate);
+                  return (
+                    <option key={`${l.lotNumber}-${l.siteId}`} value={l.lotNumber}>
+                      {`${Number(l.quantity)} on hand${l.expirationDate ? `, exp ${l.expirationDate.slice(0, 10)}${exp ? ' (EXPIRED)' : ''}` : ''}`}
+                    </option>
+                  );
+                })}
               </datalist>
             )}
           </label>
+          {isExpiredLot && (
+            <span className="inline-flex items-center gap-1 rounded bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 ring-1 ring-red-200">
+              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+              Expired {pickedLot!.expirationDate!.slice(0, 10)}
+            </span>
+          )}
           {direction === 'in' && (
             <label className="flex items-center gap-1">
               <span className="text-navy/50">Expires</span>
@@ -328,7 +396,8 @@ export function InventoryLineFields({
             </label>
           )}
         </>
-      )}
+        );
+      })()}
     </div>
   );
 }

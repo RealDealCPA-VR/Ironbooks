@@ -59,6 +59,13 @@ if (!shellPage) contextBridge.exposeInMainWorld('bookkeeper', {
   portable: {
     open: () => ipcRenderer.invoke('portable:open'),
   },
+  /**
+   * Web Connect bank statement (.qbo / .ofx / .qfx) double-clicked in Explorer / Finder, handed
+   * over once for the token in /banking?webconnectToken=<token>.
+   */
+  webConnect: {
+    takePending: (token) => ipcRenderer.invoke('webConnect:takePending', String(token)),
+  },
   /** Active company data directory. */
   dataDir: () => ipcRenderer.invoke('app:dataDir'),
   /** Subscribe to main->renderer messages (menu actions, navigation). Returns an unsubscribe. */

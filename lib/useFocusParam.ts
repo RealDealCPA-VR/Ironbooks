@@ -11,6 +11,7 @@
 
 import { useEffect, useRef } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { withBackHref } from '@/lib/returnNav';
 
 export function useFocusParam<T extends { id: string }>(
   records: T[],
@@ -71,6 +72,7 @@ export function useNewParam(onNew: () => void): void {
   const router = useRouter();
   const pathname = usePathname();
   const isNew = searchParams.get('new') === '1';
+  const back = searchParams.get('back');
 
   const onNewRef = useRef(onNew);
   onNewRef.current = onNew;
@@ -78,6 +80,6 @@ export function useNewParam(onNew: () => void): void {
   useEffect(() => {
     if (!isNew) return;
     onNewRef.current();
-    router.replace(pathname, { scroll: false });
-  }, [isNew, pathname, router]);
+    router.replace(withBackHref(pathname, back), { scroll: false });
+  }, [isNew, back, pathname, router]);
 }

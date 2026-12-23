@@ -129,6 +129,7 @@ export const CSV_FIELDS: Record<CsvKind, CsvField[]> = {
     { key: 'address_city', label: 'City', aliases: ['city'] },
     { key: 'address_state', label: 'State', aliases: ['state'] },
     { key: 'address_zip', label: 'Zip', aliases: ['zip', 'postal code'] },
+    { key: 'address_country', label: 'Country', aliases: ['country'] },
     { key: 'terms', label: 'Terms (e.g. Net 30)', aliases: ['terms'] },
     { key: 'is1099', label: '1099 Vendor (Y / N)', aliases: ['1099 vendor', '1099', 'eligible for 1099'] },
     { key: 'notes', label: 'Notes', aliases: ['notes'] },
@@ -196,11 +197,49 @@ const REQUIRED_FIELD: Record<CsvKind, string> = {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Extract the first CSV header row to offer as mapping options. */
+/** Extract the first CSV/TSV header row cleanly (respecting quoted fields with embedded commas). */
 function parseCsvHeaders(content: string): string[] {
-  const firstLine = content.split(/\r?\n/)[0] ?? '';
+  const firstLine = content.replace(/^\uFEFF/, '').split(/\r?\n/)[0] ?? '';
   if (!firstLine.trim()) return [];
-  return firstLine.split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+  const delim = firstLine.includes('\t') && !firstLine.includes(',') ? '\t' : ',';
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < firstLine.length; i++) {
+    const ch = firstLine[i];
+    if (inQuotes) {
+      if (ch === '"' && firstLine[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' && cur.length === 0) {
+      inQuotes = true;
+    } else if (ch === delim) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
+/** Build a ready-to-fill CSV template for the selected list kind and trigger browser download. */
+function downloadCsvTemplate(kind: CsvKind) {
+  const headers = CSV_FIELDS[kind].map((f) => f.aliases?.[0] ?? f.label.replace(/\s*\*$/, '').replace(/\s*\(.*\)$/, ''));
+  const csv = `${headers.map((h) => (h.includes(',') ? `"${h}"` : h)).join(',')}\r\n`;
+  const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `ironbooks-${kind}-template.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 // ---------------------------------------------------------------------------
@@ -214,31 +253,39 @@ export function ListImport() {
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ImportCounts | null>(null);
-  // Excel: the workbook bytes (base64) + the header row the server found.
+  // Excel: the workbook bytes (base64) + the header row and sample rows the server found.
   const [xlsxData, setXlsxData] = useState('');
   const [xlsxName, setXlsxName] = useState('');
   const [xlsxHeaders, setXlsxHeaders] = useState<string[]>([]);
+  const [xlsxSample, setXlsxSample] = useState<Array<Record<string, string>>>([]);
   // IIF: bring open invoices / bills in as documents (A/R and A/P detail).
   const [openItemsAsDocs, setOpenItemsAsDocs] = useState(false);
-  const [alreadyInGl, setAlreadyInGl] = useState(true);
+  const [alreadyInGl, setAlreadyInGl] = useState(false);
   // IIF: post each account's OBAMOUNT (QuickBooks' list export writes the CURRENT balance there).
   const [postBalances, setPostBalances] = useState(false);
-  // Replace Ironbooks' starter chart with the client's chart (lib/services/qbStarterChart.ts).
-  const [replaceStarter, setReplaceStarter] = useState(true);
+  // Replace Ironbooks' starter chart: default OFF for live companies with transactions, auto-ON on fresh books.
+  const [replaceStarter, setReplaceStarter] = useState(false);
   const [balancesDate, setBalancesDate] = useState('');
   // A General Ledger import already holds every balance: posting OBAMOUNT too would double them.
   const [glImported, setGlImported] = useState(false);
   useEffect(() => {
     let live = true;
-    api
-      .get<{ imports: unknown[] }>('/api/qb-import/gl')
-      .then((r) => {
-        if (live && Array.isArray(r?.imports) && r.imports.length > 0) {
-          setGlImported(true);
-          setPostBalances(false);
-        }
-      })
-      .catch(() => {});
+    Promise.all([
+      api.get<{ imports: unknown[] }>('/api/qb-import/gl').catch(() => ({ imports: [] })),
+      api.get<unknown[]>('/api/journal-entries?limit=1').catch(() => []),
+    ]).then(([gl, entries]) => {
+      if (!live) return;
+      const hasGl = Array.isArray(gl?.imports) && gl.imports.length > 0;
+      const hasEntries = Array.isArray(entries) && entries.length > 0;
+      if (hasGl) {
+        setGlImported(true);
+        setAlreadyInGl(true);
+        setPostBalances(false);
+      }
+      if (!hasGl && !hasEntries) {
+        setReplaceStarter(true);
+      }
+    });
     return () => {
       live = false;
     };
@@ -265,6 +312,16 @@ export function ListImport() {
     });
   }, [format, csvKind, headerKey]);
 
+  async function previewXlsx(data: string, kind: CsvKind, filename?: string) {
+    const preview = await api.post<{ headers: string[]; total: number; sample?: Array<Record<string, string>> }>(
+      '/api/import/qb',
+      { format: 'xlsx', kind, data, preview: true },
+    );
+    setXlsxHeaders(preview.headers);
+    setXlsxSample(Array.isArray(preview.sample) ? preview.sample.slice(0, 5) : []);
+    if (filename) toast(`${preview.total} rows found in ${filename}.`, 'info');
+  }
+
   // ---- Browser file picker ----
   async function handlePickFile(file: File | undefined) {
     if (!file) return;
@@ -274,13 +331,7 @@ export function ListImport() {
         setXlsxData(data);
         setXlsxName(file.name);
         setMapping({});
-        const preview = await api.post<{ headers: string[]; total: number }>('/api/import/qb', {
-          format: 'xlsx',
-          data,
-          preview: true,
-        });
-        setXlsxHeaders(preview.headers);
-        toast(`${preview.total} rows found in ${file.name}.`, 'info');
+        await previewXlsx(data, csvKind, file.name);
       } else {
         setContent(await readFile(file, false));
         setMapping({});
@@ -290,6 +341,12 @@ export function ListImport() {
     }
   }
 
+  // Re-fetch Excel sheet headers & sample rows whenever csvKind changes on a loaded workbook.
+  useEffect(() => {
+    if (format !== 'xlsx' || !xlsxData) return;
+    void previewXlsx(xlsxData, csvKind).catch(() => {});
+  }, [format, xlsxData, csvKind]);
+
   // ---- Open file via Electron bridge ----
   async function handleOpenFile() {
     try {
@@ -297,7 +354,10 @@ export function ListImport() {
       // electron/main.js resolves { filePath, content } (or null when cancelled).
       const picked = await (bk.openFile as () => Promise<{ content: string } | string | null>)();
       const fileContent = typeof picked === 'string' ? picked : picked?.content;
-      if (fileContent) setContent(fileContent);
+      if (fileContent) {
+        setContent(fileContent);
+        setMapping({});
+      }
     } catch {
       toast('Could not open file.', 'danger');
     }
@@ -364,6 +424,7 @@ export function ListImport() {
     setXlsxData('');
     setXlsxName('');
     setXlsxHeaders([]);
+    setXlsxSample([]);
   }
 
   // ---------------------------------------------------------------------------
@@ -479,18 +540,23 @@ export function ListImport() {
         )}
 
         {format !== 'iif' && (
-          <div>
-            <Label>Import kind</Label>
-            <Select
-              value={csvKind}
-              onChange={(e) => { setCsvKind(e.target.value as CsvKind); setMapping({}); }}
-              className="max-w-xs"
-            >
-              <option value="customers">Customers</option>
-              <option value="vendors">Vendors</option>
-              <option value="items">Items (Products & Services)</option>
-              <option value="accounts">Chart of Accounts</option>
-            </Select>
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <Label>Import kind</Label>
+              <Select
+                value={csvKind}
+                onChange={(e) => { setCsvKind(e.target.value as CsvKind); setMapping({}); }}
+                className="max-w-xs"
+              >
+                <option value="customers">Customers</option>
+                <option value="vendors">Vendors</option>
+                <option value="items">Items (Products &amp; Services)</option>
+                <option value="accounts">Chart of Accounts</option>
+              </Select>
+            </div>
+            <Button type="button" variant="secondary" size="sm" onClick={() => downloadCsvTemplate(csvKind)}>
+              Download CSV template
+            </Button>
           </div>
         )}
       </Card>
@@ -573,6 +639,31 @@ export function ListImport() {
               </div>
             ))}
           </div>
+          {format === 'xlsx' && xlsxSample.length > 0 && (
+            <div className="pt-2">
+              <p className="mb-2 text-xs font-semibold text-navy/60">Sample rows from workbook (first {xlsxSample.length})</p>
+              <div className="overflow-x-auto rounded border border-slate-200">
+                <Table>
+                  <thead>
+                    <tr>
+                      {csvHeaders.slice(0, 8).map((h) => (
+                        <Th key={h}>{h}</Th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {xlsxSample.map((row, idx) => (
+                      <Tr key={idx}>
+                        {csvHeaders.slice(0, 8).map((h) => (
+                          <Td key={h} className="text-xs">{row[h] ?? ''}</Td>
+                        ))}
+                      </Tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -624,8 +715,12 @@ export function ListImport() {
             {format !== 'iif' && csvKind === 'items' && (
               <ResultBadge label="Items" count={result.items} />
             )}
-            <ResultBadge label="Customers" count={result.customers} />
-            <ResultBadge label="Vendors" count={result.vendors} />
+            {(format === 'iif' || csvKind === 'customers') && (
+              <ResultBadge label="Customers" count={result.customers} />
+            )}
+            {(format === 'iif' || csvKind === 'vendors') && (
+              <ResultBadge label="Vendors" count={result.vendors} />
+            )}
             <ResultBadge label="Skipped" count={result.skipped} tone="neutral" />
           </div>
           {result.openingStock && result.openingStock.items > 0 && (
@@ -723,6 +818,16 @@ const LIST_LABEL: Record<string, string> = {
   SALESREP: 'Sales reps',
   BUD: 'Budget rows',
   INVITEMCOMP: 'Groups / assemblies',
+  OTHERNAME: 'Other names',
+  TERMS: 'Payment terms',
+  SHIPMETH: 'Shipping methods',
+  PAYMETH: 'Payment methods',
+  CUSTMSG: 'Customer messages',
+  SALESTAXCODE: 'Sales tax codes',
+  JOBTYPE: 'Job types',
+  VEH: 'Vehicles',
+  PRICELEVEL: 'Price levels',
+  TODO: 'To-do items',
 };
 
 function ResultBadge({

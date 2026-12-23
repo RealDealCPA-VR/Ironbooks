@@ -645,6 +645,13 @@
       "when": 1781400111000,
       "tag": "0111_bank_payee",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1781400112000,
+      "tag": "0112_web_connect_and_ocr",
+      "breakpoints": true
     }
   ]
 }

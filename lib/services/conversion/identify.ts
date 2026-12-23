@@ -137,9 +137,9 @@ function basisOf(title: string): 'accrual' | 'cash' | null {
 }
 
 function asOfOf(title: string): string | undefined {
-  const m = /as of ([A-Za-z]+ \d{1,2}, \d{4})/i.exec(title);
+  const m = /as of ([A-Za-z]+ \d{1,2}, \d{4}|\d{1,2} [A-Za-z]+,? \d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})/i.exec(title);
   if (!m) return undefined;
-  const p = parsePeriodLabel(`${m[1]} through ${m[1]}`);
+  const p = parsePeriodLabel(`As of ${m[1]}`);
   return p?.end;
 }
 

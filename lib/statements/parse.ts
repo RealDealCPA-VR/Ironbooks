@@ -23,6 +23,8 @@ export interface StatementLine {
   text: string;
   /** Text pieces with their x position, when the source had positions (PDF text layer). */
   cells?: Array<{ x: number; str: string }>;
+  /** Marker inserted between PDF pages so wrapped descriptions never bridge across pages. */
+  pageBreak?: boolean;
 }
 
 export type StatementKind = 'bank' | 'card';
@@ -141,27 +143,63 @@ interface DateToken {
   length: number;
 }
 
-/** A date at the start of `s`: 01/05, 1/5/26, 01-05-2026, Jan 5, Jan 05 2026, 05 Jan. */
-function leadingDate(s: string): DateToken | null {
-  let m = /^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2}|\d{4}))?(?=\s|$)/.exec(s);
+function isCalendarDay(y: number, m: number, d: number): boolean {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d) || m < 1 || m > 12 || d < 1) return false;
+  return d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+/** A date at the start of `s`: 2026-01-05, 01/05, 1/5/26, 01-05-2026, Jan 5, Jan 05 2026, 05 Jan 2026. */
+function leadingDate(s: string, dateOrder: 'mdy' | 'dmy' = 'mdy'): DateToken | null {
+  // ISO YYYY-MM-DD or YYYY/MM/DD
+  let m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?=\s|$)/.exec(s);
   if (m) {
-    const month = Number(m[1]);
-    const day = Number(m[2]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    if (isCalendarDay(year, month, day)) return { month, day, year, length: m[0].length };
+    return null;
+  }
+  m = /^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2}|\d{4}))?(?=\s|$)/.exec(s);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    let month: number;
+    let day: number;
+    if (a > 12 && b <= 12) {
+      day = a;
+      month = b;
+    } else if (b > 12 && a <= 12) {
+      month = a;
+      day = b;
+    } else if (dateOrder === 'dmy') {
+      day = a;
+      month = b;
+    } else {
+      month = a;
+      day = b;
+    }
     const year = m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : undefined;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    if (year !== undefined && !isCalendarDay(year, month, day)) return null;
     return { month, day, year, length: m[0].length };
   }
   m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?(?=\s|$)/.exec(s);
   if (m) {
     const month = monthNumber(m[1]);
     const day = Number(m[2]);
-    if (month && day >= 1 && day <= 31) return { month, day, year: m[3] ? Number(m[3]) : undefined, length: m[0].length };
+    const year = m[3] ? Number(m[3]) : undefined;
+    if (month && day >= 1 && day <= 31 && (year === undefined || isCalendarDay(year, month, day))) {
+      return { month, day, year, length: m[0].length };
+    }
   }
-  m = /^(\d{1,2})\s+([A-Za-z]{3,9})\.?(?:\s+(\d{4}))?(?=\s|$)/.exec(s);
+  m = /^(\d{1,2})\s+([A-Za-z]{3,9})\.?(?:,?\s+(\d{4}))?(?=\s|$)/.exec(s);
   if (m) {
     const month = monthNumber(m[2]);
     const day = Number(m[1]);
-    if (month && day >= 1 && day <= 31) return { month, day, year: m[3] ? Number(m[3]) : undefined, length: m[0].length };
+    const year = m[3] ? Number(m[3]) : undefined;
+    if (month && day >= 1 && day <= 31 && (year === undefined || isCalendarDay(year, month, day))) {
+      return { month, day, year, length: m[0].length };
+    }
   }
   return null;
 }
@@ -175,20 +213,30 @@ function monthNumber(word: string): number | undefined {
   return n !== undefined && (w.length <= 4 || full[n - 1].startsWith(w)) ? n : undefined;
 }
 
-const FULL_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b|\b([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b/g;
+const FULL_DATE_RE =
+  /\b(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b|\b(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b|\b([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b|\b(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b/g;
 
-function fullDates(text: string): Array<{ y: number; m: number; d: number }> {
+function fullDates(text: string, dateOrder: 'mdy' | 'dmy' = 'mdy'): Array<{ y: number; m: number; d: number }> {
   const out: Array<{ y: number; m: number; d: number }> = [];
   for (const g of text.matchAll(FULL_DATE_RE)) {
     if (g[1]) {
-      const y = g[3].length === 2 ? 2000 + Number(g[3]) : Number(g[3]);
-      out.push({ y, m: Number(g[1]), d: Number(g[2]) });
-    } else {
-      const mo = MONTHS[g[4].slice(0, 4).toLowerCase()] ?? MONTHS[g[4].slice(0, 3).toLowerCase()];
-      if (mo) out.push({ y: Number(g[6]), m: mo, d: Number(g[5]) });
+      out.push({ y: Number(g[1]), m: Number(g[2]), d: Number(g[3]) });
+    } else if (g[4]) {
+      const y = g[6].length === 2 ? 2000 + Number(g[6]) : Number(g[6]);
+      const a = Number(g[4]);
+      const b = Number(g[5]);
+      const m = a > 12 ? b : b > 12 ? a : dateOrder === 'dmy' ? b : a;
+      const d = a > 12 ? a : b > 12 ? b : dateOrder === 'dmy' ? a : b;
+      out.push({ y, m, d });
+    } else if (g[7]) {
+      const mo = monthNumber(g[7]);
+      if (mo) out.push({ y: Number(g[9]), m: mo, d: Number(g[8]) });
+    } else if (g[10]) {
+      const mo = monthNumber(g[11]);
+      if (mo) out.push({ y: Number(g[12]), m: mo, d: Number(g[10]) });
     }
   }
-  return out.filter((x) => x.m >= 1 && x.m <= 12 && x.d >= 1 && x.d <= 31 && x.y >= 1990 && x.y <= 2100);
+  return out.filter((x) => x.y >= 1990 && x.y <= 2100 && isCalendarDay(x.y, x.m, x.d));
 }
 
 const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -251,41 +299,60 @@ function lastMoneyCents(text: string): number | null {
 
 const IN_WORDS = /\b(deposit|direct dep|payroll|refund|interest paid|interest earned|transfer from|xfer from|credit|reversal|payment[, ]+thank you|payment received|autopay payment|online payment)\b/i;
 
-export function parseStatementText(lines: StatementLine[], opts: { kind: StatementKind; fallbackYear?: number }): StatementParse {
+export function parseStatementText(
+  lines: StatementLine[],
+  opts: { kind: StatementKind; fallbackYear?: number; dateOrder?: 'mdy' | 'dmy' },
+): StatementParse {
   const kind = opts.kind;
+  const dateOrder = opts.dateOrder ?? 'mdy';
   const warnings: string[] = [];
   const texts = lines.map((l) => l.text.replace(/\s+/g, ' ').trim());
 
-  // Statement period (dates with years near "period" / "statement" / "through" words, else all).
+  // Statement period (dates with years near "period" / "statement" / "through" words, excluding
+  // "Due Date" / "Member Since" lines). Also infers year from a single Closing/Statement Date.
+  const IGNORE_PERIOD_LINE = /\b(payment\s*due|due\s*date|member\s*since|valid\s*thru|expir)/i;
   let period: StatementParse['period'] = null;
-  const periodLines = texts.filter((t) => /period|statement|through|closing date|cycle|from .* to /i.test(t)).slice(0, 12);
-  const pDates = fullDates(periodLines.join(' ')).length >= 2 ? fullDates(periodLines.join(' ')) : fullDates(texts.slice(0, 60).join(' '));
+  let singleClosing: { y: number; m: number } | null = null;
+  const periodLines = texts
+    .filter((t) => !IGNORE_PERIOD_LINE.test(t) && /period|statement|through|closing date|cycle|from .* to /i.test(t))
+    .slice(0, 12);
+  const candidateLines = texts.slice(0, 60).filter((t) => !IGNORE_PERIOD_LINE.test(t));
+  const pDatesFromPeriod = fullDates(periodLines.join(' '), dateOrder);
+  const pDates = pDatesFromPeriod.length >= 2 ? pDatesFromPeriod : fullDates(candidateLines.join(' '), dateOrder);
   if (pDates.length >= 2) {
     const sorted = [...pDates].sort((a, b) => a.y - b.y || a.m - b.m || a.d - b.d);
     const a = sorted[0];
     const b = sorted[sorted.length - 1];
-    if ((b.y - a.y) * 12 + (b.m - a.m) <= 2) period = { start: iso(a.y, a.m, a.d), end: iso(b.y, b.m, b.d) };
+    // Support monthly, quarterly, and annual statements (up to 13 months).
+    if ((b.y - a.y) * 12 + (b.m - a.m) <= 13) period = { start: iso(a.y, a.m, a.d), end: iso(b.y, b.m, b.d) };
+  } else if (pDatesFromPeriod.length === 1) {
+    singleClosing = { y: pDatesFromPeriod[0].y, m: pDatesFromPeriod[0].m };
   }
-  const endYear = period ? Number(period.end.slice(0, 4)) : undefined;
-  const endMonth = period ? Number(period.end.slice(5, 7)) : undefined;
+  const endYear = period ? Number(period.end.slice(0, 4)) : singleClosing?.y;
+  const endMonth = period ? Number(period.end.slice(5, 7)) : singleClosing?.m;
   // A row without a year is on a statement that ends in `endMonth` of `endYear`. Nothing on it is
   // dated after it ends, so a later month is last year's: a 12/30 purchase posted on a January
-  // card statement is December of the year before. (It used to get the statement's own year
-  // unless the period itself ran over New Year, and so landed eleven months in the future.)
+  // card statement is December of the year before.
   const yearFor = (month: number, given?: number): number => {
     if (given) return given;
     if (endYear !== undefined && endMonth !== undefined) return month > endMonth ? endYear - 1 : endYear;
     return opts.fallbackYear ?? new Date().getFullYear();
   };
-  if (!period) warnings.push('No statement period found; dates without a year use ' + (opts.fallbackYear ?? new Date().getFullYear()) + '.');
+  if (!period && !singleClosing) {
+    warnings.push('No statement period found; dates without a year use ' + (opts.fallbackYear ?? new Date().getFullYear()) + '.');
+  }
 
   // Opening / closing balances: the first opening line and the last closing line.
+  // For a credit card statement, a trailing "CR" on a balance ("$50.00 CR") means a credit balance
+  // (negative amount owed), whereas parseMoney signs CR positive.
+  const balanceCents = (tok: string): number | null => {
+    const p = parseMoney(tok);
+    if (!p) return null;
+    if (kind === 'card' && /\bCR$/i.test(tok.trim()) && p.cents > 0) return -p.cents;
+    return p.cents;
+  };
   let opening: number | null = null;
   let closing: number | null = null;
-  // The amount is the one right AFTER the label on the same line ("Beginning Balance $5,000.00
-  // Ending Balance $5,560.65" on one line used to give the ending balance as the beginning one),
-  // or on the next line: alone, or in a summary table whose column order says which it is. Never a
-  // dated row: "Daily Ending Balance" tables are not the closing balance.
   const amountOn = (i: number, re: RegExp, which: 'opening' | 'closing'): number | null => {
     const t = texts[i];
     const m = re.exec(t);
@@ -295,17 +362,19 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
       const next = SUMMARY_LABEL_RE.exec(after);
       SUMMARY_LABEL_RE.lastIndex = 0;
       const own = next ? after.slice(0, next.index) : after;
-      const tok = [...own.matchAll(MONEY_RE)].map((x) => parseMoney(x[0])).find((x) => x !== null);
-      if (tok) return tok.cents;
+      const tok = [...own.matchAll(MONEY_RE)].map((x) => balanceCents(x[0])).find((x) => x !== null);
+      if (tok !== undefined && tok !== null) return tok;
     }
     const nextLine = texts[i + 1];
-    if (!nextLine || leadingDate(nextLine)) return null;
-    const amounts = [...nextLine.matchAll(MONEY_RE)].map((x) => parseMoney(x[0])).filter((x): x is NonNullable<typeof x> => x !== null);
+    if (!nextLine || leadingDate(nextLine, dateOrder)) return null;
+    const amounts = [...nextLine.matchAll(MONEY_RE)]
+      .map((x) => balanceCents(x[0]))
+      .filter((x): x is number => x !== null);
     if (!amounts.length) return null;
     const labels = [...t.matchAll(SUMMARY_LABEL_RE)].map((x) => x[0]);
     const pos = labels.findIndex((l) => re.test(l));
-    if (labels.length > 1 && labels.length === amounts.length && pos >= 0) return amounts[pos].cents;
-    return which === 'opening' ? amounts[0].cents : amounts[amounts.length - 1].cents;
+    if (labels.length > 1 && labels.length === amounts.length && pos >= 0) return amounts[pos];
+    return which === 'opening' ? amounts[0] : amounts[amounts.length - 1];
   };
   texts.forEach((t, i) => {
     if (sectionOf(t.toLowerCase(), kind) === 'skip' && !OPENING_RE.test(t) && !CLOSING_RE.test(t)) return;
@@ -316,15 +385,37 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
     }
   });
 
-  // Column headers (x positions of Withdrawals / Deposits headings).
+  // Helper to detect Withdrawals/Debits vs Deposits/Credits (or Card Charges vs Payments) column headers on a line.
+  const detectHeaderCols = (line: StatementLine): { outX: number | null; inX: number | null } | null => {
+    if (!line.cells?.length) return null;
+    let foundOut: number | null = null;
+    let foundIn: number | null = null;
+    const OUT_COL =
+      kind === 'bank'
+        ? /^(withdrawals?|debits?|payments?|charges?|amount\s+debited|subtractions|checks?|money\s+out)$/
+        : /^(purchases?|charges?|debits?|cash\s+advances?|amount\s+charged)$/;
+    const IN_COL =
+      kind === 'bank'
+        ? /^(deposits?|credits?|additions|amount\s+credited|money\s+in)$/
+        : /^(payments?|credits?|payments?\s*(&|and)\s*credits?)$/;
+    for (let k = 0; k < line.cells.length; k++) {
+      const s = line.cells[k].str.trim().toLowerCase();
+      const pair = k + 1 < line.cells.length ? `${s} ${line.cells[k + 1].str.trim().toLowerCase()}` : '';
+      if (OUT_COL.test(s) || (pair && OUT_COL.test(pair))) foundOut = line.cells[k].x;
+      if (IN_COL.test(s) || (pair && IN_COL.test(pair))) foundIn = line.cells[k].x;
+    }
+    return foundOut !== null && foundIn !== null ? { outX: foundOut, inX: foundIn } : null;
+  };
+
+  // Seed initial column headers (per-page header lines inside the loop will update these too).
   let outX: number | null = null;
   let inX: number | null = null;
   for (const l of lines) {
-    if (!l.cells?.length) continue;
-    for (const c of l.cells) {
-      const s = c.str.trim().toLowerCase();
-      if (/^(withdrawals?|debits?|payments?|charges?|amount debited|subtractions)$/.test(s) && kind === 'bank') outX = c.x;
-      if (/^(deposits?|credits?|additions|amount credited)$/.test(s) && kind === 'bank') inX = c.x;
+    const cols = detectHeaderCols(l);
+    if (cols) {
+      outX = cols.outX;
+      inX = cols.inX;
+      break;
     }
   }
 
@@ -334,11 +425,23 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
   let last: StatementRow | null = null;
 
   for (let i = 0; i < texts.length; i++) {
+    if (lines[i].pageBreak) {
+      last = null;
+      continue;
+    }
     const t = texts[i];
     if (!t) continue;
     const lower = t.toLowerCase();
+    // Update per-page column positions if a table header repeats on a new page.
+    const pageCols = detectHeaderCols(lines[i]);
+    if (pageCols) {
+      outX = pageCols.outX;
+      inX = pageCols.inX;
+      last = null;
+      continue;
+    }
     // A heading never starts with a date ("01/03 DEPOSIT MOBILE" is a row, not "Deposits").
-    const sec = leadingDate(t) ? undefined : sectionOf(lower, kind);
+    const sec = leadingDate(t, dateOrder) ? undefined : sectionOf(lower, kind);
     if (sec !== undefined) {
       section = sec;
       last = null;
@@ -352,12 +455,10 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
 
     // Checks Paid tables: "1234 01/05 150.00" (possibly several per line).
     if (section === 'checks') {
-      // "*" (a gap in the check sequence) or "^" (an image of the check is available) may follow
-      // the number; rows marked "^" used to be dropped, so such a statement never tied out.
       const re = /(\d{3,6})\s*[*^]?\s+(\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)\s+(\$?\d{1,3}(?:,\d{3})*\.\d{2})/g;
       let any = false;
       for (const g of t.matchAll(re)) {
-        const d = leadingDate(g[2]);
+        const d = leadingDate(g[2], dateOrder);
         const money = parseMoney(g[3]);
         if (!d || !money) continue;
         any = true;
@@ -376,7 +477,7 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
       }
     }
 
-    const d1 = leadingDate(t);
+    const d1 = leadingDate(t, dateOrder);
     if (!d1) {
       // A wrapped description: text with no date and no money right after a row.
       if (last && !trailingMoney(t).length && t.length < 80 && !/page \d+|continued/i.test(t)) last.description = `${last.description} ${t}`.trim();
@@ -384,7 +485,7 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
     }
     let rest = t.slice(d1.length).trim();
     // Card statements print a transaction date and a posting date.
-    const d2 = leadingDate(rest);
+    const d2 = leadingDate(rest, dateOrder);
     if (d2) rest = rest.slice(d2.length).trim();
 
     const money = trailingMoney(rest);
@@ -392,10 +493,26 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
       last = null;
       continue;
     }
-    // amount [balance] — three tokens means separate debit and credit columns plus balance.
+    // 3 trailing tokens = Debit | Credit | Balance (banks that print "0.00" in the unused column).
+    // 2 trailing tokens = Amount | Balance (or Debit | Credit with no running balance).
     let amountTok = money[0];
     let balanceTok: { token: string; index: number } | null = null;
-    if (money.length >= 2) {
+    let colDirectionFrom3Col: 'out' | 'in' | null = null;
+    if (money.length === 3) {
+      const leftAmt = parseMoney(money[0].token);
+      const rightAmt = parseMoney(money[1].token);
+      balanceTok = money[2];
+      if (leftAmt && leftAmt.cents !== 0 && (!rightAmt || rightAmt.cents === 0)) {
+        amountTok = money[0];
+        // Determine whether left column is out (debit) or in (credit) using column headers if known.
+        colDirectionFrom3Col = outX !== null && inX !== null && inX < outX ? 'in' : 'out';
+      } else if (rightAmt && rightAmt.cents !== 0 && (!leftAmt || leftAmt.cents === 0)) {
+        amountTok = money[1];
+        colDirectionFrom3Col = outX !== null && inX !== null && inX < outX ? 'out' : 'in';
+      } else {
+        amountTok = money[1];
+      }
+    } else if (money.length >= 2) {
       amountTok = money[money.length - 2];
       balanceTok = money[money.length - 1];
     }
@@ -410,17 +527,17 @@ export function parseStatementText(lines: StatementLine[], opts: { kind: Stateme
     if (amt.marker) {
       signed = amt.cents;
       signFrom = 'marker';
-      // A card statement's "-" / "(…)" marks a payment or credit (the balance owed goes down):
-      // money in for the card. "CR" / "DR" already name the side of the account (CR = a credit
-      // to it = payment, DR = a charge) and parseMoney signs them that way for both kinds.
       if (kind === 'card' && !/(?:CR|DR)$/i.test(amountTok.token.trim())) signed = amt.cents < 0 ? cents : -cents;
     } else if (bal && prevBalance !== null && Math.abs(bal.cents - prevBalance) === cents) {
       const up = bal.cents > prevBalance;
-      // Bank balance up = money in; a card balance (owed) up = a purchase (money out).
       signed = (kind === 'bank' ? up : !up) ? cents : -cents;
       signFrom = 'balance';
+    } else if (colDirectionFrom3Col !== null) {
+      signed = colDirectionFrom3Col === 'in' ? cents : -cents;
+      signFrom = 'column';
     } else if (outX !== null && inX !== null && lines[i].cells?.length) {
-      const cell = lines[i].cells!.find((c) => c.str.includes(amountTok.token.trim().replace(/^\(|\)$/g, '')));
+      const cleanTok = amountTok.token.trim().replace(/^\(|\)$/g, '');
+      const cell = lines[i].cells!.find((c) => c.str.includes(cleanTok));
       const x = cell?.x ?? null;
       if (x !== null) {
         signed = Math.abs(x - inX) < Math.abs(x - outX) ? cents : -cents;

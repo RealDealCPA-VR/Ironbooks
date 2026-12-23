@@ -48,9 +48,14 @@ export function wordsToLines(words: OcrWord[]): StatementLine[] {
       if (last.x0 >= w.x0) continue; // words are added left to right
       const dy = Math.abs(l.cy - cy);
       // Half a word's height, plus a little per pixel of gap: a crooked scan (up to ~0.7°) drifts
-      // across the wide gap between a description and its amount.
+      // across the wide gap between a description and its amount. Clamp line height against medianH
+      // so a tiny punctuation token (".", "-") never collapses tolerance for the rest of the row.
       const gap = Math.max(0, w.x0 - last.x1);
-      const tol = Math.max(4, Math.min(l.h, h, medianH * 1.5) * 0.5 + gap * 0.012);
+      const effectiveH = Math.max(Math.min(l.h, h, medianH * 1.5), medianH * 0.6);
+      // Small punctuation tokens (".", ",", "'") sit at the baseline or top of the line's box, so
+      // their center can sit up to ~half a line height away from l.cy while still inside the line.
+      const baseTol = h < medianH * 0.5 ? l.h * 0.65 : effectiveH * 0.5;
+      const tol = Math.max(4, baseTol + gap * 0.012);
       if (dy <= tol && dy < bestDy) {
         best = l;
         bestDy = dy;
@@ -58,9 +63,12 @@ export function wordsToLines(words: OcrWord[]): StatementLine[] {
     }
     if (best) {
       best.words.push(w);
-      best.cy = cy;
-      best.h = h;
-    } else lines.push({ words: [w], cy, h });
+      // Do not let a tiny punctuation glyph overwrite the line's vertical center/height.
+      if (h >= medianH * 0.5) {
+        best.cy = cy;
+        best.h = Math.max(h, medianH * 0.7);
+      }
+    } else lines.push({ words: [w], cy, h: Math.max(h, medianH * 0.7) });
   }
   return lines
     .map((l) => ({ l, top: Math.min(...l.words.map((w) => w.y0)) }))

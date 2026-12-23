@@ -11,8 +11,10 @@
  */
 import * as React from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Receipt, X } from 'lucide-react';
 import { RECEIPT_MAX_BYTES } from '@/lib/receipts/files';
+import { readBankFileText } from '@/lib/bankFileClient';
 
 export interface UploadedReceipt {
   id: string;
@@ -22,12 +24,19 @@ export interface UploadedReceipt {
 
 /** Event other screens (the Receipts page) listen to, to refresh after an upload. */
 export const RECEIPTS_UPLOADED_EVENT = 'bka:receipts-uploaded';
+/** Session storage handoff key when a Web Connect (.qbo/.ofx/.qfx/.qif) file is dropped anywhere in the app. */
+export const WEB_CONNECT_DROP_KEY = 'ironbooks:pending-webconnect';
 
 const ACCEPTED = /\.(jpe?g|png|webp|heic|heif|pdf)$/i;
 const ACCEPTED_TYPES = /^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/i;
+const WEB_CONNECT_EXT = /\.(qbo|ofx|qfx|qif)$/i;
 
 export function looksLikeReceiptFile(f: { name: string; type: string }): boolean {
   return ACCEPTED_TYPES.test(f.type) || ACCEPTED.test(f.name);
+}
+
+export function looksLikeWebConnectFile(f: { name: string }): boolean {
+  return WEB_CONNECT_EXT.test(f.name);
 }
 
 /** Upload files to the receipts inbox, one request each. Returns what was added and what failed. */
@@ -75,6 +84,7 @@ function isOwnDropTarget(target: EventTarget | null): boolean {
 }
 
 export default function ReceiptDropZone({ enabled }: { enabled: boolean }) {
+  const router = useRouter();
   const [dragging, setDragging] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ added: UploadedReceipt[]; failed: { name: string; error: string }[] } | null>(null);
@@ -83,7 +93,7 @@ export default function ReceiptDropZone({ enabled }: { enabled: boolean }) {
   React.useEffect(() => {
     if (!enabled) return;
     function onEnter(e: DragEvent) {
-      if (!hasFiles(e)) return;
+      if (!hasFiles(e) || isOwnDropTarget(e.target)) return;
       depth.current += 1;
       setDragging(true);
     }
@@ -110,6 +120,22 @@ export default function ReceiptDropZone({ enabled }: { enabled: boolean }) {
       e.preventDefault();
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (!files.length) return;
+      // Web Connect bank files (.qbo/.ofx/.qfx/.qif) dropped anywhere open directly in Banking with preview.
+      const webConnect = files.find((f) => looksLikeWebConnectFile(f));
+      if (webConnect) {
+        try {
+          const content = await readBankFileText(webConnect);
+          sessionStorage.setItem(
+            WEB_CONNECT_DROP_KEY,
+            JSON.stringify({ filename: webConnect.name, content }),
+          );
+          router.push(`/banking?webconnect=${Date.now()}`);
+          return;
+        } catch {
+          setResult({ added: [], failed: [{ name: webConnect.name, error: 'Could not read that bank file.' }] });
+          return;
+        }
+      }
       setBusy(true);
       setResult(null);
       try {
@@ -128,7 +154,7 @@ export default function ReceiptDropZone({ enabled }: { enabled: boolean }) {
       window.removeEventListener('dragleave', onLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [enabled]);
+  }, [enabled, router]);
 
   // The result note fades after a while unless something failed.
   React.useEffect(() => {
@@ -148,11 +174,11 @@ export default function ReceiptDropZone({ enabled }: { enabled: boolean }) {
         >
           <div className="rounded-2xl border-4 border-dashed border-white/80 bg-white/95 px-10 py-8 text-center shadow-2xl">
             <Receipt className="mx-auto mb-3 h-10 w-10 text-electric" />
-            <p className="text-lg font-bold text-navy">Drop to add a receipt</p>
+            <p className="text-lg font-bold text-navy">Drop to add a receipt or bank file</p>
             {/* HEIC photos are kept but not read (lib/services/receipts.ts HEIC_MESSAGE), so the
                 hint does not promise reading them (gap audit F44-09). */}
             <p className="mt-1 text-sm text-navy/60" data-drop-hint>
-              Photos (JPG, PNG, WebP) and PDFs are read on this computer. HEIC photos are kept, and you type in their details.
+              Photos (JPG, PNG, WebP) and PDFs are read on this computer. Web Connect files (.qbo, .ofx, .qfx, .qif) open straight into Banking. HEIC photos are kept, and you type in their details.
             </p>
           </div>
         </div>

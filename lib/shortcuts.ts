@@ -188,9 +188,9 @@ function parseNumber(st: ParseState): Decimal | null {
  * Money.round2: half away from zero), without trailing zeros, -0 or exponent notation:
  * 47.5 → '47.5', 617283.945 → '617283.95', -2.555 → '-2.56'.
  */
-export function formatAmountResult(n: number | string | Decimal): string {
-  const cents = new QDecimal(n).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-  return cents.isZero() ? '0' : cents.toFixed();
+export function formatAmountResult(n: number | string | Decimal, decimals = 2): string {
+  const d = new QDecimal(n).toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP);
+  return d.isZero() ? '0' : d.toFixed();
 }
 
 /** A plain amount once $ and spaces are gone: digits with real thousands groups ("1,250.50"). */
@@ -206,7 +206,7 @@ const GROUPED_AMOUNT_RE = /^-?(\d{1,3}(,\d{3})+|\d+)(\.\d*)?$/;
  * Null when there is nothing to change (a plain number, or text that is not an amount — the
  * page's own validation reports that).
  */
-export function committedAmountText(raw: string): string | null {
+export function committedAmountText(raw: string, decimals = 2): string | null {
   // "(500.00)" is minus 500 (an opening balance owed TO the customer, a fee on a deposit) — it was
   // worked out as math and saved as +500. Commas must be real thousands groups here too.
   {
@@ -222,7 +222,7 @@ export function committedAmountText(raw: string): string | null {
     if (hasDecimalComma(raw)) return null;
     const d = evaluateAmountDecimal(raw);
     if (d === null) return null;
-    const next = formatAmountResult(d);
+    const next = formatAmountResult(d, decimals);
     return next === raw ? null : next;
   }
   const s = normalizeAmountText(raw);
@@ -786,6 +786,7 @@ export const MENU_MNEMONICS: Readonly<Record<string, string>> = {
   View: 'v',
   Lists: 'l',
   Favorites: 'a',
+  Accountant: 'n',
   Company: 'c',
   Customers: 'u',
   Vendors: 'o',
@@ -1741,13 +1742,14 @@ export function openListRow(row: HTMLElement, mode: 'open' | 'edit'): boolean {
 }
 
 /** What a QuickReport (Ctrl+Q) can be run for. */
-export type QuickReportKind = 'customer' | 'vendor' | 'employee' | 'account';
+export type QuickReportKind = 'customer' | 'vendor' | 'employee' | 'account' | 'item';
 
 const QUICK_REPORT_PARAM: Readonly<Record<QuickReportKind, string>> = {
   customer: 'customerId',
   vendor: 'vendorId',
   employee: 'employeeId',
   account: 'accountId',
+  item: 'itemId',
 };
 
 /**

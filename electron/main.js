@@ -124,7 +124,7 @@ const scratchChildren = new Set();
  */
 function relaunchArgs() {
   // …and without the agent-service flag: a relaunch is always a normal start, with its window.
-  return agentService.withoutFlag(process.argv.slice(1)).filter((a) => !/\.(ironbooks|bka|bkp|ibac|ibcx)$/i.test(String(a)));
+  return agentService.withoutFlag(process.argv.slice(1)).filter((a) => !/\.(ironbooks|bka|bkp|ibac|ibcx|qbo|ofx|qfx)$/i.test(String(a)));
 }
 /**
  * Config for the next launch (which company file, or No Company Open), written only once the
@@ -412,6 +412,8 @@ let pendingBkpPath = null;
 let pendingIbacPath = null;
 /** An accountant's changes file (.ibcx) the OS asked us to open. */
 let pendingIbcxPath = null;
+/** A Web Connect bank statement (.qbo / .ofx / .qfx) the OS asked us to open. */
+let pendingWebConnectPath = null;
 /**
  * Multi-user: when set, this app is a CLIENT showing a company hosted on another machine
  * (File > Open company on host…) — no local server is started, and local-only chores
@@ -743,6 +745,7 @@ function deliverPendingFilesToStartScreen() {
   if (pendingBkpPath) setTimeout(deliverPendingBkp, 300);
   if (pendingIbacPath) setTimeout(deliverPendingIbac, 300);
   if (pendingIbcxPath) setTimeout(deliverPendingIbcx, 300);
+  if (pendingWebConnectPath) setTimeout(deliverPendingWebConnect, 300);
 }
 
 pendingBkpPath = extractBkpPath(process.argv);
@@ -765,6 +768,57 @@ function extractPathWithExt(argv, ext) {
 
 pendingIbacPath = extractPathWithExt(process.argv, '.ibac');
 pendingIbcxPath = extractPathWithExt(process.argv, '.ibcx');
+
+function extractWebConnectPath(argv) {
+  return (
+    osFiles.fileArgWithExt(argv, '.qbo') ||
+    osFiles.fileArgWithExt(argv, '.ofx') ||
+    osFiles.fileArgWithExt(argv, '.qfx')
+  );
+}
+
+pendingWebConnectPath = extractWebConnectPath(process.argv);
+
+/** A Web Connect (.qbo / .ofx / .qfx) file waiting for the Banking page to take once by token. */
+let webConnectToImport = null;
+
+function deliverPendingWebConnect() {
+  if (!pendingWebConnectPath || !mainWindow || openingCompany) return;
+  const filePath = pendingWebConnectPath;
+  pendingWebConnectPath = null;
+  if (startScreenMode || !serverUrl) {
+    dialog.showMessageBox(parentWindow(), {
+      noLink: true,
+      type: 'info',
+      message: 'Open your company file first',
+      detail:
+        `${path.basename(filePath)} is a Web Connect bank statement. Open your company file, ` +
+        'then double-click the file again or drop it onto Banking.',
+    });
+    return;
+  }
+  webConnectToImport = { token: crypto.randomBytes(12).toString('hex'), path: filePath };
+  navigate(`/banking?webconnectToken=${webConnectToImport.token}`);
+}
+
+ipcMain.handle('webConnect:takePending', (e, token) => {
+  if (!fromLocalApp(e) || !webConnectToImport || typeof token !== 'string' || token !== webConnectToImport.token) return null;
+  const filePath = webConnectToImport.path;
+  webConnectToImport = null;
+  try {
+    const buf = fs.readFileSync(filePath);
+    // Banks often export Windows-1252; decode as UTF-8 when valid, otherwise fall back to latin1.
+    let content;
+    try {
+      content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      content = new TextDecoder('windows-1252').decode(buf);
+    }
+    return { filename: path.basename(filePath), content };
+  } catch (err) {
+    return { filename: path.basename(filePath), error: openErrorText(err) };
+  }
+});
 
 function deliverPendingIbac() {
   if (!pendingIbacPath || !mainWindow || openingCompany) return;
@@ -843,6 +897,12 @@ app.on('open-file', (event, filePath) => {
     event.preventDefault();
     pendingBkpPath = filePath;
     deliverPendingBkp();
+    return;
+  }
+  if (lower.endsWith('.qbo') || lower.endsWith('.ofx') || lower.endsWith('.qfx')) {
+    event.preventDefault();
+    pendingWebConnectPath = filePath;
+    deliverPendingWebConnect();
     return;
   }
   if (!filePath || !lower.endsWith('.bka')) return;
@@ -3948,6 +4008,7 @@ async function createWindow() {
   if (pendingBkpPath) setTimeout(deliverPendingBkp, 1200);
   if (pendingIbacPath) setTimeout(deliverPendingIbac, 1200);
   if (pendingIbcxPath) setTimeout(deliverPendingIbcx, 1200);
+  if (pendingWebConnectPath) setTimeout(deliverPendingWebConnect, 1200);
 }
 
 // Generate any due recurring/memorized transactions on launch (best-effort, but loudly logged).
@@ -4521,6 +4582,11 @@ app.on('second-instance', (_event, rawArgv, workingDirectory) => {
   if (ibcx) {
     pendingIbcxPath = ibcx;
     deliverPendingIbcx();
+  }
+  const wc = extractWebConnectPath(argv || []);
+  if (wc) {
+    pendingWebConnectPath = wc;
+    deliverPendingWebConnect();
   }
   // Double-clicking a company file while Ironbooks is running.
   const company = extractCompanyPath(argv || []);

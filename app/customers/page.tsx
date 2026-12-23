@@ -1,8 +1,8 @@
 'use client';
 
-import { Fragment, Suspense, useEffect, useState } from 'react';
+import { Fragment, Suspense, useEffect, useMemo, useState } from 'react';
 import { MAIL_LINK_PROPS } from '@/lib/mailLink';
-import { Users, Pencil, UserX, UserCheck, Plus, Download, ListPlus, PlusCircle, MinusCircle, Briefcase } from 'lucide-react';
+import { Users, Pencil, UserX, UserCheck, Plus, Download, ListPlus, PlusCircle, MinusCircle, Briefcase, Search } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -936,14 +936,30 @@ function CustomersPageContent() {
   const termsLabel = (c: Customer) =>
     (c.termsId ? termsList.find((t) => t.id === c.termsId)?.name : undefined) ?? termsLabelFor(c.terms);
 
+  const [search, setSearch] = useState('');
+  const [balanceView, setBalanceView] = useState<'all' | 'open'>('all');
+  const visibleCustomers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return customers.filter((c) => {
+      if (balanceView === 'open' && Number(c.balanceTotal ?? c.balance ?? 0) === 0) return false;
+      if (!q) return true;
+      return (
+        c.displayName.toLowerCase().includes(q) ||
+        (c.companyName ?? '').toLowerCase().includes(q) ||
+        (c.email ?? '').toLowerCase().includes(q) ||
+        (c.phone ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [customers, search, balanceView]);
+
   // QB Customer Center: the list on the left, the chosen customer's transactions on the right.
   const [layout, setLayout] = useCenterLayout();
   const wide = layout === 'list';
   const center = useCenterSelection(
-    customers.map((c) => c.id),
+    visibleCustomers.map((c) => c.id),
     !wide && !loading,
   );
-  const selected = customers.find((c) => c.id === center.selectedId) ?? null;
+  const selected = visibleCustomers.find((c) => c.id === center.selectedId) ?? null;
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -1009,6 +1025,36 @@ function CustomersPageContent() {
         }
       />
 
+      {!loading && customers.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px] max-w-md">
+            <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <Input
+              id="customers-search"
+              aria-label="Search customers"
+              className="pl-9 bg-white"
+              placeholder="Search customers by name, company, email, phone…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Select
+            aria-label="Customer view filter"
+            value={balanceView}
+            onChange={(e) => setBalanceView(e.target.value as 'all' | 'open')}
+            className="w-52 bg-white"
+          >
+            <option value="all">All customers ({customers.length})</option>
+            <option value="open">Customers with open balance</option>
+          </Select>
+          {(search || balanceView !== 'all') && (
+            <span className="text-xs text-navy/50">
+              Showing {visibleCustomers.length} of {customers.length}
+            </span>
+          )}
+        </div>
+      )}
+
       <div ref={center.ref} className={wide ? undefined : 'grid items-start gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]'}>
       <Card className={wide ? undefined : 'max-h-[80vh] overflow-auto'}>
         {loading ? (
@@ -1030,6 +1076,20 @@ function CustomersPageContent() {
               </Button>
             }
           />
+        ) : visibleCustomers.length === 0 ? (
+          <div className="py-12 text-center text-sm text-navy/50">
+            No customers match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setBalanceView('all');
+              }}
+            >
+              Reset
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -1051,7 +1111,7 @@ function CustomersPageContent() {
               </tr>
             </thead>
             <tbody>
-              {customers.map((c) => (
+              {visibleCustomers.map((c) => (
                 <Fragment key={c.id}>
                 <Tr
                   key={c.id}
@@ -1059,6 +1119,8 @@ function CustomersPageContent() {
                   data-list-label={c.displayName}
                   data-quick-report={quickReportHref('customer', c.id)}
                   data-use-prefill={listItemPrefill({ customerId: c.id })}
+                  onDoubleClick={() => openEditModal(c)}
+                  title="Double-click to edit customer"
                 >
                   <Td className="font-semibold text-navy">
                     {c.displayName}

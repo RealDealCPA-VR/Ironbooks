@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  ArrowLeft,
   Lock,
   NotebookPen,
   Plus,
@@ -45,6 +46,7 @@ import type { TypeaheadChoice } from '@/lib/typeahead';
 import { computeJournalBalance, journalPayloadAmount, journalPayloadLines, normalizeAmount } from '@/lib/journalBalance';
 import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
+import { useReturnTarget } from '@/lib/useReturnTarget';
 import { Money, formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
 import { firstOfNextMonthISO, todayISO } from '@/lib/dates';
@@ -261,6 +263,9 @@ function EntryFormModal({
   nav = null,
   onAccountCreated,
 }: EntryFormModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const [date, setDate] = useState(todayISO());
   const [description, setDescription] = useState('');
   const [reference, setReference] = useState('');
@@ -500,12 +505,17 @@ function EntryFormModal({
       fixer.clear();
       onSaved();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (returnAfter = false) => {
+    returnAfterSaveRef.current = returnAfter;
     setTouched({ date: true, description: true });
     if (!canSubmit) return;
     // Preferences: date range warning.
@@ -577,7 +587,7 @@ function EntryFormModal({
           </Button>
           <SaveAndNewButton disabled={saving || !canSubmit} />
           <Button
-            onClick={handleSubmit}
+            onClick={() => void handleSubmit(false)}
             disabled={!canSubmit}
             loading={saving}
             aria-describedby={blocker ? 'je-save-blocker' : undefined}
@@ -585,6 +595,19 @@ function EntryFormModal({
           >
             Save &amp; Close
           </Button>
+          {returnTarget && (
+            <Button
+              type="button"
+              variant="secondary"
+              data-nav-ignore
+              onClick={() => void handleSubmit(true)}
+              disabled={!canSubmit}
+              loading={saving}
+              title={blocker ?? undefined}
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {returnTarget.saveLabel}
+            </Button>
+          )}
         </>
       }
     >
@@ -928,6 +951,7 @@ function ReverseModal({ entry, onClose, onReversed }: ReverseModalProps) {
     <Modal
       open={!!entry}
       onClose={onClose}
+      showReturnLink={false}
       title="Reverse Journal Entry"
       footer={
         <>

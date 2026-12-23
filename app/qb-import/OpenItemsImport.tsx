@@ -84,7 +84,10 @@ function readBase64(file: File): Promise<string> {
 interface ManualRow {
   name: string;
   date: string;
+  dueDate?: string;
   number: string;
+  terms?: string;
+  memo?: string;
   amount: string;
 }
 
@@ -104,7 +107,10 @@ export function manualOpenItems(manual: ManualRow[], side: Side) {
         kind: (side === 'ar' ? (credit ? 'credit_memo' : 'invoice') : credit ? 'vendor_credit' : 'bill') as Kind,
         name: m.name.trim(),
         date: m.date,
+        dueDate: m.dueDate?.trim() || null,
         number: m.number.trim() || null,
+        terms: m.terms?.trim() || null,
+        memo: m.memo?.trim() || null,
         openBalance: typed.replace(/^\(\s*|\s*\)$/g, '').replace(/^-\s*|\s*-$/g, '').replace(/^\$\s*-?\s*/, '').trim(),
       };
     });
@@ -257,14 +263,38 @@ export function OpenItemsImport() {
             </div>
             <p className="text-xs text-navy/50">One row per open invoice or bill. Use a minus sign for a credit.</p>
             {manual.map((m, i) => (
-              <div key={i} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                <Input aria-label="Name" placeholder={manualSide === 'ar' ? 'Customer' : 'Vendor'} value={m.name} onChange={(e) => setRow(i, 'name', e.target.value)} />
-                <Input aria-label="Date" type="date" value={m.date} onChange={(e) => setRow(i, 'date', e.target.value)} />
-                <Input aria-label="Number" placeholder="Number (optional)" value={m.number} onChange={(e) => setRow(i, 'number', e.target.value)} />
-                <Input aria-label="Amount" placeholder="Open balance" inputMode="decimal" value={m.amount} onChange={(e) => setRow(i, 'amount', e.target.value)} />
+              <div key={i} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <div className="sm:col-span-3">
+                  <Input aria-label="Name" placeholder={manualSide === 'ar' ? 'Customer' : 'Vendor'} value={m.name} onChange={(e) => setRow(i, 'name', e.target.value)} />
+                </div>
+                <div className="sm:col-span-2">
+                  <Input aria-label="Date" type="date" value={m.date} onChange={(e) => setRow(i, 'date', e.target.value)} />
+                </div>
+                <div className="sm:col-span-2">
+                  <Input aria-label="Due date" type="date" title="Due date (optional)" value={m.dueDate ?? ''} onChange={(e) => setRow(i, 'dueDate', e.target.value)} />
+                </div>
+                <div className="sm:col-span-1">
+                  <Input aria-label="Number" placeholder="No." value={m.number} onChange={(e) => setRow(i, 'number', e.target.value)} />
+                </div>
+                <div className="sm:col-span-2">
+                  <Input aria-label="Memo" placeholder="Memo (optional)" value={m.memo ?? ''} onChange={(e) => setRow(i, 'memo', e.target.value)} />
+                </div>
+                <div className="sm:col-span-2 flex items-center gap-1">
+                  <Input aria-label="Amount" placeholder="Open balance" inputMode="decimal" value={m.amount} onChange={(e) => setRow(i, 'amount', e.target.value)} />
+                  {manual.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={`Remove row ${i + 1}`}
+                      onClick={() => editManual((rows) => rows.filter((_, j) => j !== i))}
+                      className="text-xs text-red-600 hover:underline px-1"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
-            <Button variant="ghost" size="sm" onClick={() => setManual((rows) => [...rows, { name: '', date: '', number: '', amount: '' }])}>
+            <Button variant="ghost" size="sm" onClick={() => setManual((rows) => [...rows, { name: '', date: '', dueDate: '', number: '', memo: '', amount: '' }])}>
               + Add a row
             </Button>
           </div>

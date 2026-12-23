@@ -54,9 +54,9 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
-    if (!body.fileType || !['ofx', 'qfx', 'qbo', 'csv', 'rows'].includes(body.fileType)) {
+    if (!body.fileType || !['ofx', 'qfx', 'qbo', 'qif', 'csv', 'rows'].includes(body.fileType)) {
       return NextResponse.json(
-        { error: 'fileType must be one of: ofx, qfx, qbo, csv, rows', code: 'VALIDATION' },
+        { error: 'fileType must be one of: ofx, qfx, qbo, qif, csv, rows', code: 'VALIDATION' },
         { status: 400 },
       );
     }
@@ -106,6 +106,8 @@ export async function POST(req: NextRequest) {
       fileType: body.fileType,
       content: body.content,
       csvMapping: body.csvMapping ?? undefined,
+      flipSign: typeof body.flipSign === 'boolean' ? body.flipSign : undefined,
+      statementIndex: typeof body.statementIndex === 'number' ? body.statementIndex : undefined,
       filename: typeof body.filename === 'string' ? body.filename : undefined,
     });
 

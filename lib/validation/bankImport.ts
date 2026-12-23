@@ -28,6 +28,7 @@ const csvMappingSchema = z.object({
     .describe('How the dates are written, such as "MM/DD/YYYY"; leave out to tell day-first from month-first by the whole column.'),
   skipRows: z.number().optional().describe('Lines to drop before the heading row (a bank export preamble).'),
   flipSign: z.boolean().optional().describe('true for a bank that exports money out as positive amounts.'),
+  decimalSeparator: z.enum(['.', ',']).optional().describe('Decimal separator for European CSVs (default ".").'),
   payeeCol: column.optional().describe('Column of the payee; leave out for none.'),
   memoCol: column.optional().describe('Column of a memo, added to the description; leave out for none.'),
   checkNumberCol: column.optional().describe('Column of the check number; leave out for none.'),
@@ -44,10 +45,12 @@ const statementRowSchema = z.object({
 export const importBankFileSchema = z.object({
   bankAccountId: z.string().describe('Id of the bank or credit card account (bank account list) the lines are for.'),
   fileType: z
-    .enum(['ofx', 'qfx', 'qbo', 'csv', 'rows'])
-    .describe('ofx, qfx, qbo or csv for a file sent in content; rows for the rows of a statement a person reviewed, sent in rows.'),
-  content: zLenient(z.string()).describe('ofx, qfx, qbo and csv: the text of the file as it is (not base64). Not used for rows.'),
+    .enum(['ofx', 'qfx', 'qbo', 'qif', 'csv', 'rows'])
+    .describe('ofx, qfx, qbo, qif or csv for a file sent in content; rows for the rows of a statement a person reviewed, sent in rows.'),
+  content: zLenient(z.string()).describe('ofx, qfx, qbo, qif and csv: the text of the file as it is (not base64). Not used for rows.'),
   csvMapping: zLenient(csvMappingSchema).describe('csv only, and needed there: which column holds what. Not used for the other file types.'),
+  flipSign: zLenient(z.boolean()).describe('ofx, qfx, qbo, qif: true flips the sign of imported amounts (for credit cards that export charges as positive).'),
+  statementIndex: zLenient(z.number().int().min(0)).describe('ofx, qfx, qbo: 0-based statement index when a file contains multiple accounts.'),
   rows: zLenient(z.array(statementRowSchema).max(5000)).describe('rows only: the statement lines, at most 5,000.'),
   statement: zLenient(
     z.object({

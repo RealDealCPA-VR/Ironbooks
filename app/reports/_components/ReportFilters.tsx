@@ -7,10 +7,11 @@
  * Only the controls the report declares (lib/reports/catalog.ts) are shown.
  */
 import { useEffect, useState } from 'react';
-import { Input, Label, Select } from '@/components/ui';
+import { AmountInput, Input, Label, Select } from '@/components/ui';
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
 import { usePreferences } from '@/lib/usePreferences';
+import { resolveClientDateMacro } from '@/lib/reports/dates';
 import type { ReportControl } from '@/lib/reports/catalog';
 
 export type Params = Record<string, string>;
@@ -87,22 +88,31 @@ export const TXN_TYPES: [string, string][] = [
 /** Relative date ranges — saved with memorized reports so they always run for the current period. */
 export const DATE_CHOICES: [string, string][] = [
   ['today', 'Today'],
+  ['yesterday', 'Yesterday'],
   ['this_week', 'This week'],
+  ['this_week_to_date', 'This week to date'],
+  ['last_week', 'Last week'],
   ['this_month', 'This month'],
   ['this_month_to_date', 'This month to date'],
   ['last_month', 'Last month'],
+  ['last_month_to_date', 'Last month to date'],
   ['this_quarter', 'This quarter'],
   ['this_quarter_to_date', 'This quarter to date'],
   ['last_quarter', 'Last quarter'],
+  ['last_quarter_to_date', 'Last quarter to date'],
   ['this_year', 'This calendar year'],
   ['this_year_to_date', 'This calendar year to date'],
   ['last_year', 'Last calendar year'],
   ['this_fiscal_year', 'This fiscal year'],
   ['this_fiscal_year_to_date', 'This fiscal year to date'],
   ['last_fiscal_year', 'Last fiscal year'],
+  ['last_fiscal_year_to_date', 'Last fiscal year to date'],
   ['all', 'All dates'],
 ];
-const AS_OF_CHOICES = ['today', 'this_month', 'last_month', 'this_quarter', 'last_quarter', 'this_year', 'last_year', 'this_fiscal_year', 'last_fiscal_year'];
+const AS_OF_CHOICES = [
+  'today', 'yesterday', 'last_week', 'this_month', 'last_month', 'this_quarter', 'last_quarter',
+  'this_year', 'last_year', 'this_fiscal_year', 'last_fiscal_year',
+];
 
 function Field({ id, label, children }: { id: string; label: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -125,8 +135,10 @@ export default function ReportFilters({
   showAdvanced: boolean;
 }) {
   const [opts, setOpts] = useState<FilterOptions | null>(null);
+  const prefs = usePreferences();
   // A1 (prefsperms): "Use class tracking" off hides the Class filter and "Total by Class".
-  const classOn = usePreferences().company.classTrackingEnabled;
+  const classOn = prefs.company.classTrackingEnabled;
+  const resolvedDates = params.dates ? resolveClientDateMacro(params.dates, prefs.today, prefs.company.fiscalYearEnd) : null;
   const has = (c: ReportControl) => controls.includes(c);
   useEffect(() => {
     if (controls.some((c) => NEEDS_OPTIONS.includes(c))) {
@@ -155,9 +167,13 @@ export default function ReportFilters({
       </Field>
     );
 
-  const datesSet = !!params.dates;
   const setDate = (k: string, v: string) => {
     const next = { ...params };
+    if (next.dates && resolvedDates) {
+      // Switching from a relative preset by editing From or To preserves the untouched endpoint.
+      if (k === 'from' && !next.to && resolvedDates.to) next.to = resolvedDates.to;
+      if (k === 'to' && !next.from && resolvedDates.from) next.from = resolvedDates.from;
+    }
     delete next.dates;
     if (v) next[k] = v;
     else delete next[k];
@@ -193,16 +209,31 @@ export default function ReportFilters({
       {(has('range') || has('optionalRange')) && (
         <>
           <Field id="rf-from" label="From">
-            <Input id="rf-from" type="date" disabled={datesSet} value={params.from ?? ''} onChange={(e) => setDate('from', e.target.value)} />
+            <Input
+              id="rf-from"
+              type="date"
+              value={params.from ?? resolvedDates?.from ?? ''}
+              onChange={(e) => setDate('from', e.target.value)}
+            />
           </Field>
           <Field id="rf-to" label="To">
-            <Input id="rf-to" type="date" disabled={datesSet} value={params.to ?? ''} onChange={(e) => setDate('to', e.target.value)} />
+            <Input
+              id="rf-to"
+              type="date"
+              value={params.to ?? resolvedDates?.to ?? ''}
+              onChange={(e) => setDate('to', e.target.value)}
+            />
           </Field>
         </>
       )}
       {has('asOf') && (
         <Field id="rf-asof" label="As of">
-          <Input id="rf-asof" type="date" disabled={datesSet} value={params.asOf ?? ''} onChange={(e) => setDate('asOf', e.target.value)} />
+          <Input
+            id="rf-asof"
+            type="date"
+            value={params.asOf ?? resolvedDates?.to ?? ''}
+            onChange={(e) => setDate('asOf', e.target.value)}
+          />
         </Field>
       )}
       {has('budget') && opts && (
@@ -335,10 +366,10 @@ export default function ReportFilters({
       {has('amount') && (
         <>
           <Field id="rf-amin" label="Amount from">
-            <Input id="rf-amin" inputMode="decimal" placeholder="0.00" value={params.amountMin ?? ''} onChange={(e) => set('amountMin', e.target.value.trim())} />
+            <AmountInput id="rf-amin" placeholder="0.00" value={params.amountMin ?? ''} onChange={(e) => set('amountMin', e.target.value.trim())} />
           </Field>
           <Field id="rf-amax" label="Amount to">
-            <Input id="rf-amax" inputMode="decimal" placeholder="any" value={params.amountMax ?? ''} onChange={(e) => set('amountMax', e.target.value.trim())} />
+            <AmountInput id="rf-amax" placeholder="any" value={params.amountMax ?? ''} onChange={(e) => set('amountMax', e.target.value.trim())} />
           </Field>
         </>
       )}

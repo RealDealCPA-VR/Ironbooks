@@ -2432,19 +2432,25 @@ export async function entryIdsForSourceRefs(ctx: ServiceContext, refs: string[])
 
 export const DATE_MACROS = [
   'today',
+  'yesterday',
   'this_week',
+  'this_week_to_date',
+  'last_week',
   'this_month',
   'this_month_to_date',
   'last_month',
+  'last_month_to_date',
   'this_quarter',
   'this_quarter_to_date',
   'last_quarter',
+  'last_quarter_to_date',
   'this_year',
   'this_year_to_date',
   'last_year',
   'this_fiscal_year',
   'this_fiscal_year_to_date',
   'last_fiscal_year',
+  'last_fiscal_year_to_date',
   'all',
 ] as const;
 export type DateMacro = (typeof DATE_MACROS)[number];
@@ -2460,14 +2466,27 @@ export function resolveDateMacro(macro: DateMacro, now: Date | string, fye?: str
   now = parseDay(today)!;
   const y = now.getUTCFullYear();
   const m = now.getUTCMonth();
+  const d = now.getUTCDate();
   const day = (yy: number, mm: number, dd: number) => dayStr(new Date(Date.UTC(yy, mm, dd)));
   const q = Math.floor(m / 3);
   switch (macro) {
     case 'today':
       return { from: today, to: today };
+    case 'yesterday': {
+      const yest = day(y, m, d - 1);
+      return { from: yest, to: yest };
+    }
     case 'this_week': {
       const dow = now.getUTCDay();
-      return { from: day(y, m, now.getUTCDate() - dow), to: day(y, m, now.getUTCDate() - dow + 6) };
+      return { from: day(y, m, d - dow), to: day(y, m, d - dow + 6) };
+    }
+    case 'this_week_to_date': {
+      const dow = now.getUTCDay();
+      return { from: day(y, m, d - dow), to: today };
+    }
+    case 'last_week': {
+      const dow = now.getUTCDay();
+      return { from: day(y, m, d - dow - 7), to: day(y, m, d - dow - 1) };
     }
     case 'this_month':
       return { from: day(y, m, 1), to: day(y, m + 1, 0) };
@@ -2475,12 +2494,24 @@ export function resolveDateMacro(macro: DateMacro, now: Date | string, fye?: str
       return { from: day(y, m, 1), to: today };
     case 'last_month':
       return { from: day(y, m - 1, 1), to: day(y, m, 0) };
+    case 'last_month_to_date': {
+      const lastEnd = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      return { from: day(y, m - 1, 1), to: day(y, m - 1, Math.min(d, lastEnd)) };
+    }
     case 'this_quarter':
       return { from: day(y, q * 3, 1), to: day(y, q * 3 + 3, 0) };
     case 'this_quarter_to_date':
       return { from: day(y, q * 3, 1), to: today };
     case 'last_quarter':
       return { from: day(y, q * 3 - 3, 1), to: day(y, q * 3, 0) };
+    case 'last_quarter_to_date': {
+      const qStart = new Date(Date.UTC(y, q * 3, 1));
+      const offsetDays = Math.floor((now.getTime() - qStart.getTime()) / 86_400_000);
+      const prevStart = new Date(Date.UTC(y, q * 3 - 3, 1));
+      const prevEnd = new Date(Date.UTC(y, q * 3, 0));
+      const prevTo = new Date(Math.min(prevEnd.getTime(), prevStart.getTime() + offsetDays * 86_400_000));
+      return { from: dayStr(prevStart), to: dayStr(prevTo) };
+    }
     case 'this_year':
       return { from: day(y, 0, 1), to: day(y, 11, 31) };
     case 'this_year_to_date':
@@ -2497,6 +2528,13 @@ export function resolveDateMacro(macro: DateMacro, now: Date | string, fye?: str
       const cur = fiscalWindowFor(now, fye);
       const w = fiscalWindowFor(new Date(cur.start.getTime() - 1), fye);
       return { from: dayStr(w.start), to: dayStr(w.end) };
+    }
+    case 'last_fiscal_year_to_date': {
+      const cur = fiscalWindowFor(now, fye);
+      const prev = fiscalWindowFor(new Date(cur.start.getTime() - 1), fye);
+      const offsetDays = Math.floor((now.getTime() - cur.start.getTime()) / 86_400_000);
+      const prevTo = new Date(Math.min(prev.end.getTime(), prev.start.getTime() + offsetDays * 86_400_000));
+      return { from: dayStr(prev.start), to: dayStr(prevTo) };
     }
     default:
       return { to: today };

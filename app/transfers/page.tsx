@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
-import { ArrowLeftRight, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { ArrowLeft, ArrowLeftRight, BookOpen, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -25,6 +26,8 @@ import {
 import { api } from '@/lib/client';
 import { saveWithReconciledCheck } from '@/lib/purchasesClient';
 import { useOpenParam } from '@/lib/useOpenParam';
+import { registerReturnHref } from '@/lib/returnNav';
+import { useReturnTarget } from '@/lib/useReturnTarget';
 // wave2 prefs: Memorize (Ctrl+M)
 import MemorizeButton from '@/components/MemorizeButton';
 import { formatCurrency } from '@/lib/money';
@@ -90,6 +93,9 @@ interface NewTransferModalProps {
 }
 
 function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, editing }: NewTransferModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   // Balance-sheet accounts only, never A/R, A/P, Undeposited Funds or Inventory (transferAccounts).
   const accounts = transferAccounts(allAccounts, [editing?.fromAccountId, editing?.toAccountId]);
   const [fromAccountId, setFromAccountId] = useState('');
@@ -129,7 +135,8 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
     }
   }, [open, editing]);
 
-  async function handleSubmit() {
+  async function handleSubmit(returnAfter = false) {
+    returnAfterSaveRef.current = returnAfter;
     if (!fromAccountId) { toast('Please select a From account.', 'danger'); return; }
     if (!toAccountId) { toast('Please select a To account.', 'danger'); return; }
     if (fromAccountId === toAccountId) { toast('From and To accounts must be different.', 'danger'); return; }
@@ -169,6 +176,10 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
       }
       onCreated();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } catch (err: unknown) {
       toastError(err, 'Failed to create transfer.');
     } finally {
@@ -194,10 +205,35 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
               return { fromAccountId, toAccountId, amount, date, memo: memo || null };
             }}
           />
+          {editing && !returnTarget && fromAccountId && (
+            <Button
+              variant="ghost"
+              type="button"
+              data-nav-ignore
+              onClick={() => {
+                onClose();
+                router.push(registerReturnHref(fromAccountId));
+              }}
+              title="Open the From account's register"
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" /> View Register
+            </Button>
+          )}
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={handleSubmit} loading={saving}>
+          <Button onClick={() => void handleSubmit(false)} loading={saving}>
             {editing ? 'Save Changes' : 'Record Transfer'}
           </Button>
+          {returnTarget && (
+            <Button
+              type="button"
+              variant="secondary"
+              data-nav-ignore
+              onClick={() => void handleSubmit(true)}
+              loading={saving}
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {returnTarget.saveLabel}
+            </Button>
+          )}
         </>
       }
     >
@@ -434,7 +470,7 @@ export default function TransfersPage() {
             </thead>
             <tbody>
               {transfers.map((tr) => (
-                <Tr key={tr.id}>
+                <Tr key={tr.id} data-journal-entry={tr.postedEntryId ?? undefined}>
                   <Td className="text-navy/70">{formatDate(tr.date)}</Td>
                   <Td className="text-navy/80">
                     {accountMap[tr.fromAccountId] ?? tr.fromAccountId}

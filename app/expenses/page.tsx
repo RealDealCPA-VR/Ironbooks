@@ -19,7 +19,8 @@
 import { isBankAccount, isCreditCardAccount } from '@/lib/accountTypes';
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
-import { Banknote, Lock, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { ArrowLeft, Banknote, BookOpen, Lock, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -55,6 +56,8 @@ import { useBilledLinesWarning } from '@/lib/billedLines';
 import { formatDate } from '@/lib/utils';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
 import { useOpenParam } from '@/lib/useOpenParam';
+import { registerReturnHref } from '@/lib/returnNav';
+import { useReturnTarget } from '@/lib/useReturnTarget';
 import { type PurchaseVendor, vendorPrefillAccountIds } from '@/lib/purchasesClient';
 import { useErrorFixes } from '@/components/ErrorFixPanel';
 import { FieldError, fieldA11y, focusFirstError } from '@/components/FieldError';
@@ -291,6 +294,9 @@ function isCreditCard(a: Account): boolean {
 // ---------------------------------------------------------------------------
 
 function ExpensesPageContent() {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   /** Bumped each time a transaction (or a blank form) is loaded: the toolbar re-reads the form then. */
   const [loadCount, setLoadCount] = useState(0);
@@ -797,6 +803,11 @@ function ExpensesPageContent() {
             : `${ENTRY_LABEL[entryType]} recorded.`,
         'success',
       );
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+        return;
+      }
       resetForm();
       // The form re-renders empty, and the field the cursor was in (a line that is gone now) with
       // it: after a keyboard save the cursor was nowhere, and the next check could not be started
@@ -865,7 +876,8 @@ function ExpensesPageContent() {
     return { body, bodyLines, lineIdx };
   }
 
-  async function handleSubmit() {
+  async function handleSubmit(returnAfter = false) {
+    returnAfterSaveRef.current = returnAfter;
     setShowErrors(true);
     const check = validateForm();
     if (check.blocking) {
@@ -956,15 +968,40 @@ function ExpensesPageContent() {
           onRevert={() => (editingExpense ? void startEdit(editingExpense) : resetForm())}
           loadKey={`${loadCount}:${editingId ?? 'new'}`}
         />
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-navy">
-            {editingId ? 'Edit Transaction' : 'New Transaction'}
-            {editingId && (
-              <button type="button" onClick={() => discard.askFirst(formScope(), resetForm)} className="ml-3 text-xs font-semibold text-electric hover:underline">
-                Cancel edit
-              </button>
-            )}
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-lg font-bold text-navy">
+              {editingId ? 'Edit Transaction' : 'New Transaction'}
+              {editingId && (
+                <button type="button" onClick={() => discard.askFirst(formScope(), resetForm)} className="ml-3 text-xs font-semibold text-electric hover:underline">
+                  Cancel edit
+                </button>
+              )}
+            </h2>
+            {returnTarget ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-nav-ignore
+                data-return-link
+                onClick={() => discard.askFirst(formScope(), () => router.push(returnTarget.href))}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {returnTarget.label}
+              </Button>
+            ) : paymentAccountId ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-nav-ignore
+                onClick={() => discard.askFirst(formScope(), () => router.push(registerReturnHref(paymentAccountId)))}
+                title="Open this account's register"
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" /> View Register
+              </Button>
+            ) : null}
+          </div>
           {/* Entry type toggle */}
           <div className="flex gap-1 rounded-lg bg-navy/5 p-1">
             {(Object.keys(ENTRY_LABEL) as EntryType[]).map((t) => (
@@ -1373,7 +1410,7 @@ function ExpensesPageContent() {
             }}
           />
           <Button
-            onClick={handleSubmit}
+            onClick={() => void handleSubmit(false)}
             loading={submitting}
             disabled={reconciledAmountMismatch}
             title={
@@ -1384,6 +1421,23 @@ function ExpensesPageContent() {
           >
             {editingId ? 'Save Changes' : `Save ${ENTRY_LABEL[entryType]}`}
           </Button>
+          {returnTarget && (
+            <Button
+              type="button"
+              variant="secondary"
+              data-nav-ignore
+              onClick={() => void handleSubmit(true)}
+              loading={submitting}
+              disabled={reconciledAmountMismatch}
+              title={
+                reconciledAmountMismatch && reconciled
+                  ? `Split lines must total the reconciled amount (${formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)}).`
+                  : undefined
+              }
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {returnTarget.saveLabel}
+            </Button>
+          )}
         </div>
       </Card>
 
@@ -1417,7 +1471,7 @@ function ExpensesPageContent() {
             </thead>
             <tbody>
               {expenses.map((e) => (
-                <Tr key={e.id}>
+                <Tr key={e.id} data-source-ref={`expense:${e.id}`}>
                   <Td>{e.date ? formatDate(e.date, 'MMM d, yyyy') : '—'}</Td>
                   <Td className="font-mono text-sm">
                     {e.reference ?? (

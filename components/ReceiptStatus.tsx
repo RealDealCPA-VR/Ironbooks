@@ -15,9 +15,13 @@ export interface ReceiptRow {
   message: string | null;
   vendorName: string | null;
   date: string | null;
+  dueDate?: string | null;
   total: string | null;
   subtotal?: string | null;
   tax: string | null;
+  tip?: string | null;
+  currency?: string | null;
+  paymentMethod?: string | null;
   cardLast4?: string | null;
   cardBrand?: string | null;
   reference?: string | null;

@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { CustomFieldInputs, saveCustomFieldValues, useCustomFieldNames } from '@/components/CustomFieldInputs';
 import {
   Package,
@@ -9,8 +9,11 @@ import {
   Power,
   PowerOff,
   Download,
+  FileText,
+  Search,
 } from 'lucide-react';
 import {
+  AmountInput,
   Button,
   Card,
   ConfirmDialog,
@@ -31,6 +34,7 @@ import {
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { listItemPrefill } from '@/lib/keyboardTargets';
+import { quickReportHref } from '@/lib/shortcuts';
 import { isInventoryAssetAccount } from '@/lib/accountTypes';
 import { useFocusParam } from '@/lib/useFocusParam';
 import { usePreferences } from '@/lib/usePreferences';
@@ -455,6 +459,21 @@ function ItemsPageContent() {
 
   const showAccountPickers = !NO_ACCOUNT_TYPES.includes(form.type);
   const showPrices = !NON_POSTING_TYPES.includes(form.type);
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<string>('');
+  const visibleItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      if (typeFilter && item.type !== typeFilter) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.sku ?? '').toLowerCase().includes(q) ||
+        (item.description ?? '').toLowerCase().includes(q) ||
+        (item.barcode ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [items, search, typeFilter]);
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -492,6 +511,40 @@ function ItemsPageContent() {
         }
       />
 
+      {!loading && items.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px] max-w-md">
+            <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <Input
+              id="items-search"
+              aria-label="Search items"
+              className="pl-9 bg-white"
+              placeholder="Search items by name, SKU, barcode, description…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Select
+            aria-label="Filter by item type"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="w-48 bg-white"
+          >
+            <option value="">All item types ({items.length})</option>
+            {(Object.keys(TYPE_LABELS) as ItemType[]).map((t) => (
+              <option key={t} value={t}>
+                {TYPE_LABELS[t]}
+              </option>
+            ))}
+          </Select>
+          {(search || typeFilter) && (
+            <span className="text-xs text-navy/50">
+              Showing {visibleItems.length} of {items.length}
+            </span>
+          )}
+        </div>
+      )}
+
       <Card>
         {loading ? (
           <div className="flex items-center justify-center py-20 text-navy/40">
@@ -508,6 +561,20 @@ function ItemsPageContent() {
               </Button>
             }
           />
+        ) : visibleItems.length === 0 ? (
+          <div className="py-12 text-center text-sm text-navy/50">
+            No items match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setTypeFilter('');
+              }}
+            >
+              Reset
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -525,12 +592,15 @@ function ItemsPageContent() {
               </tr>
             </thead>
             <tbody>
-              {items.map((item) => (
+              {visibleItems.map((item) => (
                 <Tr
                   key={item.id}
                   data-use-prefill={listItemPrefill({ item })}
+                  data-quick-report={quickReportHref('item', item.id)}
                   data-item-row={item.id}
-                  className={item.isActive === false ? 'opacity-60' : undefined}
+                  onDoubleClick={() => openEdit(item)}
+                  title="Double-click to edit item; Ctrl+Q for QuickReport"
+                  className={`cursor-pointer ${item.isActive === false ? 'opacity-60' : ''}`}
                 >
                   <Td className="font-semibold text-navy">
                     <span title={item.description ?? undefined}>{item.name}</span>
@@ -569,7 +639,15 @@ function ItemsPageContent() {
                     )}
                   </Td>
                   <Td className="text-center">
-                    <div className="inline-flex gap-1">
+                    <div className="inline-flex gap-1" onDoubleClick={(e) => e.stopPropagation()}>
+                      <Link
+                        href={quickReportHref('item', item.id)}
+                        className="inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-navy/50 hover:text-electric hover:bg-navy/[.06] transition-colors"
+                        title="Item QuickReport (Ctrl+Q)"
+                        aria-label={`QuickReport for ${item.name}`}
+                      >
+                        <FileText className="h-4 w-4" />
+                      </Link>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -776,11 +854,8 @@ function ItemsPageContent() {
                 <Label htmlFor="item-sales-price">
                   {form.type === 'discount' ? 'Default Discount Amount' : 'Sales Price'}
                 </Label>
-                <Input
+                <AmountInput
                   id="item-sales-price"
-                  type="number"
-                  min="0"
-                  step="0.01"
                   value={form.salesPrice}
                   onChange={(e) => setField('salesPrice', e.target.value)}
                   placeholder="0.00"
@@ -788,11 +863,8 @@ function ItemsPageContent() {
               </div>
               <div>
                 <Label htmlFor="item-purchase-cost">Purchase Cost</Label>
-                <Input
+                <AmountInput
                   id="item-purchase-cost"
-                  type="number"
-                  min="0"
-                  step="0.01"
                   value={form.purchaseCost}
                   onChange={(e) => setField('purchaseCost', e.target.value)}
                   placeholder="0.00"
@@ -941,8 +1013,8 @@ function ItemsPageContent() {
                 </Select>
               </div>
               <div>
-                <Label htmlFor="item-uom">Unit of measure set</Label>
-                <Select id="item-uom" value={form.uomSetId} onChange={(e) => setField('uomSetId', e.target.value)}>
+                <Label htmlFor="item-uom-set">Unit of measure set</Label>
+                <Select id="item-uom-set" value={form.uomSetId} onChange={(e) => setField('uomSetId', e.target.value)}>
                   <option value="">Single unit</option>
                   {uomOptions.map((u) => (
                     <option key={u.id} value={u.id}>

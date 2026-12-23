@@ -544,6 +544,60 @@ const VENDOR_EXTRA_FIELDS: Array<[string, string]> = [
 // ---------------------------------------------------------------------------
 
 /**
+ * Quote-aware RFC-style TSV parser for QuickBooks IIF files.
+ * Handles fields wrapped in double quotes that contain embedded tabs, embedded newlines, or
+ * doubled quotes (`""`), while remaining O(N) over large exports.
+ */
+function parseIifTsvRecords(content: string): string[][] {
+  const src = content.replace(/^\uFEFF/, '');
+  const records: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  const len = src.length;
+
+  for (let i = 0; i < len; i++) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < len && src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === '\t') {
+      row.push(field);
+      field = '';
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && i + 1 < len && src[i + 1] === '\n') i++;
+      row.push(field);
+      field = '';
+      if (row.some((c) => c.trim() !== '')) records.push(row);
+      row = [];
+      continue;
+    }
+    field += ch;
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    if (row.some((c) => c.trim() !== '')) records.push(row);
+  }
+  return records;
+}
+
+/**
  * Parse an IIF file string. Header rows (starting with '!') declare the field names for the
  * row type that follows; data rows (same prefix without '!') carry the values.
  */
@@ -562,12 +616,7 @@ export function parseIIF(content: string): ParsedIIF {
     customFieldLabels: { customer: {}, vendor: {}, employee: {}, item: {} },
   };
 
-  const lines = content
-    .replace(/^﻿/, '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((l) => l.replace(/\s+$/, ''));
+  const records = parseIifTsvRecords(content);
 
   const headersByType = new Map<string, string[]>();
   let currentTxn: IIFTransaction | null = null;
@@ -588,29 +637,15 @@ export function parseIIF(content: string): ParsedIIF {
     raw: row,
   });
 
-  /**
-   * QuickBooks' own list export writes a group's members as INVITEM rows right after the group's
-   * row (one per member, named like the member's own row earlier in the file), closed by a row
-   * that is only ENDGRP, or ENDTAX for a sales tax group. Returns the index of that closing row,
-   * or -1 when the rows after `from` are not such a block: only INVITEM rows may stand between
-   * the group and its closing row, no header and no other kind of row. A file without closing
-   * rows (our own export, a hand-made file) is therefore read as it always was.
-   *
-   * A group is never a member of a group, so a GRP or STAX row among them also means this is not
-   * such a block: a group written without its closing row took the next group, and that group's
-   * members, as its own. `typeIndex` is where the INVITEM header has INVITEMTYPE.
-   */
   const noBlockBefore: Record<string, number> = {};
   const memberBlockEnd = (from: number, closer: 'ENDGRP' | 'ENDTAX', typeIndex: number): number => {
-    // An earlier search for this closing row already ran into something else further down.
     if (from < (noBlockBefore[closer] ?? -1)) return -1;
     let j = from + 1;
-    for (; j < lines.length; j++) {
-      const l = lines[j];
-      if (!l.trim()) continue;
-      if (l.startsWith('!')) break;
-      const cells = l.split('\t');
-      const first = cells[0].trim().toUpperCase();
+    for (; j < records.length; j++) {
+      const cells = records[j];
+      const first = (cells[0] ?? '').trim().toUpperCase();
+      if (!first) continue;
+      if (first.startsWith('!')) break;
       if (first === closer) return j;
       if (first !== 'INVITEM') break;
       const type = typeIndex > 0 ? (cells[typeIndex] ?? '').trim().toUpperCase() : '';
@@ -643,28 +678,25 @@ export function parseIIF(content: string): ParsedIIF {
   /** Items read from a group's member rows: kept only when the file has no other row for them. */
   const fromMemberRows = new Set<IIFItem>();
 
-  for (let lineNo = 0; lineNo < lines.length; lineNo++) {
-    const line = lines[lineNo];
-    if (!line.trim()) continue;
+  for (let lineNo = 0; lineNo < records.length; lineNo++) {
+    const cols = records[lineNo];
+    const firstCell = (cols[0] ?? '').trim();
+    if (!firstCell) continue;
 
-    if (line.startsWith('!')) {
-      const cols = line.slice(1).split('\t');
-      const sectionKey = cols[0].trim().toUpperCase();
-      headersByType.set(sectionKey, cols.map((c) => c.trim().toUpperCase()));
+    if (firstCell.startsWith('!')) {
+      const headerCols = [firstCell.slice(1), ...cols.slice(1)];
+      const sectionKey = headerCols[0].trim().toUpperCase();
+      headersByType.set(sectionKey, headerCols.map((c) => c.trim().toUpperCase()));
       continue;
     }
 
-    const cols = line.split('\t');
-    const rowType = cols[0]?.trim().toUpperCase();
+    const rowType = firstCell.toUpperCase();
 
     if (rowType === 'ENDTRNS') {
       if (currentTxn) result.transactions.push(currentTxn);
       currentTxn = null;
       continue;
     }
-    // The rows that close a group's members (see memberBlockEnd). One that was not taken with its
-    // group below says nothing by itself, and it is not a list: QuickBooks' "!ENDGRP" header made
-    // every ENDGRP row show in the import report as a section that is not supported yet.
     if (rowType === 'ENDGRP' || rowType === 'ENDTAX') continue;
 
     const headers = headersByType.get(rowType);
@@ -711,8 +743,7 @@ export function parseIIF(content: string): ParsedIIF {
           const end = closer ? memberBlockEnd(lineNo, closer, headers.indexOf('INVITEMTYPE')) : -1;
           if (end > lineNo) {
             for (let j = lineNo + 1; j < end; j++) {
-              if (!lines[j].trim()) continue;
-              const member = zipIIF(headers, lines[j].split('\t'));
+              const member = zipIIF(headers, records[j]);
               if (!member.NAME) continue;
               if (closer === 'ENDGRP') {
                 result.itemComponents.push({ parent: row.NAME, component: member.NAME, quantity: member.QNTY ?? member.QTY ?? '1' });
@@ -1708,12 +1739,15 @@ const typeListImporter = (kind: 'customer' | 'vendor'): ListImporter => async ({
     const segs = r.NAME.split(':').map((s) => s.trim()).filter(Boolean);
     let parentId: string | null = null;
     let path = '';
-    for (const seg of segs) {
+    for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+      const seg = segs[sIdx];
+      const isLeaf = sIdx === segs.length - 1;
       path = path ? `${path}:${seg}` : seg;
       let id = byPath.get(normPath(path));
       if (!id) {
         try {
-          const row = await createType(ctx, kind, { name: seg, parentId, isActive: !yes(r.HIDDEN) });
+          // Only apply HIDDEN to the leaf row itself, never to an auto-created ancestor parent.
+          const row = await createType(ctx, kind, { name: seg, parentId, isActive: isLeaf ? !yes(r.HIDDEN) : true });
           id = row.id;
           byPath.set(normPath(path), id);
           n++;
@@ -1740,7 +1774,10 @@ const salesRepImporter: ListImporter = async ({ ctx, counts }, rows) => {
     const name = opt(r.ASSOCIATEDNAME) ?? opt(r.NAME) ?? opt(r.INITIALS);
     if (!name || names.has(name.toLowerCase())) continue;
     try {
-      await createSalesRep(ctx, { name, commissionRate: 0 });
+      const created = await createSalesRep(ctx, { name, commissionRate: 0 });
+      if (yes(r.HIDDEN)) {
+        await ctx.db.update(salesReps).set({ isActive: false }).where(eq(salesReps.id, created.id));
+      }
       names.add(name.toLowerCase());
       n++;
     } catch (caught) {
@@ -1933,6 +1970,8 @@ export interface ImportIifOptions {
    * (dated today) counted it a second time.
    */
   postOpeningStock?: boolean;
+  /** Skip TRNS/SPL transaction blocks (import lists only). */
+  skipTransactions?: boolean;
 }
 
 /**
@@ -2087,7 +2126,7 @@ async function importIIFRows(
   await runListRegistry(env, parsed.lists, 'late');
 
   // ---- Transactions ----
-  let txns = parsed.transactions;
+  let txns = opts.skipTransactions ? [] : parsed.transactions;
   let redirectControl: { accountId: string } | undefined;
   // Worked out once, so the ledger and the open documents agree on what is already in the books.
   let prepared: IifPrepared | null = null;
@@ -2156,12 +2195,17 @@ async function importIifClasses(ctx: ServiceContext, counts: ImportCounts, rows:
     }
     let parentId: string | null = null;
     let path = '';
-    for (const seg of segs) {
+    for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+      const seg = segs[sIdx];
+      const isLeaf = sIdx === segs.length - 1;
       path = path ? `${path}:${seg}` : seg;
       let id = byPath.get(normPath(path));
       if (!id) {
         try {
           const row = await createClass(ctx, { name: seg, parentId });
+          if (isLeaf && cls.hidden) {
+            await ctx.db.update(classesTable).set({ isActive: false }).where(eq(classesTable.id, row.id));
+          }
           id = row.id;
           byPath.set(normPath(path), id);
           existing.push({ id, name: seg, parentId });
@@ -2335,6 +2379,8 @@ async function importIifCustomers(ctx: ServiceContext, counts: ImportCounts, row
         }
       }
       if (cust.hidden) patch.isActive = false;
+      const resaleNum = opt(cust.raw?.RESALENUM);
+      if (resaleNum) patch.resaleNumber = resaleNum.slice(0, 50);
       if (Object.keys(fields).length) patch.customFields = fields;
       if (Object.keys(patch).length) {
         await ctx.db.update(customersTable).set({ ...patch, updatedAt: new Date() }).where(eq(customersTable.id, row.id));
@@ -2347,12 +2393,27 @@ async function importIifCustomers(ctx: ServiceContext, counts: ImportCounts, row
         const key = `${parentId}|${leaf.toLowerCase()}`;
         if (!jobKeys.has(key)) {
           try {
+            const rawStatus = (cust.raw?.JOBSTATUS ?? '').trim().toLowerCase();
+            const jobStatus =
+              rawStatus === 'closed' || rawStatus === 'completed'
+                ? 'completed'
+                : rawStatus === 'not awarded' || rawStatus === 'cancelled' || rawStatus === 'canceled'
+                  ? 'cancelled'
+                  : rawStatus === 'pending' || rawStatus === 'on hold'
+                    ? 'on_hold'
+                    : 'in_progress';
             const job = await createJob(ctx, {
               customerId: parentId,
               name: leaf,
               startDate: parseIifDate(cust.raw?.JOBSTART) ?? null,
               endDate: parseIifDate(cust.raw?.JOBEND) ?? null,
             });
+            const jobPatch: Partial<typeof jobsTable.$inferInsert> = {};
+            if (jobStatus !== 'in_progress') jobPatch.status = jobStatus;
+            if (cust.hidden) jobPatch.isActive = false;
+            if (Object.keys(jobPatch).length) {
+              await ctx.db.update(jobsTable).set(jobPatch).where(eq(jobsTable.id, job.id));
+            }
             jobKeys.add(key);
             counts.jobs++;
             const jobTypeName = cust.raw?.JOBTYPE?.trim();
@@ -2381,6 +2442,11 @@ async function importIifCustomers(ctx: ServiceContext, counts: ImportCounts, row
 async function importIifVendors(ctx: ServiceContext, counts: ImportCounts, rows: IIFVendor[]) {
   const vtypes = await typeIdMap(ctx, 'vendor');
   const lists = await L.listIdMaps(ctx);
+  const existingVendors = await ctx.db
+    .select({ displayName: vendorsTable.displayName })
+    .from(vendorsTable)
+    .where(eq(vendorsTable.companyId, ctx.companyId));
+  const seenVendorNames = new Set(existingVendors.map((v) => v.displayName.trim().toLowerCase()));
   for (const vend of rows) {
     const displayName = vend.name.trim();
     if (!displayName) {
@@ -2388,11 +2454,7 @@ async function importIifVendors(ctx: ServiceContext, counts: ImportCounts, rows:
       counts.issues.push({ entity: 'vendor', name: '(blank)', reason: 'validation', message: 'Vendor row has no name.' });
       continue;
     }
-    const existing = await ctx.db
-      .select({ id: vendorsTable.id })
-      .from(vendorsTable)
-      .where(and(eq(vendorsTable.companyId, ctx.companyId), eq(vendorsTable.displayName, displayName)));
-    if (existing.length) {
+    if (seenVendorNames.has(displayName.toLowerCase())) {
       counts.skipped++;
       counts.issues.push({ entity: 'vendor', name: displayName, reason: 'duplicate', message: `Vendor "${displayName}" already exists.` });
       continue;
@@ -2418,6 +2480,7 @@ async function importIifVendors(ctx: ServiceContext, counts: ImportCounts, rows:
         taxId: vend.taxId ?? null,
         notes: vend.notes ?? null,
       });
+      seenVendorNames.add(displayName.toLowerCase());
       counts.vendors++;
       const patch: Partial<typeof vendorsTable.$inferInsert> = {};
       if (vend.vendorType) {
@@ -2429,6 +2492,10 @@ async function importIifVendors(ctx: ServiceContext, counts: ImportCounts, rows:
       if (vTermsId) {
         patch.termsId = vTermsId;
       }
+      const printAs = opt(vend.raw?.PRINTAS);
+      if (printAs) patch.printOnCheckAs = printAs.slice(0, 255);
+      const acctNum = opt(vend.raw?.ACCNUM) ?? opt(vend.raw?.ACCOUNTNUMBER);
+      if (acctNum) patch.accountNumber = acctNum.slice(0, 100);
       if (vend.hidden) patch.isActive = false;
       if (Object.keys(fields).length) patch.customFields = fields;
       if (Object.keys(patch).length) {
@@ -2876,6 +2943,11 @@ async function importIifItems(
   } = { obDate: new Date(), carriedAccountIds: new Set() },
 ) {
   const rates = await nameMap(ctx, taxRates);
+  const vendorRows = await ctx.db
+    .select({ id: vendorsTable.id, displayName: vendorsTable.displayName })
+    .from(vendorsTable)
+    .where(eq(vendorsTable.companyId, ctx.companyId));
+  const vendorByName = new Map(vendorRows.map((v) => [v.displayName.trim().toLowerCase(), v.id]));
   // Items this import created: only they get their components from the file (see below).
   const createdIds = new Set<string>();
   for (const item of rows) {
@@ -2901,7 +2973,10 @@ async function importIifItems(
       income = cogs = asset = undefined;
     }
     if (type === 'payment') income = cogs = asset = undefined;
-    if (type === 'sales_tax' && pct) salesPrice = toAmountString(pct);
+    if ((type === 'sales_tax' || type === 'discount') && pct) salesPrice = toAmountString(pct);
+    const preferredVendorId = item.preferredVendor
+      ? vendorByName.get(item.preferredVendor.trim().toLowerCase()) ?? null
+      : null;
     const created = await importItemRow(ctx, counts, lookup, {
       name: item.name,
       type,
@@ -2914,6 +2989,7 @@ async function importIifItems(
       taxable: item.taxable,
       inactive: item.hidden,
       reorderPoint: item.reorderPoint ? parseIifAmount(item.reorderPoint) : null,
+      preferredVendorId,
       opening: openingFromRow(item.quantityOnHand, item.totalValue, openingUnitCostOf(item.cost, purchaseCost), item.asOf, openingOpts.obDate),
       carriedAccountIds: openingOpts.carriedAccountIds,
       awaitedAccountIds: openingOpts.awaitedAccountIds,
@@ -3127,7 +3203,7 @@ export function openingFromRow(
   if (valueRaw?.trim()) {
     const v = parseIifAmount(valueRaw);
     if (v === null) return { error: `the total value "${valueRaw}" is not a number.` };
-    return { openingQuantity: qty, openingValue: v, openingAsOf: asOf };
+    return { openingQuantity: qty, openingValue: v, openingAsOf: asOf, allowValueRemainder: true };
   }
   if (unitCost != null && unitCost !== '') return { openingQuantity: qty, openingUnitCost: unitCost, openingAsOf: asOf };
   return { error: 'there is no total value and the item has no cost.' };
@@ -3150,6 +3226,7 @@ async function importItemRow(
     taxable?: boolean;
     inactive?: boolean;
     reorderPoint?: string | null;
+    preferredVendorId?: string | null;
     /** G1: opening quantity on hand / value / as-of (inventory items). */
     opening?: ImportedOpening;
     /** Inventory asset accounts whose balance the same import already carries (no double count). */
@@ -3305,6 +3382,7 @@ async function importItemRow(
     const patch: Partial<typeof itemsTable.$inferInsert> = {};
     if (input.inactive) patch.isActive = false;
     if (input.reorderPoint && input.type === 'inventory') patch.reorderPoint = input.reorderPoint;
+    if (input.preferredVendorId) patch.preferredVendorId = input.preferredVendorId;
     if (input.customFields && Object.keys(input.customFields).length) patch.customFields = input.customFields;
     if (Object.keys(patch).length) {
       await ctx.db.update(itemsTable).set({ ...patch, updatedAt: new Date() }).where(eq(itemsTable.id, row.id));
@@ -4452,6 +4530,11 @@ export async function importCustomersCSV(ctx: ServiceContext, content: string, m
 
 async function importVendorRows(ctx: ServiceContext, rows: Row[], mapping: CsvColumnMapping): Promise<ImportCounts> {
   const counts = emptyCounts();
+  const existingVendors = await ctx.db
+    .select({ displayName: vendorsTable.displayName })
+    .from(vendorsTable)
+    .where(eq(vendorsTable.companyId, ctx.companyId));
+  const seenVendors = new Set(existingVendors.map((v) => v.displayName.trim().toLowerCase()));
   for (const row of rows) {
     const displayName = mapping.displayName ? (row[mapping.displayName] ?? '').trim() : '';
     if (!displayName) {
@@ -4459,11 +4542,7 @@ async function importVendorRows(ctx: ServiceContext, rows: Row[], mapping: CsvCo
       counts.issues.push({ entity: 'vendor', name: '(blank)', reason: 'validation', message: 'Row has no display name value.' });
       continue;
     }
-    const existing = await ctx.db
-      .select({ id: vendorsTable.id })
-      .from(vendorsTable)
-      .where(and(eq(vendorsTable.companyId, ctx.companyId), eq(vendorsTable.displayName, displayName)));
-    if (existing.length) {
+    if (seenVendors.has(displayName.toLowerCase())) {
       counts.skipped++;
       counts.issues.push({ entity: 'vendor', name: displayName, reason: 'duplicate', message: `Vendor "${displayName}" already exists.` });
       continue;
@@ -4481,11 +4560,12 @@ async function importVendorRows(ctx: ServiceContext, rows: Row[], mapping: CsvCo
         companyName: mapping.companyName ? (row[mapping.companyName] || null) : null,
         email: mapping.email ? (row[mapping.email] || null) : null,
         phone: mapping.phone ? (row[mapping.phone] || null) : null,
-        address: street || city ? { street, city, state, zip, country } : null,
+        address: street || city || state || zip || country ? { street, city, state, zip, country } : null,
         notes: mapping.notes ? (row[mapping.notes] || null) : null,
         ...(terms ? { terms } : {}),
         ...(is1099 ? { is1099: yes(is1099) } : {}),
       });
+      seenVendors.add(displayName.toLowerCase());
       counts.vendors++;
     } catch (caught) {
       const err = importRowError(caught) ?? caught;
@@ -4615,13 +4695,13 @@ const DEFAULT_CSV_SUBTYPE: Record<string, string> = {
 };
 
 /** Resolve a CSV type/subtype pair: native enum values pass through, QB names map via the IIF table. */
-function resolveCsvAccountType(rawType: string, rawSubtype: string): { type: string; subtype: string } {
+function resolveCsvAccountType(rawType: string, rawSubtype: string, name?: string): { type: string; subtype: string } {
   const t = rawType.trim().toLowerCase();
   if (OUR_ACCOUNT_TYPES.has(t)) {
     const subtype = rawSubtype.trim().toLowerCase().replace(/[\s-]+/g, '_');
     return { type: t, subtype: subtype || DEFAULT_CSV_SUBTYPE[t] };
   }
-  return mapIifType(rawType);
+  return mapIifType(rawType, name);
 }
 
 async function importAccountRows(
@@ -4632,17 +4712,48 @@ async function importAccountRows(
 ): Promise<ImportCounts> {
   const counts = emptyCounts();
   const col = (key: keyof AccountsCsvMapping, row: Row): string => (mapping[key] ? (row[mapping[key]!] ?? '').trim() : '');
-  // Shallow rows first so "Parent:Sub" names (or a Parent column) find their parent.
-  const ordered = [...rows].sort((a, b) => col('name', a).split(':').length - col('name', b).split(':').length);
+  // Topological order: rows without a Parent column come first, then rows whose parent appears in
+  // the batch (by code or name), then by colon path depth.
+  const rowKeys = new Set<string>();
+  for (const r of rows) {
+    const nm = col('name', r).toLowerCase();
+    const cd = col('code', r).toLowerCase();
+    if (nm) rowKeys.add(nm);
+    if (cd) rowKeys.add(cd);
+  }
+  const ordered: Row[] = [];
+  const pending = [...rows].sort((a, b) => col('name', a).split(':').length - col('name', b).split(':').length);
+  const placed = new Set<string>();
+  let progress = true;
+  while (pending.length && progress) {
+    progress = false;
+    for (let i = 0; i < pending.length; ) {
+      const r = pending[i];
+      const pRef = col('parent', r).toLowerCase();
+      if (!pRef || !rowKeys.has(pRef) || placed.has(pRef)) {
+        ordered.push(r);
+        const nm = col('name', r).toLowerCase();
+        const cd = col('code', r).toLowerCase();
+        if (nm) placed.add(nm);
+        if (cd) placed.add(cd);
+        pending.splice(i, 1);
+        progress = true;
+      } else {
+        i++;
+      }
+    }
+  }
+  ordered.push(...pending);
   // Replace the starter chart (lib/services/qbStarterChart.ts), as the IIF chart import does.
   const chartRows = opts.replaceStarterChart
     ? ordered
         .filter((r) => col('name', r))
         .map((r) => {
-          const t = resolveCsvAccountType(col('type', r), col('subtype', r));
+          const fullName = col('name', r);
+          const t = resolveCsvAccountType(col('type', r), col('subtype', r), fullName);
           const parent = col('parent', r);
           return {
-            name: parent ? `${parent}:${col('name', r)}` : col('name', r),
+            name: parent ? `${parent}:${fullName}` : fullName,
             accntType: iifTypeFor(t.type, t.subtype),
             number: col('code', r) || undefined,
           };
@@ -4660,13 +4771,22 @@ async function importAccountRows(
     const segs = fullName.split(':').map((s) => s.trim()).filter(Boolean);
     const name = segs[segs.length - 1];
     const parentRef = col('parent', row) || (segs.length > 1 ? segs.slice(0, -1).join(':') : '');
+    const { type, subtype } = resolveCsvAccountType(col('type', row), col('subtype', row), fullName);
     let parentId: string | null = null;
     if (parentRef) {
       const p = resolveAccount(lookup, parentRef);
-      if (p) parentId = p.id;
-      else counts.issues.push({ entity: 'account', name: fullName, reason: 'unmatched-account', message: `Parent "${parentRef}" was not found — imported at the top level.` });
+      if (p && p.type === type) parentId = p.id;
+      else if (p) {
+        counts.issues.push({
+          entity: 'account',
+          name: fullName,
+          reason: 'validation',
+          message: `Parent "${parentRef}" is type ${p.type} (cannot parent a ${type} account) — imported at the top level.`,
+        });
+      } else {
+        counts.issues.push({ entity: 'account', name: fullName, reason: 'unmatched-account', message: `Parent "${parentRef}" was not found — imported at the top level.` });
+      }
     }
-    const { type, subtype } = resolveCsvAccountType(col('type', row), col('subtype', row));
     // Without a number column: already in the chart under this full name (any case)? Matching by
     // the leaf-derived code duplicated "Office Supplies" / "Checking" of a new company and dropped
     // "Office:Telephone" as a copy of "Utilities:Telephone".

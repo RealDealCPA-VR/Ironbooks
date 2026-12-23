@@ -2214,7 +2214,7 @@ function PaymentsPageContent() {
             </thead>
             <tbody>
               {payments.map((p) => (
-                <Tr key={p.id} className={p.voidedAt ? 'opacity-50' : undefined}>
+                <Tr key={p.id} data-source-ref={`payment:${p.id}`} className={p.voidedAt ? 'opacity-50' : undefined}>
                   <Td className="whitespace-nowrap text-navy/70">{formatDate(p.date)}</Td>
                   <Td className="font-medium text-navy">{nameOf(p)}</Td>
                   <Td>

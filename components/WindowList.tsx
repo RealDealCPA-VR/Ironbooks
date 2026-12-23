@@ -26,6 +26,8 @@ const STORAGE_KEY = 'ironbooks.openWindows';
 
 /** Window > Open Window List (desktop menu) and the Window keys' list. */
 export const OPEN_WINDOW_LIST_EVENT = 'ironbooks:open-window-list';
+/** Dispatched whenever the open-windows list in sessionStorage changes (for the sidebar). */
+export const OPEN_WINDOWS_CHANGED_EVENT = 'ironbooks:open-windows-changed';
 /** Window > Close Window / Next Window / Previous Window from the desktop menu: detail { action }. */
 export const WINDOW_COMMAND_EVENT = 'ironbooks:window-command';
 export type WindowCommand = 'close' | 'next' | 'prev';
@@ -42,16 +44,20 @@ export function windowLabelFor(pathname: string): string | null {
   return best?.label ?? null;
 }
 
-function readList(): OpenWindow[] {
+export function readOpenWindows(): OpenWindow[] {
   try {
     return parseWindowList(window.sessionStorage.getItem(STORAGE_KEY));
   } catch {
     return [];
   }
 }
+function readList(): OpenWindow[] {
+  return readOpenWindows();
+}
 function writeList(list: OpenWindow[]) {
   try {
     window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    window.dispatchEvent(new Event(OPEN_WINDOWS_CHANGED_EVENT));
   } catch {
     /* storage unavailable: the list lives for this page only */
   }

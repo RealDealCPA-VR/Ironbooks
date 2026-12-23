@@ -36,6 +36,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { CheckCircle, CreditCard, ExternalLink, Inbox, Link2, Plus, SlidersHorizontal, Sparkles, Split, Trash2 } from 'lucide-react';
 import {
+  AmountInput,
   Badge,
   Button,
   Card,
@@ -88,6 +89,8 @@ interface BankTransaction {
   date: string;
   description: string | null;
   payee: string | null;
+  checkNumber?: string | null;
+  trnType?: string | null;
   amount: string;
   matched: boolean;
   matchedEntryId: string | null;
@@ -272,9 +275,10 @@ export default function BankReviewPage() {
   const [classList, setClassList] = useState<ClassRow[]>([]);
   const [vendorsList, setVendorsList] = useState<VendorRow[]>([]);
   const [otherNamesList, setOtherNamesList] = useState<OtherNameRow[]>([]);
-  // Optional per-row payee link ("vendor:<id>" | "other:<id>") and memo override.
+  // Optional per-row payee link ("vendor:<id>" | "other:<id>"), memo override, and check/ref #.
   const [rowPayeeRef, setRowPayeeRef] = useState<Record<string, string>>({});
   const [rowMemo, setRowMemo] = useState<Record<string, string>>({});
+  const [rowReference, setRowReference] = useState<Record<string, string>>({});
   // Split modal state for splitting a bank feed line across multiple accounts.
   const [splitTxn, setSplitTxn] = useState<BankTransaction | null>(null);
   const [splitLinesDraft, setSplitLinesDraft] = useState<ManualSplitDraftLine[]>([]);
@@ -562,12 +566,14 @@ export default function BankReviewPage() {
     const classId = rowClassId[txn.id] || null;
     const entity = parsePayeeRef(rowPayeeRef[txn.id]);
     const typedMemo = rowMemo[txn.id]?.trim() || null;
+    const typedRef = (rowReference[txn.id] ?? txn.checkNumber ?? '').trim() || null;
     withBusy(txn.id, async () => {
       const res = await api.post<{ transaction?: BankTransaction; ruleOffer: RuleOffer | null; learnedRule?: LearnedRule | null }>('/api/bank-transactions/categorize', {
         bankTransactionId: txn.id,
         accountId,
         ...entity,
         ...(classId ? { classId } : {}),
+        ...(typedRef ? { reference: typedRef } : {}),
         // bankrules: keep the suggestion's payee / memo / split when the user kept its account.
         ...(!entity.vendorId && !entity.otherNameId && keepsSuggestion && sg.payee ? { payee: sg.payee } : {}),
         ...(typedMemo ? { memo: typedMemo } : keepsSuggestion && sg.memo ? { memo: sg.memo } : {}),
@@ -632,11 +638,13 @@ export default function BankReviewPage() {
       return;
     }
     const entity = parsePayeeRef(splitPayeeRef);
+    const splitRef = (rowReference[splitTxn.id] ?? splitTxn.checkNumber ?? '').trim() || null;
     setSplitSubmitting(true);
     try {
       const res = await api.post<{ transaction?: BankTransaction }>('/api/bank-transactions/categorize', {
         bankTransactionId: splitTxn.id,
         ...entity,
+        ...(splitRef ? { reference: splitRef } : {}),
         ...(splitMemo.trim() ? { memo: splitMemo.trim() } : {}),
         splitLines: cleaned.map((l) => ({
           accountId: l.accountId,
@@ -1133,6 +1141,15 @@ export default function BankReviewPage() {
               value={rowMemo[txn.id] ?? ''}
               onChange={(e) => setRowMemo((prev) => ({ ...prev, [txn.id]: e.target.value }))}
             />
+            {(Number(txn.amount) < 0 || Boolean(txn.checkNumber)) && (
+              <Input
+                aria-label={`Check or Ref # for ${txn.payee || txn.description || 'transaction'}`}
+                className="w-24 font-mono text-xs"
+                placeholder="Chk / Ref #"
+                value={rowReference[txn.id] ?? txn.checkNumber ?? ''}
+                onChange={(e) => setRowReference((prev) => ({ ...prev, [txn.id]: e.target.value }))}
+              />
+            )}
             {classList.length > 0 && (classOn || !!rowClassId[txn.id]) && (
               <Select
                 aria-label="Class"
@@ -1413,6 +1430,7 @@ export default function BankReviewPage() {
                   setRowClassId({});
                   setRowPayeeRef({});
                   setRowMemo({});
+                  setRowReference({});
                   setSelected(new Set());
                   setBulkFailures([]);
                 }}
@@ -1423,8 +1441,12 @@ export default function BankReviewPage() {
                 {bankAccounts.map((ba) => (
                   <option key={ba.id} value={ba.id}>
                     {ba.bankName}
-                    {ba.accountNumber ? ` (…${ba.accountNumber})` : ''} — {ba.glAccountCode}{' '}
-                    {ba.glAccountName}
+                    {ba.accountNumber
+                      ? ba.accountNumber.includes('•') || ba.accountNumber.startsWith('…')
+                        ? ` (${ba.accountNumber})`
+                        : ` (…${ba.accountNumber})`
+                      : ''}{' '}
+                    — {ba.glAccountCode} {ba.glAccountName}
                   </option>
                 ))}
               </Select>
@@ -1640,10 +1662,15 @@ export default function BankReviewPage() {
 
                     {/* Description */}
                     <Td>
-                      <div className="text-sm font-medium">
-                        {txn.payee || txn.description || '—'}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-medium">
+                          {txn.payee || txn.description || '—'}
+                        </span>
+                        {txn.checkNumber && (
+                          <Badge tone="neutral">Chk #{txn.checkNumber}</Badge>
+                        )}
                       </div>
-                      {txn.payee && txn.description && (
+                      {txn.payee && txn.description && txn.description !== txn.payee && (
                         <div className="text-xs text-navy/50">{txn.description}</div>
                       )}
                     </Td>
@@ -1774,11 +1801,8 @@ export default function BankReviewPage() {
                       />
                     </div>
                     <div className="col-span-2">
-                      <Input
+                      <AmountInput
                         aria-label={`Split line ${idx + 1} amount`}
-                        type="number"
-                        step="0.01"
-                        min="0.01"
                         placeholder="0.00"
                         value={line.amount}
                         onChange={(e) =>

@@ -303,7 +303,9 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // not File Utilities, which a Bookkeeper or the Banking role does not have (review round 5).
   '/api/import': r('banking', 'POST'),
   '/api/import/csv-preview': r('banking', 'POST'),
+  '/api/import/ofx-preview': r('banking', 'POST'),
   '/api/import/history': r('banking', 'GET'),
+  '/api/import/history/[id]': r('banking', 'DELETE'),
   '/api/import/extract': r('banking', 'POST'),
   '/api/import/statement-assist': r('banking', 'POST'),
   '/api/import/qb': r('file_utilities', 'POST'),
@@ -357,6 +359,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/receipts/[id]': r('lists', 'GET DELETE'),
   '/api/receipts/[id]/extract': r('lists', 'POST:create'),
   '/api/receipts/[id]/save': kind('member', 'POST'),
+  '/api/receipts/[id]/attach': kind('member', 'POST'),
+  '/api/receipts/reread-failed': r('lists', 'POST:create'),
   '/api/receipts/settings': { ...r('lists', 'GET'), ...r('company', 'PUT:modify') },
   '/api/receipts/upload-links': r('lists', 'GET POST'),
   '/api/receipts/upload-links/[id]': r('lists', 'DELETE:create'),

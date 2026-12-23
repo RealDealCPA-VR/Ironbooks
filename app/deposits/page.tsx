@@ -1,9 +1,10 @@
 'use client';
 
-import { Suspense, useEffect, useState, useCallback, useMemo } from 'react';
+import { Suspense, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
-import { Landmark, Lock, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
+import { ArrowLeft, BookOpen, Landmark, Lock, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Badge,
@@ -28,6 +29,8 @@ import {
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
+import { registerReturnHref } from '@/lib/returnNav';
+import { useReturnTarget } from '@/lib/useReturnTarget';
 import { usePrefill } from '@/lib/commands/usePrefill';
 import MemorizeButton from '@/components/MemorizeButton';
 import { Money, formatCurrency } from '@/lib/money';
@@ -124,6 +127,9 @@ function MakeDepositModal({
   nav = null,
   prefill = null,
 }: MakeDepositModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   // While editing, the items already on the deposit are selectable alongside the free ones.
   const allItems = editing
     ? [...editing.items, ...freeItems.filter((f) => !editing.items.some((i) => i.id === f.id))]
@@ -342,12 +348,17 @@ function MakeDepositModal({
       fixer.clear();
       onCreated();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleSubmit() {
+  async function handleSubmit(returnAfter = false) {
+    returnAfterSaveRef.current = returnAfter;
     setShowErrors(true);
     const errs = validateForm();
     if (hasErrors(errs)) {
@@ -438,12 +449,26 @@ function MakeDepositModal({
               <Printer className="h-4 w-4" /> Print Summary
             </Button>
           )}
+          {editing && !returnTarget && depositAccountId && (
+            <Button
+              variant="ghost"
+              type="button"
+              data-nav-ignore
+              onClick={() => {
+                onClose();
+                router.push(registerReturnHref(depositAccountId));
+              }}
+              title="Open this bank account's register"
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" /> View Register
+            </Button>
+          )}
           <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
           <SaveAndNewButton disabled={saving || reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))} />
           <Button
-            onClick={handleSubmit}
+            onClick={() => void handleSubmit(false)}
             loading={saving}
             disabled={reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))}
             title={
@@ -454,6 +479,23 @@ function MakeDepositModal({
           >
             Save &amp; Close
           </Button>
+          {returnTarget && (
+            <Button
+              type="button"
+              variant="secondary"
+              data-nav-ignore
+              onClick={() => void handleSubmit(true)}
+              loading={saving}
+              disabled={reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))}
+              title={
+                reconciledAmountMismatch && editing?.reconciled
+                  ? `Net deposit must match the reconciled amount (${money(editing.reconciled.reconciledAmount)}).`
+                  : undefined
+              }
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {returnTarget.saveLabel}
+            </Button>
+          )}
         </>
       }
     >
@@ -1025,7 +1067,7 @@ function DepositsPageContent() {
             </thead>
             <tbody>
               {deposits.map((dep) => (
-                <Tr key={dep.id} className={dep.voidedAt ? 'opacity-60' : undefined}>
+                <Tr key={dep.id} data-source-ref={`deposit:${dep.id}`} className={dep.voidedAt ? 'opacity-60' : undefined}>
                   <Td className="text-navy/70">{formatDate(dep.date)}</Td>
                   <Td className="font-medium text-navy">
                     {dep.accountCode ? (

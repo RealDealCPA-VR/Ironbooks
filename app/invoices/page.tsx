@@ -2507,6 +2507,7 @@ function InvoicesPageContent() {
                 <Tr
                   key={inv.id}
                   id={`invoice-row-${inv.id}`}
+                  data-source-ref={`invoice:${inv.id}`}
                   className={inv.id === focusedId ? 'bg-electric/10' : undefined}
                 >
                   <Td className="font-semibold text-navy">

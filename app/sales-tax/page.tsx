@@ -13,6 +13,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Printer, Receipt } from 'lucide-react';
 import {
+  AmountInput,
   Badge,
   Button,
   Card,
@@ -367,11 +368,8 @@ export default function PaySalesTaxPage() {
                         </Td>
                         <Td numeric>
                           {r.agencyId && on ? (
-                            <Input
+                            <AmountInput
                               aria-label={`Amount to pay ${r.agencyName ?? ''}`}
-                              type="number"
-                              min="0.01"
-                              step="0.01"
                               className="w-32 text-right"
                               value={picked[r.agencyId]}
                               onChange={(e) => setPicked((p) => ({ ...p, [r.agencyId!]: e.target.value }))}

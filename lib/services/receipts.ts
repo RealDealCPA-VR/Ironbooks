@@ -42,6 +42,7 @@ import {
   accounts,
   attachments,
   bankAccounts,
+  bankTransactions,
   bills,
   companies,
   expenses,
@@ -67,7 +68,7 @@ import {
 } from '@/lib/receipts/files';
 import { parseReceiptText, receiptLines, type ParsedReceipt } from '@/lib/receipts/parse';
 import { getOcrEngine } from '@/lib/receipts/ocr';
-import { readPdfReceipt } from '@/lib/receipts/pdfText';
+import { readPdfDocument } from '@/lib/receipts/pdfText';
 import {
   type ServiceContext,
   ServiceError,
@@ -107,12 +108,17 @@ export interface ReceiptView {
   message: string | null;
   vendorName: string | null;
   date: string | null;
+  dueDate: string | null;
   total: string | null;
   subtotal: string | null;
   tax: string | null;
+  tip: string | null;
+  currency: string | null;
+  paymentMethod: string | null;
   cardLast4: string | null;
   cardBrand: string | null;
   reference: string | null;
+  contentHash: string | null;
   confidence: Record<string, number> | null;
   rawText: string | null;
   txnType: string | null;
@@ -122,8 +128,14 @@ export interface ReceiptView {
   updatedAt: Date;
 }
 
+/** In-flight receipt IDs currently executing OCR/vision in this server process. */
+const inFlightExtracts = new Set<string>();
+
 /** A processing claim older than this is considered abandoned (server restarted mid-read). */
 const STALE_PROCESSING_MS = 3 * 60 * 1000;
+/** Receipt PDF page limits. */
+const RECEIPT_MAX_PDF_PAGES = 5;
+const RECEIPT_MAX_SCANNED_PAGES = 3;
 /** Text kept for the review screen. */
 const MAX_RAW_TEXT = 20_000;
 
@@ -339,12 +351,17 @@ function toView(r: { scan: typeof receiptScans.$inferSelect; filename: string; m
     message: s.message,
     vendorName: s.vendorName,
     date: s.receiptDate,
+    dueDate: s.dueDate ?? null,
     total: s.total,
     subtotal: s.subtotal,
     tax: s.tax,
+    tip: s.tip ?? null,
+    currency: s.currency ?? null,
+    paymentMethod: s.paymentMethod ?? null,
     cardLast4: s.cardLast4,
     cardBrand: s.cardBrand,
     reference: s.reference,
+    contentHash: s.contentHash ?? null,
     confidence: s.confidence ?? null,
     rawText: s.rawText,
     txnType: s.txnType,
@@ -431,6 +448,14 @@ export async function uploadReceipt(ctx: ServiceContext, input: UploadReceiptInp
     fileError(err);
   }
   const source = input.source === 'phone' ? 'phone' : 'desktop';
+  const contentHash = createHash('sha256').update(input.bytes).digest('hex');
+  const [exactDup] = await ctx.db
+    .select({ id: receiptScans.id, filename: attachments.filename })
+    .from(receiptScans)
+    .innerJoin(attachments, eq(attachments.id, receiptScans.attachmentId))
+    .where(and(eq(receiptScans.companyId, ctx.companyId), eq(receiptScans.contentHash, contentHash)))
+    .limit(1);
+
   const id = await inTransaction(ctx, async (tx) => {
     const att = await saveAttachment(tx, {
       filename: checked.filename,
@@ -438,15 +463,17 @@ export async function uploadReceipt(ctx: ServiceContext, input: UploadReceiptInp
       base64: Buffer.from(input.bytes).toString('base64'),
       description: source === 'phone' ? 'Receipt (sent from a phone)' : 'Receipt',
     });
+    const dupNote = exactDup ? `Note: this exact file appears to have been uploaded already (${exactDup.filename}).` : null;
     const [scan] = await tx.db
       .insert(receiptScans)
       .values({
         companyId: tx.companyId,
         attachmentId: att.id,
         source,
+        contentHash,
         status: isReadableKind(checked.kind) ? 'pending' : 'ready',
         method: isReadableKind(checked.kind) ? null : 'none',
-        message: isReadableKind(checked.kind) ? null : HEIC_MESSAGE,
+        message: isReadableKind(checked.kind) ? dupNote : dupNote ? `${dupNote} ${HEIC_MESSAGE}` : HEIC_MESSAGE,
         createdBy: tx.userId,
       })
       .returning({ id: receiptScans.id });
@@ -501,11 +528,19 @@ async function readWithVision(ctx: ServiceContext, image: Buffer, settings: Rece
   if (!visionCandidates(stored).length) return null; // removed, disabled or not local any more
   const providers = buildProviders(stored, ctx).filter((p) => p.locality === 'local');
   if (!providers.length) return null;
+  const providerTimeouts: Record<string, number | null | undefined> = {};
+  const providerLabels: Record<string, string | null | undefined> = {};
+  for (const p of stored) {
+    providerTimeouts[p.id] = p.timeoutMs;
+    providerLabels[p.id] = p.label;
+  }
   // A dedicated router: local providers only, cloud off — the image can't be redacted.
   const router = new AiRouter({
     providers,
     cloudEnabled: false,
     taskPolicies: { categorize: 'local-only' },
+    providerTimeouts,
+    providerLabels,
     retries: 0,
   });
   const message = {
@@ -572,17 +607,56 @@ export async function readReceiptText(
   };
 
   if (kind === 'pdf') {
-    let content;
+    let doc;
     try {
-      content = await readPdfReceipt(bytes);
+      doc = await readPdfDocument(bytes, {
+        maxPages: RECEIPT_MAX_PDF_PAGES,
+        maxScannedPages: RECEIPT_MAX_SCANNED_PAGES,
+      });
     } catch {
       return { text: '', method: 'none', message: 'This PDF could not be opened. Type the details below.' };
     }
-    if (content.text.replace(/\s/g, '').length >= 20) return { text: content.text, method: 'pdf-text', message: null };
-    if (!content.scans.length) {
-      return { text: content.text, method: 'none', message: 'No text was found in this PDF. Type the details below.' };
+    // Page-by-page extraction: a scanned page always runs OCR/vision even if page 1 is a typed
+    // email cover note or every page carries a >=20-char scanner stamp.
+    const pageTexts: string[] = [];
+    const scannedImages: Buffer[] = [];
+    for (const pg of doc.pageList) {
+      const textChunk = pg.lines.map((l) => l.text).join('\n').trim();
+      if (pg.scan && pg.scan.length > 0) {
+        scannedImages.push(...pg.scan);
+        if (textChunk) pageTexts.push(textChunk);
+      } else if (textChunk) {
+        pageTexts.push(textChunk);
+      }
     }
-    return viaImages(content.scans, true);
+    const extraNotes: string[] = [];
+    if (doc.pages > RECEIPT_MAX_PDF_PAGES) {
+      extraNotes.push(`Only the first ${RECEIPT_MAX_PDF_PAGES} of ${doc.pages} pages were read.`);
+    }
+    if (doc.truncatedScans) {
+      extraNotes.push(`Only the first ${RECEIPT_MAX_SCANNED_PAGES} scanned pages were read with OCR.`);
+    }
+    if (scannedImages.length > 0) {
+      const imgRes = await viaImages(scannedImages, true);
+      const combined = [...pageTexts, imgRes.text].filter((s) => s.trim()).join('\n');
+      const msgParts = [imgRes.message, ...extraNotes].filter(Boolean);
+      if (imgRes.method !== 'none' && combined.trim()) {
+        return { text: combined, method: imgRes.method, message: extraNotes.length ? extraNotes.join(' ') : null };
+      }
+      if (pageTexts.length > 0) {
+        return {
+          text: pageTexts.join('\n'),
+          method: 'pdf-text',
+          message: msgParts.length ? msgParts.join(' ') : null,
+        };
+      }
+      return { text: '', method: 'none', message: msgParts.join(' ') || 'No text was found in this PDF. Type the details below.' };
+    }
+    const plain = pageTexts.join('\n');
+    if (plain.replace(/\s/g, '').length > 0) {
+      return { text: plain, method: 'pdf-text', message: extraNotes.length ? extraNotes.join(' ') : null };
+    }
+    return { text: '', method: 'none', message: 'No text was found in this PDF. Type the details below.' };
   }
   if (kind === 'heic') return { text: '', method: 'none', message: HEIC_MESSAGE };
   return viaImages([bytes], false);
@@ -601,6 +675,9 @@ export async function extractReceipt(
   requirePermission(ctx, 'lists.doc_center', 'create');
   const current = await loadView(ctx, id);
   if (current.status === 'saved') return shownView(ctx, current);
+  // If this server process is already running OCR/vision for this receipt (e.g. a batch queued >3m),
+  // never reclaim and run a duplicate OCR job.
+  if (inFlightExtracts.has(id)) return shownView(ctx, current);
   if (opts.force && opts.version !== undefined && opts.version !== current.version) {
     throw new ServiceError('CONFLICT', 'This receipt was changed by someone else. Reload it and try again.', { stale: true });
   }
@@ -622,22 +699,29 @@ export async function extractReceipt(
     .returning({ id: receiptScans.id, attachmentId: receiptScans.attachmentId });
   if (!claimed) return shownView(ctx, await loadView(ctx, id));
 
+  inFlightExtracts.add(id);
   let result: ReadResult;
   let parsed: ParsedReceipt | null = null;
   try {
     const file = await getAttachmentFile(ctx, claimed.attachmentId);
     const kind = sniffReceiptKind(file.buffer);
     const settings = await getReceiptSettings(ctx);
+    // Refresh claim timestamp right before OCR starts.
+    await ctx.db
+      .update(receiptScans)
+      .set({ processingStartedAt: new Date() })
+      .where(and(eq(receiptScans.id, id), eq(receiptScans.companyId, ctx.companyId), eq(receiptScans.status, 'processing')));
     result = kind
       ? await readReceiptText(ctx, file.buffer, kind, settings)
       : { text: '', method: 'none', message: 'This file is not a photo or PDF.' };
     parsed = result.text.trim() ? parseReceiptText(result.text, { dateOrder: settings.dateOrder }) : null;
   } catch (err) {
     result = { text: '', method: 'none', message: `The receipt could not be read (${err instanceof Error ? err.message : String(err)}). Type the details below.` };
+  } finally {
+    inFlightExtracts.delete(id);
   }
   // An amount the books can't hold (numeric(15,2): an OCR misread of a long number) failed this
-  // update in the database — the read errored, the receipt stayed "being read", and every retry
-  // failed the same way. Leave such an amount blank for the person to type.
+  // update in the database — leave such an amount blank AND zero its confidence.
   if (parsed) {
     const fits = (v: string | null) => {
       if (v == null) return null;
@@ -647,7 +731,22 @@ export async function extractReceipt(
         return null;
       }
     };
-    parsed = { ...parsed, total: fits(parsed.total), subtotal: fits(parsed.subtotal), tax: fits(parsed.tax) };
+    const nextTotal = fits(parsed.total);
+    const nextSub = fits(parsed.subtotal);
+    const nextTax = fits(parsed.tax);
+    const nextTip = fits(parsed.tip);
+    parsed = {
+      ...parsed,
+      total: nextTotal,
+      subtotal: nextSub,
+      tax: nextTax,
+      tip: nextTip,
+      confidence: {
+        ...parsed.confidence,
+        total: nextTotal ? parsed.confidence.total : 0,
+        tax: nextTax ? parsed.confidence.tax : 0,
+      },
+    };
   }
   const nothing = !parsed || (!parsed.total && !parsed.vendorName && !parsed.date);
   await ctx.db
@@ -658,9 +757,13 @@ export async function extractReceipt(
       message: result.message ?? (nothing ? 'Nothing useful could be read from this receipt. Type the details below.' : null),
       vendorName: parsed?.vendorName?.slice(0, 255) ?? null,
       receiptDate: parsed?.date ?? null,
+      dueDate: parsed?.dueDate ?? null,
       total: parsed?.total ?? null,
       subtotal: parsed?.subtotal ?? null,
       tax: parsed?.tax ?? null,
+      tip: parsed?.tip ?? null,
+      currency: parsed?.currency?.slice(0, 10) ?? null,
+      paymentMethod: parsed?.paymentMethod?.slice(0, 40) ?? null,
       cardLast4: parsed?.cardLast4 ?? null,
       cardBrand: parsed?.cardBrand ?? null,
       reference: parsed?.reference?.slice(0, 60) ?? null,
@@ -672,6 +775,18 @@ export async function extractReceipt(
     })
     .where(and(eq(receiptScans.id, id), eq(receiptScans.companyId, ctx.companyId), eq(receiptScans.status, 'processing')));
   return shownView(ctx, await loadView(ctx, id));
+}
+
+/** Re-queue all failed receipts for OCR/vision extraction in one click. */
+export async function rereadFailedReceipts(ctx: ServiceContext): Promise<{ queued: number }> {
+  assertWrite(ctx);
+  requirePermission(ctx, 'lists.doc_center', 'create');
+  const updated = await ctx.db
+    .update(receiptScans)
+    .set({ status: 'pending', message: null, processingStartedAt: null, updatedAt: new Date() })
+    .where(and(eq(receiptScans.companyId, ctx.companyId), eq(receiptScans.status, 'failed')))
+    .returning({ id: receiptScans.id });
+  return { queued: updated.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -750,11 +865,18 @@ export interface ReceiptSuggestions {
   /** The kind of transaction that fits best. */
   kind: ReceiptTxnKind;
   /**
-   * Expenses / bills already in the books for the same amount within 3 days of the receipt (the
-   * card charge added from the bank feed, or the same receipt sent twice): saving would book the
-   * purchase twice.
+   * Expenses / bills already in the books, other open receipts, or unreviewed bank-feed lines
+   * for the same amount within 3 days (or exact file hash match).
    */
-  possibleDuplicates: Array<{ txnType: 'expense' | 'bill'; txnId: string; date: string; amount: string; payee: string | null }>;
+  possibleDuplicates: Array<{
+    txnType: 'expense' | 'bill' | 'receipt' | 'bank_transaction';
+    txnId: string;
+    date: string;
+    amount: string;
+    payee: string | null;
+    bankAccountId?: string;
+    exactFile?: boolean;
+  }>;
 }
 
 /** True when the record a file is filed to is a voided expense / bill (its receipt may be booked again). */
@@ -770,37 +892,134 @@ async function isVoidedTxn(ctx: ServiceContext, entityType: string | null, entit
   return false;
 }
 
-/** Non-void expenses and bills for `total` dated within 3 days of `date` (see possibleDuplicates). */
+/** Non-void expenses, bills, open receipts, and unreviewed bank feed lines matching this receipt. */
 async function possibleDuplicates(
   ctx: ServiceContext,
   total: string | null,
   date: string | null,
+  self?: { id: string; contentHash: string | null },
 ): Promise<ReceiptSuggestions['possibleDuplicates']> {
-  if (!total || !date || !/^\d{4}-\d{2}-\d{2}/.test(date)) return [];
+  const out: ReceiptSuggestions['possibleDuplicates'] = [];
+  const seeExpenses = !ctx.access || canActivity(ctx.access, 'banking.write_checks', 'view');
+  const seeBills = !ctx.access || canActivity(ctx.access, 'vendors.bills', 'view');
+  const seeBankFeeds = !ctx.access || canActivity(ctx.access, 'banking.bank_feeds', 'view');
+
+  // 1. Exact duplicate file uploaded as another receipt (even before OCR finishes or dates match).
+  if (self?.contentHash) {
+    const sameFile = await ctx.db
+      .select({
+        id: receiptScans.id,
+        date: receiptScans.receiptDate,
+        total: receiptScans.total,
+        vendor: receiptScans.vendorName,
+        filename: attachments.filename,
+      })
+      .from(receiptScans)
+      .innerJoin(attachments, eq(attachments.id, receiptScans.attachmentId))
+      .where(
+        and(
+          eq(receiptScans.companyId, ctx.companyId),
+          eq(receiptScans.contentHash, self.contentHash),
+          sql`${receiptScans.id} <> ${self.id}`,
+        ),
+      )
+      .limit(3);
+    for (const r of sameFile) {
+      out.push({
+        txnType: 'receipt',
+        txnId: r.id,
+        date: r.date ?? '',
+        amount: r.total ?? '0.00',
+        payee: r.vendor ?? r.filename,
+        exactFile: true,
+      });
+    }
+  }
+
+  if (!total || !date || !/^\d{4}-\d{2}-\d{2}/.test(date)) return out;
   const amount = Money.of(total);
-  if (!amount.greaterThan(0)) return [];
+  if (!amount.greaterThan(0)) return out;
   const at = new Date(`${date.slice(0, 10)}T00:00:00.000Z`).getTime();
   const from = new Date(at - 3 * 86_400_000);
   const to = new Date(at + 4 * 86_400_000);
-  // Only what the user may see: a Doc Center user must not learn of other purchases this way.
-  const seeExpenses = !ctx.access || canActivity(ctx.access, 'banking.write_checks', 'view');
-  const seeBills = !ctx.access || canActivity(ctx.access, 'vendors.bills', 'view');
+  const amtStr = toAmountString(amount);
+  const negAmtStr = toAmountString(amount.negated());
+
   const exp = !seeExpenses ? [] : await ctx.db
     .select({ id: expenses.id, date: expenses.date, total: expenses.total, payee: expenses.payeeName, vendor: vendors.displayName })
     .from(expenses)
     .leftJoin(vendors, eq(vendors.id, expenses.vendorId))
-    .where(and(eq(expenses.companyId, ctx.companyId), isNull(expenses.voidedAt), eq(expenses.total, toAmountString(amount)), gt(expenses.date, new Date(from.getTime() - 1)), lt(expenses.date, to)))
+    .where(and(eq(expenses.companyId, ctx.companyId), isNull(expenses.voidedAt), eq(expenses.total, amtStr), gt(expenses.date, new Date(from.getTime() - 1)), lt(expenses.date, to)))
     .limit(5);
   const bl = !seeBills ? [] : await ctx.db
     .select({ id: bills.id, date: bills.date, total: bills.total, vendor: vendors.displayName })
     .from(bills)
     .leftJoin(vendors, eq(vendors.id, bills.vendorId))
-    .where(and(eq(bills.companyId, ctx.companyId), sql`${bills.status} <> 'void'`, eq(bills.total, toAmountString(amount)), gt(bills.date, new Date(from.getTime() - 1)), lt(bills.date, to)))
+    .where(and(eq(bills.companyId, ctx.companyId), sql`${bills.status} <> 'void'`, eq(bills.total, amtStr), gt(bills.date, new Date(from.getTime() - 1)), lt(bills.date, to)))
     .limit(5);
-  return [
-    ...exp.map((e) => ({ txnType: 'expense' as const, txnId: e.id, date: e.date.toISOString().slice(0, 10), amount: toAmountString(e.total), payee: e.vendor ?? e.payee ?? null })),
-    ...bl.map((b) => ({ txnType: 'bill' as const, txnId: b.id, date: b.date.toISOString().slice(0, 10), amount: toAmountString(b.total), payee: b.vendor ?? null })),
-  ];
+  const feed = !seeBankFeeds ? [] : await ctx.db
+    .select({
+      id: bankTransactions.id,
+      bankAccountId: bankTransactions.bankAccountId,
+      date: bankTransactions.date,
+      amount: bankTransactions.amount,
+      payee: bankTransactions.payee,
+      description: bankTransactions.description,
+    })
+    .from(bankTransactions)
+    .where(
+      and(
+        eq(bankTransactions.companyId, ctx.companyId),
+        eq(bankTransactions.matched, false),
+        eq(bankTransactions.excluded, false),
+        or(eq(bankTransactions.amount, negAmtStr), eq(bankTransactions.amount, amtStr)),
+        gt(bankTransactions.date, new Date(from.getTime() - 1)),
+        lt(bankTransactions.date, to),
+      ),
+    )
+    .limit(5);
+  const otherReceipts = self
+    ? await ctx.db
+        .select({
+          id: receiptScans.id,
+          date: receiptScans.receiptDate,
+          total: receiptScans.total,
+          vendor: receiptScans.vendorName,
+        })
+        .from(receiptScans)
+        .where(
+          and(
+            eq(receiptScans.companyId, ctx.companyId),
+            sql`${receiptScans.id} <> ${self.id}`,
+            inArray(receiptScans.status, ['pending', 'processing', 'ready', 'failed']),
+            eq(receiptScans.total, amtStr),
+          ),
+        )
+        .limit(3)
+    : [];
+
+  for (const e of exp) {
+    out.push({ txnType: 'expense', txnId: e.id, date: e.date.toISOString().slice(0, 10), amount: toAmountString(e.total), payee: e.vendor ?? e.payee ?? null });
+  }
+  for (const b of bl) {
+    out.push({ txnType: 'bill', txnId: b.id, date: b.date.toISOString().slice(0, 10), amount: toAmountString(b.total), payee: b.vendor ?? null });
+  }
+  for (const f of feed) {
+    out.push({
+      txnType: 'bank_transaction',
+      txnId: f.id,
+      bankAccountId: f.bankAccountId,
+      date: f.date.toISOString().slice(0, 10),
+      amount: toAmountString(Money.of(f.amount).abs()),
+      payee: f.payee ?? f.description ?? null,
+    });
+  }
+  for (const r of otherReceipts) {
+    if (out.some((x) => x.txnType === 'receipt' && x.txnId === r.id)) continue;
+    if (r.date && Math.abs(new Date(`${r.date}T00:00:00Z`).getTime() - at) > 3 * 86_400_000) continue;
+    out.push({ txnType: 'receipt', txnId: r.id, date: r.date ?? '', amount: r.total ?? amtStr, payee: r.vendor ?? null });
+  }
+  return out;
 }
 
 /** Card/bank account whose number (or name) ends with the card's last 4 digits. */
@@ -852,9 +1071,13 @@ export async function receiptSuggestions(ctx: ServiceContext, id: string): Promi
   const pay = await matchPaymentAccount(ctx, view.cardLast4);
   let kind: ReceiptTxnKind = 'expense';
   if (pay?.subtype === 'credit_card') kind = 'credit_card';
+  else if (view.paymentMethod === 'check') kind = 'check';
   else if (!pay && view.cardBrand && view.cardBrand !== 'Debit') kind = 'credit_card';
   else if (!view.cardLast4 && /\b(invoice|balance\s*due|amount\s*due|due\s*date)\b/i.test(view.rawText ?? '')) kind = 'bill';
-  const dups = view.status === 'saved' ? [] : await possibleDuplicates(ctx, view.total, view.date);
+  const dups =
+    view.status === 'saved'
+      ? []
+      : await possibleDuplicates(ctx, view.total, view.date, { id: view.id, contentHash: view.contentHash });
   return { vendor, accountId, accountSource, paymentAccountId: pay?.accountId ?? null, kind, possibleDuplicates: dups };
 }
 
@@ -873,6 +1096,14 @@ const isRealDay = (v: string) => {
   return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 };
 
+export const saveReceiptLineSchema = z.object({
+  accountId: zId,
+  amount: zMoneyStr,
+  description: z.string().max(1000).nullish(),
+  classId: zId.nullish(),
+  customerId: zId.nullish(),
+});
+
 export const saveReceiptSchema = z
   .object({
     version: z.number().int().positive(),
@@ -887,7 +1118,10 @@ export const saveReceiptSchema = z
     /** Sales tax recorded on its own line (needs taxAccountId). */
     tax: zMoneyStr.nullish(),
     taxAccountId: zId.nullish(),
-    accountId: zId,
+    /** Single-account shorthand (optional when `lines` is supplied). */
+    accountId: zId.nullish(),
+    /** Optional multi-line split (must sum to `total`). */
+    lines: z.array(saveReceiptLineSchema).min(1).max(100).optional(),
     /** Bank / card account (expense, check, card charge). */
     paymentAccountId: zId.nullish(),
     memo: z.string().max(1000).nullish(),
@@ -898,6 +1132,10 @@ export const saveReceiptSchema = z
     customerId: zId.nullish(),
     /** The person confirmed a duplicate check / bill number. */
     allowDuplicateNumber: z.boolean().optional(),
+  })
+  .refine((v) => Boolean(v.accountId) || (Array.isArray(v.lines) && v.lines.length > 0), {
+    message: 'Pick an account or enter split lines.',
+    path: ['accountId'],
   })
   .refine((v) => v.kind === 'bill' || Boolean(v.paymentAccountId), {
     message: 'Pick the account the money came out of.',
@@ -935,13 +1173,56 @@ export async function saveReceipt(ctx: ServiceContext, id: string, raw: unknown)
 
   const total = Money.of(input.total);
   if (!total.gt(0)) throw validation('The total must be more than zero.');
-  const tax = input.tax ? Money.of(input.tax) : Money.zero();
-  if (tax.lt(0) || tax.gte(total)) throw validation('Sales tax must be less than the total.');
-  if (tax.gt(0) && !input.taxAccountId) throw validation('Pick the account for the sales tax line, or leave the tax blank.');
-  const lines = [
-    { accountId: input.accountId, amount: toAmountString(total.minus(tax)), description: input.memo ?? null },
-    ...(tax.gt(0) ? [{ accountId: input.taxAccountId!, amount: toAmountString(tax), description: 'Sales tax' }] : []),
-  ];
+
+  let lines: Array<{
+    accountId: string;
+    amount: string;
+    description: string | null;
+    classId: string | null;
+    customerId: string | null;
+  }>;
+  if (input.lines && input.lines.length > 0) {
+    let sum = Money.zero();
+    lines = input.lines.map((l) => {
+      const a = Money.of(l.amount);
+      if (!a.gt(0)) throw validation('Every split line must have an amount greater than zero.');
+      sum = sum.plus(a);
+      return {
+        accountId: l.accountId,
+        amount: toAmountString(a),
+        description: l.description ?? input.memo ?? null,
+        classId: l.classId ?? input.classId ?? null,
+        customerId: l.customerId ?? input.customerId ?? null,
+      };
+    });
+    if (!sum.eq(total)) {
+      throw validation(`Split lines total ${toAmountString(sum)}, which must match the receipt total ${toAmountString(total)}.`);
+    }
+  } else {
+    const tax = input.tax ? Money.of(input.tax) : Money.zero();
+    if (tax.lt(0) || tax.gte(total)) throw validation('Sales tax must be less than the total.');
+    if (tax.gt(0) && !input.taxAccountId) throw validation('Pick the account for the sales tax line, or leave the tax blank.');
+    lines = [
+      {
+        accountId: input.accountId!,
+        amount: toAmountString(total.minus(tax)),
+        description: input.memo ?? null,
+        classId: input.classId ?? null,
+        customerId: input.customerId ?? null,
+      },
+      ...(tax.gt(0)
+        ? [
+            {
+              accountId: input.taxAccountId!,
+              amount: toAmountString(tax),
+              description: 'Sales tax',
+              classId: input.classId ?? null,
+              customerId: input.customerId ?? null,
+            },
+          ]
+        : []),
+    ];
+  }
 
   const result = await inTransaction(ctx, async (tx) => {
     // Record lock: the receipt row, at the version the person reviewed, not yet saved.
@@ -983,7 +1264,7 @@ export async function saveReceipt(ctx: ServiceContext, id: string, raw: unknown)
         dueDate: input.dueDate ? day(input.dueDate) : null,
         memo: input.memo ?? null,
         checkDuplicateNumber: !input.allowDuplicateNumber,
-        lines: lines.map((l) => ({ ...l, classId: input.classId ?? null, customerId: input.customerId ?? null })),
+        lines,
       });
       txnType = 'bill';
       txnId = bill.id;
@@ -997,7 +1278,7 @@ export async function saveReceipt(ctx: ServiceContext, id: string, raw: unknown)
         paymentAccountId: input.paymentAccountId!,
         memo: input.memo ?? null,
         checkDuplicateNumber: !input.allowDuplicateNumber,
-        lines: lines.map((l) => ({ ...l, classId: input.classId ?? null, customerId: input.customerId ?? null })),
+        lines,
       });
       txnType = 'expense';
       txnId = expense.id;
@@ -1019,6 +1300,64 @@ export async function saveReceipt(ctx: ServiceContext, id: string, raw: unknown)
     return { txnType, txnId };
   });
   return { receipt: shownView(ctx, await loadView(ctx, id)), ...result };
+}
+
+/**
+ * Attach an open receipt directly to an existing expense or bill (one-click action when the
+ * purchase is already in the books, e.g. imported from a bank feed). Files the attachment and
+ * marks the receipt scan saved in one transaction.
+ */
+export async function attachReceiptToTransaction(
+  ctx: ServiceContext,
+  id: string,
+  input: { entityType: 'expense' | 'bill'; entityId: string; version?: number },
+): Promise<SaveReceiptResult> {
+  assertWrite(ctx);
+  if (!UUID_RE.test(input.entityId)) throw validation('Invalid transaction id.');
+  requirePermission(ctx, input.entityType === 'bill' ? 'vendors.bills' : 'banking.write_checks', 'modify');
+  await inTransaction(ctx, async (tx) => {
+    const [scan] = await tx.db
+      .select()
+      .from(receiptScans)
+      .where(and(eq(receiptScans.id, id), eq(receiptScans.companyId, tx.companyId)))
+      .for('update');
+    if (!scan) throw notFound('Receipt');
+    if (scan.status === 'saved') {
+      throw new ServiceError('CONFLICT', 'This receipt was already saved to a transaction.', {
+        txnType: scan.txnType,
+        txnId: scan.txnId,
+      });
+    }
+    if (input.version !== undefined && scan.version !== input.version) {
+      throw new ServiceError('CONFLICT', 'This receipt was changed by someone else. Reload it and try again.', {
+        stale: true,
+      });
+    }
+    await updateAttachment(tx, scan.attachmentId, { entityType: input.entityType, entityId: input.entityId });
+    // updateAttachment's syncReceiptScanLink updates receipt_scans to saved; ensure consistency.
+    await tx.db
+      .update(receiptScans)
+      .set({
+        status: 'saved',
+        txnType: input.entityType,
+        txnId: input.entityId,
+        version: scan.version + 1,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(receiptScans.id, id), eq(receiptScans.companyId, tx.companyId)));
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'receipt_scan',
+      entityId: id,
+      oldValues: { status: scan.status },
+      newValues: { status: 'saved', txnType: input.entityType, txnId: input.entityId, attachedToExisting: true },
+    });
+  });
+  return {
+    receipt: shownView(ctx, await loadView(ctx, id)),
+    txnType: input.entityType,
+    txnId: input.entityId,
+  };
 }
 
 // ---------------------------------------------------------------------------

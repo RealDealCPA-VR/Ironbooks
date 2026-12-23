@@ -64,10 +64,14 @@ export default function QbImportPage() {
   const [showExport, setShowExport] = useState(false);
   // The step-by-step screens (one file at a time) sit under the Conversion Assistant.
   const [showAdvanced, setShowAdvanced] = useState(false);
-  // File > Utilities > Export Lists to IIF Files (electron/menuRoutes.js) opens straight onto the export.
+  // File > Utilities > Export Lists to IIF Files (electron/menuRoutes.js) opens straight onto the export and scrolls to it.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("tab") === "export")
+    if (new URLSearchParams(window.location.search).get("tab") === "export") {
       setShowExport(true);
+      setTimeout(() => {
+        document.getElementById("qb-export-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 80);
+    }
   }, []);
 
   return (
@@ -166,13 +170,15 @@ export default function QbImportPage() {
           </div>
         </Section>
 
-        <Section
-          title="Export lists and transactions"
-          open={showExport}
-          onToggle={() => setShowExport((v) => !v)}
-        >
-          <ExportLists />
-        </Section>
+        <div id="qb-export-section">
+          <Section
+            title="Export lists and transactions"
+            open={showExport}
+            onToggle={() => setShowExport((v) => !v)}
+          >
+            <ExportLists />
+          </Section>
+        </div>
       </div>
     </main>
   );

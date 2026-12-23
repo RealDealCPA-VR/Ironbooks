@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Receipt, Upload, Smartphone, Trash2, Settings2 } from 'lucide-react';
+import { Receipt, Upload, Smartphone, Trash2, Settings2, RefreshCw } from 'lucide-react';
 import {
   Button,
   Card,
@@ -48,6 +48,7 @@ export default function ReceiptsPage() {
   const [tab, setTab] = useState<'open' | 'saved'>('open');
   const [rows, setRows] = useState<ReceiptRow[] | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [rereadingFailed, setRereadingFailed] = useState(false);
   const [deleting, setDeleting] = useState<ReceiptRow | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -151,6 +152,25 @@ export default function ReceiptsPage() {
 
   const canAdd = canDo(me, 'lists', 'create');
   const canSettings = canDo(me, 'company', 'modify');
+  const failedCount = (rows ?? []).filter((r) => r.status === 'failed').length;
+
+  async function handleRereadFailed() {
+    setRereadingFailed(true);
+    try {
+      const res = await api.post<{ queued: number }>('/api/receipts/reread-failed', {});
+      toast(
+        res.queued > 0
+          ? `Re-reading ${res.queued} failed receipt${res.queued === 1 ? '' : 's'}…`
+          : 'No failed receipts to re-read.',
+        'info',
+      );
+      await load();
+    } catch (err) {
+      toastError(err, 'Could not re-queue failed receipts.');
+    } finally {
+      setRereadingFailed(false);
+    }
+  }
 
   return (
     <div className="p-8 max-w-6xl mx-auto w-full">
@@ -160,6 +180,11 @@ export default function ReceiptsPage() {
         action={
           canAdd ? (
             <div className="flex flex-wrap gap-2">
+              {tab === 'open' && failedCount > 0 && (
+                <Button variant="secondary" onClick={handleRereadFailed} loading={rereadingFailed}>
+                  <RefreshCw className="h-4 w-4" /> Re-read failed ({failedCount})
+                </Button>
+              )}
               <Link
                 href="/receipts/phone"
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-navy hover:bg-slate-50 outline-none focus-visible:ring-2 focus-visible:ring-electric/50"

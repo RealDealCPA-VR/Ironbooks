@@ -6,7 +6,9 @@
  * '@/components/ui'.
  */
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
+import { useReturnTarget } from '@/lib/useReturnTarget';
 import {
   adjustDateForKey,
   buttonsIn,
@@ -117,11 +119,12 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
     const handleDateKeys = React.useCallback(
       (e: React.KeyboardEvent<HTMLInputElement>) => {
         onKeyDown?.(e);
-        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-        const next = adjustDateForKey(e.key, e.currentTarget.value || undefined);
+        const el = e.currentTarget;
+        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || el.readOnly || el.disabled) return;
+        const next = adjustDateForKey(e.key, el.value || undefined);
         if (next !== null) {
           e.preventDefault();
-          setNativeInputValue(e.currentTarget, next);
+          setNativeInputValue(el, next);
         }
       },
       [onKeyDown],
@@ -180,40 +183,44 @@ export const DocNumberInput = React.forwardRef<HTMLInputElement, React.InputHTML
 export type AmountInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> & {
   /**
    * Called with the committed amount string after a math expression is worked out, or an
-   * amount typed as "$1,250.50" is made a bare number (blur or Enter). Plain numbers never
+   * amount typed as "$1,250.50" is made a bare number (blur, Enter, or `=`). Plain numbers never
    * trigger it — they pass through untouched.
    * Regular onChange also fires (via a native input event), so controlled
    * value/onChange usage works without this.
    */
   onValueCommit?: (value: string) => void;
+  /** Decimal places for QuickMath rounding (defaults to 2 for currency amounts). */
+  decimals?: number;
+  /** Set true for quantities / rates / percentages so auto-decimal-point preference skips this input. */
+  notMoney?: boolean;
 };
 
 /**
  * Drop-in Input for money fields with a built-in calculator: type math
- * (e.g. `12.5*3+10`, with + - * / and parentheses) and it evaluates on blur or
+ * (e.g. `12.5*3+10`, with + - * / and parentheses) and it evaluates on blur, `=`, or
  * Enter via a safe parser (no eval, exact decimals), rounded to cents half-up like the server.
  * An amount typed with a $ sign or thousands separators ("$1,250.50") becomes "1250.50" the
  * same way. Plain numbers are passed through untouched; invalid expressions are left as typed
  * for the page's own validation to flag.
  */
 export const AmountInput = React.forwardRef<HTMLInputElement, AmountInputProps>(
-  function AmountInput({ onValueCommit, onBlur, onKeyDown, ...props }, ref) {
+  function AmountInput({ onValueCommit, onBlur, onKeyDown, decimals, notMoney, ...props }, ref) {
     const innerRef = React.useRef<HTMLInputElement | null>(null);
     React.useImperativeHandle(ref, () => innerRef.current as HTMLInputElement);
 
     const commit = React.useCallback((): boolean => {
       const el = innerRef.current;
-      if (!el) return false;
+      if (!el || el.readOnly || el.disabled) return false;
       const raw = el.value;
       // QuickMath worked out (exact decimals, cents half-up), or "$1,250.50" made a bare
       // "1250.50" so the page's sums and the API read it. Plain numbers are left untouched;
       // text that is not an amount stays as typed for the page's validation.
-      const next = committedAmountText(raw);
+      const next = committedAmountText(raw, decimals ?? 2);
       if (next === null) return false;
       setNativeInputValue(el, next);
       onValueCommit?.(next);
       return true;
-    }, [onValueCommit]);
+    }, [onValueCommit, decimals]);
 
     return (
       <Input
@@ -221,6 +228,7 @@ export const AmountInput = React.forwardRef<HTMLInputElement, AmountInputProps>(
         ref={innerRef}
         type="text"
         inputMode="decimal"
+        data-not-money={notMoney ? '' : undefined}
         onBlur={(e) => {
           commit();
           onBlur?.(e);
@@ -228,6 +236,12 @@ export const AmountInput = React.forwardRef<HTMLInputElement, AmountInputProps>(
         onKeyDown={(e) => {
           onKeyDown?.(e);
           if (e.defaultPrevented) return;
+          if (e.key === '=' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            // QuickBooks Desktop QuickMath: pressing '=' evaluates the formula in place.
+            e.preventDefault();
+            commit();
+            return;
+          }
           if (e.key === 'Enter') {
             // Only swallow Enter when it actually calculated something, so plain
             // values still submit forms / move down grids as usual.
@@ -600,6 +614,7 @@ export function Modal({
   footer,
   size = 'md',
   confirmChanges = true,
+  showReturnLink = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -610,8 +625,12 @@ export function Modal({
   size?: 'md' | 'lg' | 'xl';
   /** Ask "record your changes?" before closing a changed form (default true). */
   confirmChanges?: boolean;
+  /** Show a "Back to Register" / return button in the header when opened via `?back=`. */
+  showReturnLink?: boolean;
 }) {
   const titleId = React.useId();
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const restoreRef = React.useRef<HTMLElement | null>(null);
   // Callers pass inline onClose arrows: read the latest through a ref so a re-render while the
@@ -619,11 +638,13 @@ export function Modal({
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
   const [asking, setAsking] = React.useState(false);
+  const pendingReturnRef = React.useRef(false);
   const confirmRef = React.useRef(confirmChanges);
   confirmRef.current = confirmChanges;
 
   /** Close, asking first when the form was changed and can be saved. */
   const attemptClose = React.useCallback(() => {
+    pendingReturnRef.current = false;
     const dialog = dialogRef.current;
     if (dialog && confirmRef.current && trackFormChanges(dialog).changed() && recordChangesButton(dialog)) {
       setAsking(true);
@@ -631,6 +652,28 @@ export function Modal({
     }
     onCloseRef.current();
   }, []);
+
+  /** Return to the originating screen (e.g. Account Register), prompting if unsaved changes exist. */
+  const attemptReturn = React.useCallback(() => {
+    if (!returnTarget) return;
+    const dialog = dialogRef.current;
+    if (dialog && confirmRef.current && trackFormChanges(dialog).changed() && recordChangesButton(dialog)) {
+      pendingReturnRef.current = true;
+      setAsking(true);
+      return;
+    }
+    onCloseRef.current();
+    router.push(returnTarget.href);
+  }, [returnTarget, router]);
+
+  // If the user clicked Back while dirty, chose "Yes" to save, and the save succeeded and closed
+  // the modal, complete the return navigation automatically.
+  React.useEffect(() => {
+    if (!open && pendingReturnRef.current && returnTarget) {
+      pendingReturnRef.current = false;
+      router.push(returnTarget.href);
+    }
+  }, [open, returnTarget, router]);
 
   React.useEffect(() => {
     if (!open) setAsking(false);
@@ -724,20 +767,37 @@ export function Modal({
           MODAL_SIZES[size],
         )}
       >
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between gap-2 mb-4">
           <h2 id={titleId} className="text-lg font-semibold text-navy">{title}</h2>
-          <button
-            type="button"
-            onClick={attemptClose}
-            aria-label="Close"
-            title="Close (Esc)"
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-100 text-lg leading-none text-navy/50 transition-colors hover:bg-slate-200 hover:text-navy outline-none focus-visible:ring-4 focus-visible:ring-electric/25"
-          >
-            &times;
-          </button>
+          <div className="flex items-center gap-2">
+            {showReturnLink && returnTarget && (
+              <button
+                type="button"
+                data-nav-ignore
+                data-return-link
+                onClick={attemptReturn}
+                className="inline-flex items-center gap-1 rounded-lg border border-electric/25 bg-electric/[0.06] px-2.5 py-1 text-xs font-semibold text-electric hover:bg-electric/10 transition-colors outline-none focus-visible:ring-4 focus-visible:ring-electric/25"
+              >
+                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m12 19-7-7 7-7" />
+                  <path d="M19 12H5" />
+                </svg>
+                {returnTarget.label}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={attemptClose}
+              aria-label="Close"
+              title="Close (Esc)"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-100 text-lg leading-none text-navy/50 transition-colors hover:bg-slate-200 hover:text-navy outline-none focus-visible:ring-4 focus-visible:ring-electric/25"
+            >
+              &times;
+            </button>
+          </div>
         </div>
         {children}
-        {footer && <div className="mt-6 flex justify-end gap-2">{footer}</div>}
+        {footer && <div className="mt-6 flex flex-wrap items-center justify-end gap-2">{footer}</div>}
       </div>
       {confirmChanges && (
         <RecordChangesPrompt
@@ -754,10 +814,16 @@ export function Modal({
             }, 0);
           }}
           onNo={() => {
+            const shouldReturn = pendingReturnRef.current;
+            pendingReturnRef.current = false;
             setAsking(false);
             onCloseRef.current();
+            if (shouldReturn && returnTarget) router.push(returnTarget.href);
           }}
-          onCancel={() => setAsking(false)}
+          onCancel={() => {
+            pendingReturnRef.current = false;
+            setAsking(false);
+          }}
         />
       )}
     </div>

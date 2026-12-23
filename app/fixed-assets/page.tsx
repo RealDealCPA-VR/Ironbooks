@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { Boxes, Plus, TrendingDown, Calendar, Pencil, Archive, RotateCcw, DollarSign } from 'lucide-react';
 import {
+  AmountInput,
   Badge,
   Button,
   Card,
@@ -188,11 +189,8 @@ function AddAssetModal({
         <div className="grid grid-cols-2 gap-3">
           <div>
             <Label htmlFor="fa-cost">Cost ($)</Label>
-            <Input
+            <AmountInput
               id="fa-cost"
-              type="number"
-              min="0.01"
-              step="0.01"
               required
               placeholder="12000.00"
               value={form.cost}
@@ -201,11 +199,8 @@ function AddAssetModal({
           </div>
           <div>
             <Label htmlFor="fa-salvage">Salvage Value ($)</Label>
-            <Input
+            <AmountInput
               id="fa-salvage"
-              type="number"
-              min="0"
-              step="0.01"
               placeholder="0.00"
               value={form.salvageValue}
               onChange={(e) => set('salvageValue', e.target.value)}
@@ -406,11 +401,8 @@ function EditAssetModal({
         <div className="grid grid-cols-2 gap-3">
           <div>
             <Label htmlFor="fa-edit-cost">Cost ($)</Label>
-            <Input
+            <AmountInput
               id="fa-edit-cost"
-              type="number"
-              min="0.01"
-              step="0.01"
               required
               disabled={locked}
               value={form.cost}
@@ -419,11 +411,8 @@ function EditAssetModal({
           </div>
           <div>
             <Label htmlFor="fa-edit-salvage">Salvage Value ($)</Label>
-            <Input
+            <AmountInput
               id="fa-edit-salvage"
-              type="number"
-              min="0"
-              step="0.01"
               disabled={locked}
               value={form.salvageValue}
               onChange={(e) => set('salvageValue', e.target.value)}

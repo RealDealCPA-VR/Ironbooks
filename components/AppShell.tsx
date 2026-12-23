@@ -38,15 +38,17 @@ import SelectSearch from './SelectSearch'; // type to search any long drop-down 
 import KeyboardCommands from './KeyboardCommands';
 import PageRefresh from './PageRefresh';
 import ProductInfo from './ProductInfo';
-import WindowList from './WindowList';
-import FavoritesMenu from './FavoritesMenu';
+import WindowList, { OPEN_WINDOWS_CHANGED_EVENT, readOpenWindows, windowLabelFor } from './WindowList';
+import FavoritesMenu, { CUSTOMIZE_FAVORITES_EVENT } from './FavoritesMenu';
 import { globalShortcutFor, isEditableTarget, navigateGuarded } from '@/lib/shortcuts';
 import { openDialog, selectedRow } from '@/lib/keyboardTargets';
 import { COMPANY_RENAMED_EVENT, type CompanyRenamed } from '@/lib/companyRename';
 import { toast } from '@/components/ui';
 import { usePickerKeys } from '@/lib/menuKeys';
-import { Briefcase, Building2, ChevronDown, ChevronRight, LogOut, PanelLeftClose, PanelLeftOpen, Search, Sparkles } from 'lucide-react';
+import { ArrowLeft, Briefcase, Building2, ChevronDown, ChevronRight, Layers, LogOut, PanelLeftClose, PanelLeftOpen, Search, SlidersHorizontal, Sparkles, Star, X } from 'lucide-react';
 import { railClasses, railKey } from '@/lib/navRail';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import type { OpenWindow } from '@/lib/windowList';
 
 // Routes that render without the app chrome (full-screen).
 const BARE = ['/login', '/signup', '/onboarding', '/reset-password', '/portal', '/unlock', '/m', '/change-password'];
@@ -105,6 +107,33 @@ function TitleSync({ company }: { company: string | null }) {
     document.title = ['Ironbooks', label, company].filter(Boolean).join(' — ');
   }, [pathname, company]);
   return null;
+}
+
+/**
+ * Return bar shown whenever the user QuickZoomed here from another screen
+ * (e.g. Account Register, Reconcile, Bank Review, or a Report) via `?back=`.
+ */
+function ReturnBackBar() {
+  const router = useRouter();
+  const target = useReturnTarget();
+  if (!target) return null;
+  return (
+    <div
+      data-shell-chrome
+      data-return-bar
+      className="px-6 pt-1 pb-0 flex items-center"
+    >
+      <button
+        type="button"
+        data-return-link
+        onClick={() => navigateGuarded(target.href, (h) => router.push(h))}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-electric/25 bg-electric/[0.06] px-3 py-1.5 text-xs font-semibold text-electric hover:bg-electric/10 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        {target.label}
+      </button>
+    </div>
+  );
 }
 
 /**
@@ -681,6 +710,160 @@ function NavItems({
   );
 }
 
+/**
+ * QuickBooks Desktop-style Left Icon Bar sections for Favorites and Open Windows.
+ * Shown at the top of the expanded sidebar so veterans can jump between pinned tasks and
+ * recently opened windows in one click without reaching for the top menu bar.
+ */
+function SidebarQuickBar({
+  pathname,
+  favorites,
+  hiddenPaths,
+}: {
+  pathname: string;
+  favorites: readonly string[];
+  hiddenPaths: ReadonlySet<string>;
+}) {
+  const router = useRouter();
+  const [windows, setWindows] = React.useState<OpenWindow[]>([]);
+  const [favOpen, setFavOpen] = React.useState(true);
+  const [winOpen, setWinOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    const sync = () => setWindows(readOpenWindows());
+    sync();
+    window.addEventListener(OPEN_WINDOWS_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(OPEN_WINDOWS_CHANGED_EVENT, sync);
+  }, [pathname]);
+
+  const visibleFavs = favorites.filter((p) => !hiddenPaths.has(p));
+  const go = (href: string) => navigateGuarded(href, (h) => router.push(h));
+
+  function closeWin(w: OpenWindow) {
+    const rest = readOpenWindows().filter((x) => x.path !== w.path);
+    try {
+      window.sessionStorage.setItem('ironbooks.openWindows', JSON.stringify(rest));
+      window.dispatchEvent(new Event(OPEN_WINDOWS_CHANGED_EVENT));
+    } catch {
+      /* ignore */
+    }
+    setWindows(rest);
+    if (w.path === pathname) {
+      go(rest[rest.length - 1]?.href ?? '/dashboard');
+    }
+  }
+
+  return (
+    <div className="hidden lg:block mb-2 pb-2 border-b border-slate-200/70 space-y-1">
+      {/* Favorites */}
+      <div>
+        <div className="flex items-center justify-between px-2 py-1">
+          <button
+            type="button"
+            onClick={() => setFavOpen((v) => !v)}
+            aria-expanded={favOpen}
+            className="flex items-center gap-1.5 text-[11px] font-semibold text-navy/50 hover:text-navy outline-none"
+          >
+            {favOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            <Star className="h-3 w-3 text-gold" aria-hidden="true" />
+            Favorites{visibleFavs.length > 0 ? ` (${visibleFavs.length})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event(CUSTOMIZE_FAVORITES_EVENT))}
+            title="Customize Favorites"
+            aria-label="Customize Favorites"
+            className="rounded p-0.5 text-navy/40 hover:text-electric hover:bg-navy/[.05]"
+          >
+            <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+        {favOpen && (
+          <div className="pl-2 space-y-0.5">
+            {visibleFavs.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event(CUSTOMIZE_FAVORITES_EVENT))}
+                className="w-full text-left px-2 py-1 text-xs text-navy/45 hover:text-electric rounded"
+              >
+                + Pin favorite pages…
+              </button>
+            ) : (
+              visibleFavs.map((path) => {
+                const active = pathname === path || pathname.startsWith(path + '/');
+                return (
+                  <button
+                    key={path}
+                    type="button"
+                    onClick={() => go(path)}
+                    className={`w-full text-left truncate px-2 py-1 rounded-md text-xs transition-colors ${
+                      active ? 'bg-electric/[.13] text-electric font-medium' : 'text-navy/75 hover:bg-navy/[.05] hover:text-navy'
+                    }`}
+                  >
+                    {windowLabelFor(path) ?? path}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Open Windows (QuickBooks Desktop Left Icon Bar) */}
+      {windows.length > 1 && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setWinOpen((v) => !v)}
+            aria-expanded={winOpen}
+            className="flex w-full items-center gap-1.5 px-2 py-1 text-[11px] font-semibold text-navy/50 hover:text-navy outline-none"
+          >
+            {winOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            <Layers className="h-3 w-3 text-electric/75" aria-hidden="true" />
+            Open Windows ({windows.length})
+          </button>
+          {winOpen && (
+            <div className="pl-2 space-y-0.5 max-h-36 overflow-y-auto">
+              {windows.map((w) => {
+                const active = w.path === pathname;
+                return (
+                  <div
+                    key={w.path}
+                    className={`group flex items-center gap-1 rounded-md px-2 py-1 text-xs ${
+                      active ? 'bg-electric/[.13] text-electric font-medium' : 'text-navy/75 hover:bg-navy/[.05]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => go(w.href)}
+                      className="flex-1 truncate text-left"
+                      title={w.label}
+                    >
+                      {w.label}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeWin(w);
+                      }}
+                      aria-label={`Close ${w.label}`}
+                      title={`Close ${w.label}`}
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 rounded p-0.5 text-navy/40 hover:text-red-500"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '';
   const bare = isBarePath(pathname);
@@ -849,6 +1032,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           aria-label={navMode === 'simple' ? 'Everyday tasks' : 'All menus'}
           className="flex flex-col gap-0.5 w-full flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1 -mr-1"
         >
+          {!rail && (
+            <SidebarQuickBar
+              pathname={pathname}
+              favorites={prefs.my.favorites}
+              hiddenPaths={hiddenPaths}
+            />
+          )}
           <NavItems
             groups={visibleGroups}
             pathname={pathname}
@@ -922,6 +1112,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </header>
         <BackupWarningBanner />
         <AccountantCopyBanner pathname={pathname} />
+        <ReturnBackBar />
         {/* F5 (QuickBooks' Refresh) starts the page area over in place: components/PageRefresh.tsx. */}
         <PageRefresh>{blockedGate ? <FeatureOff gate={blockedGate} /> : noAccess ? <NoAccess pathname={pathname} /> : children}</PageRefresh>
       </main>

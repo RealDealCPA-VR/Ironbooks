@@ -152,18 +152,31 @@ export async function extractBankFile(
     // (A scan used to be read only when the WHOLE file had almost no text, so a scanner's stamp
     // on each page, or a typed cover page, left every scanned page unread.)
     let unread = 0;
-    for (const pg of doc.pageList) {
+    let ocrErrors = 0;
+    for (let idx = 0; idx < doc.pageList.length; idx++) {
+      const pg = doc.pageList[idx];
+      if (idx > 0) lines.push({ text: '', pageBreak: true });
       if (pg.scan) {
         if (!ocr) {
           unread++;
           lines.push(...pg.lines);
           continue;
         }
-        const read = await ocrLines(ocr, pg.scan);
-        if (read.length) method = 'ocr';
-        // Keep the page's own text when OCR found less (a page that only looked scanned).
-        lines.push(...(read.length >= pg.lines.length ? read : pg.lines));
+        try {
+          const read = await ocrLines(ocr, pg.scan);
+          if (read.length) method = 'ocr';
+          // Keep the page's own text when OCR found less (a page that only looked scanned).
+          lines.push(...(read.length >= pg.lines.length ? read : pg.lines));
+        } catch {
+          ocrErrors++;
+          lines.push(...pg.lines);
+        }
       } else lines.push(...pg.lines);
+    }
+    if (ocrErrors) {
+      readNotes.push(
+        `Offline OCR timed out or failed on ${ocrErrors} scanned page${ocrErrors === 1 ? '' : 's'}; those pages were skipped or read from embedded text only. Check for missing rows.`,
+      );
     }
     if (unread) {
       if (!lines.some((l) => l.text.trim())) throw validation(NO_OCR);
@@ -171,7 +184,11 @@ export async function extractBankFile(
     }
   } else {
     if (!ocr) throw validation(NO_OCR);
-    lines.push(...(await ocrLines(ocr, [Buffer.from(input.bytes)])));
+    try {
+      lines.push(...(await ocrLines(ocr, [Buffer.from(input.bytes)])));
+    } catch (err) {
+      throw validation(`Could not read text from that image (${err instanceof Error ? err.message : String(err)}). Try a clearer scan or enter the rows manually.`);
+    }
     method = 'ocr';
   }
   if (lines.filter((l) => l.text.trim()).length === 0) {
@@ -370,7 +387,9 @@ export async function assistStatement(
     .where(and(eq(bankAccounts.id, input.bankAccountId), eq(bankAccounts.companyId, ctx.companyId)));
   if (!ba) throw notFound('Bank account');
   const kind = statementKindFor(ba);
-  const text = (input.text ?? '').slice(0, ASSIST_TEXT_LIMIT);
+  const rawText = input.text ?? '';
+  const textTruncated = rawText.length > ASSIST_TEXT_LIMIT;
+  const text = rawText.slice(0, ASSIST_TEXT_LIMIT);
   const note = (input.instruction ?? '').trim().slice(0, 1000);
   if (!text.trim() && !note) throw validation('Say what is wrong with the rows, so the AI knows what to fix.');
 
@@ -426,6 +445,11 @@ export async function assistStatement(
           content: [
             signs,
             task,
+            ...(textTruncated
+              ? [
+                  `IMPORTANT: The statement text below was truncated at ${ASSIST_TEXT_LIMIT.toLocaleString()} characters. Do NOT delete existing rows that come from later pages not shown in the truncated text!`,
+                ]
+              : []),
             'Dates as YYYY-MM-DD. In "notes", say briefly what you changed (or that nothing needed changing).',
             '',
             `Beginning balance now: ${input.openingBalance ?? '(none)'}`,
@@ -447,11 +471,15 @@ export async function assistStatement(
       .map((r, i) => ({ date: r.date, description: r.description.trim() || 'Statement transaction', amount: fmt(r.amount), signFrom: 'ai' as const, line: i }));
     const openingBalance = res.data.openingBalance === null ? input.openingBalance : fmt(res.data.openingBalance);
     const closingBalance = res.data.closingBalance === null ? input.closingBalance : fmt(res.data.closingBalance);
+    const baseNotes = res.data.notes.trim();
+    const notes = textTruncated
+      ? `${baseNotes ? `${baseNotes} ` : ''}(Note: this statement is long, so only the first ${ASSIST_TEXT_LIMIT.toLocaleString()} characters of raw text were checked.)`
+      : baseNotes;
     return {
       rows,
       openingBalance,
       closingBalance,
-      notes: res.data.notes.trim(),
+      notes,
       tieOut: tieOut(rows, openingBalance, closingBalance, kind),
     };
   } catch (err) {

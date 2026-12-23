@@ -271,6 +271,16 @@ export default function BatchEnterPage() {
     setRows((rs) => (rs.length > 1 ? rs.filter((_, j) => j !== i) : [blank()]));
     setServerErrors(new Map());
   }, []);
+  const copyDown = useCallback(
+    (i: number, c: BatchColumn) => {
+      if (i <= 0) return false;
+      const above = (rows[i - 1]?.[c] as string | undefined) ?? '';
+      if (!above) return false;
+      setCell(i, c, above);
+      return true;
+    },
+    [rows, setCell],
+  );
   const grid = useGridKeys({ addRow, insertRow, removeRow, disabled: busy !== null });
 
   function changeType(next: BatchEnterType) {
@@ -518,6 +528,14 @@ export default function BatchEnterPage() {
                     <td className="px-2 pt-3 align-top text-xs text-navy/40">{i + 1}</td>
                     {cols.map((c, ci) => {
                       const v = (r[c] as string | undefined) ?? '';
+                      const onCopyDownKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+                        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "'") {
+                          if (copyDown(i, c)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
+                        }
+                      };
                       const common = {
                         'aria-label': `Row ${i + 1} ${columnLabel(c, type)}`,
                         'aria-describedby': filled && (errs.length || warns.length) ? msgId : undefined,
@@ -538,17 +556,34 @@ export default function BatchEnterPage() {
                           : c === 'customerJob' ? customerJobOptions
                           : classOptions;
                         cell = (
-                          <Typeahead
-                            {...common}
-                            value={v}
-                            onChange={(val) => setCell(i, c, val)}
-                            options={options}
-                            allowFreeText={(c === 'name' && FREE_TEXT_NAME_TYPES.includes(type)) || c === 'taxCode'}
-                          />
+                          <div onKeyDownCapture={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "'") {
+                              if (copyDown(i, c)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                              }
+                            }
+                          }}>
+                            <Typeahead
+                              {...common}
+                              value={v}
+                              onChange={(val) => setCell(i, c, val)}
+                              options={options}
+                              allowFreeText={(c === 'name' && FREE_TEXT_NAME_TYPES.includes(type)) || c === 'taxCode'}
+                            />
+                          </div>
                         );
                       } else if (NUMBER_COLS.includes(c)) {
                         cell = (
-                          <Input {...common} inputMode="decimal" className="px-2 py-1.5 text-right" value={v} onChange={(e) => setCell(i, c, e.target.value)} />
+                          <AmountInput
+                            {...common}
+                            notMoney
+                            decimals={4}
+                            className="px-2 py-1.5 text-right"
+                            value={v}
+                            onChange={(e) => setCell(i, c, e.target.value)}
+                            onKeyDown={onCopyDownKey}
+                          />
                         );
                       } else if (MONEY_COLS.includes(c)) {
                         cell = (
@@ -557,6 +592,7 @@ export default function BatchEnterPage() {
                             className="px-2 py-1.5 text-right"
                             value={v}
                             onChange={(e) => setCell(i, c, e.target.value)}
+                            onKeyDown={onCopyDownKey}
                           />
                         );
                       } else if (DATE_COLS.includes(c)) {
@@ -567,7 +603,8 @@ export default function BatchEnterPage() {
                             placeholder="MM/DD/YYYY"
                             onChange={(e) => setCell(i, c, e.target.value)}
                             onKeyDown={(e) => {
-                              if (e.ctrlKey || e.metaKey || e.altKey) return;
+                              onCopyDownKey(e);
+                              if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
                               const next = dateKeyForTextField(e.key, e.currentTarget.value, normalizeDate);
                               if (next !== null) {
                                 e.preventDefault();
@@ -577,7 +614,7 @@ export default function BatchEnterPage() {
                           />
                         );
                       } else {
-                        cell = <Input {...common} value={v} onChange={(e) => setCell(i, c, e.target.value)} />;
+                        cell = <Input {...common} value={v} onChange={(e) => setCell(i, c, e.target.value)} onKeyDown={onCopyDownKey} />;
                       }
                       return (
                         <td key={c} className={`px-1 py-1 align-top ${c === 'memo' || c === 'account' || c === 'name' ? 'min-w-[160px]' : 'min-w-[96px]'}`}>

@@ -21,6 +21,10 @@ export async function listBankAccounts(ctx: ServiceContext) {
       accountNumber: bankAccounts.accountNumber,
       lastReconciledDate: bankAccounts.lastReconciledDate,
       lastReconciledBalance: bankAccounts.lastReconciledBalance,
+      lastFeedBalance: bankAccounts.lastFeedBalance,
+      lastFeedBalanceDate: bankAccounts.lastFeedBalanceDate,
+      lastAvailableBalance: bankAccounts.lastAvailableBalance,
+      lastAvailableBalanceDate: bankAccounts.lastAvailableBalanceDate,
       /**
        * The linked GL account's current balance (the cached natural balance, home currency, as the
        * Registers list shows it). Blanked by the route for a role without View Balance.

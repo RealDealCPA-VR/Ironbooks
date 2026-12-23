@@ -12,15 +12,26 @@
  * and the person fills it in on the review screen.
  */
 import Decimal from 'decimal.js';
+import { fixOcrMoney } from '@/lib/statements/ocrLines';
 
 export interface ParsedReceipt {
   vendorName: string | null;
   /** ISO day (yyyy-mm-dd). */
   date: string | null;
+  /** Due date printed on a vendor bill/invoice (yyyy-mm-dd). */
+  dueDate: string | null;
   /** 2dp decimal string. */
   total: string | null;
   subtotal: string | null;
   tax: string | null;
+  /** Tip / gratuity printed on restaurant & service receipts. */
+  tip: string | null;
+  /** Currency code detected (USD, CAD, EUR, GBP, AUD), or null when not explicit. */
+  currency: string | null;
+  /** Detected payment method ('cash' | 'check' | 'debit' | 'credit_card' | 'ach' | null). */
+  paymentMethod: string | null;
+  /** True when the receipt explicitly shows a negative total / credit memo / return refund. */
+  isRefund?: boolean;
   /** Last four digits of the card used. */
   cardLast4: string | null;
   /** Card brand when printed (Visa, Mastercard, Amex, Discover, ...). */
@@ -82,12 +93,25 @@ function lastAmount(line: string): string | null {
   return a.length ? a[a.length - 1] : null;
 }
 
+/** Whole-dollar fallback (e.g. "TOTAL $50") used ONLY on explicitly labelled total lines when no cents-bearing amount exists. */
+function wholeDollarAt(line: string): string | null {
+  const m = /(?:^|[^\d.,])(\(?-?)\s*([$€£¥]|USD|CAD|EUR|GBP|AUD)\s*(\d{1,3}(?:,\d{3})+|\d+)(?![\d.,])(\)?)/.exec(line);
+  if (!m) return null;
+  const digits = m[3].replace(/,/g, '');
+  let v = new Decimal(digits);
+  if (m[1].includes('-') || (m[1].includes('(') && m[4] === ')')) v = v.negated();
+  return v.toFixed(2);
+}
+
 /** The amount on this line, or on the next line when the label stands alone ("TOTAL\n$22.79"). */
-function amountAt(lines: string[], i: number): string | null {
-  const own = lastAmount(stripPercent(lines[i]));
+function amountAt(lines: string[], i: number, allowWholeDollar = false): string | null {
+  const stripped = stripPercent(lines[i]);
+  const own = lastAmount(stripped) ?? (allowWholeDollar ? wholeDollarAt(stripped) : null);
   if (own !== null) return own;
   const next = lines[i + 1];
-  if (next !== undefined && /^[\s$€£¥(\-]*[\d.,\s]+[)\-]?\s*(USD|CAD|EUR|GBP)?\s*$/i.test(next)) return lastAmount(next);
+  if (next !== undefined && /^[\s$€£¥(\-]*[\d.,\s]+[)\-]?\s*(USD|CAD|EUR|GBP)?\s*$/i.test(next)) {
+    return lastAmount(next) ?? (allowWholeDollar ? wholeDollarAt(next) : null);
+  }
   return null;
 }
 
@@ -108,10 +132,10 @@ const NOT_TOTAL =
 function totalKind(line: string): Kind | null {
   const l = line.toLowerCase();
   if (NOT_TOTAL.test(l)) return null;
-  if (/grand\s*total|total\s*(amount\s*)?(due|payable|charged|to pay)|invoice\s*total|order\s*total|total\s*sale|total\s*purchase|amount\s*charged|total\s*(usd|cad|eur|gbp)|total\s*incl/.test(l)) return 'grand';
+  if (/grand\s*total|total\s*paid|total\s*(amount\s*)?(due|payable|charged|to pay)|invoice\s*total|order\s*total|total\s*sale|total\s*purchase|amount\s*charged|total\s*(usd|cad|eur|gbp)|total\s*incl|refund\s*total|credit\s*total/.test(l)) return 'grand';
   if (/\btotal\b|\bttl\b|\btotl\b/.test(l)) return 'total';
   if (/balance\s*due|amount\s*due|amount\s*payable|net\s*payable|please\s*pay|\bdue\b\s*[:$]/.test(l)) return 'due';
-  if (/amount\s*paid|total\s*paid|\bpaid\b|\bcharged?\b|\bpurchase\b\s*[:$]|\bsale\s*amount|\bamount\b\s*[:$]?\s*[$€£]?\s*\d/.test(l)) return 'paid';
+  if (/amount\s*paid|\bpaid\b|\bcharged?\b|\bpurchase\b\s*[:$]|\bsale\s*amount|\bamount\b\s*[:$]?\s*[$€£]?\s*\d/.test(l)) return 'paid';
   return null;
 }
 
@@ -120,20 +144,62 @@ const KIND_RANK: Record<Kind, number> = { grand: 4, total: 3, due: 2, paid: 1 };
 /** Lines like "CASH 50.00" / "CHANGE 27.21" — tendered and change amounts are never the total. */
 const TENDER_RE = /\b(cash|change|tendered|tender|rounding|tip\s*suggest|gratuity\s*suggest)\b/i;
 
-function findTotal(lines: string[]): { value: string | null; confidence: number } {
-  let best: { value: string; rank: number; idx: number } | null = null;
+function findTotal(lines: string[]): { value: string | null; confidence: number; isRefund: boolean } {
+  let best: { value: string; rank: number; idx: number; isRefund: boolean } | null = null;
   for (let i = 0; i < lines.length; i++) {
     const kind = totalKind(lines[i]);
     if (!kind) continue;
     if (TENDER_RE.test(lines[i]) && kind !== 'grand') continue;
-    const value = amountAt(lines, i);
-    if (value === null || new Decimal(value).lte(0)) continue;
+    const rawVal = amountAt(lines, i, kind === 'grand' || kind === 'total');
+    if (rawVal === null) continue;
+    const dec = new Decimal(rawVal);
+    if (dec.isZero()) continue;
+    // Allow negative totals when the receipt is clearly a refund/return/credit receipt.
+    const lineRefund = dec.lt(0) && /\b(refund|return|credit|reversal)\b/i.test(lines.join(' '));
+    if (dec.lt(0) && !lineRefund) continue;
+    const absVal = dec.abs().toFixed(2);
     const rank = KIND_RANK[kind];
-    // Higher rank wins; on a tie the LATER line wins (the final total follows partial totals).
-    if (!best || rank > best.rank || (rank === best.rank && i > best.idx)) best = { value, rank, idx: i };
+    // Higher rank wins; on a tie the LATER line wins (e.g. TOTAL PAID after pre-tip TOTAL).
+    if (!best || rank > best.rank || (rank === best.rank && i > best.idx)) {
+      best = { value: absVal, rank, idx: i, isRefund: lineRefund };
+    }
   }
-  if (best) return { value: best.value, confidence: best.rank >= 3 ? 0.9 : 0.7 };
-  return { value: null, confidence: 0 };
+  if (best) return { value: best.value, confidence: best.rank >= 3 ? 0.9 : 0.7, isRefund: best.isRefund };
+  return { value: null, confidence: 0, isRefund: false };
+}
+
+function findTip(lines: string[]): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (/\b(suggest|recommended|15%|18%|20%|22%|25%|guide)\b/i.test(l)) continue;
+    if (/\b(tip|gratuity|service\s*charge)\b/i.test(l)) {
+      const v = amountAt(lines, i);
+      if (v !== null && new Decimal(v).gt(0)) return v;
+    }
+  }
+  return null;
+}
+
+function findCurrency(lines: string[]): string | null {
+  const joined = lines.join('\n');
+  const code = /\b(USD|CAD|EUR|GBP|AUD|NZD|MXN|CHF)\b/.exec(joined);
+  if (code) return code[1].toUpperCase();
+  if (/€/.test(joined)) return 'EUR';
+  if (/£/.test(joined)) return 'GBP';
+  if (/\bC\$|\bCA\$/.test(joined)) return 'CAD';
+  return null;
+}
+
+function findPaymentMethod(lines: string[], card: { last4: string | null; brand: string | null }): string | null {
+  if (card.brand === 'Debit') return 'debit';
+  if (card.last4 || card.brand) return 'credit_card';
+  const joined = lines.join(' ');
+  if (/\b(check|cheque)\s*(#|no\.?|paid)\b/i.test(joined)) return 'check';
+  if (/\b(ach|direct\s*debit|wire\s*transfer|eft)\b/i.test(joined)) return 'ach';
+  if (/\b(debit\s*card|interac)\b/i.test(joined)) return 'debit';
+  if (/\b(credit\s*card|visa|mastercard|amex|discover)\b/i.test(joined)) return 'credit_card';
+  if (/\b(cash\s*tender|paid\s*in\s*cash|cash\s+\$?\d)\b/i.test(joined)) return 'cash';
+  return null;
 }
 
 function findSubtotal(lines: string[]): string | null {
@@ -233,10 +299,21 @@ function findDate(lines: string[], opts: ParseOptions): { value: string | null; 
   const latest = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() + 1)).toISOString().slice(0, 10);
   const hits: DateHit[] = [];
   lines.forEach((line, idx) => {
-    if (NOT_PURCHASE_DATE.test(line) && !DATE_LABEL.test(line.replace(NOT_PURCHASE_DATE, ''))) return;
-    for (const d of datesInLine(line, order)) {
+    // A line with BOTH "Invoice Date: 03/01/2026  Due Date: 03/31/2026": trim from "Due Date" onward
+    // so the purchase/invoice date isn't dropped when they sit on the same row.
+    let scanLine = line;
+    if (NOT_PURCHASE_DATE.test(line)) {
+      const mNot = NOT_PURCHASE_DATE.exec(line);
+      const mLabel = DATE_LABEL.exec(line);
+      if (mLabel && mNot && mLabel.index < mNot.index) {
+        scanLine = line.slice(0, mNot.index);
+      } else if (!DATE_LABEL.test(line.replace(NOT_PURCHASE_DATE, ''))) {
+        return;
+      }
+    }
+    for (const d of datesInLine(scanLine, order)) {
       if (d.iso < '2000-01-01' || d.iso > latest) continue;
-      hits.push({ iso: d.iso, idx, labelled: DATE_LABEL.test(line), ambiguous: d.ambiguous });
+      hits.push({ iso: d.iso, idx, labelled: DATE_LABEL.test(scanLine), ambiguous: d.ambiguous });
     }
   });
   if (!hits.length) return { value: null, confidence: 0 };
@@ -245,6 +322,17 @@ function findDate(lines: string[], opts: ParseOptions): { value: string | null; 
   let confidence = labelled ? 0.95 : 0.8;
   if (pick.ambiguous) confidence -= 0.15;
   return { value: pick.iso, confidence };
+}
+
+function findDueDate(lines: string[], opts: ParseOptions): string | null {
+  const order = opts.dateOrder ?? 'mdy';
+  for (const line of lines) {
+    const m = /\b(?:due\s*date|payment\s*due|pay\s*by|due\s*by|due\s*on)\b[:\s-]*(.*)$/i.exec(line);
+    if (!m) continue;
+    const dates = datesInLine(m[1], order);
+    if (dates.length) return dates[0].iso;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -316,12 +404,14 @@ function cleanVendor(line: string): string {
 }
 
 function findVendor(lines: string[]): { value: string | null; confidence: number } {
-  // "Merchant: X" / "Vendor: X" / "Sold by X" / "From: X" are explicit.
+  // "Merchant: X" / "Vendor: X" / "Sold by X" / "From: X <billing@x.com>" are explicit.
   for (const line of lines.slice(0, 25)) {
-    const m = /^\s*(merchant(?:\s*name)?|vendor|seller|sold\s*by|payee|store\s*name|business\s*name|from)\s*[:\-]\s*(.{2,80})$/i.exec(line);
+    const m = /^\s*(merchant(?:\s*name)?|vendor|seller|sold\s*by|payee|store\s*name|business\s*name|from)\s*[:\-]\s*(.{2,120})$/i.exec(line);
     if (m) {
-      const v = cleanVendor(m[2]);
-      if (v && /[a-z]/i.test(v)) return { value: tidyName(v), confidence: 0.9 };
+      // Strip angle-bracketed email addresses ("From: Acme Supply <billing@acme.com>" → "Acme Supply")
+      const withoutEmail = m[2].replace(/<[^>]*@[^>]*>/g, '').replace(/\S+@\S+/g, '').trim();
+      const v = cleanVendor(withoutEmail);
+      if (v && /[a-z]{2}/i.test(v)) return { value: tidyName(v.slice(0, 120)), confidence: 0.9 };
     }
   }
   // Otherwise the first line near the top that looks like a business name.
@@ -345,7 +435,7 @@ function findVendor(lines: string[]): { value: string | null; confidence: number
 function findReference(lines: string[]): string | null {
   for (const line of lines) {
     const m =
-      /\b(?:invoice|inv|receipt|order|transaction|trans|txn|ref(?:erence)?|ticket|confirmation)\s*(?:no\.?|number|num|#|id)\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{2,30})\b/i.exec(line);
+      /\b(?:invoice|inv|receipt|order|transaction|trans|txn|ref(?:erence)?|ticket|confirmation)\s*(?:(?:no\.?|number|num|#|id)\s*[:#]?|[:#])\s*([A-Z0-9][A-Z0-9-]{2,30})\b/i.exec(line);
     if (m && /\d/.test(m[1])) return m[1];
   }
   return null;
@@ -366,19 +456,24 @@ export function receiptLines(text: string): string[] {
 }
 
 export function parseReceiptText(text: string, opts: ParseOptions = {}): ParsedReceipt {
-  const lines = receiptLines(text ?? '');
+  // Repair common OCR misreads in money amounts ("S42.10", "1,2O0.00", "42 .10") before parsing.
+  const lines = receiptLines(text ?? '').map((l) => fixOcrMoney(l));
   const total = findTotal(lines);
   const subtotal = findSubtotal(lines);
   const tax = findTax(lines);
+  const tip = findTip(lines);
   const date = findDate(lines, opts);
+  const dueDate = findDueDate(lines, opts);
   const card = findCard(lines);
   const vendor = findVendor(lines);
+  const currency = findCurrency(lines);
+  const paymentMethod = findPaymentMethod(lines, card);
 
   let totalValue = total.value;
   let totalConfidence = total.confidence;
-  // No labelled total but a subtotal and tax: the total is their sum.
+  // No labelled total but a subtotal and tax/tip: the total is their sum.
   if (!totalValue && subtotal) {
-    totalValue = new Decimal(subtotal).plus(tax.value ?? '0').toFixed(2);
+    totalValue = new Decimal(subtotal).plus(tax.value ?? '0').plus(tip ?? '0').toFixed(2);
     totalConfidence = tax.value ? 0.6 : 0.4;
   }
   // Last resort: the largest amount on the receipt (ignoring cash tendered / change lines).
@@ -396,20 +491,32 @@ export function parseReceiptText(text: string, opts: ParseOptions = {}): ParsedR
       totalConfidence = 0.3;
     }
   }
-  // A tax amount larger than the total is a misread; drop it.
+  // A tax or tip amount larger than the total is a misread; drop it.
   let taxValue = tax.value;
   if (taxValue && totalValue && new Decimal(taxValue).gte(totalValue)) taxValue = null;
-  // Sanity boost: subtotal + tax = total means all three were read right.
-  if (total.value && subtotal && taxValue && new Decimal(subtotal).plus(taxValue).equals(total.value)) {
+  let tipValue = tip;
+  if (tipValue && totalValue && new Decimal(tipValue).gte(totalValue)) tipValue = null;
+  // Sanity boost: subtotal + tax (+ tip) = total means the amounts were read right.
+  if (
+    total.value &&
+    subtotal &&
+    (taxValue || tipValue) &&
+    new Decimal(subtotal).plus(taxValue ?? '0').plus(tipValue ?? '0').equals(total.value)
+  ) {
     totalConfidence = Math.max(totalConfidence, 0.97);
   }
 
   return {
     vendorName: vendor.value,
     date: date.value,
+    dueDate,
     total: totalValue,
     subtotal,
     tax: taxValue,
+    tip: tipValue,
+    currency,
+    paymentMethod,
+    ...(total.isRefund ? { isRefund: true } : {}),
     cardLast4: card.last4,
     cardBrand: card.brand,
     reference: findReference(lines),

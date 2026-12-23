@@ -83,6 +83,8 @@ export interface CategorizeInput {
   otherNameId?: string | null;
   /** Optional linked customer (billable expense lines / deposit Received From). */
   customerId?: string | null;
+  /** Optional check number / reference (defaults to staged txn.checkNumber from QBO/OFX/QIF/CSV). */
+  reference?: string | null;
   memo?: string | null;
   /**
    * p1 fx: for a foreign-currency bank / credit-card account the feed amount is in the account's
@@ -546,14 +548,18 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
         txn.description?.trim() ||
         'Bank transaction'
       ).slice(0, 255);
+      const refText = (input.reference?.trim() || txn.checkNumber?.trim() || '').slice(0, 100) || null;
+      const isCheckOutflow = isBank && amt.lessThan(0) && Boolean(refText) && (txn.trnType === 'CHECK' || /^\d+$/.test(refText!));
       const exp = await createExpense(tx, {
         date: feedDate,
-        method: isCC ? 'credit_card' : 'cash',
+        method: isCC ? 'credit_card' : isCheckOutflow ? 'check' : 'cash',
         isRefund: isCC && amt.greaterThan(0),
         paymentAccountId: bankGlAccountId,
         vendorId: input.vendorId ?? null,
         otherNameId: input.otherNameId ?? null,
         payeeName: !input.vendorId && !input.otherNameId ? fallbackPayee : null,
+        reference: refText,
+        checkDuplicateNumber: false,
         memo: input.memo ?? txn.description ?? null,
         ...(fx ? { currency: fx.currency, exchangeRate: fx.rate.toFixed(8) } : {}),
         lines: offsets.map((o) => ({
@@ -819,15 +825,21 @@ function digitTokens(text: string | null | undefined): Set<string> {
   return out;
 }
 
-/** Does the entry's reference (check number) appear in the feed line's text? */
+/** Does the entry's reference (check number) appear in the feed line's checkNumber or text? */
 function referenceMatches(
   entryReference: string | null,
-  txn: { description: string | null; payee: string | null },
+  txn: { description: string | null; payee: string | null; checkNumber?: string | null },
 ): boolean {
   const ref = entryReference?.trim();
   if (!ref) return false;
-  const haystack = `${txn.description ?? ''} ${txn.payee ?? ''}`;
   const refDigits = ref.replace(/\D/g, '').replace(/^0+/, '');
+  const txnChk = txn.checkNumber?.trim();
+  if (txnChk) {
+    if (txnChk.toLowerCase() === ref.toLowerCase()) return true;
+    const chkDigits = txnChk.replace(/\D/g, '').replace(/^0+/, '');
+    if (refDigits && chkDigits && refDigits === chkDigits) return true;
+  }
+  const haystack = `${txn.description ?? ''} ${txn.payee ?? ''}`;
   if (refDigits && digitTokens(haystack).has(refDigits)) return true;
   return haystack.toLowerCase().includes(ref.toLowerCase());
 }

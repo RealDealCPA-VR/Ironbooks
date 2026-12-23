@@ -1,11 +1,11 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
 import Link from 'next/link';
 import {
   UserSquare, Plus, Play, KeyRound, Pencil, Ban, RotateCcw, MinusCircle,
-  CalendarClock, ListChecks,
+  CalendarClock, ListChecks, Search,
 } from 'lucide-react';
 import {
   Button,
@@ -2056,7 +2056,21 @@ function EmployeesPageContent() {
 
   const selectedEmployee = employees.find((e) => e.id === payrollForm.employeeId);
 
-  const visibleEmployees = showInactive ? employees : employees.filter((e) => e.isActive);
+  const [empSearch, setEmpSearch] = useState('');
+  const [payTypeFilter, setPayTypeFilter] = useState<string>('');
+  const visibleEmployees = useMemo(() => {
+    const base = showInactive ? employees : employees.filter((e) => e.isActive);
+    const q = empSearch.trim().toLowerCase();
+    return base.filter((e) => {
+      if (payTypeFilter && e.payType !== payTypeFilter) return false;
+      if (!q) return true;
+      return (
+        employeeName(e).toLowerCase().includes(q) ||
+        (e.email ?? '').toLowerCase().includes(q) ||
+        (e.phone ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [employees, showInactive, empSearch, payTypeFilter]);
   const inactiveCount = employees.filter((e) => !e.isActive).length;
 
   const paycheckWithName = paychecks.map((pc) => {
@@ -2097,17 +2111,44 @@ function EmployeesPageContent() {
 
       {/* ---- Employees table ---- */}
       <Card className="mb-6">
-        <div className="px-5 pt-4 pb-2 flex items-center justify-between">
+        <div className="px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-navy/60 uppercase tracking-wide">Employees</h2>
-          <label className="flex items-center gap-2 text-xs text-navy/60 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={showInactive}
-              onChange={(e) => setShowInactive(e.target.checked)}
-              className="accent-electric"
-            />
-            Show inactive{inactiveCount > 0 ? ` (${inactiveCount})` : ''}
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            {employees.length > 0 && (
+              <>
+                <div className="relative w-56">
+                  <Search className="h-3.5 w-3.5 text-navy/30 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                  <Input
+                    aria-label="Search employees"
+                    className="pl-8 py-1.5 text-xs"
+                    placeholder="Search employees…"
+                    value={empSearch}
+                    onChange={(e) => setEmpSearch(e.target.value)}
+                  />
+                </div>
+                <Select
+                  aria-label="Filter by pay type"
+                  className="w-36 py-1.5 text-xs"
+                  value={payTypeFilter}
+                  onChange={(e) => setPayTypeFilter(e.target.value)}
+                >
+                  <option value="">All pay types</option>
+                  <option value="hourly">Hourly</option>
+                  <option value="salary">Salary</option>
+                  <option value="commission">Commission</option>
+                </Select>
+              </>
+            )}
+            <label className="flex items-center gap-2 text-xs text-navy/60 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showInactive}
+                onChange={(e) => setShowInactive(e.target.checked)}
+                className="accent-electric"
+              />
+              Show inactive{inactiveCount > 0 ? ` (${inactiveCount})` : ''}
+            </label>
+          </div>
         </div>
         {loading ? (
           <div className="p-12 flex justify-center text-electric">
@@ -2145,7 +2186,13 @@ function EmployeesPageContent() {
             </thead>
             <tbody>
               {visibleEmployees.map((emp) => (
-                <Tr key={emp.id} data-quick-report={quickReportHref('employee', emp.id)}>
+                <Tr
+                  key={emp.id}
+                  data-quick-report={quickReportHref('employee', emp.id)}
+                  onDoubleClick={() => openEditModal(emp)}
+                  title="Double-click to edit employee; Ctrl+Q for QuickReport"
+                  className="cursor-pointer"
+                >
                   <Td className="font-semibold text-navy">{employeeName(emp)}</Td>
                   <Td className="text-navy/70">{emp.email ?? '-'}</Td>
                   <Td className="text-navy/70">{PAY_TYPE_LABELS[emp.payType] ?? emp.payType}</Td>

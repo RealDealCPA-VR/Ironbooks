@@ -26,6 +26,7 @@ import {
   employees,
   items,
   jobs,
+  paymentTerms,
   payrollItems,
   salesReps,
   taxAgencies,
@@ -231,14 +232,18 @@ async function vendorsTable(ctx: ServiceContext): Promise<Table> {
   const typePath = pathOf(types);
   // vendors.balance is never maintained (always 0): the Balance column is the vendor's open A/P.
   const balanceOf = agingTotals(await apAging(ctx, ALL_DATES));
+  const addrParts = (v: (typeof rows)[number]) => {
+    const a = (v.address ?? {}) as Record<string, string>;
+    return [a.street ?? a.line1 ?? '', a.city ?? '', a.state ?? '', a.zip ?? a.postalCode ?? '', a.country ?? ''];
+  };
   return {
-    header: ['Name', 'Company', 'Email', 'Phone', 'Address', 'Terms', '1099 Vendor', 'Vendor Type', 'Balance', 'Notes', 'Active'],
+    header: ['Name', 'Company', 'Email', 'Phone', 'Street', 'City', 'State', 'ZIP', 'Country', 'Terms', '1099 Vendor', 'Vendor Type', 'Balance', 'Notes', 'Active'],
     rows: rows.map((v) => [
       v.displayName,
       v.companyName,
       v.email,
       v.phone,
-      flattenAddress(v.address),
+      ...addrParts(v),
       v.terms,
       yn(v.is1099),
       typePath(v.vendorTypeId),
@@ -349,22 +354,51 @@ async function taxRatesTable(ctx: ServiceContext): Promise<Table> {
   };
 }
 
-/** Terms are stored on customers / vendors (no Terms table yet): every distinct value + usage. */
+/** Export real payment_terms list entries alongside any legacy string terms in use on customers/vendors. */
 async function termsTable(ctx: ServiceContext): Promise<Table> {
-  const c = await ctx.db.select({ terms: customers.terms }).from(customers).where(eq(customers.companyId, ctx.companyId));
-  const v = await ctx.db.select({ terms: vendors.terms }).from(vendors).where(eq(vendors.companyId, ctx.companyId));
-  const counts = new Map<string, { customers: number; vendors: number }>();
-  for (const r of c) if (r.terms) counts.set(r.terms, { ...(counts.get(r.terms) ?? { customers: 0, vendors: 0 }), customers: (counts.get(r.terms)?.customers ?? 0) + 1 });
-  for (const r of v) if (r.terms) counts.set(r.terms, { ...(counts.get(r.terms) ?? { customers: 0, vendors: 0 }), vendors: (counts.get(r.terms)?.vendors ?? 0) + 1 });
+  const realTerms = await ctx.db
+    .select()
+    .from(paymentTerms)
+    .where(eq(paymentTerms.companyId, ctx.companyId))
+    .orderBy(asc(paymentTerms.name));
+  const c = await ctx.db
+    .select({ terms: customers.terms, termsId: customers.termsId })
+    .from(customers)
+    .where(eq(customers.companyId, ctx.companyId));
+  const v = await ctx.db
+    .select({ terms: vendors.terms, termsId: vendors.termsId })
+    .from(vendors)
+    .where(eq(vendors.companyId, ctx.companyId));
+  const byIdCust = new Map<string, number>();
+  const byIdVend = new Map<string, number>();
+  const legacy = new Map<string, { customers: number; vendors: number }>();
+  for (const r of c) {
+    if (r.termsId) byIdCust.set(r.termsId, (byIdCust.get(r.termsId) ?? 0) + 1);
+    else if (r.terms) legacy.set(r.terms, { customers: (legacy.get(r.terms)?.customers ?? 0) + 1, vendors: legacy.get(r.terms)?.vendors ?? 0 });
+  }
+  for (const r of v) {
+    if (r.termsId) byIdVend.set(r.termsId, (byIdVend.get(r.termsId) ?? 0) + 1);
+    else if (r.terms) legacy.set(r.terms, { customers: legacy.get(r.terms)?.customers ?? 0, vendors: (legacy.get(r.terms)?.vendors ?? 0) + 1 });
+  }
+  const rows: Table['rows'] = realTerms.map((t) => [
+    t.name,
+    t.kind === 'date_driven' ? `Day ${t.dueDayOfMonth ?? ''}` : String(t.netDays ?? 0),
+    byIdCust.get(t.id) ?? 0,
+    byIdVend.get(t.id) ?? 0,
+    yn(t.isActive),
+  ]);
+  const known = new Set(realTerms.map((t) => t.name.toLowerCase()));
   const due = (k: string) => {
     const m = /net_?(\d+)/.exec(k);
     return m ? m[1] : k === 'due_on_receipt' ? '0' : '';
   };
+  for (const [k, n] of [...legacy.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (known.has(k.toLowerCase())) continue;
+    rows.push([k, due(k), n.customers, n.vendors, 'Yes']);
+  }
   return {
-    header: ['Terms', 'Net Due In Days', 'Customers Using', 'Vendors Using'],
-    rows: [...counts.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([k, n]) => [k, due(k), n.customers, n.vendors]),
+    header: ['Terms', 'Net Due In Days', 'Customers Using', 'Vendors Using', 'Active'],
+    rows,
   };
 }
 

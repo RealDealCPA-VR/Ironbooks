@@ -9,18 +9,18 @@
  * a double-click opens the transaction (EntryDetailModal), Ctrl+Y / Ctrl+H work on the
  * highlighted row.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MAIL_LINK_PROPS } from '@/lib/mailLink';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { FileText, Pencil, Plus } from 'lucide-react';
+import { ChevronDown, FileText, Pencil, Plus } from 'lucide-react';
 import { Badge, Button, Card, Select, Spinner } from '@/components/ui';
-import EntryDetailModal from '@/components/EntryDetailModal';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { HIDDEN_BALANCE_TITLE, balanceText } from '@/lib/permissions/balances';
-import { LIST_ACTIVE_ATTR, quickReportHref, setActiveListRow, useListKeys } from '@/lib/shortcuts';
-import { PREFILL_PATHS, stashPrefill } from '@/lib/commands/prefill';
+import { LIST_ACTIVE_ATTR, navigateGuarded, quickReportHref, setActiveListRow, useListKeys } from '@/lib/shortcuts';
+import { PREFILL_PATHS, stashPrefill, type PrefillKind } from '@/lib/commands/prefill';
+import { usePickerKeys } from '@/lib/menuKeys';
 import { sourceFormHref } from '@/lib/reports/drilldown';
 import type { CellValue, StdReport, StdRow } from '@/lib/reports/types';
 
@@ -167,13 +167,53 @@ export default function CenterDetail({
 }) {
   const router = useRouter();
   const [dates, setDates] = useState<string>('all');
+  const [txnTypeFilter, setTxnTypeFilter] = useState<string>('');
   const [rows, setRows] = useState<StdRow[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [entryId, setEntryId] = useState<string | null>(null);
+  const [txnMenuOpen, setTxnMenuOpen] = useState(false);
+  const txnMenuRef = useRef<HTMLDivElement>(null);
+  const txnPicker = usePickerKeys<HTMLDivElement>();
   const listKeys = useListKeys<HTMLDivElement>();
   const recordId = record?.id ?? null;
+
+  useEffect(() => {
+    setTxnTypeFilter('');
+  }, [recordId]);
+
+  useEffect(() => {
+    if (!txnMenuOpen) return;
+    function onDown(e: MouseEvent) {
+      if (txnMenuRef.current && !txnMenuRef.current.contains(e.target as Node)) setTxnMenuOpen(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTxnMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [txnMenuOpen]);
+
+  const distinctTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      const t = String(r.cells.type ?? '').trim();
+      if (t) set.add(t);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [rows]);
+
+  const filteredRows = useMemo(
+    () => (txnTypeFilter ? rows.filter((r) => String(r.cells.type ?? '').trim() === txnTypeFilter) : rows),
+    [rows, txnTypeFilter],
+  );
 
   useEffect(() => {
     if (!recordId) {
@@ -219,15 +259,64 @@ export default function CenterDetail({
 
   const noun = kind === 'customer' ? 'Customer' : 'Vendor';
   const newForm = kind === 'customer' ? { label: 'New Invoice', kind: 'invoice' as const } : { label: 'Enter Bill', kind: 'bill' as const };
+  const go = (href: string) => navigateGuarded(href, (h) => router.push(h));
 
-  function startForm() {
+  function startPrefillForm(formKind: PrefillKind) {
     if (!record) return;
-    const prefill = kind === 'customer'
-      ? { kind: newForm.kind, customerId: record.id, lines: [] }
-      : { kind: newForm.kind, vendorId: record.id, lines: [] };
+    const prefill =
+      kind === 'customer'
+        ? { kind: formKind, customerId: record.id, lines: [] }
+        : { kind: formKind, vendorId: record.id, lines: [] };
     stashPrefill(window.sessionStorage, prefill);
-    router.push(PREFILL_PATHS[newForm.kind]);
+    setTxnMenuOpen(false);
+    go(PREFILL_PATHS[formKind]);
   }
+
+  const moreTransactions: Array<{ label: string; onSelect: () => void }> =
+    kind === 'customer'
+      ? [
+          { label: 'Receive Payment', onSelect: () => startPrefillForm('payment') },
+          { label: 'Create Estimate', onSelect: () => startPrefillForm('estimate') },
+          { label: 'Enter Sales Receipt', onSelect: () => startPrefillForm('sales_receipt') },
+          {
+            label: 'Create Sales Order',
+            onSelect: () => {
+              setTxnMenuOpen(false);
+              go(`/sales-orders?new=1&customerId=${encodeURIComponent(record.id)}`);
+            },
+          },
+          {
+            label: 'Credit Memo / Refund',
+            onSelect: () => {
+              setTxnMenuOpen(false);
+              go(`/credit-memos?new=1&customerId=${encodeURIComponent(record.id)}`);
+            },
+          },
+        ]
+      : [
+          {
+            label: 'Pay Bills',
+            onSelect: () => {
+              setTxnMenuOpen(false);
+              go(`/pay-bills?vendorId=${encodeURIComponent(record.id)}`);
+            },
+          },
+          { label: 'Write Check', onSelect: () => startPrefillForm('expense') },
+          {
+            label: 'Create Purchase Order',
+            onSelect: () => {
+              setTxnMenuOpen(false);
+              go(`/purchase-orders?new=1&vendorId=${encodeURIComponent(record.id)}`);
+            },
+          },
+          {
+            label: 'Vendor Credit',
+            onSelect: () => {
+              setTxnMenuOpen(false);
+              go(`/vendor-credits?new=1&vendorId=${encodeURIComponent(record.id)}`);
+            },
+          },
+        ];
 
   return (
     <Card className="flex flex-col p-0 overflow-hidden" aria-label={`${noun} information`}>
@@ -280,9 +369,48 @@ export default function CenterDetail({
             <Pencil className="h-3.5 w-3.5" /> Edit {noun}
           </Button>
           {record.isActive && (
-            <Button size="sm" variant="secondary" onClick={startForm} title={`${newForm.label} for this ${noun.toLowerCase()} (Ctrl+U)`}>
-              <Plus className="h-3.5 w-3.5" /> {newForm.label}
-            </Button>
+            <div className="relative inline-flex" ref={txnMenuRef}>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="rounded-r-none border-r-0"
+                onClick={() => startPrefillForm(newForm.kind)}
+                title={`${newForm.label} for this ${noun.toLowerCase()} (Ctrl+U)`}
+              >
+                <Plus className="h-3.5 w-3.5" /> {newForm.label}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="rounded-l-none px-2"
+                aria-label="More new transactions"
+                aria-haspopup="menu"
+                aria-expanded={txnMenuOpen}
+                onClick={() => setTxnMenuOpen((v) => !v)}
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+              {txnMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label={`New ${noun.toLowerCase()} transaction`}
+                  onKeyDown={txnPicker.onKeyDown}
+                  className="absolute left-0 top-full mt-1 w-52 rounded-xl bg-white shadow-xl border border-slate-200 py-1 z-30"
+                >
+                  {moreTransactions.map((t) => (
+                    <button
+                      key={t.label}
+                      type="button"
+                      role="menuitem"
+                      onClick={t.onSelect}
+                      className="block w-full text-left px-3.5 py-2 text-sm text-navy hover:bg-electric/5 hover:text-electric focus:bg-electric/10 outline-none"
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           <Link href={quickReportHref(kind, record.id)}>
             <Button size="sm" variant="secondary" title="QuickReport (Ctrl+Q)">
@@ -292,23 +420,43 @@ export default function CenterDetail({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-2">
         <h3 className="text-sm font-semibold text-navy">Transactions</h3>
-        <label className="flex items-center gap-2 text-xs text-navy/60">
-          Dates
-          <Select
-            aria-label="Transaction dates"
-            className="w-auto py-1 text-xs"
-            value={dates}
-            onChange={(e) => setDates(e.target.value)}
-          >
-            {CENTER_DATE_CHOICES.map((d) => (
-              <option key={d.value} value={d.value}>
-                {d.label}
-              </option>
-            ))}
-          </Select>
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          {distinctTypes.length > 1 && (
+            <label className="flex items-center gap-1.5 text-xs text-navy/60">
+              Show
+              <Select
+                aria-label="Transaction type"
+                className="w-auto py-1 text-xs"
+                value={txnTypeFilter}
+                onChange={(e) => setTxnTypeFilter(e.target.value)}
+              >
+                <option value="">All transactions</option>
+                {distinctTypes.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
+          <label className="flex items-center gap-1.5 text-xs text-navy/60">
+            Dates
+            <Select
+              aria-label="Transaction dates"
+              className="w-auto py-1 text-xs"
+              value={dates}
+              onChange={(e) => setDates(e.target.value)}
+            >
+              {CENTER_DATE_CHOICES.map((d) => (
+                <option key={d.value} value={d.value}>
+                  {d.label}
+                </option>
+              ))}
+            </Select>
+          </label>
+        </div>
       </div>
 
       {loading ? (
@@ -317,8 +465,8 @@ export default function CenterDetail({
         </div>
       ) : error ? (
         <p className="p-4 text-sm text-red-600">{error}</p>
-      ) : rows.length === 0 ? (
-        <p className="p-4 text-sm text-navy/50">No transactions for these dates.</p>
+      ) : filteredRows.length === 0 ? (
+        <p className="p-4 text-sm text-navy/50">No transactions for these filters.</p>
       ) : (
         <div className="max-h-[60vh] overflow-auto" aria-label="Transactions" {...listKeys}>
           <table className="w-full border-collapse text-sm">
@@ -336,14 +484,14 @@ export default function CenterDetail({
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {filteredRows.map((r) => (
                 <tr
                   key={r.id}
                   className={`border-b border-slate-100 text-navy hover:bg-electric/[.04] ${r.entryId ? 'cursor-pointer' : ''}`}
                   data-journal-entry={r.entryId ?? undefined}
                   onDoubleClick={
                     r.entryId
-                      ? () => router.push(sourceFormHref(r.entryId!, kind === 'customer' ? '/customers' : '/vendors'))
+                      ? () => go(sourceFormHref(r.entryId!, kind === 'customer' ? '/customers' : '/vendors'))
                       : undefined
                   }
                 >
@@ -364,7 +512,6 @@ export default function CenterDetail({
           )}
         </div>
       )}
-      <EntryDetailModal entryId={entryId} onClose={() => setEntryId(null)} />
     </Card>
   );
 }

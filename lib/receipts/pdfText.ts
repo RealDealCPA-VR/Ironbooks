@@ -3,7 +3,7 @@
  * thread, no network). A PDF with no text — a phone "scan to PDF" or a scanner output — has its
  * page images pulled out and encoded as PNG so the offline OCR engine can read them.
  */
-import { MAX_IMAGE_PIXELS, encodePng, expand1bpp, imageSizeOk } from './png';
+import { MAX_IMAGE_PIXELS, encodePng, expand1bpp, imageSizeOk, rotatePixels } from './png';
 
 /** Pages read from one receipt PDF (receipts are short). Bank statements pass their own limits. */
 const MAX_PAGES = 5;
@@ -26,8 +26,12 @@ export interface PdfReceiptContent {
   /** Text in reading order, one line per visual line. */
   text: string;
   pages: number;
-  /** PNG images of scanned pages (only when the PDF has (almost) no text). */
+  /** PNG images of scanned pages (all strips in drawing order). */
   scans: Buffer[];
+  /** True when the PDF had more pages than MAX_PAGES. */
+  truncatedPages?: boolean;
+  /** True when more scanned pages existed than MAX_SCANNED_PAGES. */
+  truncatedScans?: boolean;
 }
 
 interface Item {
@@ -64,21 +68,42 @@ function pdfLinesFromItems(items: Item[]): PdfLine[] {
 export type PdfImage = { width: number; height: number; data?: Uint8Array | Uint8ClampedArray; kind?: number };
 
 /** A page image as PNG; null for an image that is not readable or larger than MAX_IMAGE_PIXELS. */
-export function imageToPng(img: PdfImage): Buffer | null {
+export function imageToPng(img: PdfImage, rotateDeg = 0): Buffer | null {
   if (!img?.data || !img.width || !img.height) return null;
   // Skipped, never allocated: the declared size is the PDF's say-so (see MAX_IMAGE_PIXELS).
   if (!imageSizeOk(img.width, img.height)) return null;
   const data = img.data instanceof Uint8Array ? img.data : new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
-  if (img.kind === GRAYSCALE_1BPP) return encodePng(img.width, img.height, expand1bpp(img.width, img.height, data), 1);
-  if (img.kind === RGB_24BPP) return encodePng(img.width, img.height, data, 3);
-  if (img.kind === RGBA_32BPP) return encodePng(img.width, img.height, data, 4);
-  return null;
+  let channels: 1 | 3 | 4;
+  let pixels: Uint8Array;
+  if (img.kind === GRAYSCALE_1BPP) {
+    channels = 1;
+    pixels = expand1bpp(img.width, img.height, data);
+  } else if (img.kind === RGB_24BPP) {
+    channels = 3;
+    pixels = data;
+  } else if (img.kind === RGBA_32BPP) {
+    channels = 4;
+    pixels = data;
+  } else {
+    return null;
+  }
+  const rotated = rotateDeg
+    ? rotatePixels(img.width, img.height, pixels, channels, rotateDeg)
+    : { width: img.width, height: img.height, pixels };
+  return encodePng(rotated.width, rotated.height, rotated.pixels, channels);
 }
 
 /** Read a PDF receipt. Throws Error('unreadable') when the file can't be opened. */
 export async function readPdfReceipt(bytes: Uint8Array): Promise<PdfReceiptContent> {
   const doc = await readPdfDocument(bytes, { maxPages: MAX_PAGES, maxScannedPages: MAX_SCANNED_PAGES });
-  return { text: doc.lines.map((l) => l.text).join('\n'), pages: doc.pages, scans: doc.scans };
+  const allScans = doc.pageList.flatMap((p) => p.scan ?? []);
+  return {
+    text: doc.lines.map((l) => l.text).join('\n'),
+    pages: doc.pages,
+    scans: allScans.length ? allScans : doc.scans,
+    truncatedPages: doc.pages > MAX_PAGES,
+    truncatedScans: doc.truncatedScans,
+  };
 }
 
 export interface PdfDocumentContent {
@@ -89,6 +114,8 @@ export interface PdfDocumentContent {
   scans: Buffer[];
   /** Page by page (pages read): the text layer's lines, and for a scanned page its images. */
   pageList: Array<{ lines: PdfLine[]; scan: Buffer[] | null }>;
+  /** True when more scanned pages existed than maxScannedPages. */
+  truncatedScans?: boolean;
 }
 
 /**
@@ -118,6 +145,7 @@ export async function readPdfDocument(
   const out: PdfLine[] = [];
   const scans: Buffer[] = [];
   const pageList: PdfDocumentContent['pageList'] = [];
+  let truncatedScans = false;
   try {
     const pages = Math.min(doc.numPages, limits.maxPages);
     for (let p = 1; p <= pages; p++) {
@@ -132,24 +160,36 @@ export async function readPdfDocument(
       }
       const lines = pdfLinesFromItems(items);
       out.push(...lines);
-      // A page without a real text layer is a scan: hand its images to OCR. That is a page with
-      // (almost) no text, or one whose text has no amount at all — a scanner's stamp, a page
-      // number or a fax header on every page used to make a whole scanned statement count as
-      // "text" (and nothing was read).
+      // A page without a real text layer is a scan: hand its images to OCR.
+      //  - <20 non-whitespace chars is almost certainly a scan or blank page;
+      //  - 20..250 chars with no money amount catches scanner stamps / fax headers / page numbers
+      //    without misclassifying dense text cover pages (>250 chars).
       const pageText = lines.map((l) => l.text).join(' ');
-      const looksScanned = pageText.replace(/\s/g, '').length < 20 || !/\d\.\d{2}/.test(pageText);
+      const nonWsLen = pageText.replace(/\s/g, '').length;
+      const hasMoney = /\d[.,]\d{2}(?!\d)/.test(pageText);
+      const looksScanned = nonWsLen < 20 || (nonWsLen < 250 && !hasMoney);
       let scan: Buffer[] | null = null;
-      if (looksScanned && scans.length < limits.maxScannedPages) {
-        const pngs = await pageImages(pdfjs, page);
-        if (pngs.length) {
-          scan = pngs.map((p) => p.png);
-          scans.push([...pngs].sort((a, b) => b.area - a.area)[0].png);
+      if (looksScanned) {
+        if (scans.length < limits.maxScannedPages) {
+          const rotateDeg = typeof page.rotate === 'number' ? page.rotate : 0;
+          const pngs = await pageImages(pdfjs, page, {
+            rotateDeg,
+            // When the page already carries some text (e.g. a short cover note), ignore tiny logos/icons.
+            minScanPixels: nonWsLen >= 20 ? 150_000 : 0,
+            minScanSide: nonWsLen >= 20 ? 250 : 0,
+          });
+          if (pngs.length) {
+            scan = pngs.map((pg) => pg.png);
+            scans.push([...pngs].sort((a, b) => b.area - a.area)[0].png);
+          }
+        } else {
+          truncatedScans = true;
         }
       }
       pageList.push({ lines, scan });
       page.cleanup();
     }
-    return { lines: out, pages: doc.numPages, scans, pageList };
+    return { lines: out, pages: doc.numPages, scans, pageList, truncatedScans };
   } finally {
     await doc.destroy();
   }
@@ -167,13 +207,22 @@ export async function pageImages(
     objs: { get(id: string, cb?: (v: unknown) => void): unknown };
     commonObjs?: { get(id: string, cb?: (v: unknown) => void): unknown };
   },
+  opts: { rotateDeg?: number; minScanPixels?: number; minScanSide?: number } = {},
 ): Promise<Array<{ png: Buffer; area: number }>> {
   try {
     const ops = await page.getOperatorList();
+    const imageOps = new Set<number>(
+      [
+        pdfjs.OPS.paintImageXObject,
+        pdfjs.OPS.paintInlineImageXObject,
+        pdfjs.OPS.paintImageMaskXObject,
+        pdfjs.OPS.paintImageXObjectRepeat,
+      ].filter((v): v is number => typeof v === 'number'),
+    );
     const found: PdfImage[] = [];
     for (let i = 0; i < ops.fnArray.length; i++) {
       const fn = ops.fnArray[i];
-      if (fn !== pdfjs.OPS.paintImageXObject && fn !== pdfjs.OPS.paintInlineImageXObject) continue;
+      if (!imageOps.has(fn)) continue;
       const arg = ops.argsArray[i]?.[0];
       let img: PdfImage | null = null;
       if (arg && typeof arg === 'object') img = arg as PdfImage; // inline image
@@ -199,11 +248,14 @@ export async function pageImages(
     }
     if (!found.length) return [];
     const maxArea = Math.max(...found.map((f) => f.width * f.height));
+    const minPx = opts.minScanPixels ?? 0;
+    const minSide = opts.minScanSide ?? 0;
     const out: Array<{ png: Buffer; area: number }> = [];
     for (const f of found) {
       const area = f.width * f.height;
       if (area * 6 < maxArea) continue;
-      const png = imageToPng(f);
+      if (minPx > 0 && (area < minPx || f.width < minSide || f.height < minSide)) continue;
+      const png = imageToPng(f, opts.rotateDeg ?? 0);
       if (png) out.push({ png, area });
     }
     return out;

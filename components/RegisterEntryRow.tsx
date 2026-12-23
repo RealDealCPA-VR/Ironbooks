@@ -26,6 +26,7 @@ import { SUBTYPE_LABELS } from '@/lib/accountTypes';
 import { saveWithDuplicateCheck } from '@/lib/purchasesClient';
 import { useRouter } from 'next/navigation';
 import { PREFILL_EVENT, PREFILL_PATHS, stashPrefill, type FormPrefill } from '@/lib/commands/prefill';
+import { registerReturnHref, withBackHref } from '@/lib/returnNav';
 import {
   type TypeaheadChoice,
   type TypeaheadOption,
@@ -387,7 +388,7 @@ export function RegisterEntryRow({
       return;
     }
     window.dispatchEvent(new Event(PREFILL_EVENT));
-    router.push(PREFILL_PATHS[splitsKind]);
+    router.push(withBackHref(PREFILL_PATHS[splitsKind], registerReturnHref(register.id)));
   }
 
   return (

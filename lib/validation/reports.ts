@@ -123,9 +123,12 @@ export const reportParamsSchema = z
     /** Relative date range (resolved to from / to / asOf when the report runs). */
     dates: z
       .enum([
-        'today', 'this_week', 'this_month', 'this_month_to_date', 'last_month', 'this_quarter',
-        'this_quarter_to_date', 'last_quarter', 'this_year', 'this_year_to_date', 'last_year',
-        'this_fiscal_year', 'this_fiscal_year_to_date', 'last_fiscal_year', 'all',
+        'today', 'yesterday', 'this_week', 'this_week_to_date', 'last_week',
+        'this_month', 'this_month_to_date', 'last_month', 'last_month_to_date',
+        'this_quarter', 'this_quarter_to_date', 'last_quarter', 'last_quarter_to_date',
+        'this_year', 'this_year_to_date', 'last_year',
+        'this_fiscal_year', 'this_fiscal_year_to_date', 'last_fiscal_year', 'last_fiscal_year_to_date',
+        'all',
       ])
       .optional(),
   })

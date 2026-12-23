@@ -72,6 +72,44 @@ export function encodePng(width: number, height: number, pixels: Uint8Array, cha
   ]);
 }
 
+/**
+ * Rotate row-major pixel buffers clockwise by 0, 90, 180, or 270 degrees (for PDF /Rotate pages).
+ */
+export function rotatePixels(
+  width: number,
+  height: number,
+  pixels: Uint8Array,
+  channels: 1 | 3 | 4,
+  degrees: number,
+): { width: number; height: number; pixels: Uint8Array } {
+  const norm = ((degrees % 360) + 360) % 360;
+  if (norm === 0) return { width, height, pixels };
+  if (norm === 180) {
+    const out = new Uint8Array(width * height * channels);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const src = (y * width + x) * channels;
+        const dst = ((height - 1 - y) * width + (width - 1 - x)) * channels;
+        for (let c = 0; c < channels; c++) out[dst + c] = pixels[src + c];
+      }
+    }
+    return { width, height, pixels: out };
+  }
+  const outW = height;
+  const outH = width;
+  const out = new Uint8Array(outW * outH * channels);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const src = (y * width + x) * channels;
+      const nx = norm === 90 ? height - 1 - y : y;
+      const ny = norm === 90 ? x : width - 1 - x;
+      const dst = (ny * outW + nx) * channels;
+      for (let c = 0; c < channels; c++) out[dst + c] = pixels[src + c];
+    }
+  }
+  return { width: outW, height: outH, pixels: out };
+}
+
 /** Expand pdf.js 1-bit-per-pixel grayscale (kind 1) to 8-bit gray. */
 export function expand1bpp(width: number, height: number, data: Uint8Array): Uint8Array {
   // Checked before allocating: the size comes from the PDF, not from the data actually present.

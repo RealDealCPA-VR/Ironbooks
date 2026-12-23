@@ -1,10 +1,11 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 // wave2 prefs: Accounting > "Use account numbers" shows/hides the number column.
 import { usePreferences } from '@/lib/usePreferences';
 import { useFocusParam } from '@/lib/useFocusParam';
-import { BookOpen, Plus, ChevronDown, ChevronRight, CornerDownRight, Download } from 'lucide-react';
+import { BookOpen, Plus, ChevronDown, ChevronRight, CornerDownRight, Download, Search } from 'lucide-react';
 import AccountRowActions from './_components/AccountRowActions';
 import {
   Button,
@@ -276,18 +277,23 @@ interface AccountRowProps {
   onEdit: (account: AccountNode) => void;
 }
 
-function AccountRow({ node, depth, onDeactivate, onReactivate, onEdit }: AccountRowProps) {
+function AccountRow({ node, depth, onDeactivate, onReactivate, onEdit, onOpen }: AccountRowProps & { onOpen: (href: string) => void }) {
   const hasChildren = node.children.length > 0;
   const rolledUp = subtotal(node);
   const showNumbers = usePreferences().company.accountNumbersEnabled;
+  const registerHref = accountRegisterHref(node.id, node.type);
+  const isBS = ['asset', 'liability', 'equity'].includes(node.type);
 
   return (
     <>
       <Tr
         key={node.id}
-        className={node.isActive ? '' : 'opacity-60'}
+        className={`${node.isActive ? '' : 'opacity-60'} cursor-pointer`}
+        data-row-open=""
         data-quick-report={quickReportHref('account', node.id)}
-        data-register={accountRegisterHref(node.id, node.type)}
+        data-register={registerHref}
+        onDoubleClick={() => onOpen(registerHref)}
+        title={isBS ? 'Double-click or press Enter to open Register; Ctrl+E to edit' : 'Double-click or press Enter for QuickReport; Ctrl+E to edit'}
       >
         {showNumbers && (
           <Td>
@@ -344,6 +350,8 @@ function AccountRow({ node, depth, onDeactivate, onReactivate, onEdit }: Account
           <AccountRowActions
             name={node.name}
             isActive={node.isActive}
+            registerHref={registerHref}
+            isBalanceSheet={isBS}
             onEdit={() => onEdit(node)}
             onDeactivate={() => onDeactivate(node)}
             onReactivate={() => onReactivate(node)}
@@ -358,6 +366,7 @@ function AccountRow({ node, depth, onDeactivate, onReactivate, onEdit }: Account
           onDeactivate={onDeactivate}
           onReactivate={onReactivate}
           onEdit={onEdit}
+          onOpen={onOpen}
         />
       ))}
     </>
@@ -372,9 +381,10 @@ interface AccountGroupProps {
   onDeactivate: (account: Account) => void;
   onReactivate: (account: Account) => void;
   onEdit: (account: AccountNode) => void;
+  onOpen: (href: string) => void;
 }
 
-function AccountGroup({ type, roots, onDeactivate, onReactivate, onEdit }: AccountGroupProps) {
+function AccountGroup({ type, roots, onDeactivate, onReactivate, onEdit, onOpen }: AccountGroupProps) {
   const [collapsed, setCollapsed] = useState(false);
   const info = getQbAccountTypeInfo(type)!;
   const label = info.label;
@@ -438,6 +448,7 @@ function AccountGroup({ type, roots, onDeactivate, onReactivate, onEdit }: Accou
                   onDeactivate={onDeactivate}
                   onReactivate={onReactivate}
                   onEdit={onEdit}
+                  onOpen={onOpen}
                 />
               ))
             )}
@@ -459,13 +470,40 @@ export default function AccountsPage() {
   );
 }
 
+function filterAccountTree(
+  nodes: AccountNode[],
+  query: string,
+  showInactive: boolean,
+): AccountNode[] {
+  const q = query.trim().toLowerCase();
+  const out: AccountNode[] = [];
+  for (const n of nodes) {
+    const filteredChildren = filterAccountTree(n.children, query, showInactive);
+    const matchesStatus = showInactive || n.isActive;
+    const matchesQuery =
+      !q ||
+      n.name.toLowerCase().includes(q) ||
+      n.code.toLowerCase().includes(q) ||
+      (n.description ?? '').toLowerCase().includes(q) ||
+      (SUBTYPE_LABELS[n.subtype as keyof typeof SUBTYPE_LABELS] ?? n.subtype).toLowerCase().includes(q);
+    if ((matchesStatus && matchesQuery) || filteredChildren.length > 0) {
+      out.push({ ...n, children: filteredChildren });
+    }
+  }
+  return out;
+}
+
 function AccountsPageContent() {
+  const router = useRouter();
   const [tree, setTree] = useState<AccountNode[]>([]);
   const [loading, setLoading] = useState(true);
   const [addOpen, setAddOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<AccountNode | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<Account | null>(null);
   const [deactivating, setDeactivating] = useState(false);
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<string>('');
+  const [showInactive, setShowInactive] = useState(true);
   const chartList = useListKeys<HTMLDivElement>();
 
   async function fetchAccounts() {
@@ -510,20 +548,30 @@ function AccountsPageContent() {
     }
   }
 
-  const flat = flattenTree(tree);
+  const flat = useMemo(() => flattenTree(tree), [tree]);
+  const inactiveCount = useMemo(() => flat.filter((a) => !a.isActive).length, [flat]);
 
   // Search (Ctrl+K) links an account as /accounts?focus=<id>: open it in Edit Account, as the
   // Customer, Vendor and Item lists open theirs (a sub-account is found under its parent too).
   useFocusParam(flat, loading, (account) => setEditTarget(account));
 
+  const filteredTree = useMemo(
+    () => filterAccountTree(tree, search, showInactive),
+    [tree, search, showInactive],
+  );
+
   // Group root nodes by QuickBooks account type in QB order (children render under their
   // parent); empty types are hidden.
-  const grouped = QB_ACCOUNT_TYPES.map((t) => ({
-    type: t.value,
-    roots: tree.filter((a) => qbTypeOfAccount(a) === t.value),
-  })).filter((g) => g.roots.length > 0);
+  const grouped = QB_ACCOUNT_TYPES
+    .filter((t) => !typeFilter || t.value === typeFilter)
+    .map((t) => ({
+      type: t.value,
+      roots: filteredTree.filter((a) => qbTypeOfAccount(a) === t.value),
+    }))
+    .filter((g) => g.roots.length > 0);
 
   const totalAccounts = flat.length;
+  const visibleCount = useMemo(() => flattenTree(filteredTree).filter((a) => !typeFilter || qbTypeOfAccount(a) === typeFilter).length, [filteredTree, typeFilter]);
 
   return (
     <>
@@ -550,6 +598,50 @@ function AccountsPageContent() {
           }
         />
 
+        {!loading && totalAccounts > 0 && (
+          <Card className="p-4 mb-5 flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+              <Input
+                id="coa-search"
+                aria-label="Search accounts"
+                className="pl-9"
+                placeholder="Search by account name, number, or type…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <Select
+              id="coa-type-filter"
+              aria-label="Filter by account type"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              className="w-52"
+            >
+              <option value="">All account types</option>
+              {QB_ACCOUNT_TYPES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </Select>
+            <label className="flex items-center gap-2 text-sm text-navy/70 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showInactive}
+                onChange={(e) => setShowInactive(e.target.checked)}
+                className="rounded border-slate-300 text-electric focus:ring-electric/40"
+              />
+              Include inactive{inactiveCount > 0 ? ` (${inactiveCount})` : ''}
+            </label>
+            {(search || typeFilter || !showInactive) && (
+              <span className="text-xs text-navy/50 ml-auto">
+                Showing {visibleCount} of {totalAccounts}
+              </span>
+            )}
+          </Card>
+        )}
+
         {loading ? (
           <Card className="p-12 flex justify-center text-electric">
             <Spinner className="h-6 w-6" />
@@ -568,6 +660,21 @@ function AccountsPageContent() {
               }
             />
           </Card>
+        ) : grouped.length === 0 ? (
+          <Card className="p-10 text-center text-sm text-navy/50">
+            No accounts match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setTypeFilter('');
+                setShowInactive(true);
+              }}
+            >
+              Reset filters
+            </button>
+          </Card>
         ) : (
           <Card className="p-6">
             {/* One list, as in QuickBooks: arrows and type-ahead (number or name) run across every account type. */}
@@ -580,6 +687,7 @@ function AccountsPageContent() {
                   onDeactivate={setDeactivateTarget}
                   onReactivate={handleReactivate}
                   onEdit={setEditTarget}
+                  onOpen={(href) => router.push(href)}
                 />
               ))}
             </div>

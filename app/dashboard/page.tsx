@@ -131,7 +131,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       {ai && <AiActivityCard a={ai} />}
 
       {/* Reminders (Preferences > Reminders decides what shows). */}
-      <Card className="mt-8 p-6 max-w-3xl">
+      <Card id="reminders" className="mt-8 p-6 max-w-3xl scroll-mt-6">
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-lg font-bold text-navy">Reminders</h2>
           <span className="flex gap-4 text-sm">
@@ -364,8 +364,8 @@ function ArAgingCard({ aging }: { aging: DashboardInsights['arAging'] }) {
 function StatusCard({ d }: { d: DashboardInsights }) {
   const rec = d.lastReconciliation;
   return (
-    <div id="reminders" className="rounded-2xl p-6 bg-white shadow-xl border border-slate-200/70 space-y-4 scroll-mt-6">
-      <h2 className="text-sm font-bold text-navy/70 uppercase tracking-wide">Reminders</h2>
+    <div className="rounded-2xl p-6 bg-white shadow-xl border border-slate-200/70 space-y-4">
+      <h2 className="text-sm font-bold text-navy/70 uppercase tracking-wide">Quick Status</h2>
 
       <Link href="/bills" className="flex items-center gap-3 group">
         <CalendarClock className="h-6 w-6 text-electric shrink-0" />

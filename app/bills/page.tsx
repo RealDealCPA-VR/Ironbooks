@@ -963,7 +963,7 @@ function BillsPageContent() {
             </thead>
             <tbody>
               {bills.map((bill) => (
-                <Tr key={bill.id}>
+                <Tr key={bill.id} data-source-ref={`bill:${bill.id}`}>
                   <Td className="font-mono text-sm">{bill.billNumber ?? <span className="text-navy/30 italic">—</span>}</Td>
                   <Td className="font-medium">{vendorName(bill.vendorId)}</Td>
                   <Td>{bill.date ? formatDate(bill.date, 'MMM d, yyyy') : '—'}</Td>

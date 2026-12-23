@@ -15,6 +15,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  AmountInput,
   Button,
   Card,
   ConfirmDialog,
@@ -686,11 +687,10 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
                   onChange={(e) => updateLine(idx, 'description', e.target.value)}
                 />
                 <div>
-                  <Input
+                  <AmountInput
                     placeholder="1"
-                    type="number"
-                    min="0"
-                    step="any"
+                    notMoney
+                    decimals={4}
                     value={line.quantity}
                     onChange={(e) => updateLine(idx, 'quantity', e.target.value)}
                   />
@@ -700,11 +700,9 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
                     </p>
                   ) : null}
                 </div>
-                <Input
+                <AmountInput
                   placeholder="0.00"
-                  type="number"
-                  min="0"
-                  step="any"
+                  decimals={4}
                   value={line.rate}
                   onChange={(e) => updateLine(idx, 'rate', e.target.value)}
                 />

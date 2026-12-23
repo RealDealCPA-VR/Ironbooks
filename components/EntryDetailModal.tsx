@@ -34,6 +34,7 @@ import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
 import { sourceFormHref } from '@/lib/reports/drilldown';
+import { withBackHref } from '@/lib/returnNav';
 
 // ---------------------------------------------------------------------------
 // sourceRef → route mapping (QuickZoom to the source document)
@@ -89,7 +90,7 @@ export function sourceRefLink(
 ): { href: string; label: string } | null {
   if (!sourceRef || sourceRef === 'manual') {
     if (entryId && UUID_RE.test(entryId)) {
-      return { href: `/journal?open=${entryId}`, label: 'Journal Entry' };
+      return { href: withBackHref(`/journal?open=${entryId}`, back), label: 'Journal Entry' };
     }
     return null;
   }
@@ -98,7 +99,7 @@ export function sourceRefLink(
   const direct = DIRECT_ROUTES[prefix];
   if (direct) {
     return {
-      href: id ? `${direct.path}?${direct.param}=${id}` : direct.path,
+      href: withBackHref(id ? `${direct.path}?${direct.param}=${id}` : direct.path, back),
       label: direct.label,
     };
   }
@@ -111,7 +112,7 @@ export function sourceRefLink(
     };
   }
   const page = PAGE_ROUTES[prefix];
-  if (page) return page;
+  if (page) return { href: withBackHref(page.href, back), label: page.label };
   if (entryId && UUID_RE.test(entryId)) {
     return { href: sourceFormHref(entryId, back), label: 'Transaction' };
   }
@@ -196,6 +197,8 @@ export interface EntryDetailModalProps {
    * or 'history' (Ctrl+H, Transaction History: scrolls to the linked-transactions section).
    */
   focus?: 'journal' | 'history';
+  /** Return URL carried onto "Open <source>" links (e.g. the register the user came from). */
+  back?: string | null;
 }
 
 /** One row in the History tree: indented label link + date + amount. */
@@ -224,7 +227,7 @@ function HistoryRow({ node, depth }: { node: LinkedTransaction; depth: number })
   );
 }
 
-export default function EntryDetailModal({ entryId, onClose, focus = 'journal' }: EntryDetailModalProps) {
+export default function EntryDetailModal({ entryId, onClose, focus = 'journal', back }: EntryDetailModalProps) {
   const [entry, setEntry] = useState<EntryDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -338,13 +341,14 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal' }
 
   const totalDebit = (entry?.lines ?? []).reduce((acc, l) => acc + Number(l.debit ?? 0), 0);
   const totalCredit = (entry?.lines ?? []).reduce((acc, l) => acc + Number(l.credit ?? 0), 0);
-  const source = sourceRefLink(entry?.sourceRef, entry?.id);
+  const source = sourceRefLink(entry?.sourceRef, entry?.id, back);
 
   return (
     <Modal
       open={!!entryId}
       onClose={onClose}
       size="lg"
+      showReturnLink={false}
       title={entry ? `Journal Entry #${entry.entryNumber}` : 'Journal Entry'}
       footer={
         <div className="flex items-center justify-between w-full gap-2">

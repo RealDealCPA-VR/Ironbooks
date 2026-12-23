@@ -1870,6 +1870,20 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/import/history/[id]': {
+    file: 'app/api/import/history/[id]/route.ts',
+    params: ['id'],
+    methods: {
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/import/ofx-preview': {
+    file: 'app/api/import/ofx-preview/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['bankAccountId', 'content', 'fileType', 'flipSign', 'statementIndex'] },
+    },
+  },
   '/api/import/qb': {
     file: 'app/api/import/qb/route.ts',
     params: [],
@@ -3087,6 +3101,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/receipts/[id]/attach': {
+    file: 'app/api/receipts/[id]/attach/route.ts',
+    params: ['id'],
+    methods: {
+      POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['entityId', 'entityType', 'version'] },
+    },
+  },
   '/api/receipts/[id]/extract': {
     file: 'app/api/receipts/[id]/extract/route.ts',
     params: ['id'],
@@ -3107,6 +3128,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: false, sessionGate: false },
       POST: { bodySchema: null, querySchema: null, body: 'multipart', output: 'json', serverContext: false, sessionGate: false, bodyFields: ['bytes', 'filename', 'ok', 'response'] },
+    },
+  },
+  '/api/receipts/reread-failed': {
+    file: 'app/api/receipts/reread-failed/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/receipts/settings': {

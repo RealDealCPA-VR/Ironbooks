@@ -329,6 +329,7 @@ export const simpleNavGroups: NavGroup[] = [
     links: [
       { icon: BookOpen, label: 'Chart of Accounts', path: '/accounts', qb: 'Chart of Accounts', keywords: 'accounts' },
       { icon: Package, label: 'Items', path: '/items', qb: 'Item List', keywords: 'products services' },
+      { icon: FileSpreadsheet, label: 'Migrate from QuickBooks', path: '/qb-import', qb: 'Import IIF / Convert', keywords: 'import iif convert' },
       { icon: CalendarCheck, label: 'Close the month', path: '/month-end', qb: 'Month-End Close / Set Closing Date', keywords: 'month end close checklist books closing' }, // month-end close
     ],
   },

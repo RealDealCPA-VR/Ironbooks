@@ -316,9 +316,13 @@ async function plan(ctx: ServiceContext, input: TbOpeningInput): Promise<TbOpeni
 
   // Several Trial Balance lines can land on one account: sum them per account first.
   const target = new Map<string, Decimal>();
+  const keyCounts = new Map<string, number>();
   const lines: TbOpeningLine[] = tb.accounts.map((a) => {
     const label = a.segments.map((s) => s.label).join(':');
-    const key = keyOf(label);
+    const baseKey = keyOf(label);
+    const seen = keyCounts.get(baseKey) ?? 0;
+    keyCounts.set(baseKey, seen + 1);
+    const key = seen === 0 ? baseKey : `${baseKey}#${seen + 1}`;
     const leaf = a.segments[a.segments.length - 1];
     let account: ExistingAccount | null = null;
     let reason: string | null = null;

@@ -194,7 +194,7 @@ describe('listExport service (integration)', () => {
     const { csv } = await csvExport('vendors');
     const lines = rows(csv);
     expect(lines[0]).toBe(
-      'Name,Company,Email,Phone,Address,Terms,1099 Vendor,Vendor Type,Balance,Notes,Active',
+      'Name,Company,Email,Phone,Street,City,State,ZIP,Country,Terms,1099 Vendor,Vendor Type,Balance,Notes,Active',
     );
     expect(lines).toHaveLength(2);
     expect(lines[1]).toContain('Vendor One');

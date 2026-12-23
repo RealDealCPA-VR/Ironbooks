@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { BarChart2, Copy, History, Pencil, Percent, Plus, Trash2 } from 'lucide-react';
 import {
+  AmountInput,
   Badge,
   Select,
   Button,
@@ -304,9 +305,7 @@ function BudgetGrid({
                   const current = getLineAmount(budget.lines, acct.id, month, customerId, classId);
                   return (
                     <td key={month} className="py-1 px-1">
-                      <input
-                        type="number"
-                        step="0.01"
+                      <AmountInput
                         placeholder="—"
                         aria-label={`${acct.name} ${label}`}
                         defaultValue={current || ''}
@@ -316,7 +315,7 @@ function BudgetGrid({
                             onLineChange(acct.id, month, val || '0');
                           }
                         }}
-                        className="w-full rounded border border-slate-200 px-2 py-1 text-right text-sm text-navy outline-none focus:border-electric focus:ring-1 focus:ring-electric/30 placeholder:text-navy/20"
+                        className="rounded border-slate-200 px-2 py-1 text-right text-sm placeholder:text-navy/20"
                       />
                     </td>
                   );

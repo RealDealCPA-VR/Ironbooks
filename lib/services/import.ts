@@ -23,7 +23,7 @@ const Papa = require('papaparse') as {
     },
   ): { data: T[]; errors: Array<{ message: string }>; meta?: { fields?: string[] } };
 };
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { csvUnsafeText } from '@/lib/csv';
 import { refreshPlannerStats } from '@/lib/db/plannerStats';
 import { accounts, bankAccounts, bankTransactions, fileImports, users } from '@/lib/db/schema';
@@ -45,8 +45,12 @@ export interface ParsedTransaction {
   description: string;
   /** Positive = credit to bank account (deposit); negative = debit (payment). */
   amount: string; // decimal string, stored directly in DB
-  /** Payee from the file (CSV payee column, or a reviewed statement row). */
+  /** Payee from the file (OFX NAME/PAYEE, QIF P, CSV payee column, or a reviewed statement row). */
   payee?: string;
+  /** Check number from OFX <CHECKNUM>, QIF N field, or CSV checkNumberCol. */
+  checkNumber?: string;
+  /** OFX <TRNTYPE> (CHECK, DEBIT, CREDIT, DEP, POS, ATM, XFER, FEE, INT, PAYMENT…). */
+  trnType?: string;
   /**
    * The date earlier versions stored for this line when it differs from `date` (OFX times of day,
    * CSV dates without a format read as local midnight). Only used to recognize rows imported before
@@ -62,8 +66,8 @@ export interface ParsedTransaction {
   legacyFitId?: string;
 }
 
-/** 'qfx' (Quicken/Web Connect) is structurally identical to OFX and parsed the same way. */
-export type FileType = 'ofx' | 'qfx' | 'qbo' | 'csv' | 'rows';
+/** 'qfx' (Quicken/Web Connect) is structurally identical to OFX and parsed the same way; 'qif' is Quicken Interchange Format. */
+export type FileType = 'ofx' | 'qfx' | 'qbo' | 'qif' | 'csv' | 'rows';
 
 export interface CsvMapping {
   /** Column name or 0-based index for each field. */
@@ -80,11 +84,13 @@ export interface CsvMapping {
   skipRows?: number;
   /** Flip the sign of every amount (for banks that export withdrawals as positive). */
   flipSign?: boolean;
+  /** Decimal separator used in amounts ('.' default; ',' for European CSV exports like "1.234,56"). */
+  decimalSeparator?: '.' | ',';
   /** Optional payee column (kept as the line's payee, used by rules and suggestions). */
   payeeCol?: string | number;
   /** Optional memo column (added to the description). */
   memoCol?: string | number;
-  /** Optional check number column (the description starts "Check #1234"). */
+  /** Optional check number column (stored as checkNumber and prefixed "Check #1234"). */
   checkNumberCol?: string | number;
 }
 
@@ -114,6 +120,9 @@ export interface ImportSummary {
   errorRows?: ImportErrorRow[];
   /** Lines the AI posted by itself right after the import (auto-posting on, confidence at/above the bar). */
   autoPosted?: number;
+  /** Ending ledger balance captured from an OFX/QBO <LEDGERBAL>, when present. */
+  ledgerBalance?: string | null;
+  ledgerBalanceDate?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,7 +142,7 @@ function parseOFXDate(raw: string): Date {
   const year = Number(clean.slice(0, 4));
   const month = Number(clean.slice(4, 6));
   const day = Number(clean.slice(6, 8));
-  if (!/^\d{8}/.test(clean) || month < 1 || month > 12 || day < 1 || day > 31) return new Date(NaN);
+  if (!/^\d{8}/.test(clean) || !isCalendarDay(year, month, day)) return new Date(NaN);
   // Date-only, UTC midnight of the posting day (the app's date convention). Keeping the time of
   // day (often 12:00:00) would push the line outside "as of <that day>" filters.
   return new Date(Date.UTC(year, month - 1, day));
@@ -170,31 +179,38 @@ function legacyIfDifferent(date: Date, legacy: Date): Date | undefined {
  * decimal.js reads "NaN" and "Infinity" as numbers, and Postgres stores NaN in a numeric
  * column, so a cell is only money when it really looks like money.
  */
-export function readBankAmount(raw: unknown): string | null | 'bad' {
+export function readBankAmount(
+  raw: unknown,
+  opts?: { decimalSeparator?: '.' | ',' },
+): string | null | 'bad' {
   if (typeof raw !== 'string' && typeof raw !== 'number') return raw == null ? null : 'bad';
-  // Spaces may surround the sign, brackets and "$"; inside the number a comma is a thousands
-  // separator only in the US form (1,234.56). "12,50" or "1 234,56" (a decimal comma) is refused:
-  // stripping the separators read them as 1250 / 123456.
+  // Spaces may surround the sign, brackets and currency symbol; inside the number a comma is a
+  // thousands separator in the US form (1,234.56) unless decimalSeparator is ','.
   let s = String(raw).trim();
   if (!/\d/.test(s)) return s === '' || /^[-–—]+$|^n\/?a$/i.test(s) ? null : 'bad';
+  const CURR_PREFIX = /^(?:(?:US|CA|AU|NZ|HK|SG|MX|C|A|S)\$|[€£¥₹$]|(?:USD|CAD|EUR|GBP|AUD|NZD|JPY|CHF|MXN)\s+)\s*/i;
+  const CURR_SUFFIX = /\s*(?:USD|CAD|EUR|GBP|AUD|NZD|JPY|CHF|MXN|[€£¥₹$])$/i;
   let neg = false;
+  // Strip currency symbol that precedes parentheses, e.g. "$(12.50)" or "€(12.50)".
+  s = s.replace(CURR_PREFIX, '');
   if (s.startsWith('(') && s.endsWith(')')) {
     neg = true;
     s = s.slice(1, -1).trim();
   }
   if (s.endsWith('-')) {
-    neg = !neg;
+    neg = true;
     s = s.slice(0, -1).trim();
   }
   if (s.startsWith('-')) {
-    neg = !neg;
+    // "(-12.50)" stays negative — do not double-negate into positive.
+    neg = true;
     s = s.slice(1).trim();
   } else if (s.startsWith('+')) {
     s = s.slice(1).trim();
   }
-  s = s.replace(/^\$\s*/, '');
-  if (s.startsWith('-') && !neg) {
-    // "$-12.50"
+  s = s.replace(CURR_PREFIX, '');
+  if (s.startsWith('-')) {
+    // "$-12.50" / "€-12.50"
     neg = true;
     s = s.slice(1).trim();
   }
@@ -202,11 +218,18 @@ export function readBankAmount(raw: unknown): string | null | 'bad' {
   // money in, a debit money out.
   const crdr = /\s*(CR|DR)\.?$/i.exec(s);
   if (crdr) {
-    if (crdr[1].toUpperCase() === 'DR') neg = !neg;
-    s = s.slice(0, crdr.index).trim().replace(/^\$\s*/, '');
+    if (crdr[1].toUpperCase() === 'DR') neg = true;
+    s = s.slice(0, crdr.index).trim().replace(CURR_PREFIX, '');
   }
-  if (!/^((\d{1,3}(,\d{3})+|\d+)(\.\d+)?|\.\d+)$/.test(s)) return 'bad';
-  const v = Money.round2(s.replace(/,/g, ''));
+  s = s.replace(CURR_SUFFIX, '').trim();
+  if (opts?.decimalSeparator === ',') {
+    if (!/^((\d{1,3}([.\s\u00a0]\d{3})+|\d+)(,\d+)?|,\d+)$/.test(s)) return 'bad';
+    s = s.replace(/[.\s\u00a0]/g, '').replace(',', '.');
+  } else {
+    if (!/^((\d{1,3}(,\d{3})+|\d+)(\.\d+)?|\.\d+)$/.test(s)) return 'bad';
+    s = s.replace(/,/g, '');
+  }
+  const v = Money.round2(s);
   return toAmountString(neg && !v.isZero() ? v.negated() : v);
 }
 
@@ -244,90 +267,211 @@ type OFXNode = Record<string, any>;
  */
 export const OFX_MAX_DEPTH = 64;
 
-function parseOFXSgml(content: string): OFXNode {
-  // Strip the text header that QuickBooks / most banks emit before <OFX>.
-  const idx = content.search(/<OFX[\s>]/i);
-  const body = idx === -1 ? content.trim() : content.slice(idx).trim();
+/**
+ * Standard OFX 1.x / 2.x leaf elements. Treating empty occurrences (e.g. `<CHECKNUM>\n`,
+ * `<FITID></FITID>`, `<MEMO/>`) as string leaves instead of container objects stops them from
+ * swallowing following siblings or turning into `"[object Object]"`.
+ */
+const OFX_LEAF_TAGS = new Set([
+  'CODE', 'SEVERITY', 'MESSAGE', 'DTSERVER', 'LANGUAGE', 'DTPROFUP', 'DTACCTUP',
+  'ORG', 'FID', 'INTU.BID', 'INTU.USERID', 'TRNUID', 'CLTCOOKIE', 'CURDEF',
+  'BANKID', 'BRANCHID', 'ACCTID', 'ACCTTYPE', 'ACCTKEY', 'DTSTART', 'DTEND',
+  'TRNTYPE', 'DTPOSTED', 'DTUSER', 'DTAVAIL', 'TRNAMT', 'FITID', 'CORRECTFITID',
+  'CORRECTACTION', 'SRVRTID', 'CHECKNUM', 'REFNUM', 'SIC', 'PAYEEID', 'NAME',
+  'EXTDNAME', 'MEMO', 'BALAMT', 'DTASOF', 'ADDR1', 'ADDR2', 'ADDR3', 'CITY',
+  'STATE', 'POSTALCODE', 'COUNTRY', 'PHONE', 'CURRATE', 'CURSYM', 'CATEGORY',
+  'INV401KSOURCE', 'MKTGINFO', 'CCSTMTEND',
+]);
 
-  // Normalize: insert a line break before every tag so single-line SGML/XML files
-  // become one-tag-per-line (semantically a no-op for already-multiline files).
-  // Note ">\n<" alone would NOT be enough: in single-line SGML a leaf value is
-  // followed directly by the next "<" with no ">" boundary (<TRNTYPE>DEBIT<DTPOSTED>…),
-  // so we split before every "<". Stray close tags this produces for XML leafs
-  // (e.g. "</NAME>" after "<NAME>ACME") are ignored by the close-tag handler below.
-  const lines = body.replace(/</g, '\n<').split(/\r?\n/);
-  // Stack entries: the object being built + the tag name that opened it.
+/** Single-pass decode of XML/HTML entities used in OFX/QBO names & memos (`&amp;`, `&#39;`, etc.). */
+function decodeOfxEntities(s: string): string {
+  if (!s.includes('&')) return s;
+  return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (full, ent: string) => {
+    const low = ent.toLowerCase();
+    if (low === 'amp') return '&';
+    if (low === 'lt') return '<';
+    if (low === 'gt') return '>';
+    if (low === 'quot') return '"';
+    if (low === 'apos') return "'";
+    if (low === 'nbsp') return ' ';
+    if (low.startsWith('#x')) {
+      const cp = parseInt(low.slice(2), 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    if (low.startsWith('#')) {
+      const cp = parseInt(low.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    return full;
+  });
+}
+
+/** Extract a clean trimmed string from an OFX node; never produces `"[object Object]"`. */
+function leafString(v: unknown): string {
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number') return String(v);
+  if (Array.isArray(v)) {
+    return v
+      .map((item) => leafString(item))
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+  }
+  return '';
+}
+
+function addChild(obj: OFXNode, tag: string, val: unknown): void {
+  const existing = obj[tag];
+  if (existing === undefined) obj[tag] = val;
+  else if (Array.isArray(existing)) existing.push(val);
+  else obj[tag] = [existing, val];
+}
+
+/**
+ * Linear O(N) SGML + XML tokenizer for OFX / QBO / QFX files.
+ * Handles:
+ *  - SGML unclosed leaf tags (`<TRNAMT>-12.50\n<NAME>ACME`)
+ *  - OFX 2.x XML with attributes (`<OFX xmlns="...">`), comments (`<!-- -->`), CDATA, and self-closing tags (`<MEMO/>`)
+ *  - Empty SGML/XML leaf tags (`<CHECKNUM>\n`, `<FITID></FITID>`) without creating `{}` containers
+ *  - Multiline leaf text and XML/HTML entities (`&amp;`, `&apos;`, `&#39;`)
+ *  - Strict `OFX_MAX_DEPTH` nesting limit
+ */
+function parseOFXSgml(content: string): OFXNode {
+  const stripped = content.replace(/^\uFEFF/, '');
+  const startIdx = stripped.search(/<OFX[\s>/]/i);
+  const body = startIdx === -1 ? stripped.trim() : stripped.slice(startIdx);
+
   const stack: Array<{ tag: string; obj: OFXNode }> = [];
   const root: OFXNode = {};
   let current: OFXNode = root;
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
+  const len = body.length;
+  let pos = 0;
 
-    // Processing instruction (<?xml ...?> / <?OFX ...?> in OFX 2.x) — skip.
-    if (line.startsWith('<?')) continue;
+  while (pos < len) {
+    const lt = body.indexOf('<', pos);
+    if (lt === -1) break;
+    pos = lt;
 
-    // Closing tag: </TAG>. Pop back to the matching container; a close tag that
-    // matches no open container (an XML leaf's close that landed on its own line
-    // after normalization) is ignored rather than popping the wrong frame.
-    const closeMatch = line.match(/^<\/([A-Z0-9_.]+)>$/i);
-    if (closeMatch) {
-      const tag = closeMatch[1].toUpperCase();
-      // Search from the top of the stack in place (copying the stack's tags for every close tag
-      // made a deeply nested file quadratic).
-      let idx = -1;
+    // Processing instruction <?...?>
+    if (body.charCodeAt(pos + 1) === 63 /* ? */) {
+      const end = body.indexOf('?>', pos + 2);
+      pos = end === -1 ? len : end + 2;
+      continue;
+    }
+
+    // Comment <!-- ... --> or DOCTYPE / CDATA <! ... >
+    if (body.charCodeAt(pos + 1) === 33 /* ! */) {
+      if (body.startsWith('<!--', pos)) {
+        const end = body.indexOf('-->', pos + 4);
+        pos = end === -1 ? len : end + 3;
+        continue;
+      }
+      if (body.startsWith('<![CDATA[', pos)) {
+        const end = body.indexOf(']]>', pos + 9);
+        pos = end === -1 ? len : end + 3;
+        continue;
+      }
+      const end = body.indexOf('>', pos + 2);
+      pos = end === -1 ? len : end + 1;
+      continue;
+    }
+
+    const gt = body.indexOf('>', pos + 1);
+    if (gt === -1) break;
+    const inside = body.slice(pos + 1, gt).trim();
+    pos = gt + 1;
+    if (!inside) continue;
+
+    // Closing tag: </TAG>
+    if (inside.charCodeAt(0) === 47 /* / */) {
+      const rawName = inside.slice(1).trim();
+      const colonIdx = rawName.indexOf(':');
+      const tag = (colonIdx === -1 ? rawName : rawName.slice(colonIdx + 1)).toUpperCase();
+      if (!/^[A-Z0-9_.-]+$/.test(tag)) continue;
+      let matchIdx = -1;
       for (let k = stack.length - 1; k >= 0; k--) {
         if (stack[k].tag === tag) {
-          idx = k;
+          matchIdx = k;
           break;
         }
       }
-      if (idx !== -1) {
-        stack.length = idx;
+      if (matchIdx !== -1) {
+        stack.length = matchIdx;
         current = stack.length > 0 ? stack[stack.length - 1].obj : root;
       }
       continue;
     }
 
-    // Leaf tag with value on same line: <TAG>value (SGML, no closing tag) or
-    // <TAG>value</TAG> (OFX 2.x XML) — the optional matching close tag is stripped.
-    const leafMatch = line.match(/^<([A-Z0-9_.]+)>([^<]+?)(?:<\/\1>)?$/i);
-    if (leafMatch) {
-      const tag = leafMatch[1].toUpperCase();
-      const value = leafMatch[2].trim();
-      const existing = current[tag];
-      if (existing === undefined) {
-        current[tag] = value;
-      } else if (Array.isArray(existing)) {
-        existing.push(value);
+    // Self-closing XML tag: <TAG .../>
+    const selfClosing = inside.endsWith('/');
+    const head = selfClosing ? inside.slice(0, -1).trim() : inside;
+    const nameMatch = /^([A-Z0-9_.:-]+)/i.exec(head);
+    if (!nameMatch) continue;
+    const rawTagName = nameMatch[1];
+    const colonIdx = rawTagName.indexOf(':');
+    const tag = (colonIdx === -1 ? rawTagName : rawTagName.slice(colonIdx + 1)).toUpperCase();
+
+    if (selfClosing) {
+      if (OFX_LEAF_TAGS.has(tag)) addChild(current, tag, '');
+      continue;
+    }
+
+    // Read text content until the next '<' (collapsing multiline whitespace and supporting CDATA).
+    const nextLt = body.indexOf('<', pos);
+    let rawText = nextLt === -1 ? body.slice(pos) : body.slice(pos, nextLt);
+    if (nextLt !== -1 && body.startsWith('<![CDATA[', nextLt)) {
+      const cdataEnd = body.indexOf(']]>', nextLt + 9);
+      if (cdataEnd !== -1) {
+        rawText += body.slice(nextLt + 9, cdataEnd);
+        pos = cdataEnd + 3;
       } else {
-        current[tag] = [existing, value];
+        pos = len;
+      }
+    } else {
+      pos = nextLt === -1 ? len : nextLt;
+    }
+
+    const trimmed = rawText.replace(/\r?\n\s*/g, ' ').trim();
+    if (trimmed.length > 0) {
+      addChild(current, tag, decodeOfxEntities(trimmed));
+      // Consume an immediate matching XML closing tag </TAG> if present.
+      if (pos < len && body.charCodeAt(pos) === 60 && body.charCodeAt(pos + 1) === 47) {
+        const closeGt = body.indexOf('>', pos + 2);
+        if (closeGt !== -1) {
+          const closeRaw = body.slice(pos + 2, closeGt).trim();
+          const closeColon = closeRaw.indexOf(':');
+          const closeTag = (closeColon === -1 ? closeRaw : closeRaw.slice(closeColon + 1)).toUpperCase();
+          if (closeTag === tag) pos = closeGt + 1;
+        }
       }
       continue;
     }
 
-    // Container opening tag: <TAG> alone on a line
-    const openMatch = line.match(/^<([A-Z0-9_.]+)>$/i);
-    if (openMatch) {
-      if (stack.length >= OFX_MAX_DEPTH) {
-        throw new Error(`its sections are nested more than ${OFX_MAX_DEPTH} levels deep, so it is not a bank statement file`);
+    // Empty known leaf tag (e.g. `<CHECKNUM>\n` or `<FITID></FITID>`): record empty string and
+    // do not push a container frame.
+    if (OFX_LEAF_TAGS.has(tag)) {
+      addChild(current, tag, '');
+      if (pos < len && body.charCodeAt(pos) === 60 && body.charCodeAt(pos + 1) === 47) {
+        const closeGt = body.indexOf('>', pos + 2);
+        if (closeGt !== -1) {
+          const closeRaw = body.slice(pos + 2, closeGt).trim();
+          const closeColon = closeRaw.indexOf(':');
+          const closeTag = (closeColon === -1 ? closeRaw : closeRaw.slice(closeColon + 1)).toUpperCase();
+          if (closeTag === tag) pos = closeGt + 1;
+        }
       }
-      const tag = openMatch[1].toUpperCase();
-      const newObj: OFXNode = {};
-      const existing = current[tag];
-      if (existing === undefined) {
-        current[tag] = newObj;
-      } else if (Array.isArray(existing)) {
-        existing.push(newObj);
-      } else {
-        current[tag] = [existing, newObj];
-      }
-      stack.push({ tag, obj: newObj });
-      current = newObj;
       continue;
     }
-    // Any other line (e.g. "OFXHEADER:100") is silently skipped.
+
+    // Container opening tag: enforce nesting limit BEFORE creating or skipping containers.
+    if (stack.length >= OFX_MAX_DEPTH) {
+      throw new Error(`its sections are nested more than ${OFX_MAX_DEPTH} levels deep, so it is not a bank statement file`);
+    }
+    const newObj: OFXNode = {};
+    addChild(current, tag, newObj);
+    stack.push({ tag, obj: newObj });
+    current = newObj;
   }
 
   return root;
@@ -337,23 +481,101 @@ function parseOFXSgml(content: string): OFXNode {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const many = (v: any): any[] => (Array.isArray(v) ? v : v ? [v] : []);
 
+interface ParsedOFXStatement {
+  index: number;
+  kind: 'bank' | 'credit_card';
+  acctId: string | null;
+  acctType: string | null;
+  bankId: string | null;
+  currency: string | null;
+  fiOrg: string | null;
+  intuBid: string | null;
+  dtStart: string | null;
+  dtEnd: string | null;
+  ledgerBalance: string | null;
+  ledgerBalanceDate: string | null;
+  availableBalance: string | null;
+  availableBalanceDate: string | null;
+  tranList: OFXNode | null;
+}
+
+function safeOfxBal(raw: unknown): string | null {
+  const s = leafString(raw);
+  if (!s) return null;
+  try {
+    return ofxAmount(s, 0);
+  } catch {
+    return null;
+  }
+}
+
+function safeOfxIsoDate(raw: unknown): string | null {
+  const s = leafString(raw);
+  if (!s) return null;
+  const d = parseOFXDate(s);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
 /**
- * Every statement in the file: its account id (ACCTID) and its BANKTRANLIST. Handles bank
- * (BANKMSGSRSV1) and credit-card (CREDITCARDMSGSRSV1) message sets, each with one or several
- * statements — a bank's "download all accounts" Web Connect file holds one per account.
+ * Every statement in the file with account identity, currency, date range, balances, and
+ * BANKTRANLIST. Handles bank (BANKMSGSRSV1) and credit-card (CREDITCARDMSGSRSV1) message sets,
+ * each with one or several statements — a bank's "download all accounts" Web Connect file holds
+ * one per account.
  */
-function findStatements(doc: OFXNode): Array<{ acctId: string | null; tranList: OFXNode | null }> {
+function findStatements(doc: OFXNode): ParsedOFXStatement[] {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const d = doc as any;
-  const out: Array<{ acctId: string | null; tranList: OFXNode | null }> = [];
-  for (const rs of many(d?.OFX?.BANKMSGSRSV1?.STMTTRNRS)) {
-    for (const st of many(rs?.STMTRS)) {
-      out.push({ acctId: st?.BANKACCTFROM?.ACCTID != null ? String(st.BANKACCTFROM.ACCTID) : null, tranList: st?.BANKTRANLIST ?? null });
+  const sonrs = many(d?.OFX?.SIGNONMSGSRSV1)[0]?.SONRS;
+  const fiOrg = leafString(sonrs?.FI?.ORG) || null;
+  const intuBid = leafString(sonrs?.['INTU.BID']) || null;
+  const out: ParsedOFXStatement[] = [];
+
+  for (const msgSet of many(d?.OFX?.BANKMSGSRSV1)) {
+    for (const rs of many(msgSet?.STMTTRNRS)) {
+      for (const st of many(rs?.STMTRS)) {
+        const cur = leafString(st?.CURDEF).toUpperCase();
+        out.push({
+          index: out.length,
+          kind: 'bank',
+          acctId: leafString(st?.BANKACCTFROM?.ACCTID) || null,
+          acctType: leafString(st?.BANKACCTFROM?.ACCTTYPE).toUpperCase() || null,
+          bankId: leafString(st?.BANKACCTFROM?.BANKID) || null,
+          currency: /^[A-Z]{3}$/.test(cur) ? cur : null,
+          fiOrg,
+          intuBid,
+          dtStart: safeOfxIsoDate(st?.BANKTRANLIST?.DTSTART),
+          dtEnd: safeOfxIsoDate(st?.BANKTRANLIST?.DTEND),
+          ledgerBalance: safeOfxBal(st?.LEDGERBAL?.BALAMT),
+          ledgerBalanceDate: safeOfxIsoDate(st?.LEDGERBAL?.DTASOF),
+          availableBalance: safeOfxBal(st?.AVAILBAL?.BALAMT),
+          availableBalanceDate: safeOfxIsoDate(st?.AVAILBAL?.DTASOF),
+          tranList: st?.BANKTRANLIST ?? null,
+        });
+      }
     }
   }
-  for (const rs of many(d?.OFX?.CREDITCARDMSGSRSV1?.CCSTMTTRNRS)) {
-    for (const st of many(rs?.CCSTMTRS)) {
-      out.push({ acctId: st?.CCACCTFROM?.ACCTID != null ? String(st.CCACCTFROM.ACCTID) : null, tranList: st?.BANKTRANLIST ?? null });
+  for (const msgSet of many(d?.OFX?.CREDITCARDMSGSRSV1)) {
+    for (const rs of many(msgSet?.CCSTMTTRNRS)) {
+      for (const st of many(rs?.CCSTMTRS)) {
+        const cur = leafString(st?.CURDEF).toUpperCase();
+        out.push({
+          index: out.length,
+          kind: 'credit_card',
+          acctId: leafString(st?.CCACCTFROM?.ACCTID) || null,
+          acctType: 'CREDITCARD',
+          bankId: null,
+          currency: /^[A-Z]{3}$/.test(cur) ? cur : null,
+          fiOrg,
+          intuBid,
+          dtStart: safeOfxIsoDate(st?.BANKTRANLIST?.DTSTART),
+          dtEnd: safeOfxIsoDate(st?.BANKTRANLIST?.DTEND),
+          ledgerBalance: safeOfxBal(st?.LEDGERBAL?.BALAMT),
+          ledgerBalanceDate: safeOfxIsoDate(st?.LEDGERBAL?.DTASOF),
+          availableBalance: safeOfxBal(st?.AVAILBAL?.BALAMT),
+          availableBalanceDate: safeOfxIsoDate(st?.AVAILBAL?.DTASOF),
+          tranList: st?.BANKTRANLIST ?? null,
+        });
+      }
     }
   }
   return out;
@@ -361,17 +583,29 @@ function findStatements(doc: OFXNode): Array<{ acctId: string | null; tranList: 
 
 const digitsOf = (s: string | null | undefined) => String(s ?? '').replace(/\D/g, '');
 
+function maskAcctId(acctId: string | null | undefined): string | null {
+  if (!acctId) return null;
+  const d = digitsOf(acctId);
+  if (d.length >= 4) return `••••${d.slice(-4)}`;
+  return acctId;
+}
+
 /**
- * The statement to import. One statement: that one. Several (one per account): the one whose
- * ACCTID is the bank account's number (or, failing that, the only one ending in the same last
- * four digits). Several and no match: VALIDATION naming the accounts — the parser used to find
- * no transaction list at all in such a file and "import" 0 rows without a word.
+ * Pick the statement to import. Supports an explicit `statementIndex` (from the Web Connect
+ * preview modal on multi-account files), or matches by `accountNumber`.
  */
 function pickStatement(
-  statements: Array<{ acctId: string | null; tranList: OFXNode | null }>,
+  statements: ParsedOFXStatement[],
   accountNumber: string | null | undefined,
-): OFXNode | null {
+  statementIndex?: number,
+): ParsedOFXStatement | null {
   if (statements.length === 0) return null;
+  if (statementIndex !== undefined && Number.isInteger(statementIndex)) {
+    if (statementIndex < 0 || statementIndex >= statements.length) {
+      throw new ServiceError('VALIDATION', `Statement #${statementIndex + 1} was not found in this file.`);
+    }
+    return statements[statementIndex];
+  }
   const want = digitsOf(accountNumber);
   if (statements.length === 1) {
     // One account in the file: still refuse it when it is clearly ANOTHER account (the Checking
@@ -384,42 +618,95 @@ function pickStatement(
         `This file is for account …${got.slice(-4)}, not this bank account (…${want.slice(-4)}). Pick the matching bank account, or correct the account number on this one.`,
       );
     }
-    return statements[0].tranList;
+    return statements[0];
   }
   if (want) {
     const exact = statements.filter((st) => digitsOf(st.acctId) === want);
-    if (exact.length === 1) return exact[0].tranList;
+    if (exact.length === 1) return exact[0];
     const last4 = statements.filter((st) => want.length >= 4 && digitsOf(st.acctId).slice(-4) === want.slice(-4));
-    if (exact.length === 0 && last4.length === 1) return last4[0].tranList;
+    if (exact.length === 0 && last4.length === 1) return last4[0];
   }
   const ends = statements.map((st) => (st.acctId ? `…${digitsOf(st.acctId).slice(-4) || st.acctId}` : 'an unnamed account')).join(', ');
   throw new ServiceError(
     'VALIDATION',
-    `This file has statements for ${statements.length} accounts (${ends}), and none of them is this bank account's number. Download one account at a time, or enter this account's number on the bank account.`,
+    `This file has statements for ${statements.length} accounts (${ends}), and none of them is this bank account's number. Pick the matching statement, download one account at a time, or enter this account's number on the bank account.`,
   );
 }
 
 /**
- * An OFX TRNAMT as a 2dp string. The OFX specification lets the decimal symbol be a period OR a
- * comma ("-12,50" from a European bank's Web Connect file used to fail the whole import with a
- * parser error); a value that is not a number ("NaN", "", "12.5.1") is a plain VALIDATION error
- * instead of being staged as NaN.
+ * An OFX TRNAMT as a 2dp string. Supports decimal period or comma ("-12,50"), thousands commas
+ * ("1,234.56"), leading/trailing signs ("12.50-"), and refuses non-numeric values loudly.
  */
 function ofxAmount(raw: unknown, index: number): string {
   let s = String(raw ?? '').trim();
-  if (/^[+-]?\d*,\d+$/.test(s)) s = s.replace(',', '.');
-  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) {
-    throw new ServiceError('VALIDATION', `Transaction ${index + 1}: "${s.slice(0, 40)}" is not an amount (TRNAMT).`);
+  let neg = false;
+  if (s.endsWith('-')) {
+    neg = true;
+    s = s.slice(0, -1).trim();
   }
-  return toAmountString(s);
+  if (s.startsWith('-')) {
+    neg = true;
+    s = s.slice(1).trim();
+  } else if (s.startsWith('+')) {
+    s = s.slice(1).trim();
+  }
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
+  else if (/^\d*,\d+$/.test(s)) s = s.replace(',', '.');
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(s)) {
+    throw new ServiceError('VALIDATION', `Transaction ${index + 1}: "${String(raw ?? '').trim().slice(0, 40)}" is not an amount (TRNAMT).`);
+  }
+  const v = Money.round2(s);
+  return toAmountString(neg && !v.isZero() ? v.negated() : v);
 }
 
-/**
- * Parse an OFX or QBO file and return normalized transaction rows.
- * Handles SGML (unclosed tags) and arbitrary header lines before <OFX>. A file with statements
- * for several accounts yields the statement of `accountNumber` (see pickStatement).
- */
-export function parseOFX(content: string, accountNumber?: string | null): ParsedTransaction[] {
+function parseOFXStatementTxns(stmt: ParsedOFXStatement | null, flipSign = false): ParsedTransaction[] {
+  const stmtList = stmt?.tranList;
+  if (!stmtList) return [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rawTxns: any[] = many(stmtList.STMTTRN);
+
+  return rawTxns.map((t, i) => {
+    const fitIdRaw = leafString(t.FITID);
+    const fitId = fitIdRaw || undefined;
+    const dtPosted = leafString(t.DTPOSTED) || leafString(t.DTUSER);
+    if (!dtPosted) throw new ServiceError('VALIDATION', `Transaction ${i + 1}: missing DTPOSTED.`);
+    const date = parseOFXDate(dtPosted);
+    if (isNaN(date.getTime())) {
+      throw new ServiceError('VALIDATION', `Transaction ${i + 1}: "${dtPosted.slice(0, 40)}" is not a date (DTPOSTED).`);
+    }
+    let amount = ofxAmount(t.TRNAMT, i);
+    if (flipSign) amount = toAmountString(Money.neg(amount));
+
+    // Structured <PAYEE><NAME>…</NAME></PAYEE> (OFX 1.x/2.x) or plain leaf <PAYEE> / <NAME>
+    const payeeContainer =
+      t.PAYEE && typeof t.PAYEE === 'object' && !Array.isArray(t.PAYEE)
+        ? leafString(t.PAYEE.NAME) || leafString(t.PAYEE.EXTDNAME)
+        : leafString(t.PAYEE);
+    const name = leafString(t.NAME) || payeeContainer;
+    const memo = leafString(t.MEMO);
+    const memoDuplicate =
+      Boolean(name && memo) &&
+      (memo.toLowerCase() === name.toLowerCase() || name.toLowerCase().includes(memo.toLowerCase()));
+    const description = [name, memoDuplicate ? '' : memo].filter(Boolean).join(' — ') || 'Imported transaction';
+    const payee = (payeeContainer || name || '').slice(0, 255) || undefined;
+    const checkNumber = leafString(t.CHECKNUM).slice(0, 50) || undefined;
+    const trnType = leafString(t.TRNTYPE).toUpperCase().slice(0, 32) || undefined;
+    const legacyDate = legacyIfDifferent(date, legacyOFXDate(dtPosted));
+
+    return {
+      fitId,
+      date,
+      description,
+      amount,
+      ...(payee ? { payee } : {}),
+      ...(checkNumber ? { checkNumber } : {}),
+      ...(trnType ? { trnType } : {}),
+      ...(legacyDate ? { legacyDate } : {}),
+    };
+  });
+}
+
+function parseOFXDocument(content: string): { doc: OFXNode; statements: ParsedOFXStatement[] } {
   let doc: OFXNode;
   try {
     doc = parseOFXSgml(content);
@@ -429,50 +716,65 @@ export function parseOFX(content: string, accountNumber?: string | null): Parsed
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const ofxRoot = (doc as any)?.OFX;
-  // A string-valued OFX root means the file did not parse into a tree (e.g. a
-  // malformed single-line body) — fail loudly rather than "succeeding" with 0 rows.
   if (!ofxRoot || typeof ofxRoot !== 'object') {
     throw new ServiceError('VALIDATION', 'No <OFX> root element found.');
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const stmtList = pickStatement(findStatements(doc), accountNumber) as any;
-  if (!stmtList) return []; // valid OFX with no transactions
-
-  // STMTTRN: single object (one txn) or array (multiple txns).
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rawTxns: any[] = Array.isArray(stmtList.STMTTRN)
-    ? stmtList.STMTTRN
-    : stmtList.STMTTRN
-      ? [stmtList.STMTTRN]
-      : [];
-
-  return rawTxns.map((t, i) => {
-    const fitId = t.FITID != null ? String(t.FITID) : undefined;
-    const dtPosted = t.DTPOSTED ?? t.DTUSER ?? '';
-    if (!dtPosted) throw new ServiceError('VALIDATION', `Transaction ${i + 1}: missing DTPOSTED.`);
-    const date = parseOFXDate(String(dtPosted));
-    // An unreadable date used to reach the duplicate key (toISOString → RangeError, HTTP 500) or
-    // fail its row in the database; refuse the file plainly, as the CSV reader does.
-    if (isNaN(date.getTime())) {
-      throw new ServiceError('VALIDATION', `Transaction ${i + 1}: "${String(dtPosted).slice(0, 40)}" is not a date (DTPOSTED).`);
+  const statements = findStatements(doc);
+  if (statements.length === 0) {
+    if (ofxRoot.INVSTMTMSGSRSV1) {
+      throw new ServiceError(
+        'VALIDATION',
+        'This file is an investment/brokerage statement (INVSTMTMSGSRSV1). Ironbooks Web Connect imports checking, savings, and credit card statements.',
+      );
     }
-    const amount = ofxAmount(t.TRNAMT, i);
-    const name = String(t.NAME ?? t.PAYEE ?? '');
-    const memo = String(t.MEMO ?? '');
-    const description = [name, memo].filter(Boolean).join(' — ') || 'Imported transaction';
-    const legacyDate = legacyIfDifferent(date, legacyOFXDate(String(dtPosted)));
+    const sonrsStatus = many(ofxRoot.SIGNONMSGSRSV1)[0]?.SONRS?.STATUS;
+    const code = leafString(sonrsStatus?.CODE);
+    const sev = leafString(sonrsStatus?.SEVERITY).toUpperCase();
+    if (code && code !== '0' && sev === 'ERROR') {
+      const msg = leafString(sonrsStatus?.MESSAGE) || `OFX sign-on error (code ${code})`;
+      throw new ServiceError('VALIDATION', `Bank returned an OFX error: ${msg}`);
+    }
+  }
+  return { doc, statements };
+}
 
-    return { fitId, date, description, amount, ...(legacyDate ? { legacyDate } : {}) };
-  });
+/**
+ * Parse an OFX, QFX, or QBO file and return normalized transaction rows.
+ * Handles SGML (unclosed tags), XML (OFX 2.x), entities, structured <PAYEE>, <CHECKNUM>, and
+ * multi-account Web Connect downloads.
+ */
+export function parseOFX(
+  content: string,
+  accountNumber?: string | null,
+  opts?: { statementIndex?: number; flipSign?: boolean },
+): ParsedTransaction[] {
+  const { statements } = parseOFXDocument(content);
+  const stmt = pickStatement(statements, accountNumber, opts?.statementIndex);
+  return parseOFXStatementTxns(stmt, opts?.flipSign);
 }
 
 /**
  * p1 fx: the statement currency declared by an OFX / QFX / QBO file (<CURDEF>), upper-cased, or
- * null when the file does not say.
+ * null when the file does not say. When `accountNumber` or `statementIndex` is supplied, reads
+ * the selected statement's own `<CURDEF>` so multi-currency files validate accurately.
  */
-export function parseOFXCurrency(content: string): string | null {
-  const m = /<CURDEF>\s*([A-Za-z]{3})/.exec(content);
+export function parseOFXCurrency(
+  content: string,
+  accountNumber?: string | null,
+  statementIndex?: number,
+): string | null {
+  try {
+    const { statements } = parseOFXDocument(content);
+    if (statements.length === 1) return statements[0].currency;
+    if (statements.length > 1) {
+      const picked = pickStatement(statements, accountNumber, statementIndex);
+      if (picked) return picked.currency;
+    }
+  } catch {
+    // Fall back to direct regex for malformed/partial fragments (e.g. unit tests passing raw snippets).
+  }
+  const m = /<CURDEF>\s*([A-Za-z]{3})/i.exec(content);
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -480,6 +782,105 @@ export function parseOFXCurrency(content: string): string | null {
  * Alias so callers can name the format explicitly; QBO is structurally identical to OFX.
  */
 export const parseQBO = parseOFX;
+
+// ---------------------------------------------------------------------------
+// QIF (Quicken Interchange Format) parser
+// ---------------------------------------------------------------------------
+
+/** Normalize a QIF date (`1/ 5'26`, `01/15/2026`, `15.01.2026`, `2026-01-15`) into clean numeric parts. */
+function normalizeQifDate(raw: string): string {
+  // Quicken uses apostrophe for 2000+ years (`01/15'26` or `1/ 5' 6` -> `01/15/2026` / `1/5/2006`).
+  const s = raw.trim().replace(/\s+/g, '');
+  const apos = /^(\d{1,2})([/.-])(\d{1,2})'(\d{1,2})$/.exec(s);
+  if (apos) {
+    const yr = 2000 + Number(apos[4]);
+    return `${apos[1]}${apos[2]}${apos[3]}${apos[2]}${yr}`;
+  }
+  return s;
+}
+
+/**
+ * Parse a Quicken Interchange Format (.qif) bank or credit card export.
+ * Supports `!Type:Bank`, `!Type:CCard`, `!Type:Cash`, `!Type:Oth A`, `!Type:Oth L`.
+ */
+export function parseQIF(content: string, opts?: { flipSign?: boolean }): ParsedTransaction[] {
+  const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
+  let currentType = '';
+  const rawRecords: Array<{ date: string; amount: string; payee: string; memo: string; checkNumber: string }> = [];
+  let rec: { date: string; amount: string; payee: string; memo: string; checkNumber: string } | null = null;
+
+  const flush = () => {
+    if (!rec) return;
+    if (rec.date || rec.amount || rec.payee || rec.memo) rawRecords.push(rec);
+    rec = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) continue;
+    if (line.startsWith('!')) {
+      flush();
+      currentType = line.slice(1).trim().toLowerCase();
+      if (currentType.startsWith('type:invst')) {
+        throw new ServiceError('VALIDATION', 'This is an investment QIF file (!Type:Invst). Ironbooks imports checking, savings, cash, and credit card QIF files.');
+      }
+      continue;
+    }
+    if (line.trim() === '^') {
+      flush();
+      continue;
+    }
+    // Skip account header metadata blocks (!Account)
+    if (currentType === 'account') continue;
+    if (!rec) rec = { date: '', amount: '', payee: '', memo: '', checkNumber: '' };
+    const code = line[0];
+    const val = line.slice(1).trim();
+    if (code === 'D') rec.date = normalizeQifDate(val);
+    else if (code === 'T' || (code === 'U' && !rec.amount)) rec.amount = val;
+    else if (code === 'P') rec.payee = val;
+    else if (code === 'M') rec.memo = val;
+    else if (code === 'N') rec.checkNumber = val;
+  }
+  flush();
+
+  if (rawRecords.length === 0) {
+    if (!currentType) {
+      throw new ServiceError('VALIDATION', 'Not a valid QIF file (missing !Type: header and transaction records).');
+    }
+    return [];
+  }
+
+  const autoFormat = detectNumericDateOrder(rawRecords.map((r) => r.date));
+
+  return rawRecords.map((r, i) => {
+    if (!r.date) throw new ServiceError('VALIDATION', `QIF transaction ${i + 1}: missing date (D).`);
+    const date = autoFormat ? parseWithFormat(r.date, autoFormat) : parseLooseDate(r.date);
+    if (isNaN(date.getTime())) {
+      throw new ServiceError('VALIDATION', `QIF transaction ${i + 1}: cannot parse date "${r.date}".`);
+    }
+    const amt = readBankAmount(r.amount);
+    if (amt === null || amt === 'bad') {
+      throw new ServiceError('VALIDATION', `QIF transaction ${i + 1}: "${r.amount}" is not an amount (T).`);
+    }
+    const amount = opts?.flipSign ? toAmountString(Money.neg(amt)) : amt;
+    const payee = r.payee.slice(0, 255) || undefined;
+    const checkNumber = r.checkNumber && !/^(dep|eft|atm|pos|xfer|txfr|print|send)$/i.test(r.checkNumber)
+      ? r.checkNumber.slice(0, 50)
+      : undefined;
+    const memoDup = Boolean(r.payee && r.memo && r.payee.toLowerCase() === r.memo.toLowerCase());
+    const description =
+      [checkNumber ? `Check #${checkNumber}` : '', r.payee, memoDup ? '' : r.memo].filter(Boolean).join(' — ') ||
+      'Imported transaction';
+
+    return {
+      date,
+      description,
+      amount,
+      ...(payee ? { payee } : {}),
+      ...(checkNumber ? { checkNumber } : {}),
+    };
+  });
+}
 
 // ---------------------------------------------------------------------------
 // CSV parser
@@ -611,18 +1012,19 @@ function writtenDayParts(s: string): { y?: number; m: number; d: number } | null
  * reading, as before), null when the column is not of that shape or mixes both orders.
  */
 export function detectNumericDateOrder(values: string[]): string | null {
-  const re = /^(\d{1,2})([/.\-])(\d{1,2})\2(\d{4})$/;
+  const re = /^(\d{1,2})([/.\-])(\d{1,2})\2(\d{4}|\d{2})$/;
   const parsed = values.filter(Boolean).map((v) => re.exec(v));
   if (parsed.length === 0 || parsed.some((m) => !m)) return null;
   const sep = parsed[0]![2];
+  const yr = parsed.some((m) => m![4].length === 4) ? 'YYYY' : 'YY';
   const dayFirst = parsed.some((m) => Number(m![1]) > 12);
   const monthFirst = parsed.some((m) => Number(m![3]) > 12);
   if (dayFirst && monthFirst) return null; // inconsistent column: each row is checked on its own
-  if (dayFirst) return `DD${sep}MM${sep}YYYY`;
-  if (monthFirst) return `MM${sep}DD${sep}YYYY`;
+  if (dayFirst) return `DD${sep}MM${sep}${yr}`;
+  if (monthFirst) return `MM${sep}DD${sep}${yr}`;
   // Undecidable from the column (every day 12 or under): the US reading, as before. A day-first
   // file like that needs the date format chosen on the import screen.
-  return `MM${sep}DD${sep}YYYY`;
+  return `MM${sep}DD${sep}${yr}`;
 }
 
 /** Drop the first `skipRows` physical lines (bank-export preamble before the header). */
@@ -704,7 +1106,7 @@ export function parseCSV(content: string, mapping: CsvMapping): ParsedTransactio
     // Amounts through readBankAmount (decimal, never parseFloat): an unreadable cell refuses the
     // file with its row number instead of staging NaN.
     const money = (raw: string): string | null => {
-      const v = readBankAmount(raw);
+      const v = readBankAmount(raw, { decimalSeparator: mapping.decimalSeparator });
       if (v === 'bad') throw new ServiceError('VALIDATION', `CSV row ${i + 1}: "${raw}" is not an amount.`);
       return v;
     };
@@ -768,6 +1170,7 @@ export function parseCSV(content: string, mapping: CsvMapping): ParsedTransactio
       description,
       amount,
       ...(payee ? { payee } : {}),
+      ...(checkNo ? { checkNumber: checkNo.slice(0, 50) } : {}),
       ...(legacyDate ? { legacyDate } : {}),
       ...(legacyDescription !== undefined ? { legacyDescription } : {}),
       ...(legacyFitId !== undefined ? { legacyFitId } : {}),
@@ -896,9 +1299,289 @@ export function parseRows(rows: ImportRowInput[]): ParsedTransaction[] {
   });
 }
 
+// ---------------------------------------------------------------------------
+// OFX / QBO / QFX / QIF Web Connect preview (dry run without writing anything)
+// ---------------------------------------------------------------------------
+
+export interface OFXStatementPreview {
+  index: number;
+  kind: 'bank' | 'credit_card';
+  acctIdMasked: string | null;
+  acctType: string | null;
+  currency: string | null;
+  fiOrg: string | null;
+  dtStart: string | null;
+  dtEnd: string | null;
+  ledgerBalance: string | null;
+  ledgerBalanceDate: string | null;
+  availableBalance: string | null;
+  availableBalanceDate: string | null;
+  transactionCount: number;
+  suggestedBankAccountId: string | null;
+}
+
+export interface OFXPreviewSampleRow {
+  date: string;
+  description: string;
+  payee?: string;
+  amount: string;
+  checkNumber?: string;
+  trnType?: string;
+  isDuplicate: boolean;
+}
+
+export interface OFXPreviewResult {
+  fileType: 'ofx' | 'qfx' | 'qbo' | 'qif';
+  statements: OFXStatementPreview[];
+  selectedStatementIndex: number;
+  suggestedBankAccountId: string | null;
+  parsedCount: number;
+  duplicateCount: number;
+  newCount: number;
+  dateMin: string | null;
+  dateMax: string | null;
+  suggestedFlipSign: boolean;
+  warnings: string[];
+  sampleRows: OFXPreviewSampleRow[];
+}
+
+function matchBankAccountForAcctId(
+  acctId: string | null,
+  linked: Array<{ id: string; accountNumber: string }>,
+): string | null {
+  const got = digitsOf(acctId);
+  if (!got) return null;
+  const exact = linked.filter((b) => digitsOf(b.accountNumber) === got);
+  if (exact.length === 1) return exact[0].id;
+  if (got.length >= 4) {
+    const last4 = linked.filter((b) => {
+      const d = digitsOf(b.accountNumber);
+      return d.length >= 4 && d.slice(-4) === got.slice(-4);
+    });
+    if (last4.length === 1) return last4[0].id;
+  }
+  return null;
+}
+
+/**
+ * Dry-run preview of a Web Connect (.qbo / .ofx / .qfx) or .qif bank file.
+ * Detects accounts, balances, date range, duplicates against the selected/matched bank account,
+ * bank-vs-credit-card mismatches, and flipped credit-card sign polarity.
+ */
+export async function previewOFX(
+  ctx: ServiceContext,
+  input: {
+    fileType: 'ofx' | 'qfx' | 'qbo' | 'qif';
+    content: string;
+    bankAccountId?: string;
+    statementIndex?: number;
+    flipSign?: boolean;
+    limit?: number;
+  },
+): Promise<OFXPreviewResult> {
+  const limit = Math.min(Math.max(input.limit ?? 10, 1), 25);
+  const linked = await ctx.db
+    .select({
+      id: bankAccounts.id,
+      bankName: bankAccounts.bankName,
+      accountNumber: bankAccounts.accountNumber,
+      glAccountId: bankAccounts.accountId,
+      glType: accounts.type,
+      glSubtype: accounts.subtype,
+    })
+    .from(bankAccounts)
+    .innerJoin(accounts, eq(accounts.id, bankAccounts.accountId))
+    .where(eq(bankAccounts.companyId, ctx.companyId));
+
+  const warnings: string[] = [];
+  let statementsOut: OFXStatementPreview[] = [];
+  let selectedIdx = 0;
+  let parsed: ParsedTransaction[] = [];
+  let selectedStmt: ParsedOFXStatement | null = null;
+  let suggestedBankAccountId: string | null = null;
+
+  if (input.fileType === 'qif') {
+    parsed = parseQIF(input.content, { flipSign: input.flipSign });
+    const dates = parsed.map((t) => t.date.toISOString().slice(0, 10)).sort();
+    statementsOut = [
+      {
+        index: 0,
+        kind: /^\s*!type:ccard/im.test(input.content) ? 'credit_card' : 'bank',
+        acctIdMasked: null,
+        acctType: /^\s*!type:ccard/im.test(input.content) ? 'CREDITCARD' : 'BANK',
+        currency: null,
+        fiOrg: null,
+        dtStart: dates[0] ?? null,
+        dtEnd: dates[dates.length - 1] ?? null,
+        ledgerBalance: null,
+        ledgerBalanceDate: null,
+        availableBalance: null,
+        availableBalanceDate: null,
+        transactionCount: parsed.length,
+        suggestedBankAccountId: null,
+      },
+    ];
+  } else {
+    const { statements } = parseOFXDocument(input.content);
+    statementsOut = statements.map((st) => ({
+      index: st.index,
+      kind: st.kind,
+      acctIdMasked: maskAcctId(st.acctId),
+      acctType: st.acctType,
+      currency: st.currency,
+      fiOrg: st.fiOrg,
+      dtStart: st.dtStart,
+      dtEnd: st.dtEnd,
+      ledgerBalance: st.ledgerBalance,
+      ledgerBalanceDate: st.ledgerBalanceDate,
+      availableBalance: st.availableBalance,
+      availableBalanceDate: st.availableBalanceDate,
+      transactionCount: many(st.tranList?.STMTTRN).length,
+      suggestedBankAccountId: matchBankAccountForAcctId(st.acctId, linked),
+    }));
+
+    if (statements.length > 0) {
+      if (input.statementIndex !== undefined && input.statementIndex >= 0 && input.statementIndex < statements.length) {
+        selectedIdx = input.statementIndex;
+      } else if (input.bankAccountId) {
+        const curAcct = linked.find((b) => b.id === input.bankAccountId);
+        const want = digitsOf(curAcct?.accountNumber);
+        const byAcct = want
+          ? statements.findIndex((st) => {
+              const d = digitsOf(st.acctId);
+              return d === want || (want.length >= 4 && d.length >= 4 && d.slice(-4) === want.slice(-4));
+            })
+          : -1;
+        selectedIdx = byAcct >= 0 ? byAcct : 0;
+      }
+      selectedStmt = statements[selectedIdx];
+      suggestedBankAccountId = statementsOut[selectedIdx].suggestedBankAccountId;
+      parsed = parseOFXStatementTxns(selectedStmt, input.flipSign);
+    }
+  }
+
+  // Account mismatch & polarity checks against the chosen (or suggested) bank account.
+  const targetBankId = input.bankAccountId || suggestedBankAccountId || null;
+  const targetAcct = targetBankId ? linked.find((b) => b.id === targetBankId) : undefined;
+  const isTargetLiability = targetAcct ? targetAcct.glType === 'liability' || targetAcct.glSubtype === 'credit_card' : false;
+
+  if (selectedStmt && targetAcct) {
+    const want = digitsOf(targetAcct.accountNumber);
+    const got = digitsOf(selectedStmt.acctId);
+    if (want.length >= 4 && got.length >= 4 && got !== want && got.slice(-4) !== want.slice(-4)) {
+      warnings.push(
+        `Account number mismatch: this file is for account ••••${got.slice(-4)}, while "${targetAcct.bankName}" is set to ••••${want.slice(-4)}.`,
+      );
+    }
+    if (selectedStmt.kind === 'credit_card' && !isTargetLiability) {
+      warnings.push(
+        `This file is a Credit Card statement, but "${targetAcct.bankName}" is linked to a bank/asset GL account.`,
+      );
+    } else if (selectedStmt.kind === 'bank' && isTargetLiability) {
+      warnings.push(
+        `This file is a Bank statement (${selectedStmt.acctType ?? 'CHECKING'}), but "${targetAcct.bankName}" is linked to a liability/credit card GL account.`,
+      );
+    }
+    if (selectedStmt.currency) {
+      const home = await listBaseCode(ctx);
+      if (home) {
+        const acctCurrency = (await foreignCurrencyOfAccount(ctx, targetAcct.glAccountId)) ?? home;
+        if (selectedStmt.currency !== acctCurrency) {
+          warnings.push(
+            `Currency mismatch: file is in ${selectedStmt.currency}, but "${targetAcct.bankName}" is in ${acctCurrency}.`,
+          );
+        }
+      }
+    }
+  }
+
+  // Credit-card polarity detection: standard OFX encodes card purchases as negative and payments
+  // as positive. Some issuers (e.g. Amex CSV/QBO variants) export purchases as positive.
+  let suggestedFlipSign = false;
+  const effectiveCard = selectedStmt?.kind === 'credit_card' || statementsOut[selectedIdx]?.kind === 'credit_card' || isTargetLiability;
+  if (effectiveCard && parsed.length >= 3 && !input.flipSign) {
+    const posCount = parsed.filter((t) => Money.gt(t.amount, 0)).length;
+    const negCount = parsed.filter((t) => Money.lt(t.amount, 0)).length;
+    if (posCount > negCount * 2 && posCount >= 3) {
+      suggestedFlipSign = true;
+      warnings.push(
+        `Most transactions (${posCount} of ${parsed.length}) are positive. Credit card purchases should be negative — enable "Flip sign" if purchases are shown as positive numbers.`,
+      );
+    }
+  }
+
+  // Compute duplicate counts against existing staged transactions for targetBankId.
+  const existingFitIds = new Set<string>();
+  if (targetBankId) {
+    const existing = await ctx.db
+      .select({ fitId: bankTransactions.fitId })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.companyId, ctx.companyId), eq(bankTransactions.bankAccountId, targetBankId)));
+    for (const r of existing) if (r.fitId) existingFitIds.add(r.fitId);
+  }
+
+  const tupleCounts = new Map<string, number>();
+  const legacyTupleCounts = new Map<string, number>();
+  const seenInBatch = new Set<string>();
+  let duplicateCount = 0;
+  const sampleRows: OFXPreviewSampleRow[] = [];
+
+  for (const txn of parsed) {
+    let fitId = txn.fitId ? txn.fitId.slice(0, 255) : undefined;
+    let legacyKey: string | undefined;
+    if (!fitId) {
+      const key = `${txn.date.toISOString()}|${txn.description}|${txn.amount}`;
+      const n = tupleCounts.get(key) ?? 0;
+      tupleCounts.set(key, n + 1);
+      fitId = hashFitId(txn, n);
+      if (txn.legacyDate) {
+        const old = { date: txn.legacyDate, description: txn.description, amount: txn.amount };
+        const lkey = `${old.date.toISOString()}|${old.description}|${old.amount}`;
+        const ln = legacyTupleCounts.get(lkey) ?? 0;
+        legacyTupleCounts.set(lkey, ln + 1);
+        legacyKey = hashFitId(old, ln);
+      }
+    }
+    const isDuplicate =
+      existingFitIds.has(fitId) ||
+      seenInBatch.has(fitId) ||
+      Boolean(legacyKey && existingFitIds.has(legacyKey));
+    if (isDuplicate) duplicateCount += 1;
+    else seenInBatch.add(fitId);
+
+    if (sampleRows.length < limit) {
+      sampleRows.push({
+        date: txn.date.toISOString().slice(0, 10),
+        description: txn.description,
+        ...(txn.payee ? { payee: txn.payee } : {}),
+        amount: txn.amount,
+        ...(txn.checkNumber ? { checkNumber: txn.checkNumber } : {}),
+        ...(txn.trnType ? { trnType: txn.trnType } : {}),
+        isDuplicate,
+      });
+    }
+  }
+
+  const dates = parsed.map((t) => t.date.toISOString().slice(0, 10)).sort();
+  return {
+    fileType: input.fileType,
+    statements: statementsOut,
+    selectedStatementIndex: selectedIdx,
+    suggestedBankAccountId,
+    parsedCount: parsed.length,
+    duplicateCount,
+    newCount: parsed.length - duplicateCount,
+    dateMin: dates[0] ?? selectedStmt?.dtStart ?? null,
+    dateMax: dates[dates.length - 1] ?? selectedStmt?.dtEnd ?? null,
+    suggestedFlipSign,
+    warnings,
+    sampleRows,
+  };
+}
+
 export interface ImportTransactionsInput {
   bankAccountId: string;
-  /** 'ofx', 'qfx', and 'qbo' are treated identically (same parser); 'rows' takes `rows`. */
+  /** 'ofx', 'qfx', and 'qbo' are treated identically (same parser); 'qif' is Quicken Interchange Format; 'rows' takes `rows`. */
   fileType: FileType;
   content: string;
   /** fileType 'rows': the reviewed rows. */
@@ -910,6 +1593,10 @@ export interface ImportTransactionsInput {
   filename?: string;
   /** Leave every line for review even when auto-posting is on (tests, scripted loads). */
   skipAutoPost?: boolean;
+  /** Flip the sign of every amount (useful for credit card QBO/QIF exports with inverted polarity). */
+  flipSign?: boolean;
+  /** Explicit 0-based statement index in a multi-account OFX/QBO Web Connect file. */
+  statementIndex?: number;
 }
 
 /**
@@ -938,8 +1625,8 @@ export async function importTransactions(
 
   // p1 fx: amounts are staged in the account's own currency. A bank file that declares another
   // currency (OFX <CURDEF>) belongs to a different account — refuse it before anything is written.
-  if (input.fileType !== 'csv') {
-    const fileCurrency = parseOFXCurrency(input.content);
+  if (input.fileType === 'ofx' || input.fileType === 'qfx' || input.fileType === 'qbo') {
+    const fileCurrency = parseOFXCurrency(input.content, bankAccount.accountNumber, input.statementIndex);
     // review5 fx: checked once the currency list has its home currency row. Without one the home
     // code may be only the USD default of a file that never set up currencies (homeCode would
     // say USD), and a Canadian bank's CAD statement must still import into its untagged account.
@@ -954,16 +1641,17 @@ export async function importTransactions(
     }
   }
 
-  // Map fileType enum for the fileImports row. 'qfx' is OFX-on-the-wire and the
-  // file_type enum predates it (schema is frozen), so it is stored as 'ofx'.
+  // Map fileType enum for the fileImports row. 'qfx' and 'qif' share the 'ofx' enum bucket because
+  // file_type is a legacy Postgres enum ('ofx' | 'qbo' | 'csv').
   const fileTypeForDb =
     input.fileType === 'csv' || input.fileType === 'rows' ? 'csv' : input.fileType === 'qbo' ? 'qbo' : 'ofx';
 
-  // 2. Create fileImports row.
+  // 2. Create fileImports row (records target bankAccountId so Import History knows it even on 0-row/failed imports).
   const [importRow] = await ctx.db
     .insert(fileImports)
     .values({
       companyId: ctx.companyId,
+      bankAccountId: input.bankAccountId,
       // file_imports.filename is varchar(255): keep the end (the extension) of a longer name.
       filename: (() => {
         const name = (typeof input.filename === 'string' && input.filename.trim()) || `import.${input.fileType}`;
@@ -977,6 +1665,7 @@ export async function importTransactions(
 
   let parsed: ParsedTransaction[] = [];
   let parseError: string | null = null;
+  let capturedStmt: ParsedOFXStatement | null = null;
 
   // 3. Parse.
   try {
@@ -987,9 +1676,13 @@ export async function importTransactions(
       parsed = parseCSV(input.content, input.csvMapping);
     } else if (input.fileType === 'rows') {
       parsed = parseRows(input.rows ?? []);
+    } else if (input.fileType === 'qif') {
+      parsed = parseQIF(input.content, { flipSign: input.flipSign });
     } else {
-      // ofx and qbo use the same parser.
-      parsed = parseOFX(input.content, bankAccount.accountNumber);
+      // ofx, qfx, and qbo use the same parser; capture LEDGERBAL / AVAILBAL metadata too.
+      const { statements } = parseOFXDocument(input.content);
+      capturedStmt = pickStatement(statements, bankAccount.accountNumber, input.statementIndex);
+      parsed = parseOFXStatementTxns(capturedStmt, input.flipSign);
     }
   } catch (err) {
     parseError = err instanceof Error ? err.message : String(err);
@@ -1036,10 +1729,14 @@ export async function importTransactions(
     }
   }
 
-  // 4b-7 run in ONE transaction: the duplicate check, the inserts and the counts. Two imports of
-  // the same file at once (a double-clicked Import, two people with the same download) each used
-  // to read "nothing staged yet" before either inserted, and every line was staged twice.
+  // 4b-7 run in ONE transaction with a row lock on the bank account so two concurrent imports of
+  // the same file serialize their dedupe check cleanly instead of staging every line twice.
   const { importedCount, skippedDupes, errorLog } = await inTransaction(ctx, async (tx) => {
+    // Serialize concurrent imports for this bank account.
+    await tx.db.execute(
+      sql`SELECT id FROM bank_accounts WHERE id = ${input.bankAccountId} AND company_id = ${tx.companyId} FOR UPDATE`,
+    );
+
     // 4b. Dedupe: collect fitIds already staged for this bank account.
     const existingFitIds = new Set<string>();
     {
@@ -1104,6 +1801,8 @@ export async function importTransactions(
             // The bank's own payee, kept whatever a rule does to payee, so later rules can still
             // match the bank's text (lib/bankRules/core.ts checks both).
             bankPayee: txn.payee?.slice(0, 255) ?? null,
+            checkNumber: txn.checkNumber?.slice(0, 50) ?? null,
+            trnType: txn.trnType?.slice(0, 32) ?? null,
             amount: txn.amount,
             matched: false,
             suggestedAccountId: match?.setAccountId ?? null,
@@ -1121,7 +1820,16 @@ export async function importTransactions(
       }
     }
 
-    // 7. Update fileImports with final counts.
+    // 7. Update fileImports with final counts and captured ending ledger balance.
+    const ledgerBal = capturedStmt?.ledgerBalance ?? null;
+    const ledgerBalDate = capturedStmt?.ledgerBalanceDate
+      ? new Date(`${capturedStmt.ledgerBalanceDate}T00:00:00Z`)
+      : null;
+    const availBal = capturedStmt?.availableBalance ?? null;
+    const availBalDate = capturedStmt?.availableBalanceDate
+      ? new Date(`${capturedStmt.availableBalanceDate}T00:00:00Z`)
+      : null;
+
     const finalStatus = errorLog.length > 0 && importedCount === 0 ? 'failed' : 'completed';
     await tx.db
       .update(fileImports)
@@ -1130,10 +1838,50 @@ export async function importTransactions(
         totalTransactions: parsed.length,
         importedTransactions: importedCount,
         failedTransactions: errorLog.length,
+        ledgerBalance: ledgerBal,
+        ledgerBalanceDate: ledgerBalDate,
         errorLog: errorLog.length ? errorLog : null,
         completedAt: new Date(),
       })
       .where(eq(fileImports.id, importRow.id));
+
+    // Persist the bank's latest downloaded balance on bank_accounts (when newer or not yet set).
+    if (ledgerBal !== null || availBal !== null) {
+      const [curBa] = await tx.db
+        .select({
+          lastFeedBalanceDate: bankAccounts.lastFeedBalanceDate,
+          lastAvailableBalanceDate: bankAccounts.lastAvailableBalanceDate,
+        })
+        .from(bankAccounts)
+        .where(and(eq(bankAccounts.id, input.bankAccountId), eq(bankAccounts.companyId, tx.companyId)));
+      const updates: Record<string, unknown> = {};
+      if (ledgerBal !== null) {
+        const newer =
+          !curBa?.lastFeedBalanceDate ||
+          !ledgerBalDate ||
+          ledgerBalDate.getTime() >= curBa.lastFeedBalanceDate.getTime();
+        if (newer) {
+          updates.lastFeedBalance = ledgerBal;
+          updates.lastFeedBalanceDate = ledgerBalDate ?? new Date();
+        }
+      }
+      if (availBal !== null) {
+        const newer =
+          !curBa?.lastAvailableBalanceDate ||
+          !availBalDate ||
+          availBalDate.getTime() >= curBa.lastAvailableBalanceDate.getTime();
+        if (newer) {
+          updates.lastAvailableBalance = availBal;
+          updates.lastAvailableBalanceDate = availBalDate ?? new Date();
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await tx.db
+          .update(bankAccounts)
+          .set(updates)
+          .where(and(eq(bankAccounts.id, input.bankAccountId), eq(bankAccounts.companyId, tx.companyId)));
+      }
+    }
 
     // Audit trail.
     await writeAudit(tx, {
@@ -1147,6 +1895,7 @@ export async function importTransactions(
         imported: importedCount,
         skippedDupes,
         errors: errorLog.length,
+        ...(ledgerBal !== null ? { ledgerBalance: ledgerBal, ledgerBalanceDate: capturedStmt?.ledgerBalanceDate ?? null } : {}),
         ...(input.statementCheck
           ? { tiedOut: input.statementCheck.tieOut.ok, difference: input.statementCheck.tieOut.difference, acknowledgedDifference: input.statementCheck.acknowledgedDifference }
           : {}),
@@ -1188,7 +1937,78 @@ export async function importTransactions(
     errors: errorLog.length,
     ...(errorLog.length > 0 ? { errorRows: errorLog } : {}),
     ...(autoPosted ? { autoPosted } : {}),
+    ...(capturedStmt?.ledgerBalance != null
+      ? {
+          ledgerBalance: capturedStmt.ledgerBalance,
+          ledgerBalanceDate: capturedStmt.ledgerBalanceDate,
+        }
+      : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Undo / rollback an unmatched bank file import
+// ---------------------------------------------------------------------------
+
+export interface UndoImportResult {
+  fileImportId: string;
+  filename: string;
+  removedTransactions: number;
+}
+
+/**
+ * Undo a bank file import: deletes all staged `bank_transactions` belonging to `fileImportId`
+ * and removes the `file_imports` batch record, provided NONE of its transactions have been matched
+ * or added to the books yet. If any transaction is matched/posted, refuses with CONFLICT so the
+ * user unmatches them first (preserving GL integrity).
+ */
+export async function undoFileImport(ctx: ServiceContext, fileImportId: string): Promise<UndoImportResult> {
+  return inTransaction(ctx, async (tx) => {
+    const [imp] = await tx.db
+      .select()
+      .from(fileImports)
+      .where(and(eq(fileImports.id, fileImportId), eq(fileImports.companyId, tx.companyId)));
+    if (!imp) throw notFound('File import');
+
+    const rows = await tx.db
+      .select({ id: bankTransactions.id, matched: bankTransactions.matched })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.companyId, tx.companyId), eq(bankTransactions.fileImportId, fileImportId)));
+
+    const matchedCount = rows.filter((r) => r.matched).length;
+    if (matchedCount > 0) {
+      throw new ServiceError(
+        'CONFLICT',
+        `Cannot undo "${imp.filename}": ${matchedCount} transaction${matchedCount === 1 ? ' has' : 's have'} already been matched or added to your books. Unmatch ${matchedCount === 1 ? 'it' : 'them'} in Bank Review first.`,
+      );
+    }
+
+    if (rows.length > 0) {
+      await tx.db
+        .delete(bankTransactions)
+        .where(and(eq(bankTransactions.companyId, tx.companyId), eq(bankTransactions.fileImportId, fileImportId)));
+    }
+    await tx.db
+      .delete(fileImports)
+      .where(and(eq(fileImports.id, fileImportId), eq(fileImports.companyId, tx.companyId)));
+
+    await writeAudit(tx, {
+      action: 'delete',
+      entityType: 'file_import',
+      entityId: fileImportId,
+      oldValues: {
+        filename: imp.filename,
+        fileType: imp.fileType,
+        removedTransactions: rows.length,
+      },
+    });
+
+    return {
+      fileImportId,
+      filename: imp.filename,
+      removedTransactions: rows.length,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,7 +2019,7 @@ export async function importTransactions(
 export interface FileImportHistoryRow {
   id: string;
   filename: string;
-  /** As stored: 'csv' (CSV, Excel and reviewed statement rows), 'qbo', or 'ofx' (OFX and QFX). */
+  /** As stored: 'csv' (CSV, Excel and reviewed statement rows), 'qbo', or 'ofx' (OFX, QFX, QIF). */
   fileType: string;
   /**
    * completed, failed (nothing could be imported), or processing / pending: the import never
@@ -1221,9 +2041,15 @@ export interface FileImportHistoryRow {
   importedBy: string | null;
   createdAt: string;
   completedAt: string | null;
+  /** Ending ledger balance captured from an OFX/QBO <LEDGERBAL>, when present. */
+  ledgerBalance: string | null;
+  ledgerBalanceDate: string | null;
+  /** Staged rows currently matched vs still unreviewed, and whether Undo Import is allowed. */
+  matchedCount: number;
+  unmatchedCount: number;
+  canUndo: boolean;
   /**
-   * The bank account its lines went into, read from the lines it staged: null when it staged none
-   * (a file that could not be read, or one with only duplicates).
+   * The bank account its lines went into (stored directly on file_imports or read from staged lines).
    */
   bankAccount: { id: string; bankName: string; accountName: string } | null;
 }
@@ -1245,11 +2071,15 @@ export async function listFileImports(ctx: ServiceContext, opts: { limit?: numbe
     .limit(limit);
   if (rows.length === 0) return [];
 
-  // file_imports keeps no account: the lines each import staged say where they went.
+  const importIds = rows.map((r) => r.imp.id);
   const accountOf = new Map<string, { id: string; bankName: string; accountName: string }>();
-  for (const a of await ctx.db
-    .selectDistinct({
+  const countsOf = new Map<string, { matched: number; unmatched: number }>();
+
+  // Load staged bank_transactions for these imports (account + matched/unmatched counts).
+  const staged = await ctx.db
+    .select({
       fileImportId: bankTransactions.fileImportId,
+      matched: bankTransactions.matched,
       id: bankAccounts.id,
       bankName: bankAccounts.bankName,
       accountName: accounts.name,
@@ -1257,16 +2087,29 @@ export async function listFileImports(ctx: ServiceContext, opts: { limit?: numbe
     .from(bankTransactions)
     .innerJoin(bankAccounts, eq(bankAccounts.id, bankTransactions.bankAccountId))
     .innerJoin(accounts, eq(accounts.id, bankAccounts.accountId))
-    .where(
-      and(
-        eq(bankTransactions.companyId, ctx.companyId),
-        inArray(
-          bankTransactions.fileImportId,
-          rows.map((r) => r.imp.id),
-        ),
-      ),
-    )) {
-    if (a.fileImportId && !accountOf.has(a.fileImportId)) accountOf.set(a.fileImportId, { id: a.id, bankName: a.bankName, accountName: a.accountName });
+    .where(and(eq(bankTransactions.companyId, ctx.companyId), inArray(bankTransactions.fileImportId, importIds)));
+
+  for (const s of staged) {
+    if (!s.fileImportId) continue;
+    if (!accountOf.has(s.fileImportId)) {
+      accountOf.set(s.fileImportId, { id: s.id, bankName: s.bankName, accountName: s.accountName });
+    }
+    const c = countsOf.get(s.fileImportId) ?? { matched: 0, unmatched: 0 };
+    if (s.matched) c.matched += 1;
+    else c.unmatched += 1;
+    countsOf.set(s.fileImportId, c);
+  }
+
+  // Fallback to file_imports.bank_account_id for 0-row / all-duplicate / failed imports.
+  const missingBankIds = [...new Set(rows.map((r) => r.imp.bankAccountId).filter((id): id is string => Boolean(id)))];
+  const baLookup = new Map<string, { id: string; bankName: string; accountName: string }>();
+  if (missingBankIds.length > 0) {
+    const bas = await ctx.db
+      .select({ id: bankAccounts.id, bankName: bankAccounts.bankName, accountName: accounts.name })
+      .from(bankAccounts)
+      .innerJoin(accounts, eq(accounts.id, bankAccounts.accountId))
+      .where(and(eq(bankAccounts.companyId, ctx.companyId), inArray(bankAccounts.id, missingBankIds)));
+    for (const b of bas) baLookup.set(b.id, b);
   }
 
   return rows.map(({ imp, importedBy }) => {
@@ -1276,6 +2119,7 @@ export async function listFileImports(ctx: ServiceContext, opts: { limit?: numbe
     const total = imp.totalTransactions ?? 0;
     const imported = imp.importedTransactions ?? 0;
     const failed = imp.failedTransactions ?? 0;
+    const counts = countsOf.get(imp.id) ?? { matched: 0, unmatched: 0 };
     return {
       id: imp.id,
       filename: imp.filename,
@@ -1290,7 +2134,12 @@ export async function listFileImports(ctx: ServiceContext, opts: { limit?: numbe
       importedBy: importedBy ?? null,
       createdAt: imp.createdAt.toISOString(),
       completedAt: imp.completedAt ? imp.completedAt.toISOString() : null,
-      bankAccount: accountOf.get(imp.id) ?? null,
+      ledgerBalance: imp.ledgerBalance ?? null,
+      ledgerBalanceDate: imp.ledgerBalanceDate ? imp.ledgerBalanceDate.toISOString().slice(0, 10) : null,
+      matchedCount: counts.matched,
+      unmatchedCount: counts.unmatched,
+      canUndo: counts.matched === 0 && (counts.unmatched > 0 || imp.status === 'failed'),
+      bankAccount: accountOf.get(imp.id) ?? (imp.bankAccountId ? baLookup.get(imp.bankAccountId) ?? null : null),
     };
   });
 }

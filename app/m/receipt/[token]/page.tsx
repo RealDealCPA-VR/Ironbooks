@@ -27,6 +27,30 @@ interface Sent {
   error?: string;
 }
 
+/** Best-effort browser Canvas re-encode of HEIC/HEIF photos to JPEG when the phone OS can decode them. */
+async function normalizeMobilePhoto(file: File): Promise<{ blob: Blob; name: string }> {
+  const isHeic = /heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name);
+  if (!isHeic || typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
+    return { blob: file, name: file.name || 'Photo' };
+  }
+  try {
+    const bmp = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { blob: file, name: file.name || 'Photo' };
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    if (!jpeg) return { blob: file, name: file.name || 'Photo' };
+    const nextName = (file.name || 'receipt.heic').replace(/\.(heic|heif)$/i, '.jpg');
+    return { blob: jpeg, name: nextName };
+  } catch {
+    return { blob: file, name: file.name || 'Photo' };
+  }
+}
+
 export default function MobileReceiptUploadPage() {
   const { token } = useParams<{ token: string }>();
   const [status, setStatus] = useState<Status | null>(null);
@@ -69,8 +93,9 @@ export default function MobileReceiptUploadPage() {
         continue;
       }
       try {
+        const prepared = await normalizeMobilePhoto(file);
         const form = new FormData();
-        form.append('file', file, name);
+        form.append('file', prepared.blob, prepared.name);
         const res = await fetch(`/api/receipts/mobile/${encodeURIComponent(token)}`, { method: 'POST', body: form });
         const body = await res.json().catch(() => null);
         if (!res.ok) {
@@ -138,7 +163,7 @@ export default function MobileReceiptUploadPage() {
             <input
               ref={cameraRef}
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png"
               capture="environment"
               className="sr-only"
               aria-label="Take a photo of a receipt"

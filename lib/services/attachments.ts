@@ -541,9 +541,19 @@ async function syncReceiptScanLink(ctx: ServiceContext, attachmentId: string, en
     .select({ id: receiptScans.id, status: receiptScans.status, txnType: receiptScans.txnType, txnId: receiptScans.txnId, version: receiptScans.version })
     .from(receiptScans)
     .where(and(eq(receiptScans.companyId, ctx.companyId), eq(receiptScans.attachmentId, attachmentId)));
-  if (!scan || scan.status !== 'saved') return;
-  if (scan.txnType === entityType && scan.txnId === entityId) return;
+  if (!scan) return;
   const toTxn = (entityType === 'expense' || entityType === 'bill') && entityId;
+  // Filing ANY open receipt attachment to an expense or bill marks the scan saved so it never
+  // lingers as a ghost open receipt.
+  if (scan.status !== 'saved') {
+    if (!toTxn) return;
+    await ctx.db
+      .update(receiptScans)
+      .set({ status: 'saved', txnType: entityType, txnId: entityId, version: scan.version + 1, updatedAt: new Date() })
+      .where(eq(receiptScans.id, scan.id));
+    return;
+  }
+  if (scan.txnType === entityType && scan.txnId === entityId) return;
   await ctx.db
     .update(receiptScans)
     .set(

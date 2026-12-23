@@ -16,6 +16,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { BarChart2, Bookmark, ChevronsDownUp, ChevronsUpDown, Filter, MessageSquare, Type } from 'lucide-react';
 import { Button, Card, Input, Label, Modal, PageHeader, Select, Spinner, toast } from '@/components/ui';
+import { MEMORIZE_SHORTCUT } from '@/lib/shortcuts';
 import { api, ApiError } from '@/lib/client';
 import { CATALOG_BY_KEY, REPORT_ACTIONS, relatedReports } from '@/lib/reports/catalog';
 import { collapseReportRows, formattedTableRows, reportToTable, type StdReport } from '@/lib/reports/types';
@@ -97,6 +98,24 @@ export default function StdReportView({
   const [memorized, setMemorized] = useState<MemorizedRow | null>(null);
   const [format, setFormat] = useNumberFormat(memorized?.config.display?.numberFormat);
   const [memoOpen, setMemoOpen] = useState(false);
+
+  // QB Ctrl+M: Memorize the current report (with its settings and filters).
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === MEMORIZE_SHORTCUT
+      ) {
+        if (!report || memoOpen || e.repeat) return;
+        e.preventDefault();
+        setMemoOpen(true);
+      }
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [report, memoOpen]);
   // Comment on Report: draft comments on the report on screen (saved as a Commented Report).
   const [commenting, setCommenting] = useState(false);
   const [comments, setComments] = useState<ReportComment[]>([]);
@@ -326,7 +345,7 @@ export default function StdReportView({
               <Type className="h-4 w-4" />
               Fonts &amp; numbers
             </Button>
-            <Button type="button" variant="secondary" size="sm" onClick={() => setMemoOpen(true)} disabled={!report}>
+            <Button type="button" variant="secondary" size="sm" onClick={() => setMemoOpen(true)} disabled={!report} title="Memorize this report (Ctrl+M)">
               <Bookmark className="h-4 w-4" />
               Memorize
             </Button>

@@ -234,8 +234,12 @@ export class AiRouter {
     if (providers.length === 0) throw new AiError('UNAVAILABLE', this.unavailableReason(task)!);
     const opts = withPurpose(task, options);
     const attempts: Attempt[] = [];
+    const hasImages = messages.some((m) => Array.isArray(m.images) && m.images.length > 0);
     for (const [i, p] of providers.entries()) {
       try {
+        if (hasImages && p.locality === 'cloud') {
+          throw new AiError('POLICY', 'Images cannot be sent to cloud AI providers because images cannot be redacted.');
+        }
         const redactor = await this.redactorFor(p);
         const wire = redactor ? messages.map((m) => ({ ...m, content: redactor.redact(m.content) })) : messages;
         const res = await this.callWithRetry(p, wire, opts);
@@ -277,8 +281,12 @@ export class AiRouter {
     const opts = withPurpose(task, options);
     const attempts: Attempt[] = [];
 
+    const hasImages = messages.some((m) => Array.isArray(m.images) && m.images.length > 0);
     for (const [i, p] of providers.entries()) {
       try {
+        if (hasImages && p.locality === 'cloud') {
+          throw new AiError('POLICY', 'Images cannot be sent to cloud AI providers because images cannot be redacted.');
+        }
         const redactor = await this.redactorFor(p);
         const wire = redactor ? messages.map((m) => ({ ...m, content: redactor.redact(m.content) })) : messages;
         const first = await this.callWithRetry(p, wire, opts);

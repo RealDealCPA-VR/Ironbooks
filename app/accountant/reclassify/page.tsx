@@ -1,10 +1,11 @@
 'use client';
 
-import { useState } from 'react';
-import { ArrowLeftRight } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, Search } from 'lucide-react';
 import {
   Badge, Button, Card, ConfirmDialog, EmptyState, Input, Label, PageHeader, Select, Table, Td, Th, Tr, toast, toastError,
 } from '@/components/ui';
+import EntryDetailModal from '@/components/EntryDetailModal';
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
 import { usePreferences } from '@/lib/usePreferences';
@@ -33,8 +34,11 @@ export default function ReclassifyPage() {
   const [to, setTo] = useState(today());
   const [sourceType, setSourceType] = useState('');
   const [lines, setLines] = useState<Line[] | null>(null);
+  const [search, setSearch] = useState('');
   const [isControl, setIsControl] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const lastIdxRef = useRef<number | null>(null);
+  const [detailEntryId, setDetailEntryId] = useState<string | null>(null);
   const [newAccountId, setNewAccountId] = useState('');
   const [classMode, setClassMode] = useState<'keep' | 'clear' | string>('keep');
   // A1: "Use class tracking" off: no Class column or new class, unless lines already carry one
@@ -54,6 +58,7 @@ export default function ReclassifyPage() {
       setLines(res.lines);
       setIsControl(res.isControlAccount);
       setSelected(new Set());
+      lastIdxRef.current = null;
     } catch (err) {
       toastError(err, 'Could not load transactions.');
     } finally {
@@ -87,7 +92,43 @@ export default function ReclassifyPage() {
     }
   }
 
-  const allSelected = lines !== null && lines.length > 0 && selected.size === lines.length;
+  const visibleLines = useMemo(() => {
+    if (!lines) return null;
+    const q = search.trim().toLowerCase();
+    if (!q) return lines;
+    return lines.filter(
+      (l) =>
+        l.description.toLowerCase().includes(q) ||
+        (l.memo ?? '').toLowerCase().includes(q) ||
+        l.sourceType.toLowerCase().includes(q) ||
+        String(l.entryNumber).includes(q) ||
+        (l.className ?? '').toLowerCase().includes(q),
+    );
+  }, [lines, search]);
+
+  const toggleLine = (idx: number, lineId: string, shiftKey: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const checked = !next.has(lineId);
+      if (shiftKey && lastIdxRef.current !== null && visibleLines) {
+        const lo = Math.min(lastIdxRef.current, idx);
+        const hi = Math.max(lastIdxRef.current, idx);
+        for (let k = lo; k <= hi; k++) {
+          const id = visibleLines[k]?.lineId;
+          if (!id) continue;
+          if (checked) next.add(id);
+          else next.delete(id);
+        }
+      } else {
+        if (checked) next.add(lineId);
+        else next.delete(lineId);
+      }
+      return next;
+    });
+    lastIdxRef.current = idx;
+  };
+
+  const allSelected = visibleLines !== null && visibleLines.length > 0 && visibleLines.every((l) => selected.has(l.lineId));
   const canApply = selected.size > 0 && (newAccountId !== '' || classMode !== 'keep') && !isControl;
   const targetName = accounts.find((a) => a.id === newAccountId);
 
@@ -134,7 +175,7 @@ export default function ReclassifyPage() {
         </div>
       </Card>
 
-      {lines !== null && (
+      {visibleLines !== null && (
         <Card className="p-6">
           {isControl && (
             <p className="mb-4 rounded-lg bg-gold/20 p-3 text-sm text-yellow-800">
@@ -142,8 +183,25 @@ export default function ReclassifyPage() {
               reclassified here. Edit the original transaction instead.
             </p>
           )}
-          {lines.length === 0 ? (
-            <EmptyState icon={ArrowLeftRight} title="No transactions" message="Nothing was posted to this account in the dates you chose." />
+          {lines && lines.length > 0 && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <Input
+                  aria-label="Filter transactions"
+                  className="pl-9"
+                  placeholder="Filter by description, memo, #, type, class…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <span className="text-xs text-navy/50">
+                Tip: Shift+Click to select a range · Double-click a row to inspect
+              </span>
+            </div>
+          )}
+          {visibleLines.length === 0 ? (
+            <EmptyState icon={ArrowLeftRight} title="No transactions" message="Nothing matches the selected account and filters." />
           ) : (
             <>
               <Table>
@@ -154,7 +212,17 @@ export default function ReclassifyPage() {
                         type="checkbox"
                         aria-label="Select all"
                         checked={allSelected}
-                        onChange={() => setSelected(allSelected ? new Set() : new Set(lines.map((l) => l.lineId)))}
+                        onChange={() => {
+                          setSelected((prev) => {
+                            const next = new Set(prev);
+                            if (allSelected) {
+                              for (const l of visibleLines) next.delete(l.lineId);
+                            } else {
+                              for (const l of visibleLines) next.add(l.lineId);
+                            }
+                            return next;
+                          });
+                        }}
                       />
                     </Th>
                     <Th>Date</Th>
@@ -167,19 +235,21 @@ export default function ReclassifyPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {lines.map((l) => (
-                    <Tr key={l.lineId}>
+                  {visibleLines.map((l, idx) => (
+                    <Tr
+                      key={l.lineId}
+                      data-journal-entry={l.entryId}
+                      onDoubleClick={() => setDetailEntryId(l.entryId)}
+                      title="Double-click to inspect transaction; Ctrl+Y for Transaction Journal"
+                      className="cursor-pointer"
+                    >
                       <Td>
                         <input
                           type="checkbox"
                           aria-label={`Select entry ${l.entryNumber}`}
                           checked={selected.has(l.lineId)}
-                          onChange={() => {
-                            const n = new Set(selected);
-                            if (n.has(l.lineId)) n.delete(l.lineId);
-                            else n.add(l.lineId);
-                            setSelected(n);
-                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => toggleLine(idx, l.lineId, (e.nativeEvent as MouseEvent).shiftKey)}
                         />
                       </Td>
                       <Td>{l.date.slice(0, 10)}</Td>
@@ -240,6 +310,7 @@ export default function ReclassifyPage() {
         onConfirm={apply}
         onClose={() => setConfirm(false)}
       />
+      <EntryDetailModal entryId={detailEntryId} onClose={() => setDetailEntryId(null)} />
     </main>
   );
 }

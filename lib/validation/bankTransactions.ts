@@ -35,6 +35,7 @@ export const categorizeBankLineSchema = z.object({
   vendorId: zLenient(zUuid.nullable()).describe('Optional vendor id (links the created check/expense to a vendor for Vendor Center & 1099 tracking).'),
   otherNameId: zLenient(zUuid.nullable()).describe('Optional Other Names entry id as the payee (mutually exclusive with vendorId).'),
   customerId: zLenient(zUuid.nullable()).describe('Optional customer id (billable customer on expense lines or Received From on deposits).'),
+  reference: zLenient(z.string().max(100).nullable()).describe('Optional check number or reference; defaults to the feed line check number when present.'),
   memo: zLenient(z.string().nullable()).describe('Memo for the entry; leave out for none.'),
   exchangeRate: zLenient(z.union([z.string(), z.number()]).nullable()).describe(
     "Foreign-currency bank or card accounts only: home-currency units per 1 unit of the account's currency, as decimal text such as \"1.10\"; leave out for the currency list's rate.",

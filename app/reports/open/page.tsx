@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getPageContext } from '@/lib/context';
 import { safeBackHref } from '@/lib/reports/drilldown';
+import { withBackHref } from '@/lib/returnNav';
 import { sourceFormForEntry } from '@/lib/services/sourceForms';
 import OpenEntryView from './OpenEntryView';
 
@@ -17,6 +18,6 @@ export default async function OpenSourceFormPage({ searchParams }: { searchParam
   const p = await searchParams;
   const entry = typeof p.entry === 'string' ? p.entry : '';
   const href = await sourceFormForEntry(ctx, entry);
-  if (href) redirect(href);
+  if (href) redirect(withBackHref(href, p.back));
   return <OpenEntryView entryId={/^[0-9a-f-]{36}$/i.test(entry) ? entry : null} back={safeBackHref(p.back) ?? '/reports'} />;
 }

@@ -221,8 +221,8 @@ function isUnreadableAmount(raw: string): boolean {
   return !BLANK_AMOUNT.test(plainAmountText(s)) && !FOOTER_TEXT.test(s);
 }
 
-/** Parse a QB date cell ('01/15/2024', '1/5/24', '2024-01-15') → 'YYYY-MM-DD', or null. */
-export function parseQbDate(raw: string | null | undefined): string | null {
+/** Parse a QB date cell ('01/15/2024', '1/5/24', '25/03/2026', '2024-01-15') → 'YYYY-MM-DD', or null. */
+export function parseQbDate(raw: string | null | undefined, order: 'mdy' | 'dmy' = 'mdy'): string | null {
   const s = (raw ?? '').trim();
   if (!s) return null;
   let y: number;
@@ -236,8 +236,21 @@ export function parseQbDate(raw: string | null | undefined): string | null {
   } else {
     match = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/.exec(s);
     if (!match) return null;
-    m = Number(match[1]);
-    d = Number(match[2]);
+    const a = Number(match[1]);
+    const b = Number(match[2]);
+    if (a > 12 && b <= 12) {
+      d = a;
+      m = b;
+    } else if (b > 12 && a <= 12) {
+      m = a;
+      d = b;
+    } else if (order === 'dmy') {
+      d = a;
+      m = b;
+    } else {
+      m = a;
+      d = b;
+    }
     y = Number(match[3]);
     if (match[3].length === 2) y += y < 50 ? 2000 : 1900;
   }
@@ -315,12 +328,36 @@ export function parsePeriodLabel(text: string): { start?: string; end?: string }
     const end = parseQbDate(m[2]);
     if (start && end) return { start, end };
   }
+  // ISO range: '2024-01-01 to 2024-12-31'
+  m = new RegExp(`(\\d{4}-\\d{2}-\\d{2}) ?${sep} ?(\\d{4}-\\d{2}-\\d{2})`, 'i').exec(t);
+  if (m) {
+    const start = parseQbDate(m[1]);
+    const end = parseQbDate(m[2]);
+    if (start && end) return { start, end };
+  }
+  // Day-first named month range: '1 January 2024 through 31 December 2024'
+  m = new RegExp(
+    `(\\d{1,2}) ([A-Za-z]+)(?:,? (\\d{4}))? ${sep} (\\d{1,2}) ([A-Za-z]+),? (\\d{4})`,
+    'i',
+  ).exec(t);
+  if (m && exactMonthIndex(m[2]) >= 0 && exactMonthIndex(m[5]) >= 0) {
+    const endY = Number(m[6]);
+    const startY = m[3] ? Number(m[3]) : endY;
+    const start = isoOfDay(startY, exactMonthIndex(m[2]), Number(m[1]));
+    const end = isoOfDay(endY, exactMonthIndex(m[5]), Number(m[4]));
+    return start && end ? { start, end } : null;
+  }
   m = /as of ([A-Za-z]+) (\d{1,2}), (\d{4})/i.exec(t);
   if (m && monthIndex(m[1]) >= 0) {
     const end = isoOfDay(Number(m[3]), monthIndex(m[1]), Number(m[2]));
     return end ? { end } : null;
   }
-  m = /as of (\d{1,2}\/\d{1,2}\/\d{2,4})/i.exec(t);
+  m = /as of (\d{1,2}) ([A-Za-z]+),? (\d{4})/i.exec(t);
+  if (m && exactMonthIndex(m[2]) >= 0) {
+    const end = isoOfDay(Number(m[3]), exactMonthIndex(m[2]), Number(m[1]));
+    return end ? { end } : null;
+  }
+  m = /as of (\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})/i.exec(t);
   if (m) {
     const end = parseQbDate(m[1]);
     if (end) return { end };
@@ -1081,20 +1118,48 @@ export function parseReferenceGrid(rows: GridRow[]): ReferenceData {
       }
     }
     const accounts: RefAccount[] = [];
+    // Track indented sub-account hierarchy in Trial Balance exports (parent header rows with no
+    // balance followed by indented sub-account rows and a "Total <Parent>" subtotal row).
+    const tbStack: Array<{ level: number; label: string }> = [];
     for (const r of rows.slice(tbIdx + 1)) {
       let label = '';
+      let firstCol = -1;
       for (let i = 0; i < Math.min(dCol, cCol); i++) {
         if ((r.cells[i] ?? '').trim()) {
           label = r.cells[i].trim();
+          firstCol = i;
           break;
         }
       }
       if (!label || /^total$/i.test(label)) continue;
+      // Skip "Total <Parent>" / "Total for <Parent>" subtotal rows and pop the hierarchy stack.
+      const totalMatch = /^total\s+(?:for\s+)?(.+)$/i.exec(label);
+      if (totalMatch) {
+        const closed = totalMatch[1].trim().toLowerCase();
+        const at = tbStack.map((s) => s.label.toLowerCase()).lastIndexOf(closed);
+        if (at >= 0) {
+          tbStack.length = at;
+          continue;
+        }
+      }
       const d = parseAmount(r.cells[dCol]);
       const c = parseAmount(r.cells[cCol]);
-      if (!d && !c) continue;
+      const rawCell = firstCol >= 0 ? r.cells[firstCol] ?? '' : '';
+      const leadSpaces = rawCell.length - rawCell.trimStart().length;
+      const level = r.indent ?? firstCol * 100 + leadSpaces;
+      // Parent header row (no debit/credit amount): push onto hierarchy stack.
+      if (!d && !c) {
+        while (tbStack.length && tbStack[tbStack.length - 1].level >= level) tbStack.pop();
+        tbStack.push({ level, label: label.replace(/:$/, '') });
+        continue;
+      }
+      // Reconstruct full "Parent:Sub" path when indented under an open parent header.
+      while (tbStack.length && tbStack[tbStack.length - 1].level >= level) tbStack.pop();
+      const fullLabel = label.includes(':') || !tbStack.length
+        ? label
+        : [...tbStack.map((s) => s.label), label].join(':');
       accounts.push({
-        segments: parseAccountPath(label),
+        segments: parseAccountPath(fullLabel),
         qbType: null,
         balance: toAmountString(Money.of(d).minus(Money.of(c))),
       });

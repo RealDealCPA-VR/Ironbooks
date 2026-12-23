@@ -961,6 +961,9 @@ export interface ReconcileInfo {
   /** p1 fx: the account's currency (null = home); all balances above are in it. */
   currency?: string | null;
   homeCurrency?: string | null;
+  /** Web Connect (.qbo/.ofx/.qfx) ending balance (normalized so positive = owed for liabilities). */
+  lastFeedBalance?: string | null;
+  lastFeedBalanceDate?: Date | null;
 }
 
 /**
@@ -982,6 +985,8 @@ export async function getReconcileInfo(
       accountNumber: bankAccounts.accountNumber,
       lastReconciledDate: bankAccounts.lastReconciledDate,
       lastReconciledBalance: bankAccounts.lastReconciledBalance,
+      lastFeedBalance: bankAccounts.lastFeedBalance,
+      lastFeedBalanceDate: bankAccounts.lastFeedBalanceDate,
       glAccountId: bankAccounts.accountId,
       glAccountName: accounts.name,
       glAccountCode: accounts.code,
@@ -1025,6 +1030,14 @@ export async function getReconcileInfo(
   }
 
   const beginning = Money.of(ba.lastReconciledBalance ?? 0);
+  // OFX <LEDGERBAL> for credit cards is typically negative when a balance is owed (-1245.67),
+  // whereas Ironbooks reconciliation uses positive = owed on liability accounts.
+  const normalizedFeedBalance =
+    ba.lastFeedBalance != null
+      ? ba.glType === 'liability' && Money.of(ba.lastFeedBalance).isNegative()
+        ? toAmountString(Money.of(ba.lastFeedBalance).abs())
+        : toAmountString(ba.lastFeedBalance)
+      : null;
 
   return {
     bankAccountId: ba.id,
@@ -1042,6 +1055,8 @@ export async function getReconcileInfo(
     discrepancy: toAmountString(beginning.minus(recomputed)),
     currency,
     homeCurrency: await homeCode(ctx),
+    lastFeedBalance: normalizedFeedBalance,
+    lastFeedBalanceDate: ba.lastFeedBalanceDate ?? null,
   };
 }
 

@@ -44,12 +44,19 @@ export interface OpeningStockInput {
   openingAsOf?: Date | null;
   /** 'average' (default: no FIFO layer, the item stays average-cost) or 'fifo' (see module doc). */
   openingCosting?: 'average' | 'fifo' | null;
+  /**
+   * For average-cost imports (IIF/CSV): when `qty × round4(value/qty)` differs from `value` by a
+   * penny or two (e.g. 300 units worth $100.00), store the rounding difference in
+   * `items.valueRemainder` / `valueRemainderAvg` instead of dropping opening stock to zero.
+   */
+  allowValueRemainder?: boolean;
 }
 
 interface PlannedOpening {
   qty: Decimal;
   unitCost: Decimal;
   value: Decimal;
+  valueRemainder: Decimal;
   asOf: Date;
 }
 
@@ -70,6 +77,7 @@ export function planOpeningStock(input: OpeningStockInput, itemType: string, tra
   if (qty.decimalPlaces() > 4) throw validation('The opening quantity can have at most 4 decimal places.');
   let unitCost: Decimal;
   let value: Decimal;
+  let valueRemainder = Money.zero();
   if (input.openingValue != null && input.openingValue !== '') {
     value = Money.of(input.openingValue);
     if (value.isNegative()) throw validation('The total value cannot be negative.');
@@ -77,12 +85,16 @@ export function planOpeningStock(input: OpeningStockInput, itemType: string, tra
     unitCost = value.dividedBy(qty).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const exact = Money.round2(qty.times(unitCost));
     if (!exact.eq(value)) {
-      const lower = Money.round2(qty.times(value.dividedBy(qty).toDecimalPlaces(4, Decimal.ROUND_DOWN)));
-      const upper = Money.round2(qty.times(value.dividedBy(qty).toDecimalPlaces(4, Decimal.ROUND_UP)));
-      throw validation(
-        `A value of ${toAmountString(value)} for ${qty.toString()} units cannot be split into an exact unit cost. ` +
-          `Use ${toAmountString(lower)} or ${toAmountString(upper)}, or enter a unit cost instead.`,
-      );
+      if (input.allowValueRemainder && input.openingCosting !== 'fifo') {
+        valueRemainder = Money.round2(value.minus(exact));
+      } else {
+        const lower = Money.round2(qty.times(value.dividedBy(qty).toDecimalPlaces(4, Decimal.ROUND_DOWN)));
+        const upper = Money.round2(qty.times(value.dividedBy(qty).toDecimalPlaces(4, Decimal.ROUND_UP)));
+        throw validation(
+          `A value of ${toAmountString(value)} for ${qty.toString()} units cannot be split into an exact unit cost. ` +
+            `Use ${toAmountString(lower)} or ${toAmountString(upper)}, or enter a unit cost instead.`,
+        );
+      }
     }
   } else if (input.openingUnitCost != null && input.openingUnitCost !== '') {
     unitCost = Money.of(input.openingUnitCost);
@@ -96,7 +108,7 @@ export function planOpeningStock(input: OpeningStockInput, itemType: string, tra
   // in the evening west of UTC is already tomorrow (on Dec 31, next year).
   const asOf = input.openingAsOf ?? todayCalendarDay();
   if (Number.isNaN(asOf.getTime())) throw validation('The as-of date is not a valid date.');
-  return { qty, unitCost, value, asOf };
+  return { qty, unitCost, value, valueRemainder, asOf };
 }
 
 async function accountIdByCode(ctx: ServiceContext, code: string): Promise<string> {
@@ -118,10 +130,10 @@ export async function createItemWithOpeningStock(
   options: OpeningStockOptions = {},
 ) {
   const postToLedger = options.postToLedger ?? true;
-  const { openingQuantity, openingValue, openingUnitCost, openingAsOf, openingCosting, ...itemInput } = input;
+  const { openingQuantity, openingValue, openingUnitCost, openingAsOf, openingCosting, allowValueRemainder, ...itemInput } = input;
   const fifo = openingCosting === 'fifo';
   const plan = planOpeningStock(
-    { openingQuantity, openingValue, openingUnitCost, openingAsOf },
+    { openingQuantity, openingValue, openingUnitCost, openingAsOf, openingCosting, allowValueRemainder },
     itemInput.type ?? 'service',
     itemInput.trackingMode,
   );
@@ -167,7 +179,17 @@ export async function createItemWithOpeningStock(
       : [null];
     const [updated] = await tx.db
       .update(items)
-      .set({ quantityOnHand: plan.qty.toFixed(4), averageCost: plan.unitCost.toFixed(4), updatedAt: new Date() })
+      .set({
+        quantityOnHand: plan.qty.toFixed(4),
+        averageCost: plan.unitCost.toFixed(4),
+        ...(plan.valueRemainder.isZero()
+          ? {}
+          : {
+              valueRemainder: toAmountString(plan.valueRemainder),
+              valueRemainderAvg: plan.unitCost.toFixed(4),
+            }),
+        updatedAt: new Date(),
+      })
       .where(eq(items.id, item.id))
       .returning();
     const opening = {

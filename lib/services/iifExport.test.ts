@@ -195,9 +195,10 @@ describe('IIF export round trip + list exports', () => {
     const all = await exportList(a, 'all', 'xlsx');
     expect(readXlsx(new Uint8Array(all.body as Buffer)).length).toBe(EXPORTABLE_LISTS.length);
     const allIif = await exportList(a, 'all', 'iif');
-    expect(String(allIif.body)).toContain('!INVITEMCOMP');
+    expect(String(allIif.body)).toContain('!ENDGRP');
+    expect(String(allIif.body)).toContain('\nENDGRP');
     const terms = await exportList(a, 'terms', 'csv');
-    expect(String(terms.body)).toContain('net_15');
+    expect(String(terms.body)).toMatch(/net[ _]15/i);
   });
 
   it('J3: imports customers / items / accounts from an Excel workbook (and re-imports our own export)', async () => {

@@ -11,7 +11,7 @@
  */
 import { decodeText } from './textDecode';
 
-export type BankFileKind = 'ofx' | 'qbo' | 'csv';
+export type BankFileKind = 'ofx' | 'qbo' | 'qif' | 'csv' | 'all';
 
 export interface FileFilter {
   name: string;
@@ -32,7 +32,9 @@ const EXTENSIONS: Record<BankFileKind, string[]> = {
   // .qfx is accepted everywhere .ofx is.
   ofx: ['ofx', 'qfx'],
   qbo: ['qbo'],
+  qif: ['qif'],
   csv: ['csv'],
+  all: ['qbo', 'ofx', 'qfx', 'qif', 'csv'],
 };
 
 /** Dialog filters for one kind of bank file. */

@@ -31,6 +31,7 @@ import { openBankFileWithDialog, readBankFileText, type OpenFileBridge } from '@
 import { qbAccountTypeLabel } from '@/lib/accountTypes';
 import { BankRuleDialog, draftFromRule, type ClassRow, type Rule as BankRule } from '@/components/BankRuleEditor';
 import { ImportHistoryModal } from '@/components/ImportHistory';
+import { WEB_CONNECT_DROP_KEY } from '@/components/ReceiptDropZone';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -60,6 +61,10 @@ interface BankAccount {
   accountNumber: string;
   lastReconciledDate: string | null;
   lastReconciledBalance: string | null;
+  /** Latest downloaded bank balance from a Web Connect (.qbo/.ofx/.qfx) import, if present. */
+  lastFeedBalance?: string | null;
+  lastFeedBalanceDate?: string | null;
+  lastAvailableBalance?: string | null;
   /** The GL account's current balance (home currency, as on Registers). */
   balance?: string | null;
   glAccountName: string;
@@ -87,6 +92,55 @@ interface ImportSummary {
   errorRows?: ImportErrorRow[];
   /** Lines the AI posted by itself (auto-posting on, AI & Automation). */
   autoPosted?: number;
+  /** Ending bank balance captured from OFX/QBO <LEDGERBAL>, when present. */
+  ledgerBalance?: string | null;
+  ledgerBalanceDate?: string | null;
+}
+
+interface OfxStatementPreview {
+  index: number;
+  kind: 'bank' | 'credit_card';
+  acctIdMasked: string | null;
+  acctType: string | null;
+  currency: string | null;
+  fiOrg: string | null;
+  dtStart: string | null;
+  dtEnd: string | null;
+  ledgerBalance: string | null;
+  ledgerBalanceDate: string | null;
+  availableBalance: string | null;
+  availableBalanceDate: string | null;
+  transactionCount: number;
+  suggestedBankAccountId: string | null;
+}
+
+interface OfxPreviewResult {
+  fileType: 'ofx' | 'qfx' | 'qbo' | 'qif';
+  statements: OfxStatementPreview[];
+  selectedStatementIndex: number;
+  suggestedBankAccountId: string | null;
+  parsedCount: number;
+  duplicateCount: number;
+  newCount: number;
+  dateMin: string | null;
+  dateMax: string | null;
+  suggestedFlipSign: boolean;
+  warnings: string[];
+  sampleRows: Array<{
+    date: string;
+    description: string;
+    payee?: string;
+    amount: string;
+    checkNumber?: string;
+    trnType?: string;
+    isDuplicate: boolean;
+  }>;
+}
+
+function formatAcctMask(num: string | null | undefined): string {
+  if (!num) return '';
+  if (num.includes('•') || num.startsWith('…')) return `(${num})`;
+  return `(…${num})`;
 }
 
 /** How many refused lines the import summary lists before it says "and N more". */
@@ -516,19 +570,28 @@ function ColumnPicker({
 // Main page
 // ---------------------------------------------------------------------------
 
-/** The desktop bridge's file dialog (electron/preload.js), when running in the desktop app. */
-function desktopFileBridge(): OpenFileBridge | undefined {
+/** The desktop bridge's file dialog + Web Connect token handoff (electron/preload.js). */
+type DesktopBridge = OpenFileBridge & {
+  webConnect?: {
+    takePending: (token: string) => Promise<{ filename: string; content?: string; error?: string } | null>;
+  };
+};
+
+function desktopFileBridge(): DesktopBridge | undefined {
   if (typeof window === 'undefined') return undefined;
-  return (window as unknown as { bookkeeper?: OpenFileBridge }).bookkeeper;
+  return (window as unknown as { bookkeeper?: DesktopBridge }).bookkeeper;
 }
 
-/** OFX / QBO / CSV are text files; a statement (PDF or scan) and Excel are read on the server. */
-type ImportKind = 'ofx' | 'qbo' | 'csv' | 'statement' | 'xlsx';
+/** OFX / QBO / QIF / CSV are text files; a statement (PDF or scan) and Excel are read on the server. */
+type ImportKind = 'ofx' | 'qbo' | 'qif' | 'csv' | 'statement' | 'xlsx';
 const BINARY_KINDS: ImportKind[] = ['statement', 'xlsx'];
+const WEB_CONNECT_KINDS: ImportKind[] = ['ofx', 'qbo', 'qif'];
+const ALL_BANK_ACCEPT = '.qbo,.ofx,.qfx,.qif,.csv,.xlsx,.pdf,.png,.jpg,.jpeg,.webp,.txt';
 const ACCEPT: Record<ImportKind, string> = {
-  ofx: '.ofx,.qfx,.txt',
-  qbo: '.qbo,.txt',
-  csv: '.csv,.txt',
+  ofx: ALL_BANK_ACCEPT,
+  qbo: ALL_BANK_ACCEPT,
+  qif: ALL_BANK_ACCEPT,
+  csv: ALL_BANK_ACCEPT,
   statement: '.pdf,.png,.jpg,.jpeg,.webp',
   xlsx: '.xlsx',
 };
@@ -587,9 +650,17 @@ export default function BankingPage() {
   const [csvDateFormat, setCsvDateFormat] = useState('');
   const [csvSkipRows, setCsvSkipRows] = useState('0');
   const [csvFlipSign, setCsvFlipSign] = useState(false);
+  const [csvDecimalSeparator, setCsvDecimalSeparator] = useState<'.' | ','>('.');
   const [csvPayeeCol, setCsvPayeeCol] = useState('');
   const [csvMemoCol, setCsvMemoCol] = useState('');
   const [csvCheckCol, setCsvCheckCol] = useState('');
+  // Web Connect (.qbo / .ofx / .qfx / .qif) preview state
+  const [ofxPreview, setOfxPreview] = useState<OfxPreviewResult | null>(null);
+  const [ofxPreviewError, setOfxPreviewError] = useState<string | null>(null);
+  const [ofxPreviewing, setOfxPreviewing] = useState(false);
+  const [ofxFlipSign, setOfxFlipSign] = useState(false);
+  const [ofxStatementIndex, setOfxStatementIndex] = useState<number | undefined>(undefined);
+  const autoMatchOnNextPreview = useRef(false);
   // Statement PDF / scan read on the server, waiting for review (lib/services/statementImport.ts).
   const [statementExtract, setStatementExtract] = useState<StatementExtract | null>(null);
   /** The account the statement under review was read for (its sign convention is that account's). */
@@ -621,6 +692,7 @@ export default function BankingPage() {
       ...(csvDateFormat ? { dateFormat: csvDateFormat } : {}),
       ...(Number.isFinite(skip) && skip > 0 ? { skipRows: skip } : {}),
       ...(csvFlipSign ? { flipSign: true } : {}),
+      ...(csvDecimalSeparator === ',' ? { decimalSeparator: ',' } : {}),
       ...(csvPayeeCol.trim() ? { payeeCol: csvPayeeCol.trim() } : {}),
       ...(csvMemoCol.trim() ? { memoCol: csvMemoCol.trim() } : {}),
       ...(csvCheckCol.trim() ? { checkNumberCol: csvCheckCol.trim() } : {}),
@@ -639,7 +711,51 @@ export default function BankingPage() {
   // Headers only change with the file content (or skipped preamble rows).
   useEffect(() => {
     setCsvHeaders([]);
-  }, [importContent, importFileType]);
+  }, [importContent, importFileType, csvSkipRows]);
+
+  // Automatic Web Connect dry-run preview whenever .qbo / .ofx / .qfx / .qif content, target
+  // account, statement selection, or sign-flip changes.
+  useEffect(() => {
+    if (!WEB_CONNECT_KINDS.includes(importFileType) || !importContent.trim()) {
+      setOfxPreview(null);
+      setOfxPreviewError(null);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(async () => {
+      setOfxPreviewing(true);
+      setOfxPreviewError(null);
+      try {
+        const res = await api.post<OfxPreviewResult>('/api/import/ofx-preview', {
+          fileType: importFileType,
+          content: importContent,
+          ...(importBankAccountId ? { bankAccountId: importBankAccountId } : {}),
+          ...(ofxStatementIndex !== undefined ? { statementIndex: ofxStatementIndex } : {}),
+          ...(ofxFlipSign ? { flipSign: true } : {}),
+        });
+        if (!live) return;
+        setOfxPreview(res);
+        if (autoMatchOnNextPreview.current) {
+          autoMatchOnNextPreview.current = false;
+          if (res.suggestedBankAccountId && res.suggestedBankAccountId !== importBankAccountId) {
+            const matched = bankAccounts.find((b) => b.id === res.suggestedBankAccountId);
+            setImportBankAccountId(res.suggestedBankAccountId);
+            if (matched) toast(`Matched account to ${matched.bankName}.`, 'info');
+          }
+        }
+      } catch (err) {
+        if (!live) return;
+        setOfxPreview(null);
+        setOfxPreviewError(err instanceof ApiError ? err.message : 'Could not preview this bank file.');
+      } finally {
+        if (live) setOfxPreviewing(false);
+      }
+    }, 180);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [importContent, importFileType, importBankAccountId, ofxStatementIndex, ofxFlipSign, bankAccounts]);
 
   async function runCsvPreview(content?: string): Promise<CsvPreviewResult | null> {
     const text = content ?? importContent;
@@ -803,6 +919,7 @@ export default function BankingPage() {
     const ext = name.toLowerCase().split('.').pop() ?? '';
     if (ext === 'ofx' || ext === 'qfx') return 'ofx';
     if (ext === 'qbo') return 'qbo';
+    if (ext === 'qif') return 'qif';
     if (ext === 'csv') return 'csv';
     if (ext === 'xlsx') return 'xlsx';
     if (['pdf', 'png', 'jpg', 'jpeg', 'webp'].includes(ext)) return 'statement';
@@ -876,9 +993,47 @@ export default function BankingPage() {
     setImportFilename(filename);
     const inferred = fileTypeFromName(filename);
     if (inferred) setImportFileType(inferred);
+    setOfxStatementIndex(undefined);
+    setOfxFlipSign(false);
+    autoMatchOnNextPreview.current = true;
     setImportSummary(null);
     toast(`Loaded: ${filename}`, 'info');
   }
+
+  // Pick up Web Connect files dropped anywhere in the app (sessionStorage) or double-clicked in
+  // Explorer/Finder (Electron webConnect:takePending token).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const wcToken = params.get('webconnectToken');
+    if (wcToken) {
+      const bridge = desktopFileBridge();
+      if (bridge?.webConnect?.takePending) {
+        bridge.webConnect
+          .takePending(wcToken)
+          .then((res) => {
+            if (!res) return;
+            if (res.error) toast(res.error, 'danger');
+            else if (res.content != null) applyLoadedFile(res.content, res.filename);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+    if (params.get('webconnect')) {
+      try {
+        const raw = sessionStorage.getItem(WEB_CONNECT_DROP_KEY);
+        if (raw) {
+          sessionStorage.removeItem(WEB_CONNECT_DROP_KEY);
+          const parsed = JSON.parse(raw) as { filename?: string; content?: string };
+          if (parsed?.content && parsed?.filename) applyLoadedFile(parsed.content, parsed.filename);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Electron file picker (browser <input type=file> fallback below)
   async function handleOpenFile() {
@@ -886,7 +1041,7 @@ export default function BankingPage() {
     // dialog takes the filters list itself and answers { filePath, content } (lib/bankFileClient).
     const bridge = desktopFileBridge();
     if (bridge?.openFile && !BINARY_KINDS.includes(importFileType)) {
-      const result = await openBankFileWithDialog(bridge, importFileType);
+      const result = await openBankFileWithDialog(bridge, importFileType === 'qif' ? 'qif' : importFileType);
       if (result) applyLoadedFile(result.content, result.filename);
     } else {
       importFileRef.current?.click();
@@ -905,7 +1060,7 @@ export default function BankingPage() {
     const kind = fileTypeFromName(file.name);
     // The file chooser also takes a .txt export (read as OFX text); a drop is anything at all.
     if (!kind && dropped) {
-      toast('Drop a PDF or scan of a statement, an Excel, CSV, OFX, QFX or QBO file.', 'danger');
+      toast('Drop a PDF or scan of a statement, an Excel, CSV, QBO, OFX, QFX or QIF file.', 'danger');
       return;
     }
     if (kind && BINARY_KINDS.includes(kind)) {
@@ -956,9 +1111,13 @@ export default function BankingPage() {
       };
       if (importFileType === 'csv') {
         body.csvMapping = buildCsvMapping();
+      } else if (WEB_CONNECT_KINDS.includes(importFileType)) {
+        if (ofxFlipSign) body.flipSign = true;
+        if (ofxStatementIndex !== undefined) body.statementIndex = ofxStatementIndex;
       }
       const summary = await api.post<ImportSummary>('/api/import', body);
       setImportSummary(summary);
+      if (summary.ledgerBalance != null) void fetchBankAccounts();
       toast(
         `Import complete: ${summary.imported} imported${autoPostedText(summary)}, ${summary.skippedDupes} duplicates skipped${errorsText(summary)}.`,
         summary.errors > 0 ? 'info' : 'success',
@@ -1025,7 +1184,8 @@ export default function BankingPage() {
                 <Th>Bank</Th>
                 <Th>Account #</Th>
                 <Th>GL Account</Th>
-                <Th numeric>Balance</Th>
+                <Th numeric>Book Balance</Th>
+                <Th numeric>Bank Balance</Th>
                 <Th>Last Reconciled</Th>
                 <Th numeric>Reconciled Balance</Th>
                 {multiCurrency && <Th>Currency</Th>}
@@ -1063,6 +1223,22 @@ export default function BankingPage() {
                       >
                         {formatCurrency(ba.balance)}
                       </span>
+                    ) : (
+                      '—'
+                    )}
+                  </Td>
+                  <Td numeric>
+                    {ba.balanceHidden ? (
+                      <span className="text-navy/50" title={HIDDEN_BALANCE_TITLE}>Hidden</span>
+                    ) : ba.lastFeedBalance != null ? (
+                      <div>
+                        <span>{formatCurrency(ba.lastFeedBalance)}</span>
+                        {ba.lastFeedBalanceDate && (
+                          <span className="block text-[11px] text-navy/50">
+                            as of {formatDate(ba.lastFeedBalanceDate)}
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       '—'
                     )}
@@ -1158,7 +1334,7 @@ export default function BankingPage() {
         {dropActive && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-electric bg-electric/10">
             <p className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-electric shadow">
-              Drop the statement here — PDF or scan, Excel, CSV, OFX, QFX or QBO
+              Drop the statement here — QBO, OFX, QFX, QIF, CSV, Excel, or PDF/scan
             </p>
           </div>
         )}
@@ -1188,7 +1364,7 @@ export default function BankingPage() {
                 <option value="">Select bank account…</option>
                 {bankAccounts.map((ba) => (
                   <option key={ba.id} value={ba.id}>
-                    {ba.bankName} {ba.accountNumber ? `(…${ba.accountNumber})` : ''}
+                    {ba.bankName} {formatAcctMask(ba.accountNumber)}
                   </option>
                 ))}
               </Select>
@@ -1202,16 +1378,151 @@ export default function BankingPage() {
                   setImportFileType(e.target.value as ImportKind);
                   setImportSummary(null);
                   setStatementExtract(null);
+                  setOfxStatementIndex(undefined);
                 }}
               >
-                <option value="ofx">OFX / QFX</option>
-                <option value="qbo">QBO (QuickBooks Online)</option>
+                <option value="qbo">QBO (Web Connect / QuickBooks)</option>
+                <option value="ofx">OFX / QFX (Web Connect)</option>
+                <option value="qif">QIF (Quicken)</option>
                 <option value="csv">CSV</option>
                 <option value="xlsx">Excel (.xlsx)</option>
                 <option value="statement">Bank statement (PDF or scan)</option>
               </Select>
             </div>
           </div>
+
+          {/* Web Connect (.qbo / .ofx / .qfx / .qif) live dry-run preview */}
+          {WEB_CONNECT_KINDS.includes(importFileType) && (ofxPreviewing || ofxPreview || ofxPreviewError) && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-4 space-y-3" data-webconnect-preview>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-navy">
+                  <span>Web Connect Preview</span>
+                  {ofxPreviewing && <Spinner className="h-4 w-4 text-electric" />}
+                  {ofxPreview && (
+                    <>
+                      <Badge tone="success">{ofxPreview.newCount} new</Badge>
+                      {ofxPreview.duplicateCount > 0 && (
+                        <Badge tone="neutral">{ofxPreview.duplicateCount} already imported</Badge>
+                      )}
+                    </>
+                  )}
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium text-navy/80">
+                  <input
+                    type="checkbox"
+                    checked={ofxFlipSign}
+                    onChange={(e) => setOfxFlipSign(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Flip sign of amounts
+                </label>
+              </div>
+
+              {ofxPreviewError && (
+                <p className="text-sm text-red-600" role="alert">
+                  {ofxPreviewError}
+                </p>
+              )}
+
+              {ofxPreview && (() => {
+                const st = ofxPreview.statements[ofxPreview.selectedStatementIndex];
+                return (
+                  <>
+                    {ofxPreview.statements.length > 1 && (
+                      <div>
+                        <Label htmlFor="ofx-statement-picker">Statement in file ({ofxPreview.statements.length} accounts)</Label>
+                        <Select
+                          id="ofx-statement-picker"
+                          value={String(ofxPreview.selectedStatementIndex)}
+                          onChange={(e) => setOfxStatementIndex(Number(e.target.value))}
+                        >
+                          {ofxPreview.statements.map((s) => (
+                            <option key={s.index} value={s.index}>
+                              #{s.index + 1}: {s.acctType ?? (s.kind === 'credit_card' ? 'Credit Card' : 'Bank')}{' '}
+                              {s.acctIdMasked ?? ''} ({s.transactionCount} txns
+                              {s.currency ? `, ${s.currency}` : ''})
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                      <div className="rounded bg-white border border-slate-200 px-3 py-2">
+                        <span className="block text-navy/50">Detected Account</span>
+                        <span className="font-semibold text-navy">
+                          {st?.fiOrg ? `${st.fiOrg} · ` : ''}
+                          {st?.acctType ?? (st?.kind === 'credit_card' ? 'Credit Card' : 'Bank')}{' '}
+                          {st?.acctIdMasked ?? ''}
+                        </span>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 px-3 py-2">
+                        <span className="block text-navy/50">Date Range</span>
+                        <span className="font-semibold text-navy">
+                          {ofxPreview.dateMin && ofxPreview.dateMax
+                            ? `${formatDate(ofxPreview.dateMin)} – ${formatDate(ofxPreview.dateMax)}`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 px-3 py-2">
+                        <span className="block text-navy/50">Bank Ending Balance</span>
+                        <span className="font-semibold font-mono text-navy">
+                          {st?.ledgerBalance != null
+                            ? `${formatCurrency(st.ledgerBalance, st.currency ?? undefined)}${
+                                st.ledgerBalanceDate ? ` (${formatDate(st.ledgerBalanceDate)})` : ''
+                              }`
+                            : 'Not in file'}
+                        </span>
+                      </div>
+                      <div className="rounded bg-white border border-slate-200 px-3 py-2">
+                        <span className="block text-navy/50">Currency</span>
+                        <span className="font-semibold text-navy">{st?.currency ?? 'Account default'}</span>
+                      </div>
+                    </div>
+
+                    {ofxPreview.warnings.length > 0 && (
+                      <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-1" role="alert">
+                        {ofxPreview.warnings.map((w, idx) => (
+                          <p key={idx}>{w}</p>
+                        ))}
+                      </div>
+                    )}
+
+                    {ofxPreview.sampleRows.length > 0 && (
+                      <Table>
+                        <thead>
+                          <Tr>
+                            <Th>Date</Th>
+                            <Th>Chk #</Th>
+                            <Th>Payee / Description</Th>
+                            <Th numeric>Amount</Th>
+                            <Th>Status</Th>
+                          </Tr>
+                        </thead>
+                        <tbody>
+                          {ofxPreview.sampleRows.map((r, i) => (
+                            <Tr key={i} className={r.isDuplicate ? 'opacity-60' : undefined}>
+                              <Td className="whitespace-nowrap">{formatDate(r.date)}</Td>
+                              <Td className="font-mono text-xs">{r.checkNumber ?? '—'}</Td>
+                              <Td>{r.description}</Td>
+                              <Td numeric className="font-mono">
+                                {formatCurrency(r.amount, st?.currency ?? undefined)}
+                              </Td>
+                              <Td>
+                                <Badge tone={r.isDuplicate ? 'neutral' : 'success'}>
+                                  {r.isDuplicate ? 'Duplicate' : 'New'}
+                                </Badge>
+                              </Td>
+                            </Tr>
+                          ))}
+                        </tbody>
+                      </Table>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          )}
 
           {/* CSV column mapping — full mapper + server-side preview */}
           {importFileType === 'csv' && (
@@ -1338,6 +1649,17 @@ export default function BankingPage() {
                     value={csvSkipRows}
                     onChange={(e) => setCsvSkipRows(e.target.value)}
                   />
+                </div>
+                <div>
+                  <Label htmlFor="csv-decimal-sep">Decimal separator</Label>
+                  <Select
+                    id="csv-decimal-sep"
+                    value={csvDecimalSeparator}
+                    onChange={(e) => setCsvDecimalSeparator(e.target.value as '.' | ',')}
+                  >
+                    <option value=".">Period (1,234.56)</option>
+                    <option value=",">Comma (1.234,56)</option>
+                  </Select>
                 </div>
                 <div className="flex items-end pb-2">
                   <label className="flex items-center gap-2 text-sm text-navy/80">
@@ -1662,7 +1984,14 @@ export default function BankingPage() {
         glAccounts={glAccounts}
       />
       <EditBankAccountModal account={editingBankAccount} onClose={() => setEditingBankAccount(null)} onSaved={fetchBankAccounts} />
-      <ImportHistoryModal open={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <ImportHistoryModal
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onUndone={() => {
+          setImportSummary(null);
+          void fetchBankAccounts();
+        }}
+      />
       <ConfirmDialog
         open={unlinkingBankAccount !== null}
         title="Unlink bank account?"
