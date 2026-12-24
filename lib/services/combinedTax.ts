@@ -12,9 +12,9 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { taxRates, taxRateComponents, taxAgencies } from '@/lib/db/schema';
 import { Money, toAmountString } from '@/lib/money';
-import { type ServiceContext, notFound, validation, writeAudit, inTransaction } from './_base';
+import { type ServiceContext, ServiceError, notFound, validation, writeAudit, inTransaction } from './_base';
 import { salesTaxActivity } from './accountant/salesTaxLedger';
-import { parseTaxRateFraction } from './salesTax';
+import { isTaxRateUsedOnPostedDocs, parseTaxRateFraction } from './salesTax';
 
 // ---------------------------------------------------------------------------
 // listComponents
@@ -84,6 +84,27 @@ export async function setComponents(
       .where(and(eq(taxRates.id, taxRateId), eq(taxRates.companyId, tx.companyId)));
     if (!rate) throw notFound('Tax rate');
 
+    // Load current components so we can detect actual changes (and keep inactive agencies already named).
+    const existingComps = await tx.db
+      .select()
+      .from(taxRateComponents)
+      .where(and(eq(taxRateComponents.taxRateId, taxRateId), eq(taxRateComponents.companyId, tx.companyId)));
+
+    const componentSig = (list: Array<{ name: string; agencyId: string | null; rate: string }>) =>
+      list
+        .map((c) => `${c.name}|${c.agencyId ?? ''}|${Money.of(c.rate).toFixed(6)}`)
+        .sort()
+        .join('\n');
+    const changed =
+      componentSig(existingComps.map((c) => ({ name: c.name, agencyId: c.agencyId, rate: c.rate }))) !==
+      componentSig(parsed.map((c) => ({ name: c.name, agencyId: c.agencyId, rate: c.rate.toFixed(6) })));
+    if (changed && (await isTaxRateUsedOnPostedDocs(tx, taxRateId))) {
+      throw new ServiceError(
+        'CONFLICT',
+        `"${rate.name}" has already been used on posted sales, so its component rates cannot be changed without re-splitting sales tax already collected and paid. Make this item inactive and create a new sales tax item instead.`,
+      );
+    }
+
     // If agencyIds supplied, verify they belong to this company.
     const agencyIds = parsed
       .map((c) => c.agencyId)
@@ -109,14 +130,7 @@ export async function setComponents(
       // rate already names may stay, so the rest of the rate can still be edited.
       const inactive = existing.filter((a) => !a.isActive);
       if (inactive.length) {
-        const kept = new Set(
-          (
-            await tx.db
-              .select({ agencyId: taxRateComponents.agencyId })
-              .from(taxRateComponents)
-              .where(and(eq(taxRateComponents.taxRateId, taxRateId), eq(taxRateComponents.companyId, tx.companyId)))
-          ).map((r) => r.agencyId),
-        );
+        const kept = new Set(existingComps.map((r) => r.agencyId));
         const added = inactive.find((a) => !kept.has(a.id));
         if (added) {
           throw validation(`The tax agency "${added.name}" is inactive. Make it active again on the Sales Tax Items list first.`);

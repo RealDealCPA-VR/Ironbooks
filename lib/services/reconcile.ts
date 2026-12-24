@@ -1030,12 +1030,16 @@ export async function getReconcileInfo(
   }
 
   const beginning = Money.of(ba.lastReconciledBalance ?? 0);
-  // OFX <LEDGERBAL> for credit cards is typically negative when a balance is owed (-1245.67),
-  // whereas Ironbooks reconciliation uses positive = owed on liability accounts.
+  // OFX <LEDGERBAL> for credit cards uses negative = owed (-1245.67) and positive = credit/overpaid
+  // (+50.00), whereas Ironbooks reconciliation uses positive = owed on liability accounts. Negate
+  // every non-zero liability feed balance so both owed and overpaid cards pre-fill with the right sign.
   const normalizedFeedBalance =
     ba.lastFeedBalance != null
-      ? ba.glType === 'liability' && Money.of(ba.lastFeedBalance).isNegative()
-        ? toAmountString(Money.of(ba.lastFeedBalance).abs())
+      ? ba.glType === 'liability'
+        ? (() => {
+            const v = Money.of(ba.lastFeedBalance);
+            return toAmountString(v.isZero() ? v : v.negated());
+          })()
         : toAmountString(ba.lastFeedBalance)
       : null;
 

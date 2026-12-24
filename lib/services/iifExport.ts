@@ -12,6 +12,8 @@
  *
  * Sensitive data: SSNs and vendor tax IDs are written only when the user may see them in full
  * (Users & Roles "sensitive payroll data"); otherwise the column is left blank, never masked.
+ * Labelled account numbers in journal entry descriptions and line memos are masked through
+ * `lineMemoFor` unless the caller holds "View full bank / account numbers".
  */
 import { and, asc, eq, gte, inArray, isNull, like, lte, notLike, or } from 'drizzle-orm';
 import {
@@ -39,6 +41,7 @@ import {
 import { Money, toAmountString } from '@/lib/money';
 import { type ServiceContext, validation } from './_base';
 import { accountNumberFor, taxIdFor } from './access';
+import { lineMemoFor } from './journal';
 import { exportOtherListSections } from './qbIifLists';
 
 // ---------------------------------------------------------------------------
@@ -684,8 +687,10 @@ export async function exportJournalIif(ctx: ServiceContext, range: { from: Date;
   for (const e of entries) {
     const lines = linesByEntry.get(e.id) ?? [];
     if (lines.length < 2) continue;
+    const desc = lineMemoFor(ctx, e.description) ?? '';
     lines.forEach((l, i) => {
       const signed = Money.of(l.debit ?? 0).minus(Money.of(l.credit ?? 0));
+      const memo = lineMemoFor(ctx, l.memo) ?? '';
       const cells = [
         '',
         'GENERAL JOURNAL',
@@ -695,7 +700,7 @@ export async function exportJournalIif(ctx: ServiceContext, range: { from: Date;
         classPath(l.classId),
         toAmountString(signed),
         e.reference ?? String(e.entryNumber),
-        i === 0 ? (l.memo && l.memo !== e.description ? `${e.description} — ${l.memo}` : e.description) : l.memo ?? '',
+        i === 0 ? (memo && memo !== desc ? `${desc} — ${memo}` : desc) : memo,
       ].map(iifCell);
       w.raw([i === 0 ? 'TRNS' : 'SPL', ...cells].join('\t'));
     });

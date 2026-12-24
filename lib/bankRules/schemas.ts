@@ -200,8 +200,16 @@ const bulkItemSchema = z.object({
   bankTransactionId: uuid.describe('Id of the bank feed line to add.'),
   accountId: optUuid.describe('Id of the account (chart of accounts) the line goes to; needed unless splits are given.'),
   classId: optUuid.describe('Id of a class (class list) for the line; leave out for none.'),
-  payee: optText.describe("Payee for the line; leave out to keep the line's own."),
+  vendorId: optUuid.describe('Id of a vendor (vendor list) to link as the payee on expenses or deposits; leave out for none (do not send with otherNameId).'),
+  otherNameId: optUuid.describe('Id of an Other Names entry to link as the payee on expenses or deposits; leave out for none (do not send with vendorId).'),
+  payee: optText.describe("Payee text for the line when no vendorId or otherNameId is linked; leave out to keep the line's own."),
   memo: optText.describe('Memo for the line; leave out for none.'),
+  reference: z
+    .string()
+    .max(100)
+    .nullable()
+    .optional()
+    .describe('Check number or reference for the line (at most 100 characters); leave out to keep any check number from the bank file.'),
   splits: z.array(splitSchema).max(20).nullable().optional().describe('Split the line across accounts by percentage (shares adding up to 100).'),
   exchangeRate: z
     .string()

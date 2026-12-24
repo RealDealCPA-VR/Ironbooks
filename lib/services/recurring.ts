@@ -151,6 +151,8 @@ export interface UpdateTemplateInput {
   remaining?: number | null;
   daysInAdvance?: number;
   isActive?: boolean;
+  /** True clears recorded skipped overdue dates stored on the template. */
+  clearSkippedDates?: boolean;
   template?: Record<string, unknown>;
 }
 
@@ -160,6 +162,16 @@ export interface GeneratedDoc {
   docType: DocType;
   /** The id of the created document. */
   docId: string;
+  /** Overdue ISO calendar dates (YYYY-MM-DD) skipped when advancing past today. */
+  skippedDates: string[];
+}
+
+export interface SkippedOccurrence {
+  templateId: string;
+  templateName: string;
+  docType: DocType;
+  /** Overdue ISO calendar dates (YYYY-MM-DD) skipped when advancing past today. */
+  dates: string[];
 }
 
 export interface TemplateReminder {
@@ -179,9 +191,13 @@ export interface RunFailure {
 /** Reserved key inside the template jsonb that carries legacy non-payload options. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPTIONS_KEY = '__options';
+const MAX_SKIPPED_DATES = 500;
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface TemplateOptions {
   autoEnter?: boolean;
+  /** Overdue ISO calendar dates (YYYY-MM-DD) skipped when advancing past today. */
+  skippedDates?: string[];
 }
 
 /** Read the legacy auto-enter flag from a stored template jsonb (default true). */
@@ -190,10 +206,29 @@ export function templateAutoEnter(template: Record<string, unknown>): boolean {
   return opts?.autoEnter !== false;
 }
 
+/** Read overdue ISO dates (YYYY-MM-DD) previously skipped on this template. */
+export function templateSkippedDates(template: Record<string, unknown>): string[] {
+  const opts = template[OPTIONS_KEY] as TemplateOptions | undefined;
+  if (!Array.isArray(opts?.skippedDates)) return [];
+  return opts.skippedDates.filter((d): d is string => typeof d === 'string' && ISO_DAY_RE.test(d));
+}
+
 /** Strip reserved option keys so the create services see a clean payload. */
 function payloadOf(template: Record<string, unknown>): Record<string, unknown> {
   const { [OPTIONS_KEY]: _options, ...payload } = template;
   return payload;
+}
+
+function withOptions(template: Record<string, unknown>, opts: TemplateOptions): Record<string, unknown> {
+  const clean: TemplateOptions = { autoEnter: opts.autoEnter !== false };
+  if (opts.skippedDates && opts.skippedDates.length > 0) {
+    clean.skippedDates = [...new Set(opts.skippedDates.filter((d) => ISO_DAY_RE.test(d)))].sort().slice(-MAX_SKIPPED_DATES);
+  }
+  return { ...payloadOf(template), [OPTIONS_KEY]: clean };
+}
+
+function utcDayIso(d: Date | null | undefined): string | null {
+  return d ? d.toISOString().slice(0, 10) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -606,17 +641,19 @@ export async function updateTemplate(ctx: ServiceContext, id: string, input: Upd
     if (input.isActive !== undefined) patch.isActive = input.isActive;
     const mode = input.mode ?? (before.mode as MemorizedMode);
     if (input.mode !== undefined) patch.mode = input.mode;
+    const beforeTemplate = before.template as Record<string, unknown>;
+    const beforeSkipped = templateSkippedDates(beforeTemplate);
+    const nextRunChanged =
+      input.nextRunDate !== undefined && utcDayIso(patch.nextRunDate ?? null) !== utcDayIso(before.nextRunDate);
+    const keepSkipped = input.clearSkippedDates || nextRunChanged ? [] : beforeSkipped;
     if (input.template !== undefined) {
       if (!input.template || typeof input.template !== 'object' || Array.isArray(input.template)) {
         throw validation('template payload must be an object.');
       }
-      patch.template = { ...payloadOf(input.template), [OPTIONS_KEY]: { autoEnter: mode === 'automatic' } };
+      patch.template = withOptions(input.template, { autoEnter: mode === 'automatic', skippedDates: keepSkipped });
       await validateDocPayload(tx, before.docType, payloadOf(input.template));
-    } else if (input.mode !== undefined) {
-      patch.template = {
-        ...payloadOf(before.template as Record<string, unknown>),
-        [OPTIONS_KEY]: { autoEnter: mode === 'automatic' },
-      };
+    } else if (input.mode !== undefined || ((input.clearSkippedDates || nextRunChanged) && beforeSkipped.length > 0)) {
+      patch.template = withOptions(beforeTemplate, { autoEnter: mode === 'automatic', skippedDates: keepSkipped });
     }
     if (Object.keys(patch).length === 0) return before;
     // Anything that changes what, when or how often an AUTOMATIC template posts (payload, schedule,
@@ -887,6 +924,7 @@ async function generateFromTemplate(
     templateName: template.name,
     docType: template.docType as DocType,
     docId,
+    skippedDates: [],
   };
 }
 
@@ -896,6 +934,9 @@ async function generateFromTemplate(
  * backlog; posting it unattended — a template reactivated after a year — is not done) — but only
  * past days BEFORE today: today's occurrence stays due (it was skipped when compared with the
  * current moment, and in a US evening the UTC clock skipped tomorrow's too).
+ * Every skipped overdue date is recorded in `template.__options.skippedDates`, written to the
+ * audit trail, and returned so callers (toast, Memorized Transaction List, Reminders) never
+ * discard missed occurrences silently.
  */
 async function recordRun(
   ctx: ServiceContext,
@@ -905,13 +946,28 @@ async function recordRun(
   docId: string,
   /** Today's calendar date at UTC midnight (the stored dates' convention). */
   today: Date,
-): Promise<void> {
+): Promise<string[]> {
   const frequency = template.frequency as Frequency;
   const anchor = scheduleAnchor(frequency, template.anchorDay, fromDate);
-  let nextRun = advanceDate(fromDate, frequency, anchor);
-  while (nextRun && nextRun.getTime() < today.getTime()) nextRun = advanceDate(nextRun, frequency, anchor);
   const remaining = template.remaining === null ? null : Math.max(0, template.remaining - 1);
   const finished = remaining === 0;
+  let nextRun = advanceDate(fromDate, frequency, anchor);
+  const skippedDates: string[] = [];
+  while (nextRun && nextRun.getTime() < today.getTime()) {
+    if (!finished && (remaining === null || skippedDates.length < remaining) && skippedDates.length < MAX_SKIPPED_DATES) {
+      skippedDates.push(nextRun.toISOString().slice(0, 10));
+    }
+    nextRun = advanceDate(nextRun, frequency, anchor);
+  }
+  const storedTemplate = template.template as Record<string, unknown>;
+  const existingSkipped = templateSkippedDates(storedTemplate);
+  const nextTemplate =
+    skippedDates.length > 0
+      ? withOptions(storedTemplate, {
+          autoEnter: templateAutoEnter(storedTemplate),
+          skippedDates: [...existingSkipped, ...skippedDates],
+        })
+      : undefined;
   await ctx.db
     .update(recurringTemplates)
     .set({
@@ -920,6 +976,7 @@ async function recordRun(
       lastRunAt: now,
       lastError: null,
       lastErrorAt: null,
+      ...(nextTemplate ? { template: nextTemplate } : {}),
       ...(finished ? { isActive: false } : {}),
     })
     .where(eq(recurringTemplates.id, template.id));
@@ -928,7 +985,61 @@ async function recordRun(
     entityType: 'recurring_template',
     entityId: template.id,
     oldValues: { nextRunDate: template.nextRunDate, remaining: template.remaining },
-    newValues: { nextRunDate: nextRun, remaining, generatedDocId: docId, ...(finished ? { isActive: false } : {}) },
+    newValues: {
+      nextRunDate: nextRun,
+      remaining,
+      generatedDocId: docId,
+      ...(skippedDates.length > 0 ? { skippedDates } : {}),
+      ...(finished ? { isActive: false } : {}),
+    },
+  });
+  return skippedDates;
+}
+
+/**
+ * Record entering one previously skipped overdue occurrence: removes that date from
+ * `skippedDates`, counts toward `remaining`, and leaves `nextRunDate` untouched (the schedule
+ * already jumped past this date).
+ */
+async function recordMissedRun(
+  ctx: ServiceContext,
+  template: TemplateRow,
+  missedIso: string,
+  now: Date,
+  docId: string,
+): Promise<void> {
+  const remaining = template.remaining === null ? null : Math.max(0, template.remaining - 1);
+  const finished = remaining === 0;
+  const storedTemplate = template.template as Record<string, unknown>;
+  const existingSkipped = templateSkippedDates(storedTemplate);
+  const nextSkipped = existingSkipped.filter((d) => d !== missedIso);
+  const nextTemplate = withOptions(storedTemplate, {
+    autoEnter: templateAutoEnter(storedTemplate),
+    skippedDates: nextSkipped,
+  });
+  await ctx.db
+    .update(recurringTemplates)
+    .set({
+      remaining,
+      lastRunAt: now,
+      lastError: null,
+      lastErrorAt: null,
+      template: nextTemplate,
+      ...(finished ? { isActive: false } : {}),
+    })
+    .where(eq(recurringTemplates.id, template.id));
+  await writeAudit(ctx, {
+    action: 'update',
+    entityType: 'recurring_template',
+    entityId: template.id,
+    oldValues: { remaining: template.remaining, skippedDates: existingSkipped },
+    newValues: {
+      remaining,
+      generatedDocId: docId,
+      enteredMissedDate: missedIso,
+      skippedDates: nextSkipped,
+      ...(finished ? { isActive: false } : {}),
+    },
   });
 }
 
@@ -944,7 +1055,7 @@ async function enterLocked(
   ctx: ServiceContext,
   id: string,
   now: Date,
-  decide: (row: TemplateRow) => { runDate: Date; fromDate: Date } | null,
+  decide: (row: TemplateRow) => { runDate: Date; fromDate: Date; missedIso?: string } | null,
   today: Date = todayUtcMidnight(now),
 ): Promise<GeneratedDoc | null> {
   return inTransaction(ctx, async (tx) => {
@@ -952,12 +1063,20 @@ async function enterLocked(
     const plan = decide(row);
     if (!plan) return null;
     const doc = await generateFromTemplate(tx, row, plan.runDate);
-    await recordRun(tx, row, plan.fromDate, now, doc.docId, today);
-    return doc;
+    if (plan.missedIso) {
+      await recordMissedRun(tx, row, plan.missedIso, now, doc.docId);
+      return { ...doc, skippedDates: [] };
+    }
+    const skippedDates = await recordRun(tx, row, plan.fromDate, now, doc.docId, today);
+    return { ...doc, skippedDates };
   });
 }
 
-/** Occurrences one template may enter in one run (a long-overdue one catches up over runs). */
+/**
+ * Max occurrences one template may enter in a single runDue call (for example, a daily template
+ * due on asOf with daysInAdvance; overdue occurrences strictly before asOf are not posted
+ * unattended — recordRun advances past them and reports them in skippedDates).
+ */
 const MAX_ENTRIES_PER_RUN = 60;
 
 /** Keep why an automatic entry failed on the template (shown on the list and in Reminders). */
@@ -1004,7 +1123,12 @@ function errMessage(err: unknown): string {
 export async function runDue(
   ctx: ServiceContext,
   asOf: Date = todayUtcMidnight(),
-): Promise<{ generated: GeneratedDoc[]; reminders: TemplateReminder[]; failed: RunFailure[] }> {
+): Promise<{
+  generated: GeneratedDoc[];
+  reminders: TemplateReminder[];
+  failed: RunFailure[];
+  skippedDates: SkippedOccurrence[];
+}> {
   // "Due on or before asOf" is a whole calendar day: anything dated during asOf's (UTC) day is
   // due, so a date stored with a time-of-day (e.g. local midnight) is not skipped.
   const asOfDay = new Date(Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth(), asOf.getUTCDate()));
@@ -1024,6 +1148,20 @@ export async function runDue(
   const generated: GeneratedDoc[] = [];
   const reminders: TemplateReminder[] = [];
   const failed: RunFailure[] = [];
+  const skippedByTemplate = new Map<string, SkippedOccurrence>();
+  const addSkipped = (doc: GeneratedDoc) => {
+    if (!doc.skippedDates.length) return;
+    const cur = skippedByTemplate.get(doc.templateId);
+    if (cur) cur.dates = [...new Set([...cur.dates, ...doc.skippedDates])].sort();
+    else {
+      skippedByTemplate.set(doc.templateId, {
+        templateId: doc.templateId,
+        templateName: doc.templateName,
+        docType: doc.docType,
+        dates: [...doc.skippedDates],
+      });
+    }
+  };
 
   for (const template of candidates) {
     if (!template.nextRunDate) continue;
@@ -1042,7 +1180,8 @@ export async function runDue(
       continue;
     }
     // Each occurrence due by asOf (its days in advance included) is entered in turn, each in its own
-    // locked transaction; an overdue backlog is not (recordRun skips past days before today).
+    // locked transaction; overdue occurrences before today are recorded in skippedDates instead of
+    // posted unattended.
     let runDate: Date | null = template.nextRunDate;
     for (let n = 0; n < MAX_ENTRIES_PER_RUN && runDate && daysBefore(runDate, advance).getTime() <= dueBy.getTime(); n++) {
       const expected: Date = runDate;
@@ -1067,6 +1206,7 @@ export async function runDue(
       }
       if (!doc) break;
       generated.push(doc);
+      addSkipped(doc);
       const [after] = await ctx.db
         .select({ nextRunDate: recurringTemplates.nextRunDate, remaining: recurringTemplates.remaining, isActive: recurringTemplates.isActive })
         .from(recurringTemplates)
@@ -1075,7 +1215,7 @@ export async function runDue(
     }
   }
 
-  return { generated, reminders, failed };
+  return { generated, reminders, failed, skippedDates: [...skippedByTemplate.values()] };
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,7 +1226,7 @@ export async function runDue(
  * Enter a single template now (QB "Enter Transaction"). Dated `date` when given, else its
  * scheduled date when that is still ahead but within its days in advance (December's rent entered
  * from the November 26 reminder is dated December 1, not in November), else today. Advances the
- * schedule one period and counts toward "number remaining".
+ * schedule and counts toward "number remaining".
  */
 export function enterNowDate(
   row: { nextRunDate: Date | null; frequency: string; daysInAdvance: number | null },
@@ -1097,15 +1237,52 @@ export function enterNowDate(
   return ahead && daysBefore(row.nextRunDate, row.daysInAdvance ?? 0).getTime() <= today.getTime() ? row.nextRunDate : today;
 }
 
+export interface RunTemplateNowOptions {
+  /** Expected nextRunDate shown on screen (Date, ISO string, or null). Refuses with CONFLICT if moved. */
+  expectedNextRunDate?: Date | string | null;
+  /** True when entering a previously skipped overdue date (does not advance nextRunDate). */
+  enterMissedDate?: boolean;
+}
+
 export async function runTemplateNow(
   ctx: ServiceContext,
   id: string,
   date?: Date,
+  opts?: RunTemplateNowOptions,
 ): Promise<GeneratedDoc> {
   const now = new Date();
+  const hasExpected = opts !== undefined && opts.expectedNextRunDate !== undefined;
+  const expectedIso = hasExpected
+    ? opts.expectedNextRunDate === null
+      ? null
+      : utcDayIso(parseRunDate(opts.expectedNextRunDate))
+    : undefined;
   const doc = await enterLocked(ctx, id, now, (cur) => {
     if (!cur.isActive) throw validation('This memorized transaction is inactive. Make it active to enter it.');
     if (cur.remaining === 0) throw validation('No entries remain for this memorized transaction.');
+    const curNextIso = utcDayIso(cur.nextRunDate);
+    if (hasExpected && curNextIso !== expectedIso) {
+      throw new ServiceError(
+        'CONFLICT',
+        `"${cur.name}" has already been entered or rescheduled (next date is now ${curNextIso ?? 'none'}). Refresh the list before entering it again.`,
+        { templateId: cur.id, expectedNextRunDate: expectedIso, actualNextRunDate: curNextIso },
+      );
+    }
+    const storedSkipped = templateSkippedDates(cur.template as Record<string, unknown>);
+    const dateIso = date ? utcDayIso(date) : null;
+    if (opts?.enterMissedDate) {
+      if (!date || !dateIso || !storedSkipped.includes(dateIso)) {
+        throw new ServiceError(
+          'CONFLICT',
+          `The missed occurrence for "${cur.name}" (${dateIso ?? 'unknown date'}) has already been entered or dismissed.`,
+          { templateId: cur.id, missedDate: dateIso },
+        );
+      }
+      return { runDate: date, fromDate: date, missedIso: dateIso };
+    }
+    if (date && dateIso && storedSkipped.includes(dateIso)) {
+      return { runDate: date, fromDate: date, missedIso: dateIso };
+    }
     const runDate = date ?? enterNowDate(cur, todayUtcMidnight(now));
     return { runDate, fromDate: cur.nextRunDate ?? runDate };
   });
@@ -1113,11 +1290,17 @@ export async function runTemplateNow(
   return doc;
 }
 
+export interface RunGroupOptions {
+  /** Expected nextRunDate per template id shown on screen; refuses with CONFLICT if a template already moved. */
+  expectedNextRunDates?: Record<string, Date | string | null>;
+}
+
 /** Enter every active template in a memorized group now (QB "Enter Group"). */
 export async function runGroup(
   ctx: ServiceContext,
   groupName: string,
-): Promise<{ generated: GeneratedDoc[]; failed: RunFailure[] }> {
+  opts?: RunGroupOptions,
+): Promise<{ generated: GeneratedDoc[]; failed: RunFailure[]; skippedDates: SkippedOccurrence[] }> {
   const rows = await ctx.db
     .select()
     .from(recurringTemplates)
@@ -1129,16 +1312,53 @@ export async function runGroup(
       ),
     );
   if (rows.length === 0) throw notFound('Memorized group');
+  const expectedMap = opts?.expectedNextRunDates;
+  // Pre-check before posting anything so a stale group click fails cleanly with CONFLICT rather
+  // than partially entering the group when a template already moved. Each row is also re-checked
+  // atomically under its FOR UPDATE lock inside runTemplateNow.
+  if (expectedMap) {
+    for (const t of rows) {
+      if (t.remaining === 0) continue;
+      if (!Object.prototype.hasOwnProperty.call(expectedMap, t.id)) continue;
+      const raw = expectedMap[t.id];
+      const expectedIso = raw === null ? null : utcDayIso(parseRunDate(raw));
+      const actualIso = utcDayIso(t.nextRunDate);
+      if (actualIso !== expectedIso) {
+        throw new ServiceError(
+          'CONFLICT',
+          `"${t.name}" in group "${groupName}" has already been entered or rescheduled (next date is now ${actualIso ?? 'none'}). Refresh the list before entering the group again.`,
+          { templateId: t.id, groupName, expectedNextRunDate: expectedIso, actualNextRunDate: actualIso },
+        );
+      }
+    }
+  }
   const generated: GeneratedDoc[] = [];
   const failed: RunFailure[] = [];
+  const skippedDates: SkippedOccurrence[] = [];
   for (const t of rows) {
     if (t.remaining === 0) continue;
     try {
-      generated.push(await runTemplateNow(ctx, t.id));
+      const hasExpected = expectedMap !== undefined && Object.prototype.hasOwnProperty.call(expectedMap, t.id);
+      const doc = await runTemplateNow(
+        ctx,
+        t.id,
+        undefined,
+        hasExpected ? { expectedNextRunDate: expectedMap![t.id] } : undefined,
+      );
+      generated.push(doc);
+      if (doc.skippedDates.length > 0) {
+        skippedDates.push({
+          templateId: doc.templateId,
+          templateName: doc.templateName,
+          docType: doc.docType,
+          dates: [...doc.skippedDates],
+        });
+      }
     } catch (err) {
       if (err instanceof ServiceError && err.code === 'FORBIDDEN' && !skipsTemplate(err)) throw err;
+      if (err instanceof ServiceError && err.code === 'CONFLICT' && generated.length === 0) throw err;
       failed.push({ templateId: t.id, templateName: t.name, error: errMessage(err) });
     }
   }
-  return { generated, failed };
+  return { generated, failed, skippedDates };
 }

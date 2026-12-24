@@ -48,6 +48,7 @@ import { postJournalEntry } from './posting';
 import { createAsset, postDepreciation, disposeAsset } from './fixedAssets';
 import { trialBalance } from './reports';
 import { renderW2BatchPdf, renderW2Pdf } from '@/lib/pdf/payrollForms';
+import { drawnText } from '@/test/helpers/pdfDrawnText';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-qbd-parity-2026');
 
@@ -404,7 +405,7 @@ describe('QBD Parity 2026 fixes', () => {
     expect((await trialBalance(ctx)).balanced).toBe(true);
   });
 
-  it('W-2 PDF supports unmaskSsn for authorized callers and multi-page batch PDFs', async () => {
+  it('W-2 PDF masks dashed SSNs by default, supports unmaskSsn, and renders multi-page batch PDFs (T17-1)', async () => {
     const sampleA = {
       company: { name: 'Parity LLC', ein: '12-3456789' },
       employee: { firstName: 'Alice', lastName: 'Adams', ssn: '123-45-6789' },
@@ -418,15 +419,30 @@ describe('QBD Parity 2026 fixes', () => {
       ...sampleA,
       employee: { firstName: 'Bob', lastName: 'Brown', ssn: '987-65-4321' },
     };
+
+    // Default (unmaskSsn omitted / false): dashed SSN must be masked to ***-**-6789.
+    const maskedBytes = await renderW2Pdf(sampleA);
+    const maskedText = (await drawnText(maskedBytes)).map((t) => t.text);
+    expect(maskedText).toContain('***-**-6789');
+    expect(maskedText).not.toContain('123-45-6789');
+
+    // Authorized caller (unmaskSsn: true): full SSN prints verbatim.
     const singleBytes = await renderW2Pdf({ ...sampleA, unmaskSsn: true });
     const singleDoc = await PDFDocument.load(singleBytes);
     expect(singleDoc.getPageCount()).toBe(1);
+    const unmaskedText = (await drawnText(singleBytes)).map((t) => t.text);
+    expect(unmaskedText).toContain('123-45-6789');
+    expect(unmaskedText).not.toContain('***-**-6789');
 
     const batchBytes = await renderW2BatchPdf([
       { ...sampleA, unmaskSsn: true },
-      { ...sampleB, unmaskSsn: true },
+      { ...sampleB, unmaskSsn: false },
     ]);
     const batchDoc = await PDFDocument.load(batchBytes);
     expect(batchDoc.getPageCount()).toBe(2);
+    const batchText = (await drawnText(batchBytes)).map((t) => t.text);
+    expect(batchText).toContain('123-45-6789');
+    expect(batchText).toContain('***-**-4321');
+    expect(batchText).not.toContain('987-65-4321');
   });
 });

@@ -14,6 +14,7 @@ export default defineConfig({
   oxc: { jsx: { runtime: 'automatic' } },
   test: {
     environment: 'node',
+    setupFiles: ['./test/vitest.setup.ts'],
     include: ['lib/**/*.test.ts', 'test/**/*.test.ts'],
     // PGlite's WASM boot + first migration can be slow on a cold run.
     testTimeout: 60_000,

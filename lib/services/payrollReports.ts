@@ -30,7 +30,7 @@ import {
 import { Money, toAmountString } from '@/lib/money';
 import { type ServiceContext, notFound, validation, writeAudit } from './_base';
 import { maskForContext } from './access';
-import { employeeWorkState, getEmployee, paycheckCountsCondition } from './payroll';
+import { employeeWorkState, getEmployee, paycheckCountsCondition, stateCodeFromPaycheckLines } from './payroll';
 import { FUTA_NET_RATE, FUTA_WAGE_BASE, futaCreditReductionFor, ssWageBaseFor } from './payrollTax';
 import {
   inferEmployeeTaxTracking,
@@ -43,7 +43,7 @@ import {
 } from './payrollTaxTracking';
 import { getCompany } from './company';
 import { payrollLiabilityAccountIds } from './liabilityPayments';
-import { stateInfo } from './statePayrollTax';
+import { stateIncomeTaxWageBasis, stateInfo } from './statePayrollTax';
 import { localityOfLine, localWageBaseForLocality, type LocalTaxSetup } from './localPayrollTax';
 
 // ---------------------------------------------------------------------------
@@ -124,6 +124,13 @@ function sumTracking(lines: ReportLine[], tracking: TaxTracking | TaxTracking[])
 
 type Dec = ReturnType<typeof Money.zero>;
 
+interface StateYearBucket {
+  incomeTaxWages: Dec;
+  ficaWages: Dec;
+  withheld: Dec;
+  paid: boolean;
+}
+
 interface EmployeeYearFigures {
   gross: Dec;
   /** W-2 Box 1: gross − 401(k)/403(b)/457(b)/SIMPLE deferrals − Section 125. */
@@ -139,14 +146,16 @@ interface EmployeeYearFigures {
   box10: Dec;
   box12: Map<string, Dec>;
   box14: Map<string, Dec>;
-  /** Employee lines that carry a state code "(XX)" for W-2 Box 15 fallback. */
-  stateLineNames: string[];
+  /** Per-work-state figures (keyed by two-letter state code, or '__NONE__' when unknown). */
+  byState: Map<string, StateYearBucket>;
   /**
    * Local income tax by place (W-2 Boxes 18-20): the tax withheld, and the wages of the checks
    * it was withheld on under both wage bases (the place decides which one is its Box 18).
    */
   local: Map<string, { gross: Dec; incomeTaxWages: Dec; ficaWages: Dec; withheld: Dec }>;
 }
+
+const NO_STATE_KEY = '__NONE__';
 
 function emptyFigures(): EmployeeYearFigures {
   return {
@@ -161,13 +170,33 @@ function emptyFigures(): EmployeeYearFigures {
     box10: Money.zero(),
     box12: new Map(),
     box14: new Map(),
-    stateLineNames: [],
+    byState: new Map(),
     local: new Map(),
   };
 }
 
-/** Fold one paycheck into an employee's running figures. */
-function addCheck(f: EmployeeYearFigures, grossPay: string, lines: ReportLine[]) {
+/**
+ * Resolve the two-letter work state for a single paycheck:
+ *  1) `paychecks.work_state` stamped when the check was run (0113), else
+ *  2) a state code parsed from the check's own state tax lines ("State Withholding (XX)", SDI/SUI), else
+ *  3) the employee's current work state (`employeeWorkState`) when neither exists.
+ */
+function resolvePaycheckWorkState(
+  pc: { workState?: string | null },
+  lines: ReportLine[],
+  employee: Parameters<typeof employeeWorkState>[0],
+): string | null {
+  if (pc.workState && stateInfo(pc.workState)) return pc.workState.trim().toUpperCase();
+  return stateCodeFromPaycheckLines(lines) ?? employeeWorkState(employee);
+}
+
+/** Fold one paycheck into an employee's running figures (grouping state totals by check work state). */
+function addCheck(
+  f: EmployeeYearFigures,
+  grossPay: string,
+  lines: ReportLine[],
+  checkState: string | null,
+) {
   const b = paycheckWageBases(grossPay, lines);
   f.gross = f.gross.plus(b.gross);
   f.incomeTaxWages = f.incomeTaxWages.plus(b.incomeTaxWages);
@@ -181,7 +210,29 @@ function addCheck(f: EmployeeYearFigures, grossPay: string, lines: ReportLine[])
   f.socialSecurity = f.socialSecurity.plus(sumTracking(taxLines, 'social_security'));
   f.medicare = f.medicare.plus(sumTracking(taxLines, 'medicare'));
   f.stateWithheld = f.stateWithheld.plus(sumTracking(taxLines, 'state_withholding'));
-  for (const l of taxLines) if (lineTracking(l) === 'state_withholding') f.stateLineNames.push(l.name);
+
+  const bucketOf = (key: string): StateYearBucket => {
+    let bucket = f.byState.get(key);
+    if (!bucket) {
+      bucket = { incomeTaxWages: Money.zero(), ficaWages: Money.zero(), withheld: Money.zero(), paid: false };
+      f.byState.set(key, bucket);
+    }
+    return bucket;
+  };
+  const checkKey = checkState ?? NO_STATE_KEY;
+  const checkBucket = bucketOf(checkKey);
+  checkBucket.incomeTaxWages = checkBucket.incomeTaxWages.plus(b.incomeTaxWages);
+  checkBucket.ficaWages = checkBucket.ficaWages.plus(b.ficaWages);
+  checkBucket.paid = true;
+  for (const l of taxLines) {
+    if (lineTracking(l) !== 'state_withholding') continue;
+    const m = l.name.match(/\(([A-Za-z]{2})\)/);
+    const lineState = m && stateInfo(m[1]) ? m[1].toUpperCase() : null;
+    const target = bucketOf(lineState ?? checkKey);
+    target.withheld = target.withheld.plus(Money.of(l.amount));
+    target.paid = true;
+  }
+
   // Local taxes: one entry per place; a check's wages count once per place it was taxed by.
   const placesOnCheck = new Set<string>();
   for (const l of taxLines) {
@@ -276,8 +327,10 @@ export interface W2DataResult {
   box12: Array<{ code: string; amount: string }>;
   /** Box 14: other (informational), e.g. Section 125 cafeteria deductions. */
   box14: Array<{ label: string; amount: string }>;
-  /** Boxes 15-17: state wages + state income tax withheld. */
+  /** Boxes 15-17: primary state wages + withholding (first entry of `states`, or empty). */
   state: W2StateBoxes;
+  /** Boxes 15-17: one row per reportable state the employee worked in during the year. */
+  states: W2StateBoxes[];
   /** Boxes 18-20: one entry per city / county whose income tax was withheld. */
   local: W2LocalBoxes[];
 }
@@ -299,6 +352,7 @@ async function countedChecks(ctx: ServiceContext, start: Date, end: Date, employ
       payDate: paychecks.payDate,
       periodStart: paychecks.periodStart,
       periodEnd: paychecks.periodEnd,
+      workState: paychecks.workState,
     })
     .from(paychecks)
     .leftJoin(journalEntries, eq(paychecks.postedEntryId, journalEntries.id))
@@ -329,11 +383,16 @@ export async function w2Data(
   const yearPaychecks = await countedChecks(ctx, yearStart, yearEnd, input.employeeId);
   const byCheck = await linesByPaycheck(ctx, yearPaychecks.map((p) => p.id));
 
+  const empStateArg = employee as Parameters<typeof employeeWorkState>[0];
   const f = emptyFigures();
-  for (const p of yearPaychecks) addCheck(f, p.grossPay, byCheck.get(p.id) ?? []);
+  for (const p of yearPaychecks) {
+    const pLines = byCheck.get(p.id) ?? [];
+    addCheck(f, p.grossPay, pLines, resolvePaycheckWorkState(p, pLines, empStateArg));
+  }
 
   const employerInfo = companyProfile(company);
-  const state = w2StateBoxes(employee as Parameters<typeof employeeWorkState>[0], f, yearPaychecks.length > 0);
+  const states = w2StateBoxesList(f);
+  const state: W2StateBoxes = states[0] ?? { code: null, wages: '0.00', withheld: '0.00' };
 
   // Box 3: Social Security wages capped at the year's wage base.
   const ssBase = Money.of(ssWageBaseFor(input.year));
@@ -356,7 +415,8 @@ export async function w2Data(
     box12: box12List(f.box12),
     box14: box14List(f.box14),
     state,
-    local: w2LocalBoxes(employee as Parameters<typeof employeeWorkState>[0], f),
+    states,
+    local: w2LocalBoxes(empStateArg, f),
   };
 }
 
@@ -383,35 +443,32 @@ export async function allW2Data(
 }
 
 /**
- * W-2 Boxes 15-17 for one employee's year — the ONE rule both the W-2 and the W-3 (whose Box 16
- * must equal the sum of the W-2s) use.
- *  - Box 15: the employee's work state (W-4 state, else address state; employeeWorkState — the
- *    state withholding uses), otherwise a "(XX)" suffix parsed from a state tax line name.
- *  - Box 16: the state wages (Box 1 basis) whenever the employee was paid and the state taxes
- *    wages — also when nothing was withheld (an exempt employee's wages are still reported) — or
- *    any state income tax was withheld. A state without income tax on wages (TX, FL, WA, ...)
- *    with nothing withheld leaves Boxes 15-17 empty.
+ * W-2 Boxes 15-17 for one employee's year, one entry per reportable work state — the ONE rule
+ * both the W-2 and the W-3 (whose Box 16 must equal the sum of the W-2s) use.
+ *  - Grouped by each paycheck's work state (`paychecks.work_state`, else state line "(XX)", else
+ *    employee work state) so moving mid-year or after year-end keeps each check in the right state.
+ *  - Box 16 uses the state's own income-tax wage basis (`stateIncomeTaxWageBasis`: Pennsylvania
+ *    includes 401(k)/retirement deferrals, matching what PA paychecks tax; other modelled states
+ *    use the federal Box 1 basis) whenever the employee was paid and the state taxes wages (even
+ *    if exempt / $0 withheld) or any state income tax was withheld. A no-income-tax state (TX, FL,
+ *    WA, ...) with $0 withheld is omitted.
  */
-function w2StateBoxes(
-  employee: Parameters<typeof employeeWorkState>[0],
-  f: EmployeeYearFigures,
-  paid: boolean,
-): W2StateBoxes {
-  let stateCode = employeeWorkState(employee);
-  if (!stateCode) {
-    for (const n of f.stateLineNames) {
-      const m = n.match(/\(([A-Za-z]{2})\)/);
-      if (m) { stateCode = m[1].toUpperCase(); break; }
-    }
+function w2StateBoxesList(f: EmployeeYearFigures): W2StateBoxes[] {
+  const rows: W2StateBoxes[] = [];
+  for (const [key, bucket] of f.byState) {
+    const stateCode = key === NO_STATE_KEY ? null : key;
+    const withheld = bucket.withheld.greaterThan(0);
+    const taxesWages = stateCode !== null && stateInfo(stateCode)?.model !== 'none';
+    const hasStateInfo = bucket.paid && (withheld || taxesWages);
+    if (!hasStateInfo && !withheld) continue;
+    const wageBasis = stateIncomeTaxWageBasis(stateCode) === 'fica' ? bucket.ficaWages : bucket.incomeTaxWages;
+    rows.push({
+      code: taxesWages || withheld ? stateCode : null,
+      wages: hasStateInfo ? toAmountString(wageBasis) : '0.00',
+      withheld: toAmountString(bucket.withheld),
+    });
   }
-  const withheld = f.stateWithheld.greaterThan(0);
-  const taxesWages = stateCode !== null && stateInfo(stateCode)?.model !== 'none';
-  const hasStateInfo = paid && (withheld || taxesWages);
-  return {
-    code: taxesWages || withheld ? stateCode : null,
-    wages: hasStateInfo ? toAmountString(f.incomeTaxWages) : '0.00',
-    withheld: toAmountString(f.stateWithheld),
-  };
+  return rows.sort((a, b) => (a.code ?? '').localeCompare(b.code ?? ''));
 }
 
 /**
@@ -571,7 +628,7 @@ const ADDITIONAL_MEDICARE_WAGE_THRESHOLD = 200000;
 const RATE_5A = '0.124';
 const RATE_5C = '0.029';
 const RATE_5D = '0.009';
-/** Monthly depositors: a month's tax is deposited by the 15th of the following month. */
+/** Monthly depositors: a month's tax is deposited by the 15th of the following month (fallback window). */
 const DEPOSIT_LAG_DAYS = 15;
 /**
  * Semiweekly depositors deposit within 3 business days after the payday's semiweekly period
@@ -580,11 +637,19 @@ const DEPOSIT_LAG_DAYS = 15;
  */
 const SEMIWEEKLY_MATCH_DAYS = 14;
 /**
- * The semiweekly deposit allocation is always replayed from this fixed origin (before any
- * company's payroll history), never from a point that depends on the quarter: every quarter's
- * form then sees the same allocation, so a deposit is counted exactly once across forms.
+ * Monthly / small (<$2,500) depositors: a small employer may pay the quarter's tax with Form 941
+ * up to the end of the month following the quarter (plus weekend/holiday grace — up to ~124 days
+ * after the first day of the quarter), and monthly depositors deposit by the 15th (or next
+ * business day) of the next month (or earlier in the month). Matching unpaid paydays up to 125
+ * days back handles all three cases cleanly while still bounding stale arrears.
  */
-const SEMIWEEKLY_REPLAY_ORIGIN = new Date(Date.UTC(1900, 0, 1));
+const MONTHLY_MATCH_DAYS = 125;
+/**
+ * The deposit allocation is always replayed from this fixed origin (before any company's payroll
+ * history), never from a point that depends on the quarter: every quarter's form then sees the
+ * same allocation, so every deposit dollar is counted in exactly one quarter.
+ */
+const DEPOSIT_REPLAY_ORIGIN = new Date(Date.UTC(1900, 0, 1));
 const DAY_MS = 86_400_000;
 
 const FORM941_EMPLOYEE_TRACKING = new Set(['federal_withholding', 'social_security', 'medicare']);
@@ -833,29 +898,26 @@ export async function form941Data(
 /**
  * The Pay Liabilities payments that count on line 13 for the quarter [start, end) — each deposit
  * goes to the quarter of the liability it pays (QuickBooks' "for period"):
- * - Monthly (and under-$2,500) depositors: a month's tax is due by the 15th of the next month, so
- *   the quarter's deposits are those dated from the 16th of its first month through the 15th of
- *   the month after it.
- * - Semiweekly depositors: deposits are applied, in date order and by amount, to the unpaid Form
- *   941 liability of the paydays in their lookback (on or before the deposit date, at most
- *   SEMIWEEKLY_MATCH_DAYS earlier), oldest payday first. So a Jan 8 deposit for a Jan 3 payday
- *   is a Q1 deposit, a Jan 2 deposit for a Dec 27 payday is a Q4 deposit, and an off-cycle check
- *   paid between a payday and that payday's deposit does not capture the deposit (the older,
- *   unpaid payday is paid first). A deposit is split between quarters when it pays paydays in
- *   both. Any amount left over (no payday in the lookback, or more than the unpaid liability)
- *   falls back to the monthly window by deposit date.
+ * Deposits (for BOTH semiweekly and monthly/under-$2,500 depositors) are replayed from a fixed
+ * origin in date order and applied by amount to the unpaid Form 941 liability of paydays in
+ * their lookback (14 days for semiweekly, 125 days for monthly/small — covering early-month
+ * deposits, weekend/holiday 15th deposits, and under-$2,500 payments filed with the return up to
+ * the end of the next month), oldest unpaid payday first. A deposit is split between quarters
+ * when it pays paydays in both. Any unmatched remainder (no unpaid payday in the lookback, or
+ * more than the unpaid liability) falls back to the monthly window [start + 15d, end + 15d) by
+ * deposit date.
  */
 async function form941Deposits(ctx: ServiceContext, start: Date, end: Date, semiweekly: boolean): Promise<Form941Deposit[]> {
   const winStart = new Date(start.getTime() + DEPOSIT_LAG_DAYS * DAY_MS);
   const winEnd = new Date(end.getTime() + DEPOSIT_LAG_DAYS * DAY_MS);
-  if (!semiweekly) return payrollTaxPayments(ctx, winStart, winEnd, is941Item);
+  const matchDays = semiweekly ? SEMIWEEKLY_MATCH_DAYS : MONTHLY_MATCH_DAYS;
 
   // Replay the allocation over the company's whole payroll history (checks and deposits loaded
   // from the same fixed origin) so the starting state never depends on the quarter being
   // computed, through the later of the monthly window's end and a match window past the
-  // quarter end.
-  const replayFrom = SEMIWEEKLY_REPLAY_ORIGIN;
-  const candTo = new Date(Math.max(winEnd.getTime(), end.getTime() + (SEMIWEEKLY_MATCH_DAYS + 1) * DAY_MS));
+  // quarter end (guaranteeing every deposit dollar lands in exactly one quarter).
+  const replayFrom = DEPOSIT_REPLAY_ORIGIN;
+  const candTo = new Date(Math.max(winEnd.getTime(), end.getTime() + (matchDays + 1) * DAY_MS));
   const candidates = await payrollTaxPayments(ctx, replayFrom, candTo, is941Item);
   if (!candidates.length) return [];
 
@@ -882,7 +944,7 @@ async function form941Deposits(ctx: ServiceContext, start: Date, end: Date, semi
     let counted = Money.zero();
     for (const p of sortedPaydays) {
       if (p > t) break;
-      if (t - p > SEMIWEEKLY_MATCH_DAYS * DAY_MS) continue;
+      if (t - p > matchDays * DAY_MS) continue;
       if (!left.greaterThan(0)) break;
       const owed = unpaid.get(p)!;
       if (!owed.greaterThan(0)) continue;
@@ -1125,11 +1187,25 @@ export async function form940Data(
   const yearStart = new Date(Date.UTC(input.year,     0, 1));
   const yearEnd   = new Date(Date.UTC(input.year + 1, 0, 1));
 
-  const yearChecks = await countedChecks(ctx, yearStart, yearEnd);
+  const yearChecks = (await countedChecks(ctx, yearStart, yearEnd))
+    .slice()
+    .sort((a, b) => a.payDate.getTime() - b.payDate.getTime() || a.id.localeCompare(b.id));
   const byCheck = await linesByPaycheck(ctx, yearChecks.map((c) => c.id));
 
-  // FUTA wages per employee (the FUTA base applies per employee, per year).
+  const empIds = [...new Set(yearChecks.map((c) => c.employeeId))];
+  const empRows = empIds.length
+    ? await ctx.db
+        .select({ id: employees.id, firstName: employees.firstName, lastName: employees.lastName, w4: employees.w4, address: employees.address })
+        .from(employees)
+        .where(and(eq(employees.companyId, ctx.companyId), inArray(employees.id, empIds)))
+    : [];
+  const empById = new Map(empRows.map((e) => [e.id, e]));
+
+  // FUTA wages per employee (the $7,000 FUTA base applies per employee, per year, chronologically
+  // across paychecks so Schedule A assigns taxable FUTA wages to the state where they were earned).
   const futaWagesByEmployee = new Map<string, Dec>();
+  const wagesByState = new Map<string, Dec>();
+  const noState = new Set<string>();
   let totalPayments = Money.zero();
   let exemptPayments = Money.zero();
   let dependentCare = Money.zero();
@@ -1144,10 +1220,19 @@ export async function form940Data(
     const exempt = b.gross.minus(b.ficaWages);
     exemptPayments = exemptPayments.plus(exempt);
     dependentCare = dependentCare.plus(b.box10.greaterThan(exempt) ? exempt : b.box10);
-    futaWagesByEmployee.set(
-      c.employeeId,
-      (futaWagesByEmployee.get(c.employeeId) ?? Money.zero()).plus(b.ficaWages),
-    );
+    const prevFuta = futaWagesByEmployee.get(c.employeeId) ?? Money.zero();
+    const room = capAt(Money.of(FUTA_WAGE_BASE).minus(prevFuta), Money.of(FUTA_WAGE_BASE));
+    const taxableThisCheck = capAt(b.ficaWages, room);
+    futaWagesByEmployee.set(c.employeeId, prevFuta.plus(b.ficaWages));
+    if (taxableThisCheck.greaterThan(0)) {
+      const emp = empById.get(c.employeeId);
+      const st = resolvePaycheckWorkState(c, lines, emp ?? { w4: null, address: null });
+      if (!st) {
+        if (emp) noState.add(`${emp.firstName} ${emp.lastName}`);
+      } else {
+        wagesByState.set(st, (wagesByState.get(st) ?? Money.zero()).plus(taxableThisCheck));
+      }
+    }
     const futa = sumTracking(lines.filter((l) => l.kind === 'employer_contribution'), 'futa');
     if (futa.greaterThan(0)) {
       const quarter = (Math.floor(c.payDate.getUTCMonth() / 3) + 1) as 1 | 2 | 3 | 4;
@@ -1157,13 +1242,11 @@ export async function form940Data(
   }
 
   let excessOver7000 = Money.zero();
-  const taxableByEmployee = new Map<string, Dec>();
-  for (const [id, total] of futaWagesByEmployee) {
+  let hasTaxableFuta = false;
+  for (const total of futaWagesByEmployee.values()) {
+    if (total.greaterThan(0)) hasTaxableFuta = true;
     if (total.greaterThan(FUTA_WAGE_BASE)) {
       excessOver7000 = excessOver7000.plus(total.minus(FUTA_WAGE_BASE));
-      taxableByEmployee.set(id, Money.of(FUTA_WAGE_BASE));
-    } else {
-      taxableByEmployee.set(id, total);
     }
   }
 
@@ -1171,29 +1254,14 @@ export async function form940Data(
   const taxableFutaWages = totalPayments.minus(subtotal);
   const futaTaxCalculated = Money.round2(taxableFutaWages.times(FUTA_NET_RATE));
 
-  // ---- Line 11 / Schedule A: credit reduction by the employee's work state ----
+  // ---- Line 11 / Schedule A: credit reduction by each paycheck's work state ----
   const warnings: string[] = [];
   const rates = futaCreditReductionFor(input.year);
   const crRows: Form940CreditReductionRow[] = [];
   let creditReduction = Money.zero();
-  if (taxableByEmployee.size > 0) {
-    const empRows = await ctx.db
-      .select({ id: employees.id, firstName: employees.firstName, lastName: employees.lastName, w4: employees.w4, address: employees.address })
-      .from(employees)
-      .where(and(eq(employees.companyId, ctx.companyId), inArray(employees.id, [...taxableByEmployee.keys()])));
-    const wagesByState = new Map<string, Dec>();
-    const noState: string[] = [];
-    for (const e of empRows) {
-      const st = employeeWorkState(e);
-      const w = taxableByEmployee.get(e.id) ?? Money.zero();
-      if (!st) {
-        if (w.greaterThan(0)) noState.push(`${e.firstName} ${e.lastName}`);
-        continue;
-      }
-      wagesByState.set(st, (wagesByState.get(st) ?? Money.zero()).plus(w));
-    }
-    if (noState.length) {
-      warnings.push(`No work state is set for ${noState.join(', ')}, so their wages were left out of the credit reduction check (Schedule A).`);
+  if (hasTaxableFuta) {
+    if (noState.size > 0) {
+      warnings.push(`No work state is set for ${[...noState].join(', ')}, so their wages were left out of the credit reduction check (Schedule A).`);
     }
     if (!rates) {
       warnings.push(
@@ -1341,21 +1409,24 @@ export async function w3Data(ctx: ServiceContext, input: W3DataInput): Promise<W
   const yearChecks = await countedChecks(ctx, yearStart, yearEnd);
   const byCheck = await linesByPaycheck(ctx, yearChecks.map((c) => c.id));
 
-  const perEmployee = new Map<string, EmployeeYearFigures>();
-  for (const c of yearChecks) {
-    const f = perEmployee.get(c.employeeId) ?? emptyFigures();
-    addCheck(f, c.grossPay, byCheck.get(c.id) ?? []);
-    perEmployee.set(c.employeeId, f);
-  }
-
-  // Box 16 = the sum of the W-2s' Box 16: the same per-employee state rule as w2Data.
-  const empRows = perEmployee.size
+  // Box 16 = the sum of the W-2s' Box 16: load employees first so fallback work state matches w2Data.
+  const empIds = [...new Set(yearChecks.map((c) => c.employeeId))];
+  const empRows = empIds.length
     ? await ctx.db
         .select({ id: employees.id, w4: employees.w4, address: employees.address })
         .from(employees)
-        .where(and(eq(employees.companyId, ctx.companyId), inArray(employees.id, [...perEmployee.keys()])))
+        .where(and(eq(employees.companyId, ctx.companyId), inArray(employees.id, empIds)))
     : [];
   const empById = new Map(empRows.map((e) => [e.id, e]));
+
+  const perEmployee = new Map<string, EmployeeYearFigures>();
+  for (const c of yearChecks) {
+    const f = perEmployee.get(c.employeeId) ?? emptyFigures();
+    const cLines = byCheck.get(c.id) ?? [];
+    const emp = empById.get(c.employeeId) ?? { w4: null, address: null };
+    addCheck(f, c.grossPay, cLines, resolvePaycheckWorkState(c, cLines, emp));
+    perEmployee.set(c.employeeId, f);
+  }
 
   const ssBase = Money.of(ssWageBaseFor(input.year));
   const t = emptyFigures();
@@ -1374,7 +1445,9 @@ export async function w3Data(ctx: ServiceContext, input: W3DataInput): Promise<W
     for (const [k, v] of f.box12) t.box12.set(k, (t.box12.get(k) ?? Money.zero()).plus(v));
     ssWages = ssWages.plus(capAt(f.ficaWages, ssBase));
     const emp = empById.get(employeeId) ?? { w4: null, address: null };
-    stateWages = stateWages.plus(Money.of(w2StateBoxes(emp, f, true).wages));
+    for (const st of w2StateBoxesList(f)) {
+      stateWages = stateWages.plus(Money.of(st.wages));
+    }
     for (const l of w2LocalBoxes(emp, f)) {
       localWages = localWages.plus(Money.of(l.wages));
       localWithheld = localWithheld.plus(Money.of(l.withheld));
@@ -1764,8 +1837,10 @@ export async function payrollLiabilityBalances(
         lte(paychecks.payDate, asOf),
       ),
     );
+  // Real paychecks (including condensed ones whose postedEntryId was cleared) and liability
+  // adjustments count; non-posting historical YTD adjustments are excluded.
   const ids = checks
-    .filter((c) => c.postedEntryId != null || c.entryType === 'liability_adjustment')
+    .filter((c) => c.postedEntryId != null || c.entryType === 'paycheck' || c.entryType === 'liability_adjustment')
     .map((c) => c.id);
 
   const lines = ids.length
@@ -2419,7 +2494,7 @@ export async function stateWageWorksheet(
   const { rows, lines } = await loadRangePaychecks(ctx, yearStart, endInclusive);
 
   const emps = await ctx.db.select().from(employees).where(eq(employees.companyId, ctx.companyId));
-  const inState = new Map(emps.filter((e) => employeeWorkState(e) === state).map((e) => [e.id, e]));
+  const empById = new Map(emps.map((e) => [e.id, e]));
 
   const linesByCheck = new Map<string, typeof lines>();
   for (const l of lines) {
@@ -2432,13 +2507,16 @@ export async function stateWageWorksheet(
   const acc = new Map<string, Acc>();
   for (const r of rows) {
     const pc = r.paycheck;
-    if (!inState.has(pc.employeeId)) continue;
-    const a = acc.get(pc.employeeId) ?? {
-      before: Money.zero(), q: Money.zero(), sui: Money.zero(), sdi: Money.zero(), st: Money.zero(),
-    };
+    const emp = empById.get(pc.employeeId);
+    if (!emp) continue;
     // SUI wages = gross less Section 125 deductions (401(k) deferrals stay SUI-taxable in
     // most states), the same basis the paycheck engine accrues SUI on.
     const checkLines = linesByCheck.get(pc.id) ?? [];
+    // Attribute each paycheck to the state where it was earned (work_state, else line "(XX)", else employee).
+    if (resolvePaycheckWorkState(pc, checkLines, emp) !== state) continue;
+    const a = acc.get(pc.employeeId) ?? {
+      before: Money.zero(), q: Money.zero(), sui: Money.zero(), sdi: Money.zero(), st: Money.zero(),
+    };
     const g = paycheckWageBases(pc.grossPay, checkLines).ficaWages;
     if (pc.payDate.getTime() < start.getTime()) {
       a.before = a.before.plus(g);
@@ -2458,7 +2536,7 @@ export async function stateWageWorksheet(
   const t = { q: Money.zero(), ex: Money.zero(), tx: Money.zero(), sui: Money.zero(), sdi: Money.zero(), st: Money.zero() };
   for (const [empId, a] of acc) {
     if (a.q.isZero() && a.sui.isZero()) continue;
-    const emp = inState.get(empId)!;
+    const emp = empById.get(empId)!;
     let taxable = a.q;
     if (wageBase.greaterThan(0)) {
       const room = wageBase.minus(a.before);

@@ -75,6 +75,10 @@ export const updateRecurringTemplateSchema = z.object({
   remaining: zRemaining.optional().describe('How many more times it is entered, 0 to 9999; leave out to keep it, or send null for no limit.'),
   daysInAdvance: zDaysInAdvance.optional().describe('Days before the scheduled date it is entered or reminded, 0 to 365; leave out to keep it.'),
   isActive: z.boolean().optional().describe('False makes it inactive; true makes it active again. Leave out to keep it.'),
+  clearSkippedDates: z
+    .boolean()
+    .optional()
+    .describe('True clears recorded skipped overdue dates on this memorized transaction; leave out to keep them.'),
   template: z
     .record(z.unknown())
     .optional()
@@ -83,13 +87,38 @@ export const updateRecurringTemplateSchema = z.object({
 export type UpdateRecurringTemplateBody = z.infer<typeof updateRecurringTemplateSchema>;
 
 /**
- * POST /api/recurring/run — { id, date? } enters one template now, { group } enters a memorized
- * group now, { asOf? } runs everything due.
+ * POST /api/recurring/run — { id, date?, expectedNextRunDate?, enterMissedDate? } enters one
+ * template now, { group, expectedNextRunDates? } enters a memorized group now, { asOf? } runs
+ * everything due.
  */
 export const runRecurringSchema = z.object({
-  id: zUuid.nullish(),
-  date: zDate.nullish(),
-  group: z.string().trim().min(1).max(100).nullish(),
-  asOf: zDate.nullish(),
+  id: zUuid
+    .nullish()
+    .describe('Id of one memorized transaction to enter now; leave out to enter a group or run everything due.'),
+  date: zDate
+    .nullish()
+    .describe('Date to give the entered transaction when entering one template now (YYYY-MM-DD); leave out to use the scheduled date or today.'),
+  group: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .nullish()
+    .describe('Name of a memorized transaction group to enter now; leave out when entering one template or everything due.'),
+  asOf: zDate
+    .nullish()
+    .describe('Calendar date to check due templates through when running all due templates (YYYY-MM-DD); leave out for today.'),
+  expectedNextRunDate: zDate
+    .nullable()
+    .optional()
+    .describe('Next scheduled date shown on screen for id (YYYY-MM-DD, or null when unscheduled); refuses with CONFLICT if the template already moved. Leave out to skip the check.'),
+  expectedNextRunDates: z
+    .record(zUuid, zDate.nullable())
+    .optional()
+    .describe('Map of template id to the next scheduled date shown on screen (YYYY-MM-DD, or null) when entering a group; refuses with CONFLICT if a template already moved. Leave out to skip the check.'),
+  enterMissedDate: z
+    .boolean()
+    .optional()
+    .describe('True when entering a previously skipped overdue date (given in date) without advancing the template schedule; refuses with CONFLICT if that missed date was already entered or dismissed. Leave out for a normal entry.'),
 });
 export type RunRecurringBody = z.infer<typeof runRecurringSchema>;

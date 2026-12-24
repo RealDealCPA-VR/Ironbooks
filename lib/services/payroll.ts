@@ -23,7 +23,7 @@
  */
 import { stripLineDetail } from '@/lib/payrollLineNames';
 import { systemAccountIdByCode } from './accountRoles';
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { Money, toAmountString } from '@/lib/money';
 import {
   accounts,
@@ -48,6 +48,7 @@ import {
   writeAudit,
 } from './_base';
 import { postJournalEntry, voidJournalEntry } from './posting';
+import { assertNotCondensed } from './postedEdit';
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { assertListDeleteAllowed } from './accountantCopy/guard';
 import { maskForContext } from './access';
@@ -336,14 +337,15 @@ export async function payrollDefaultAccounts(ctx: ServiceContext) {
 /**
  * SQL predicate (use with a LEFT JOIN of journal_entries on paychecks.posted_entry_id): the
  * paycheck row counts toward payroll totals (W-2, 941, 940, YTD, wage-base limits, reports).
- *  - posted rows whose GL entry is still 'posted' and that were not voided, or
- *  - non-posting historical YTD / liability adjustments ("does not affect accounts") that were
- *    not voided.
+ *  - not voided (`voided_at IS NULL`), AND
+ *  - either its GL entry is still 'posted' OR it has no GL entry (non-posting historical YTD /
+ *    liability adjustments, OR a live paycheck whose GL entry was summarized by Condense Data).
+ * Never infers "void" from `posted_entry_id IS NULL`.
  */
 export function paycheckCountsCondition(): SQL {
-  return or(
-    and(eq(journalEntries.status, 'posted'), isNull(paychecks.voidedAt)),
-    and(isNull(paychecks.postedEntryId), ne(paychecks.entryType, 'paycheck'), isNull(paychecks.voidedAt)),
+  return and(
+    isNull(paychecks.voidedAt),
+    or(isNull(paychecks.postedEntryId), eq(journalEntries.status, 'posted')),
   )!;
 }
 
@@ -566,9 +568,7 @@ export async function listPaychecks(ctx: ServiceContext, opts?: ListPaychecksOpt
     ...r.paycheck,
     isVoid:
       r.paycheck.voidedAt != null ||
-      (r.paycheck.postedEntryId != null && r.jeStatus !== 'posted') ||
-      // A real paycheck always has a GL entry; one without is not a live check.
-      (r.paycheck.postedEntryId == null && r.paycheck.entryType === 'paycheck'),
+      (r.paycheck.postedEntryId != null && r.jeStatus !== 'posted'),
   }));
 
   // Cumulative YTD per employee per UTC calendar year over NON-VOID checks,
@@ -660,6 +660,11 @@ export async function voidPaycheck(ctx: ServiceContext, paycheckId: string) {
       .where(and(eq(paychecks.id, paycheckId), eq(paychecks.companyId, tx.companyId)));
     if (!pc) throw notFound('Paycheck');
     if (pc.voidedAt) throw validation('Paycheck is already voided.');
+
+    // A condensed paycheck cannot be voided: its GL posting was folded into a monthly summary.
+    if (pc.entryType === 'paycheck') {
+      await assertNotCondensed(tx, pc.payDate, pc.postedEntryId, 'paycheck', 'void');
+    }
 
     // Void the GL posting first — voidJournalEntry throws CONFLICT when a line was
     // cleared in a completed reconciliation and PERIOD_CLOSED for closed periods,
@@ -761,8 +766,8 @@ export async function payStubData(ctx: ServiceContext, paycheckId: string): Prom
     .from(paycheckLines)
     .where(eq(paycheckLines.paycheckId, paycheckId));
 
-  // Same rule as listPaychecks' isVoid.
-  let isVoid = pc.voidedAt != null || (pc.postedEntryId == null && pc.entryType === 'paycheck');
+  // Same rule as listPaychecks' isVoid: never infer void from a NULL postedEntryId (condensed checks stay live).
+  let isVoid = pc.voidedAt != null;
   if (!isVoid && pc.postedEntryId) {
     const [je] = await ctx.db
       .select({ status: journalEntries.status })
@@ -983,6 +988,37 @@ export function employeeWorkState(employee: {
   return null;
 }
 
+/**
+ * Extract a valid US two-letter state code from a paycheck's state tax lines (e.g.
+ * "State Withholding (CA)", "State Income Tax (NY)", "State Disability (CA)",
+ * "State Unemployment (TX)"). Prefers state withholding over SDI/SUI.
+ */
+export function stateCodeFromPaycheckLines(
+  lines: ReadonlyArray<{ kind: string; name: string; taxTracking?: string | null }>,
+): string | null {
+  const parse = (name: string): string | null => {
+    const m = name.match(/\(([A-Za-z]{2})\)/);
+    if (!m) return null;
+    const code = m[1].toUpperCase();
+    return stateInfo(code) ? code : null;
+  };
+  for (const l of lines) {
+    if (l.kind !== 'tax') continue;
+    const tr = l.taxTracking ?? inferEmployeeTaxTracking(l.name);
+    if (tr !== 'state_withholding') continue;
+    const code = parse(l.name);
+    if (code) return code;
+  }
+  for (const l of lines) {
+    const isSdi = l.kind === 'tax' && (l.taxTracking === 'sdi' || inferEmployeeTaxTracking(l.name) === 'sdi');
+    const isSui = l.kind === 'employer_contribution' && (l.taxTracking === 'sui' || inferEmployerTracking(l.name) === 'sui');
+    if (!isSdi && !isSui) continue;
+    const code = parse(l.name);
+    if (code) return code;
+  }
+  return null;
+}
+
 type Dec = ReturnType<typeof Money.zero>;
 type PersistLine = {
   kind: string;
@@ -1012,6 +1048,8 @@ interface PreparedPaycheck {
   accountsUsed: { payrollExpenseId: string; payrollTaxExpenseId: string; payrollLiabId: string; checkingId: string };
   /** Pay periods per year the withholding was calculated with (stored on the check). */
   periodsPerYear: number;
+  /** Two-letter US work state for this paycheck (stored on paychecks.work_state). */
+  workState: string | null;
 }
 
 /**
@@ -1462,6 +1500,11 @@ async function preparePaycheck(
     }
   }
 
+  const lineState = stateCodeFromPaycheckLines([...taxLines, ...employerTaxLines]);
+  const workState = callerSuppliedTaxes
+    ? lineState ?? employeeWorkState(employee)
+    : employeeWorkState(employee) ?? lineState;
+
   return {
     employee,
     gross,
@@ -1482,6 +1525,7 @@ async function preparePaycheck(
     notes,
     accountsUsed: { payrollExpenseId, payrollTaxExpenseId, payrollLiabId, checkingId },
     periodsPerYear,
+    workState,
   };
 }
 
@@ -1692,6 +1736,7 @@ export async function runPaycheck(ctx: ServiceContext, input: RunPaycheckInput) 
         payRunId: input.payRunId ?? null,
         entryType: 'paycheck',
         periodsPerYear: prep.periodsPerYear,
+        workState: prep.workState,
         toPrint,
         // postedEntryId set below
       })
@@ -1770,6 +1815,7 @@ export async function editPaycheck(ctx: ServiceContext, paycheckId: string, inpu
       .where(and(eq(paychecks.id, paycheckId), eq(paychecks.companyId, tx.companyId)));
     if (!pc) throw notFound('Paycheck');
     if (pc.voidedAt) throw new ServiceError('CONFLICT', 'A voided paycheck cannot be edited.');
+    await assertNotCondensed(tx, pc.payDate, pc.postedEntryId, 'paycheck', 'edit');
 
     // Recalculate at the check's OWN pay frequency (a monthly check must not be re-withheld as if
     // it were biweekly) unless the edit names a new one — inside the transaction, so the YTD
@@ -1809,6 +1855,14 @@ export async function editPaycheck(ctx: ServiceContext, paycheckId: string, inpu
 
     // 1) Void the old posting (reconciliation + closed-period guards live here).
     if (pc.postedEntryId) await voidJournalEntry(tx, pc.postedEntryId);
+    else {
+      await recordClosingDateException(tx, await assertPeriodOpen(tx, pc.payDate, { movable: false }), {
+        entryId: pc.id,
+        operation: 'edit',
+        transactionDate: pc.payDate,
+        sourceRef: `paycheck:${pc.id}`,
+      });
+    }
 
     // 2) Replace lines + header.
     await tx.db.delete(paycheckLines).where(eq(paycheckLines.paycheckId, paycheckId));
@@ -1829,6 +1883,7 @@ export async function editPaycheck(ctx: ServiceContext, paycheckId: string, inpu
         totalDeductions: toAmountString(prep.totalDeductions),
         netPay: toAmountString(prep.netPay),
         periodsPerYear: prep.periodsPerYear,
+        workState: prep.workState,
         postedEntryId: entry.id,
       })
       .where(eq(paychecks.id, paycheckId))

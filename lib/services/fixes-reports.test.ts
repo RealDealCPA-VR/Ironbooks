@@ -42,7 +42,9 @@ import { apAging, arAging, cashFlow } from './reportsExtra';
 import { budgetVsActual, createBudget, setBudgetLine } from './budgets';
 import { budgetVsActualByClass, profitAndLossByClass } from './classReports';
 
-const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-fixes-reports');
+const TEST_ROOT = path.resolve(process.cwd(), '.bookkeeper-data', 'test-fixes-reports');
+const TEST_DIR = path.join(TEST_ROOT, 'data');
+let prevDataDir: string | undefined;
 let db: DB;
 
 async function makeCompany(
@@ -75,12 +77,17 @@ async function seedAccounts(
 }
 
 beforeAll(async () => {
+  prevDataDir = process.env.BKA_DATA_DIR;
+  process.env.BKA_DATA_DIR = TEST_DIR;
+  fs.rmSync(TEST_ROOT, { recursive: true, force: true });
   db = await getDb(TEST_DIR);
 });
 
 afterAll(async () => {
   await closeDb(TEST_DIR);
-  fs.rmSync(TEST_DIR, { recursive: true, force: true });
+  if (prevDataDir === undefined) delete process.env.BKA_DATA_DIR;
+  else process.env.BKA_DATA_DIR = prevDataDir;
+  fs.rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------

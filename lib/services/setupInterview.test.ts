@@ -110,7 +110,8 @@ describe('applySetupInterview', () => {
     const accts = await listAccounts(ctx);
     const byName = new Map(accts.map((a) => [a.name, a]));
     expect(byName.get('Capital Stock')?.taxLine).toBe('1120S:L22');
-    expect(byName.get('Shareholder Distributions')?.taxLine).toBe('1120S:L26');
+    expect(byName.get('Additional Paid-in Capital')?.taxLine).toBe('1120S:L23');
+    expect(byName.get('Shareholder Distributions')?.taxLine).toBe('1120S:K16d');
     expect(byName.get('Rent')?.taxLine).toBe('1120S:11');
     expect(byName.get('Sales Income')?.taxLine).toBe('1120S:1a');
     expect(byName.get('Checking')?.taxLine).toBe('1120S:L1');
@@ -125,7 +126,7 @@ describe('applySetupInterview', () => {
     expect(accts.length).toBe(before + 1);
     // A tax line that was already set is never replaced (only empty ones are filled).
     expect(accts.find((a) => a.name === 'Rent')?.taxLine).toBe('1120S:11');
-    expect(accts.find((a) => a.name === 'Dividends Paid')?.taxLine).toBe('1120:L26');
+    expect(accts.find((a) => a.name === 'Dividends Paid')?.taxLine).toBe('1120:L25');
     expect((await trialBalance(ctx)).balanced).toBe(true);
   });
 

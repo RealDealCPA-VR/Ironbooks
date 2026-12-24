@@ -10,7 +10,8 @@ import { Fragment, useEffect, useState } from 'react';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, Spinner, Table, Td, Th, Tr, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatDate } from '@/lib/dates';
-import { formatCurrency } from '@/lib/money';
+import { Money, formatCurrency, toAmountString } from '@/lib/money';
+import { HIDDEN_BALANCE_TITLE } from '@/lib/permissions/balances';
 
 /** lib/services/import.ts FileImportHistoryRow, as the route sends it. */
 export interface FileImportHistoryRow {
@@ -29,10 +30,26 @@ export interface FileImportHistoryRow {
   completedAt: string | null;
   ledgerBalance?: string | null;
   ledgerBalanceDate?: string | null;
+  balanceHidden?: boolean;
   matchedCount?: number;
   unmatchedCount?: number;
   canUndo?: boolean;
-  bankAccount: { id: string; bankName: string; accountName: string } | null;
+  bankAccount: {
+    id: string;
+    bankName: string;
+    accountName: string;
+    glAccountType?: string;
+    glAccountSubtype?: string | null;
+    currency?: string | null;
+  } | null;
+}
+
+function formatHistoryLedgerBalance(r: FileImportHistoryRow): string {
+  const v = Money.of(r.ledgerBalance ?? 0);
+  const isLiability =
+    r.bankAccount?.glAccountType === 'liability' || r.bankAccount?.glAccountSubtype === 'credit_card';
+  const display = isLiability && !v.isZero() ? v.negated() : v;
+  return formatCurrency(toAmountString(display), r.bankAccount?.currency ?? undefined);
 }
 
 /** How many refused lines one import lists before it says "and N more". */
@@ -156,12 +173,16 @@ export function ImportHistoryModal({
                       </Td>
                       <Td className="break-all">
                         {r.filename}
-                        {r.ledgerBalance != null && (
+                        {r.ledgerBalance != null ? (
                           <span className="block text-xs text-navy/50">
-                            Bank balance: {formatCurrency(r.ledgerBalance)}
+                            Bank balance: {formatHistoryLedgerBalance(r)}
                             {r.ledgerBalanceDate ? ` (${formatDate(r.ledgerBalanceDate)})` : ''}
                           </span>
-                        )}
+                        ) : r.balanceHidden && r.ledgerBalanceDate ? (
+                          <span className="block text-xs text-navy/50" title={HIDDEN_BALANCE_TITLE}>
+                            Bank balance: Hidden
+                          </span>
+                        ) : null}
                       </Td>
                       <Td>{r.bankAccount ? `${r.bankAccount.bankName} (${r.bankAccount.accountName})` : '—'}</Td>
                       <Td>{statusBadge(r)}</Td>

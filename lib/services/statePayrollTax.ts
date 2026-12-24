@@ -190,6 +190,15 @@ export function stateInfo(code: string | null | undefined): StateInfo | null {
   return code ? STATE_MAP.get(code.trim().toUpperCase()) ?? null : null;
 }
 
+/**
+ * Which wage basis a state taxes for withholding, W-2 Box 16 and W-3 state wages:
+ *  - 'fica': gross less Section 125 (includes 401(k)/403(b)/457(b)/SIMPLE deferrals — Pennsylvania).
+ *  - 'income_tax': federal W-2 Box 1 basis (gross less retirement deferrals and Section 125).
+ */
+export function stateIncomeTaxWageBasis(code: string | null | undefined): 'fica' | 'income_tax' {
+  return code?.trim().toUpperCase() === 'PA' ? 'fica' : 'income_tax';
+}
+
 // ---------------------------------------------------------------------------
 // Year tables
 // ---------------------------------------------------------------------------
@@ -477,18 +486,24 @@ const OH_OCT_2025 = ohFormula({ low: '0.01775', mid: '0.0299', midPlus: '462.39'
 // (Rev. 07/26, effective August 1, 2026; fetched 2026-12-20).
 const OH_AUG_2026 = ohFormula({ low: '0.016', mid: '0.0299', midPlus: '416.80', top: '0.034', topPlus: '2627.91' });
 
-// ---- North Carolina ----
-const NC_STD: Record<StateFilingStatus, number> = { single: 12750, married_separate: 12750, married: 25500, head_of_household: 19125 };
-const ncTax = (rate: string): AnnualTaxFn => (c) => pos(c.annual.minus(NC_STD[c.status]).minus(c.allowances * 2500)).times(rate);
-// 2027: NC-30 (Web 12-26), Annualized Method, https://www.ncdor.gov/income-tax-withholding-tables-and-instructions-employers/open
-// (fetched 2026-12-20). The withholding rate is the 3.49% income tax rate (S.L. 2026-41) plus
-// 0.1%: 3.59%. The "Single Person, Married Person, or Surviving Spouse" worksheet takes $12,750,
+// ---- North Carolina (NC-30 Annualized Method) ----
+// NC-30 sets the withholding rate to the state income tax rate plus 0.1%:
+//   - 2025: 4.25% + 0.1% = 4.35% (S.L. 2023-134)
+//   - 2026: 3.99% + 0.1% = 4.09% (S.L. 2023-134)
+//   - 2027: 3.49% + 0.1% = 3.59% (S.L. 2026-41; NC-30 Web 12-26 fetched 2026-12-20,
+//     https://www.ncdor.gov/income-tax-withholding-tables-and-instructions-employers/open)
+// The "Single Person, Married Person, or Surviving Spouse" worksheet takes $12,750,
 // the head of household one $19,125; $2,500 per NC-4 allowance; the amount for the payroll period
 // is rounded to the nearest whole dollar.
-const NC_STD_2027: Record<StateFilingStatus, number> = { single: 12750, married_separate: 12750, married: 12750, head_of_household: 19125 };
-const NC_2027: AnnualTaxFn = (c) =>
-  pos(c.annual.minus(NC_STD_2027[c.status]).minus(c.allowances * 2500))
-    .times('0.0359')
+const NC_STD: Record<StateFilingStatus, number> = {
+  single: 12750,
+  married_separate: 12750,
+  married: 12750,
+  head_of_household: 19125,
+};
+const ncTax = (rate: string): AnnualTaxFn => (c) =>
+  pos(c.annual.minus(NC_STD[c.status]).minus(c.allowances * 2500))
+    .times(rate)
     .dividedBy(c.periods)
     .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
     .times(c.periods);
@@ -640,7 +655,7 @@ const TABLES: Record<string, Record<number, AnnualTaxFn>> = {
     2027: flat('0.0425', (c) => c.allowances * 6100),
   },
   MS: { 2025: msTax('0.044'), 2026: msTax('0.04') },
-  NC: { 2025: ncTax('0.0425'), 2026: ncTax('0.0399'), 2027: NC_2027 },
+  NC: { 2025: ncTax('0.0435'), 2026: ncTax('0.0409'), 2027: ncTax('0.0359') },
   NJ: { 2025: njTax, 2026: njTax },
   NY: { 2025: nyTax(NY_RATES_2025), 2026: nyMethodII(NY_2026), 2027: nyMethodII(NY_2027) },
   // Checks paid from October 1, 2025 and from August 1, 2026.
@@ -717,12 +732,14 @@ const NOT_YET_PUBLISHED: Record<string, Record<number, NotYetPublished>> = {
  * employer withholding guide. A paycheck using one gets a note asking the user to check the
  * amount; remove the entry once confirmed.
  * MA 2025: Circular M could not be fetched from mass.gov on 2026-12-20.
+ * NJ 2025-2026: uses the NJ income tax brackets rather than the NJ-WT withholding rate tables;
+ * flagged until verified against the published NJ-WT employer guide.
  * NY 2025: the engine uses the income tax brackets, not the Method II withholding tables of
  * NYS-50-T-NYS (1/23), which applied to 2025 payrolls; tax.ny.gov no longer serves that edition
  * (checked 2026-12-20). New York 2026 follows NYS-50-T-NYS (1/26) Method II and III (see NY_2026).
  */
 export const UNCONFIRMED_TABLES: Record<string, number[]> = {
-  MA: [2025], NY: [2025],
+  MA: [2025], NJ: [2025, 2026], NY: [2025],
 };
 
 /** Years with any state table. */
@@ -890,8 +907,12 @@ export function calculateStateWithholding(input: StateWithholdingCalcInput): Sta
     }
   }
   if (unconfirmed) {
+    const detail =
+      code === 'NJ'
+        ? ' (uses NJ income tax brackets instead of NJ-WT withholding rate tables)'
+        : '';
     notes.push(
-      `The ${info.name} ${tableYear} withholding figures in this version are not yet confirmed against the state's published ${tableYear} employer guide. Check the amount before filing.`,
+      `The ${info.name} ${tableYear} withholding figures in this version are not yet confirmed against the state's published ${tableYear} employer guide${detail}. Check the amount before filing.`,
     );
   }
   // A table that holds only up to a date the state has not yet published figures for (a year that
@@ -906,7 +927,7 @@ export function calculateStateWithholding(input: StateWithholdingCalcInput): Sta
       );
     }
   }
-  const base = code === 'PA' && input.ficaWagesPerPeriod != null ? Money.of(input.ficaWagesPerPeriod) : wages;
+  const base = stateIncomeTaxWageBasis(code) === 'fica' && input.ficaWagesPerPeriod != null ? Money.of(input.ficaWagesPerPeriod) : wages;
   const periods = input.periodsPerYear;
   const federal = input.federalFilingStatus;
   const c: CalcCtx = {

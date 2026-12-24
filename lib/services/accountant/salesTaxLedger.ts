@@ -22,9 +22,11 @@
  * void + re-post, so the engine always reflects the current books. Accrual results therefore tie
  * EXACTLY to the GL: Σ(agency balances) == Σ(liability account balances) as of any date.
  *
- * Attribution weights use the tax rates / components as they are NOW (like QB, which reports by
- * the current tax item setup); the amounts themselves always come from the posted ledger, so a
- * later rate change can move tax between an agency's components but never changes the totals.
+ * Attribution weights use each document's snapshotted `taxRateValue` / `lineTaxRates` when
+ * recorded (falling back to the rate's current percentage on legacy rows) and the rate's
+ * component/agency split (which `setComponents` and `updateTaxRate` lock once a rate has been
+ * used on posted sales, so past agency splits and paid balances are never retroactively altered).
+ * The dollar amounts themselves always come from the posted ledger.
  *
  * Cash basis (optional) recognizes invoice tax only as customers settle the invoice, pro rata to
  * its billed base (total minus retainage), on the settlement dates cashBasisLedger.ts uses:
@@ -231,6 +233,8 @@ function documentShares(
   lines: DocLine[],
   itemTypes: Map<string, string>,
   rates: Map<string, RateInfo>,
+  headerRateValue?: string | null,
+  lineTaxRates?: Record<string, string> | null,
 ): TaxShare[] {
   const byRate = new Map<string | null, Dec>();
   const add = (rateId: string | null, v: Dec) =>
@@ -248,14 +252,16 @@ function documentShares(
     if (!l.taxable) continue;
     if (l.taxRateId && t !== 'discount') {
       const r = rates.get(l.taxRateId);
-      add(l.taxRateId, Money.round2(amt.times(Money.of(r?.rate ?? 0))));
+      const rateVal = lineTaxRates?.[l.taxRateId] ?? r?.rate ?? 0;
+      add(l.taxRateId, Money.round2(amt.times(Money.of(rateVal))));
     } else {
       headerBase = headerBase.plus(amt);
     }
   }
   if (headerRateId && headerBase.greaterThan(0)) {
     const r = rates.get(headerRateId);
-    add(headerRateId, Money.round2(headerBase.times(Money.of(r?.rate ?? 0))));
+    const rateVal = headerRateValue ?? r?.rate ?? 0;
+    add(headerRateId, Money.round2(headerBase.times(Money.of(rateVal))));
   }
   if (manual.greaterThan(0)) add(headerRateId, manual);
 
@@ -362,7 +368,12 @@ async function loadDocumentShares(
   if (docIds.invoice.length) {
     const heads = await inChunks(docIds.invoice, (ids) =>
       ctx.db
-        .select({ id: invoices.id, taxRateId: invoices.taxRateId })
+        .select({
+          id: invoices.id,
+          taxRateId: invoices.taxRateId,
+          taxRateValue: invoices.taxRateValue,
+          lineTaxRates: invoices.lineTaxRates,
+        })
         .from(invoices)
         .where(and(eq(invoices.companyId, ctx.companyId), inArray(invoices.id, ids))),
     );
@@ -383,7 +394,10 @@ async function loadDocumentShares(
     );
     for (const h of heads) {
       const ls = lines.get(h.id) ?? [];
-      shares.set(`invoice:${h.id}`, documentShares(h.taxRateId, ls, itemTypes, rates));
+      shares.set(
+        `invoice:${h.id}`,
+        documentShares(h.taxRateId, ls, itemTypes, rates, h.taxRateValue, h.lineTaxRates),
+      );
     }
   }
   if (docIds.sales_receipt.length) {
@@ -391,7 +405,13 @@ async function loadDocumentShares(
     // customer's default rate (lines taxed at the receipt rate carry taxRateId NULL).
     const heads = await inChunks(docIds.sales_receipt, (ids) =>
       ctx.db
-        .select({ id: salesReceipts.id, taxRateId: salesReceipts.taxRateId, custRate: customers.taxRateId })
+        .select({
+          id: salesReceipts.id,
+          taxRateId: salesReceipts.taxRateId,
+          taxRateValue: salesReceipts.taxRateValue,
+          lineTaxRates: salesReceipts.lineTaxRates,
+          custRate: customers.taxRateId,
+        })
         .from(salesReceipts)
         .leftJoin(customers, eq(salesReceipts.customerId, customers.id))
         .where(and(eq(salesReceipts.companyId, ctx.companyId), inArray(salesReceipts.id, ids))),
@@ -415,7 +435,7 @@ async function loadDocumentShares(
       const ls = lines.get(h.id) ?? [];
       shares.set(
         `salesreceipt:${h.id}`,
-        documentShares(h.taxRateId ?? h.custRate ?? null, ls, itemTypes, rates),
+        documentShares(h.taxRateId ?? h.custRate ?? null, ls, itemTypes, rates, h.taxRateValue, h.lineTaxRates),
       );
     }
   }

@@ -312,44 +312,76 @@ const GROSS_RECEIPTS = L('1', '1a', '1a', '1a');
 const OTHER_INCOME = L('6', '7', '5', '10');
 const COGS = L('4', '2', '2', '2');
 const WAGES = L('26', '9', '8', '13');
-const OTHER_DEDUCTIONS = L('27a', '21', '19', '26');
+const OTHER_DEDUCTIONS = L('27a', '21', '20', '26');
 
 /** Expense lines by account-name keyword (first match wins). */
 const EXPENSE_RULES: Array<[RegExp, FormLines]> = [
   [/advertis|marketing/i, L('8', '21', '16', '22')],
-  [/vehicle|\bcar\b|truck|mileage/i, L('9', '21', '19', '26')],
-  [/commission|merchant|bank.*fee/i, L('10', '21', '19', '26')],
-  [/subcontract|contract labor/i, L('11', '21', '19', '26')],
+  [/vehicle|\bcar\b|truck|mileage/i, L('9', '21', '20', '26')],
+  [/commission|merchant|bank.*fee/i, L('10', '21', '20', '26')],
+  [/subcontract|contract labor/i, L('11', '21', '20', '26')],
   [/depreciation/i, L('13', '16a', '14', '20')],
   [/benefit/i, L('14', '19', '18', '24')],
-  [/insurance/i, L('15', '21', '19', '26')],
+  [/insurance/i, L('15', '21', '20', '26')],
   [/interest/i, L('16b', '15', '13', '18')],
-  [/professional fee|legal|accounting fee/i, L('17', '21', '19', '26')],
-  [/office/i, L('18', '21', '19', '26')],
+  [/professional fee|legal|accounting fee/i, L('17', '21', '20', '26')],
+  [/office/i, L('18', '21', '20', '26')],
   [/rent|lease/i, L('20b', '13', '11', '16')],
   [/repair/i, L('21', '11', '9', '14')],
-  [/suppl/i, L('22', '21', '19', '26')],
+  [/suppl/i, L('22', '21', '20', '26')],
   [/tax|license|permit/i, L('23', '14', '12', '17')],
-  [/travel/i, L('24a', '21', '19', '26')],
-  [/meal/i, L('24b', '21', '19', '26')],
-  [/utilit/i, L('25', '21', '19', '26')],
+  [/travel/i, L('24a', '21', '20', '26')],
+  [/meal/i, L('24b', '21', '20', '26')],
+  [/utilit/i, L('25', '21', '20', '26')],
 ];
 
-/** Schedule L (entity returns only) by subtype. */
-const BALANCE_SHEET: Record<string, string> = {
-  checking: 'L1',
-  savings: 'L1',
-  undeposited_funds: 'L1',
-  accounts_receivable: 'L2',
-  inventory: 'L3',
-  other_current_asset: 'L6',
-  fixed_assets: 'L10a',
-  other_asset: 'L14',
-  accounts_payable: 'L16',
-  credit_card: 'L18',
-  other_current_liability: 'L18',
-  long_term_liability: 'L20',
-  retained_earnings: 'L24',
+/** Form-specific Schedule L lines (entity returns only) by subtype. */
+const BALANCE_SHEET_BY_FORM: Record<Exclude<IncomeTaxForm, 'SCHC'>, Record<string, string>> = {
+  '1065': {
+    checking: 'L1',
+    savings: 'L1',
+    undeposited_funds: 'L1',
+    accounts_receivable: 'L2',
+    inventory: 'L3',
+    other_current_asset: 'L6',
+    fixed_assets: 'L9a',
+    other_asset: 'L13',
+    accounts_payable: 'L15',
+    credit_card: 'L17',
+    other_current_liability: 'L17',
+    long_term_liability: 'L19b',
+    retained_earnings: 'L21',
+  },
+  '1120S': {
+    checking: 'L1',
+    savings: 'L1',
+    undeposited_funds: 'L1',
+    accounts_receivable: 'L2',
+    inventory: 'L3',
+    other_current_asset: 'L6',
+    fixed_assets: 'L10a',
+    other_asset: 'L14',
+    accounts_payable: 'L16',
+    credit_card: 'L18',
+    other_current_liability: 'L18',
+    long_term_liability: 'L20',
+    retained_earnings: 'L24',
+  },
+  '1120': {
+    checking: 'L1',
+    savings: 'L1',
+    undeposited_funds: 'L1',
+    accounts_receivable: 'L2',
+    inventory: 'L3',
+    other_current_asset: 'L6',
+    fixed_assets: 'L10a',
+    other_asset: 'L14',
+    accounts_payable: 'L16',
+    credit_card: 'L18',
+    other_current_liability: 'L18',
+    long_term_liability: 'L20',
+    retained_earnings: 'L25',
+  },
 };
 
 /**
@@ -374,11 +406,25 @@ export function suggestTaxLine(
     }
   } else if (form !== 'SCHC') {
     if (account.type === 'equity') {
-      if (subtype === 'retained_earnings') line = 'L24';
-      else if (/draw|distribution|dividend/i.test(account.name)) line = 'L26';
-      else line = 'L22';
+      if (form === '1065') {
+        line = /draw|distribution/i.test(account.name) ? 'K19a' : 'L21';
+      } else if (form === '1120S') {
+        if (subtype === 'retained_earnings') line = 'L24';
+        else if (/draw|distribution|dividend/i.test(account.name)) line = 'K16d';
+        else if (/paid[- ]?in capital/i.test(account.name)) line = 'L23';
+        else if (/treasury/i.test(account.name)) line = 'L26';
+        else line = 'L22';
+      } else {
+        // Form 1120: unappropriated retained earnings (and dividends reducing it) are line 25;
+        // treasury stock is line 27, never distributions/dividends.
+        if (subtype === 'retained_earnings') line = 'L25';
+        else if (/draw|distribution|dividend/i.test(account.name)) line = 'L25';
+        else if (/paid[- ]?in capital/i.test(account.name)) line = 'L23';
+        else if (/treasury/i.test(account.name)) line = 'L27';
+        else line = 'L22';
+      }
     } else {
-      line = BALANCE_SHEET[subtype];
+      line = BALANCE_SHEET_BY_FORM[form][subtype];
     }
   }
   if (!line) return null;

@@ -7,41 +7,68 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    # No secrets in job-level env: install and build steps must never see signing credentials or a
+    # contents:write GH_TOKEN. Each signing/release step gets only the secrets it needs.
+    # Code signing — with one of these set up, Windows no longer warns about an unknown publisher
+    # (SIGNING.md). With none, the job stops before building (the first step below), unless the
+    # repository variable ALLOW_UNSIGNED_RELEASE is 'true': then the release is built unsigned.
+    #  - AZURE_CLIENT_ID (+ secrets AZURE_TENANT_ID, AZURE_CLIENT_SECRET and repository variables
+    #    AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_CERT_PROFILE, AZURE_PUBLISHER_NAME):
+    #    Azure Trusted Signing; electron-builder signs every file while it packages.
+    #  - WIN_CSC_LINK (base64 .pfx) + WIN_CSC_KEY_PASSWORD: a code-signing certificate;
+    #    electron-builder signs every file while it packages.
+    #  - SIGNPATH_API_TOKEN (+ repository variables SIGNPATH_ORGANIZATION_ID,
+    #    SIGNPATH_PUBLISHER_NAME, and optionally SIGNPATH_PROJECT_SLUG /
+    #    SIGNPATH_SIGNING_POLICY_SLUG): SignPath signs the finished installers, then the update
+    #    feed is rebuilt for the signed files.
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Actions-provided, contents:write
       NEXT_TELEMETRY_DISABLED: '1'
-      # Code signing — with one of these set up, Windows no longer warns about an unknown publisher
-      # (SIGNING.md). With none, the job stops before building (the first step below), unless the
-      # repository variable ALLOW_UNSIGNED_RELEASE is 'true': then the release is built unsigned.
-      #  - AZURE_CLIENT_ID (+ secrets AZURE_TENANT_ID, AZURE_CLIENT_SECRET and repository variables
-      #    AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_CERT_PROFILE, AZURE_PUBLISHER_NAME):
-      #    Azure Trusted Signing; electron-builder signs every file while it builds.
-      #  - WIN_CSC_LINK (base64 .pfx) + WIN_CSC_KEY_PASSWORD: a code-signing certificate;
-      #    electron-builder signs every file while it builds.
-      #  - SIGNPATH_API_TOKEN (+ repository variables SIGNPATH_ORGANIZATION_ID,
-      #    SIGNPATH_PUBLISHER_NAME, and optionally SIGNPATH_PROJECT_SLUG /
-      #    SIGNPATH_SIGNING_POLICY_SLUG): SignPath signs the finished installers, then the update
-      #    feed is rebuilt for the signed files.
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-      CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       # Set this repository variable to 'true' only to publish a release that is NOT signed.
       ALLOW_UNSIGNED_RELEASE: ${{ vars.ALLOW_UNSIGNED_RELEASE }}
     steps:
       # Releases are signed. A signing secret that was deleted, renamed or left out of a fork
       # used to give an unsigned release without a word: new downloads got the SmartScreen
       # warning, and installed copies, which accept only the publisher's signature, could not
-      # update to it. Stop before anything is built or published.
+      # update to it. Stop before anything is checked out, built or published, and record the
+      # non-secret signing mode in a step output so later steps do not need job-level secrets.
       - name: Refuse to publish an unsigned release
-        if: env.SIGNPATH_API_TOKEN == '' && env.AZURE_CLIENT_ID == '' && env.CSC_LINK == '' && env.ALLOW_UNSIGNED_RELEASE != 'true'
+        id: signing
         shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
+          AZURE_PUBLISHER_NAME: ${{ vars.AZURE_PUBLISHER_NAME }}
+          SIGNPATH_PUBLISHER_NAME: ${{ vars.SIGNPATH_PUBLISHER_NAME }}
         run: |
-          echo "::error::No code signing is set up for this run (no AZURE_CLIENT_ID, WIN_CSC_LINK or SIGNPATH_API_TOKEN secret), so ${GITHUB_REF_NAME} would be published unsigned. Nothing was built. Restore the signing secret (see SIGNING.md) and run this job again; to publish unsigned on purpose, set the repository variable ALLOW_UNSIGNED_RELEASE to true."
-          exit 1
+          if [ -n "$SIGNPATH_API_TOKEN" ]; then
+            # The files are signed after packaging, so electron-builder never sees the certificate
+            # and cannot read the publisher from it. Stop rather than ship without publisherName.
+            [ -n "$SIGNPATH_PUBLISHER_NAME" ] || { echo "::error::SignPath: SIGNPATH_PUBLISHER_NAME is not set (see SIGNING.md)"; exit 1; }
+            echo "mode=signpath" >> "$GITHUB_OUTPUT"
+          elif [ -n "$AZURE_CLIENT_ID" ]; then
+            # Azure Trusted Signing. A half-configured setup fails here rather than shipping unsigned.
+            for v in AZURE_TENANT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_CERT_PROFILE AZURE_PUBLISHER_NAME; do
+              [ -n "${!v}" ] || { echo "::error::Azure Trusted Signing: $v is not set (see SIGNING.md)"; exit 1; }
+            done
+            echo "mode=azure" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CSC_LINK" ]; then
+            echo "mode=csc" >> "$GITHUB_OUTPUT"
+          elif [ "$ALLOW_UNSIGNED_RELEASE" = "true" ]; then
+            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::No code signing is set up for this run (no AZURE_CLIENT_ID, WIN_CSC_LINK or SIGNPATH_API_TOKEN secret), so ${GITHUB_REF_NAME} would be published unsigned. Nothing was built. Restore the signing secret (see SIGNING.md) and run this job again; to publish unsigned on purpose, set the repository variable ALLOW_UNSIGNED_RELEASE to true."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24' # the Node bundled in Electron 41 (the installed app's server runs on it)
@@ -52,11 +79,14 @@ jobs:
           path: .next/cache
           key: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('app/**', 'components/**', 'lib/**') }}
           restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
+
       # One draft release up front. The nsis and portable targets publish concurrently; left to
       # electron-builder, each could create its own release (v1.3.1 got two, and "latest" pointed
       # at the one holding only the blockmap). Both now upload into this draft.
       - name: Create the draft release
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Actions-provided, contents:write
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft \
             --title "Ironbooks ${GITHUB_REF_NAME#v}" \
@@ -72,6 +102,8 @@ jobs:
       # build.publish releaseType), which locks nothing.
       - name: Wait until GitHub lists the draft release
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for i in $(seq 1 30); do
             n=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | map(select(.draft)) | length" || echo 0)
@@ -85,27 +117,25 @@ jobs:
           echo "::error::GitHub's list of releases does not show the draft for ${GITHUB_REF_NAME}. Nothing was built. Run this job again later."
           exit 1
 
-      # --- Azure Trusted Signing, a certificate, or no signing (only when ALLOW_UNSIGNED_RELEASE is
-      # 'true': the first step stops the run otherwise): electron-builder builds, signs and
-      # publishes in one go ---
-      - name: Build & publish NSIS installer + portable + latest.yml (electron-updater)
-        if: env.SIGNPATH_API_TOKEN == ''
+      # Build the Next.js standalone app with NO signing secrets and NO GH_TOKEN in the environment.
+      - name: Build the app
+        shell: bash
+        run: npm run build
+
+      # --- Azure Trusted Signing: electron-builder packages, signs and publishes ---
+      - name: Package, sign & publish NSIS installer + portable + latest.yml (Azure Trusted Signing)
+        if: steps.signing.outputs.mode == 'azure'
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
           AZURE_PUBLISHER_NAME: ${{ vars.AZURE_PUBLISHER_NAME }}
         run: |
-          if [ -z "$AZURE_CLIENT_ID" ]; then
-            npm run desktop:publish
-            exit
-          fi
-          # Azure Trusted Signing. A half-configured setup fails here rather than shipping unsigned.
-          for v in AZURE_TENANT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_CERT_PROFILE AZURE_PUBLISHER_NAME; do
-            [ -n "${!v}" ] || { echo "::error::Azure Trusted Signing: $v is not set (see SIGNING.md)"; exit 1; }
-          done
-          npm run build
           # publisherName is also written into the app's update settings: installed copies then
           # accept only updates signed by this publisher.
           npx electron-builder --publish always \
@@ -114,24 +144,38 @@ jobs:
             -c.win.azureSignOptions.certificateProfileName="$AZURE_CERT_PROFILE" \
             -c.win.azureSignOptions.publisherName="$AZURE_PUBLISHER_NAME"
 
-      # --- SignPath: build, sign the installers, rebuild the update feed, publish ---
-      - name: Build the installers for signing
-        if: env.SIGNPATH_API_TOKEN != ''
+      # --- Certificate signing: electron-builder packages, signs and publishes ---
+      - name: Package, sign & publish NSIS installer + portable + latest.yml (certificate)
+        if: steps.signing.outputs.mode == 'csc'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: npx electron-builder --publish always
+
+      # --- No signing (only when ALLOW_UNSIGNED_RELEASE is 'true': the first step stops the run
+      # otherwise): package and publish unsigned with no signing secrets ---
+      - name: Package & publish NSIS installer + portable + latest.yml (unsigned)
+        if: steps.signing.outputs.mode == 'unsigned'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --publish always
+
+      # --- SignPath: package unsigned, sign the installers, rebuild the update feed, publish ---
+      - name: Package the installers for signing
+        if: steps.signing.outputs.mode == 'signpath'
         shell: bash
         env:
           SIGNPATH_PUBLISHER_NAME: ${{ vars.SIGNPATH_PUBLISHER_NAME }}
         run: |
-          # The files are signed after the build, so electron-builder never sees the certificate and
-          # cannot read the publisher from it. Without the name in the app's update settings,
-          # installed copies would go on accepting unsigned updates. Stop rather than ship that.
-          [ -n "$SIGNPATH_PUBLISHER_NAME" ] || { echo "::error::SignPath: SIGNPATH_PUBLISHER_NAME is not set (see SIGNING.md)"; exit 1; }
-          npm run build
           # publisherName is written into the app's update settings: installed copies then accept
           # only updates signed by this publisher.
           npx electron-builder --win nsis portable --publish never \
             -c.win.signtoolOptions.publisherName="$SIGNPATH_PUBLISHER_NAME"
       - name: Hand the installers to SignPath
-        if: env.SIGNPATH_API_TOKEN != ''
+        if: steps.signing.outputs.mode == 'signpath'
         id: unsigned
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -141,7 +185,7 @@ jobs:
             release/Ironbooks-[0-9]*.exe
           if-no-files-found: error
       - name: Sign with SignPath
-        if: env.SIGNPATH_API_TOKEN != ''
+        if: steps.signing.outputs.mode == 'signpath'
         uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -152,8 +196,10 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: release/signed
       - name: Publish the signed installers with an update feed that matches them
-        if: env.SIGNPATH_API_TOKEN != ''
+        if: steps.signing.outputs.mode == 'signpath'
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp -f release/signed/*.exe release/
           # Signing changed the installer's bytes: rebuild latest.yml (sha512, size) and the
@@ -171,15 +217,17 @@ jobs:
       # (WIN_CSC_LINK) electron-builder takes the publisher from the certificate itself, so only
       # the signature and its timestamp are checked there.
       - name: Check the installer and the portable file are signed by the publisher
-        if: env.SIGNPATH_API_TOKEN != '' || env.AZURE_CLIENT_ID != '' || env.CSC_LINK != ''
+        if: steps.signing.outputs.mode != 'unsigned'
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
           AZURE_PUBLISHER_NAME: ${{ vars.AZURE_PUBLISHER_NAME }}
           SIGNPATH_PUBLISHER_NAME: ${{ vars.SIGNPATH_PUBLISHER_NAME }}
         run: |
           $v = $env:GITHUB_REF_NAME.Substring(1)
-          # The same order the build steps above choose a way of signing in.
-          $expected = if ($env:SIGNPATH_API_TOKEN) { $env:SIGNPATH_PUBLISHER_NAME } elseif ($env:AZURE_CLIENT_ID) { $env:AZURE_PUBLISHER_NAME } else { '' }
+          # The same order the signing guard above chooses a way of signing in.
+          $expected = if ($env:SIGNING_MODE -eq 'signpath') { $env:SIGNPATH_PUBLISHER_NAME } elseif ($env:SIGNING_MODE -eq 'azure') { $env:AZURE_PUBLISHER_NAME } else { '' }
           $assets = (gh release view $env:GITHUB_REF_NAME --json assets | ConvertFrom-Json).assets
           $bad = 0
           foreach ($f in "Ironbooks-Setup-$v.exe", "Ironbooks-$v.exe") {
@@ -199,6 +247,8 @@ jobs:
       # Publish only once every file is attached, so nobody sees a release without its installer.
       - name: Publish the release
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > assets.txt
           cat assets.txt

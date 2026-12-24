@@ -14,6 +14,7 @@ import {
   buttonsIn,
   committedAmountText,
   describeButton,
+  navigateGuarded,
   pickShortcutButton,
   stepDocNumber,
   useListKeys,
@@ -526,6 +527,9 @@ export function recordChangesButton(scope: HTMLElement): HTMLElement | null {
 /** Ask the top dialog to close the way Esc does (Ctrl+F4, Window > Close Window). */
 export const CLOSE_DIALOG_EVENT = 'ironbooks:close-dialog';
 
+/** Nesting depth of <Modal> dialogs; nested dialogs (depth > 0) never show a "Back to Register" link. */
+const ModalDepthContext = React.createContext(0);
+
 /**
  * QuickBooks' question when a changed form is closed: "Do you want to record your changes?"
  * Yes records (the form's Save button), No closes without saving, Cancel goes back to the form.
@@ -551,6 +555,7 @@ export function RecordChangesPrompt({
       onClose={onCancel}
       title="Record your changes?"
       confirmChanges={false}
+      showReturnLink={false}
       footer={
         <div
           className="flex gap-2"
@@ -631,6 +636,8 @@ export function Modal({
   const titleId = React.useId();
   const router = useRouter();
   const returnTarget = useReturnTarget();
+  const modalDepth = React.useContext(ModalDepthContext);
+  const [isNested, setIsNested] = React.useState(false);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const restoreRef = React.useRef<HTMLElement | null>(null);
   // Callers pass inline onClose arrows: read the latest through a ref so a re-render while the
@@ -641,6 +648,24 @@ export function Modal({
   const pendingReturnRef = React.useRef(false);
   const confirmRef = React.useRef(confirmChanges);
   confirmRef.current = confirmChanges;
+
+  /**
+   * Navigate back through LeaveGuard after this modal unmounts/closes so LeaveGuard does not
+   * mistake the just-closed dialog for an open form, while still protecting any unsaved page
+   * form underneath.
+   */
+  const navigateBack = React.useCallback(
+    (href: string) => {
+      window.setTimeout(() => {
+        navigateGuarded(href, (h) => router.push(h));
+      }, 0);
+    },
+    [router],
+  );
+  const returnHrefRef = React.useRef<string | null>(null);
+  returnHrefRef.current = returnTarget?.href ?? null;
+  const navigateBackRef = React.useRef(navigateBack);
+  navigateBackRef.current = navigateBack;
 
   /** Close, asking first when the form was changed and can be saved. */
   const attemptClose = React.useCallback(() => {
@@ -662,26 +687,46 @@ export function Modal({
       setAsking(true);
       return;
     }
+    const href = returnTarget.href;
     onCloseRef.current();
-    router.push(returnTarget.href);
-  }, [returnTarget, router]);
+    navigateBack(href);
+  }, [returnTarget, navigateBack]);
 
   // If the user clicked Back while dirty, chose "Yes" to save, and the save succeeded and closed
-  // the modal, complete the return navigation automatically.
+  // the modal, complete the return navigation automatically (guarded via LeaveGuard).
   React.useEffect(() => {
     if (!open && pendingReturnRef.current && returnTarget) {
       pendingReturnRef.current = false;
-      router.push(returnTarget.href);
+      navigateBack(returnTarget.href);
     }
-  }, [open, returnTarget, router]);
+  }, [open, returnTarget, navigateBack]);
+
+  // Handle conditional unmount ({editing && <Modal open ... />}) after a dirty Save & Back.
+  React.useEffect(() => {
+    return () => {
+      if (pendingReturnRef.current && returnHrefRef.current) {
+        pendingReturnRef.current = false;
+        navigateBackRef.current(returnHrefRef.current);
+      }
+    };
+  }, []);
 
   React.useEffect(() => {
     if (!open) setAsking(false);
   }, [open]);
 
-  // Track changes from the moment the dialog is on screen.
+  // Track changes from the moment the dialog is on screen, and detect whether another modal is
+  // already open underneath (so sibling-mounted nested dialogs also suppress "Back to Register").
   React.useLayoutEffect(() => {
-    if (open && dialogRef.current) trackFormChanges(dialogRef.current);
+    if (!open) {
+      setIsNested(false);
+      return;
+    }
+    const el = dialogRef.current;
+    if (el) {
+      trackFormChanges(el);
+      setIsNested(openModals.length > 0 && openModals[0] !== el);
+    }
   }, [open]);
 
   // Escape-to-close + focus management (first field, trap inside the dialog, restore on close).
@@ -752,7 +797,9 @@ export function Modal({
   }, [open, attemptClose]);
 
   if (!open) return null;
+  const canShowReturnLink = showReturnLink && modalDepth === 0 && !isNested && Boolean(returnTarget);
   return (
+    <ModalDepthContext.Provider value={modalDepth + 1}>
     <div className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/30 backdrop-blur-[2px] animate-in fade-in duration-150" onClick={attemptClose} />
       <div
@@ -770,7 +817,7 @@ export function Modal({
         <div className="flex items-center justify-between gap-2 mb-4">
           <h2 id={titleId} className="text-lg font-semibold text-navy">{title}</h2>
           <div className="flex items-center gap-2">
-            {showReturnLink && returnTarget && (
+            {canShowReturnLink && returnTarget && (
               <button
                 type="button"
                 data-nav-ignore
@@ -818,7 +865,7 @@ export function Modal({
             pendingReturnRef.current = false;
             setAsking(false);
             onCloseRef.current();
-            if (shouldReturn && returnTarget) router.push(returnTarget.href);
+            if (shouldReturn && returnTarget) navigateBack(returnTarget.href);
           }}
           onCancel={() => {
             pendingReturnRef.current = false;
@@ -827,6 +874,7 @@ export function Modal({
         />
       )}
     </div>
+    </ModalDepthContext.Provider>
   );
 }
 
@@ -857,6 +905,8 @@ export function ConfirmDialog({
       open={open}
       onClose={onClose}
       title={title}
+      confirmChanges={false}
+      showReturnLink={false}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>

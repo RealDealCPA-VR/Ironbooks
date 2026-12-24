@@ -170,6 +170,8 @@ import { agentPermissionRequests } from '@/lib/db/schema';
 import { UNREADABLE_ID } from './facts';
 import { grantCovers } from './policy';
 import { createItem } from '@/lib/services/items';
+import { createCustomer } from '@/lib/services/customers';
+import { createInvoice } from '@/lib/services/invoices';
 import { mailTransport, saveEmailSetup } from '@/lib/services/emailSettings';
 import { emailSalesForm } from '@/lib/services/salesForms';
 import { invoices } from '@/lib/db/schema';
@@ -3049,5 +3051,155 @@ describe('no agent may change or delete a role an agent holds (plan §4.6, D9)',
     const removed = await run(op('roles.update'), { params: { id: `{${held.toUpperCase()}}` }, body: { name: 'Wider' } }, 'commit', approved);
     expect(removed.outcome, JSON.stringify(removed.error)).toBe('ok');
     expect(ran).toBe(2);
+  });
+});
+
+describe('J1a-1 & J1a-2: target-record prior facts and unconsumed body spoofing', () => {
+  const realCreate = mailTransport.create;
+
+  beforeAll(async () => {
+    mailTransport.create = (() => ({
+      sendMail: async () => ({ messageId: 'j1a-ok' }),
+    })) as never;
+    await saveEmailSetup(admin, {
+      host: '127.0.0.1',
+      port: 2525,
+      security: 'starttls',
+      username: 'billing@acme.test',
+      password: 'S3cret-mail-pass!',
+      fromName: 'Acme Billing',
+      fromEmail: 'billing@acme.test',
+    } as never);
+  });
+
+  afterAll(() => {
+    mailTransport.create = realCreate;
+  });
+
+  it('J1a-1: moving Globex or October invoice to Acme / November includes prior customer and date so narrow grants reject it', async () => {
+    const acme = await createCustomer(admin, { displayName: 'J1a Acme Corp', email: 'ap@acme.test' } as never);
+    const globex = await createCustomer(admin, { displayName: 'J1a Globex Corp', email: 'ap@globex.test' } as never);
+    const item = await createItem(admin, { name: 'J1a Consulting', type: 'service', salesPrice: '100.00', incomeAccountId: rich.acct['4000'] } as never);
+
+    const globexOct = await createInvoice(admin, {
+      customerId: globex.id,
+      date: new Date('2026-10-15T12:00:00.000Z'),
+      lines: [{ itemId: item.id, description: 'Oct work', quantity: '1', rate: '100.00', accountId: rich.acct['4000'] }],
+    } as never);
+    const acmeNov = await createInvoice(admin, {
+      customerId: acme.id,
+      date: new Date('2026-11-15T12:00:00.000Z'),
+      lines: [{ itemId: item.id, description: 'Nov work', quantity: '1', rate: '100.00', accountId: rich.acct['4000'] }],
+    } as never);
+
+    const editOp = op('invoices.replace');
+    const now = '2026-11-20T12:00:00.000Z';
+    const acmeGrant = {
+      id: 'g-acme',
+      agentId,
+      operation: editOp.id,
+      constraints: { entityIds: [acme.id] },
+      givenBy: rich.ctx.userId!,
+      expiresAt: '2026-11-20T23:00:00.000Z',
+      revokedAt: null,
+      uses: 0,
+    };
+    const novGrant = {
+      id: 'g-nov',
+      agentId,
+      operation: editOp.id,
+      constraints: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+      givenBy: rich.ctx.userId!,
+      expiresAt: '2026-11-20T23:00:00.000Z',
+      revokedAt: null,
+      uses: 0,
+    };
+
+    // Attempt to move Globex's Oct invoice to Acme + Nov: dry_run facts must retain prior Globex & Oct date.
+    const moved = await run(
+      editOp,
+      {
+        params: { id: globexOct.id },
+        body: {
+          customerId: acme.id,
+          date: '2026-11-15',
+          lines: [{ itemId: item.id, description: 'Moved', quantity: '1', rate: '100.00', accountId: rich.acct['4000'] }],
+        },
+      },
+      'dry_run',
+    );
+    expect(moved.outcome, JSON.stringify(moved.error)).toBe('ok');
+    expect(moved.facts.entityIds).toContain(globex.id);
+    expect(moved.facts.entityIds).toContain(acme.id);
+    expect(moved.facts.date).toBeNull();
+    expect(grantCovers(acmeGrant, editOp, moved.facts, now)).toBe(false);
+    expect(grantCovers(novGrant, editOp, moved.facts, now)).toBe(false);
+
+    // Editing Acme's Nov invoice in place stays covered by both grants.
+    const inPlace = await run(
+      editOp,
+      {
+        params: { id: acmeNov.id },
+        body: {
+          customerId: acme.id,
+          date: '2026-11-15',
+          lines: [{ itemId: item.id, description: 'Updated memo', quantity: '1', rate: '100.00', accountId: rich.acct['4000'] }],
+        },
+      },
+      'dry_run',
+    );
+    expect(inPlace.outcome, JSON.stringify(inPlace.error)).toBe('ok');
+    expect(inPlace.facts.entityIds).toEqual([acme.id]);
+    expect(inPlace.facts.date).toBe('2026-11-15');
+    expect(grantCovers(acmeGrant, editOp, inPlace.facts, now)).toBe(true);
+    expect(grantCovers(novGrant, editOp, inPlace.facts, now)).toBe(true);
+  });
+
+  it('J1a-2: spoofing unconsumed customerId/date on invoices.email cannot bypass an Acme-only or Nov-only grant', async () => {
+    const acme = await createCustomer(admin, { displayName: 'J1a2 Acme Corp', email: 'billing@acme2.test' } as never);
+    const globex = await createCustomer(admin, { displayName: 'J1a2 Globex Corp', email: 'billing@globex2.test' } as never);
+    const item = await createItem(admin, { name: 'J1a2 Item', type: 'service', salesPrice: '50.00', incomeAccountId: rich.acct['4000'] } as never);
+
+    const globexOct = await createInvoice(admin, {
+      customerId: globex.id,
+      date: new Date('2026-10-12T12:00:00.000Z'),
+      lines: [{ itemId: item.id, description: 'Globex Oct', quantity: '1', rate: '50.00', accountId: rich.acct['4000'] }],
+    } as never);
+    const acmeNov = await createInvoice(admin, {
+      customerId: acme.id,
+      date: new Date('2026-11-12T12:00:00.000Z'),
+      lines: [{ itemId: item.id, description: 'Acme Nov', quantity: '1', rate: '50.00', accountId: rich.acct['4000'] }],
+    } as never);
+
+    const emailOp = operationForRoute('POST', '/api/invoices/[id]/email')!;
+    const now = '2026-11-20T12:00:00.000Z';
+    const acmeNovGrant = {
+      id: 'g-email-acme-nov',
+      agentId,
+      operation: emailOp.id,
+      constraints: { entityIds: [acme.id], dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+      givenBy: rich.ctx.userId!,
+      expiresAt: '2026-11-20T12:20:00.000Z',
+      revokedAt: null,
+      uses: 0,
+    };
+
+    // Spoofing customerId: acme.id and date: 2026-11-12 on Globex's Oct invoice must NOT match.
+    const spoofed = await run(
+      emailOp,
+      { params: { id: globexOct.id }, body: { to: 'billing@acme2.test', customerId: acme.id, date: '2026-11-12' } },
+      'dry_run',
+    );
+    expect(spoofed.outcome, JSON.stringify(spoofed.error)).toBe('ok');
+    expect(spoofed.facts.entityIds).toEqual([globex.id]);
+    expect(spoofed.facts.date).toBe('2026-10-12');
+    expect(grantCovers(acmeNovGrant, emailOp, spoofed.facts, now)).toBe(false);
+
+    // Emailing Acme's Nov invoice with no customerId in body resolves Acme + Nov from DB and matches.
+    const legit = await run(emailOp, { params: { id: acmeNov.id }, body: { to: 'billing@acme2.test' } }, 'dry_run');
+    expect(legit.outcome, JSON.stringify(legit.error)).toBe('ok');
+    expect(legit.facts.entityIds).toEqual([acme.id]);
+    expect(legit.facts.date).toBe('2026-11-12');
+    expect(grantCovers(acmeNovGrant, emailOp, legit.facts, now)).toBe(true);
   });
 });

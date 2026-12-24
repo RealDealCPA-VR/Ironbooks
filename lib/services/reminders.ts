@@ -38,6 +38,7 @@ import {
 import type { ServiceContext } from './_base';
 import { getPreferences } from './company';
 import { listUndepositedPayments } from './deposits';
+import { templateSkippedDates } from './recurring';
 import { reorderReport } from './inventoryOps';
 import { todosToRemind } from './todos';
 import { payrollLiabilityBalances } from './payrollReports';
@@ -394,7 +395,7 @@ const SOURCES: Record<ReminderKey, Source> = {
       .select()
       .from(recurringTemplates)
       .where(and(eq(recurringTemplates.companyId, ctx.companyId), eq(recurringTemplates.isActive, true)));
-    return rows
+    const items: ReminderItem[] = rows
       .filter((r) => r.mode !== 'never' && r.frequency !== 'never' && r.nextRunDate && r.remaining !== 0)
       .filter((r) => (isoDay(r.nextRunDate) ?? '9999') <= addDaysIso(today, days + (r.daysInAdvance ?? 0)))
       .map((r) => ({
@@ -407,6 +408,20 @@ const SOURCES: Record<ReminderKey, Source> = {
         amount: null,
         href: '/recurring',
       }));
+    for (const r of rows) {
+      const skipped = templateSkippedDates(r.template as Record<string, unknown>);
+      if (skipped.length > 0) {
+        const preview = skipped.slice(0, 3).join(', ') + (skipped.length > 3 ? `, +${skipped.length - 3} more` : '');
+        items.push({
+          id: `${r.id}:skipped`,
+          label: `${r.name} (${skipped.length} missed ${skipped.length === 1 ? 'date' : 'dates'} skipped: ${preview})`,
+          date: skipped[0],
+          amount: null,
+          href: '/recurring',
+        });
+      }
+    }
+    return items;
   },
   async moneyToDeposit(ctx, _today, _days, env) {
     const rows = await listUndepositedPayments(ctx);

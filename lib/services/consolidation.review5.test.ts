@@ -40,7 +40,7 @@ beforeAll(async () => {
   const sale = (date: string, amount: string) =>
     postJournalEntry(ctx, { date: new Date(`${date}T00:00:00.000Z`), description: 'sale', lines: [{ accountId: A['1000'], debit: amount }, { accountId: A['4000'], credit: amount }] });
   await sale(`${year - 2}-03-01`, '1000.00'); // two years ago
-  await sale(`${year}-01-02`, '100.00'); // this fiscal year
+  await sale(`${year}-01-01`, '100.00'); // this fiscal year (on or before today, even on Jan 1)
   await sale(`${year + 1}-06-01`, '7.00'); // post-dated
 });
 

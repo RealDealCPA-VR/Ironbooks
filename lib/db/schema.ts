@@ -1143,6 +1143,12 @@ export const paychecks = pgTable('paychecks', {
    * company's payroll pay period preference.
    */
   periodsPerYear: integer('periods_per_year'),
+  /**
+   * Two-letter US work state at the time the paycheck was run (0113). Keeps W-2, W-3, Form 940
+   * Schedule A and state wage worksheets tied to where wages were earned even after an employee
+   * moves. NULL on older / non-state rows falls back to state line names, then employee state.
+   */
+  workState: varchar('work_state', { length: 2 }),
   /** wave2 purchases: paycheck queued for Print Checks; number stamped when printed. */
   toPrint: boolean('to_print').notNull().default(false),
   checkNumber: varchar('check_number', { length: 100 }),

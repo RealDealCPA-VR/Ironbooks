@@ -20,6 +20,7 @@ import {
   runDue,
   runTemplateNow,
   semimonthlyAnchor,
+  templateSkippedDates,
   updateTemplate,
 } from './recurring';
 import { makeTestCompany, type TestCompany } from './testkit.prefs';
@@ -133,12 +134,18 @@ describe('memorized twice-a-month templates keep their pair (database)', () => {
     expect(iso((await getTemplate(t.ctx, tpl.id)).nextRunDate)).toBe('2026-02-11');
   }, 120_000);
 
-  it('several periods overdue: fires once, then lands on the next pair day after today', async () => {
+  it('several periods overdue: fires once, lands on the next pair day after today, and reports every skipped date', async () => {
     const tpl = await mk('adv4-catchup', 'semimonthly', '2026-01-13');
     const res = await runDue(t.ctx, day('2026-04-02'));
     expect(res.failed).toEqual([]);
-    expect(res.generated.filter((g) => g.templateId === tpl.id)).toHaveLength(1);
-    expect(iso((await getTemplate(t.ctx, tpl.id)).nextRunDate)).toBe('2026-04-13');
+    const gen = res.generated.filter((g) => g.templateId === tpl.id);
+    expect(gen).toHaveLength(1);
+    const expectedSkipped = ['2026-01-28', '2026-02-13', '2026-02-28', '2026-03-13', '2026-03-28'];
+    expect(gen[0].skippedDates).toEqual(expectedSkipped);
+    expect(res.skippedDates.find((s) => s.templateId === tpl.id)?.dates).toEqual(expectedSkipped);
+    const after = await getTemplate(t.ctx, tpl.id);
+    expect(iso(after.nextRunDate)).toBe('2026-04-13');
+    expect(templateSkippedDates(after.template as Record<string, unknown>)).toEqual(expectedSkipped);
     // same day again: idempotent
     const again = await runDue(t.ctx, day('2026-04-02'));
     expect(again.generated.filter((g) => g.templateId === tpl.id)).toHaveLength(0);

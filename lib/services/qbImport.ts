@@ -81,7 +81,15 @@ import { createItem, updateItem, type CreateItemInput, type ItemType } from './i
 import { createItemWithOpeningStock, planOpeningStock, type OpeningStockInput } from './lists/openingStock';
 import { setBom } from './assemblies';
 import { createJob } from './jobs';
-import { finishChartReplace, iifTypeFor, prepareChartReplace } from './qbStarterChart';
+import {
+  accountTypesConflict,
+  canRetypeAccount,
+  finishChartReplace,
+  iifTypeFor,
+  prepareChartReplace,
+  retypeUnusedAccount,
+} from './qbStarterChart';
+import { qbAccountTypeLabel } from '@/lib/accountTypes';
 import { createEmployee, updateEmployee } from './payroll';
 import { assertBalanced, postJournalEntry, type PostingLine } from './posting';
 import { controlSideOfAccount, customerKey, customerKeyIndex, loadQbNameResolver, type QbNameRole } from './qbNameResolver';
@@ -1211,9 +1219,17 @@ async function importAccountRow(
     subtype: string;
     description?: string | null;
     parentId?: string | null;
+    /** True when the import file explicitly provided an account type column/value. */
+    typeGiven?: boolean;
+    /** False when a CSV provided only a bare primary type without a subtype column. */
+    subtypeExplicit?: boolean;
+    /** Existing account at the same path whose type conflicted and could not be retyped. */
+    conflictWith?: { code: string; name: string; type: string; subtype: string } | null;
   },
-): Promise<{ id: string; code: string } | null> {
+): Promise<{ id: string; code: string; retyped?: boolean } | null> {
   const name = input.name.trim();
+  const typeGiven = input.typeGiven !== false;
+  let conflictWith = input.conflictWith ?? null;
   // A name without Latin letters ("Касса", "現金", "Касса 1") gives a stable code made from the name,
   // as the IIF import gives it (codeFromName). Without it the row was refused, or got "-1".
   let code = input.code?.trim() || codeFromName(name);
@@ -1229,7 +1245,14 @@ async function importAccountRow(
   }
 
   const [byCode] = await ctx.db
-    .select({ id: accounts.id, name: accounts.name, parentId: accounts.parentId })
+    .select({
+      id: accounts.id,
+      code: accounts.code,
+      name: accounts.name,
+      type: accounts.type,
+      subtype: accounts.subtype,
+      parentId: accounts.parentId,
+    })
     .from(accounts)
     .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.code, code)));
 
@@ -1241,60 +1264,98 @@ async function importAccountRow(
   const sameAccount = (other: { parentId: string | null }) =>
     !!input.code?.trim() || (other.parentId ?? null) === (input.parentId ?? null);
 
+  const incomingType = { type: input.type, subtype: input.subtype, subtypeExplicit: input.subtypeExplicit };
+  const isConflict = (other: { type: string; subtype: string }) => typeGiven && accountTypesConflict(other, incomingType);
+
+  const tryHandleExistingMatch = async (
+    matched: { id: string; code: string; name: string; type: string; subtype: string; parentId: string | null },
+    duplicateMessage: string,
+  ): Promise<'duplicate' | 'retyped' | 'separate'> => {
+    if (!isConflict(matched)) {
+      counts.skipped++;
+      counts.issues.push({
+        entity: 'account',
+        name,
+        code: matched.code,
+        reason: 'duplicate',
+        message: duplicateMessage,
+      });
+      return 'duplicate';
+    }
+    if (await canRetypeAccount(ctx, matched, { type: input.type, subtype: input.subtype })) {
+      const oldLabel = qbAccountTypeLabel(matched);
+      const newLabel = qbAccountTypeLabel(incomingType);
+      await retypeUnusedAccount(
+        ctx,
+        matched,
+        { type: input.type, subtype: input.subtype },
+        'Chart of accounts import: updated unused account type to match imported file',
+      );
+      counts.issues.push({
+        entity: 'account',
+        name,
+        code: matched.code,
+        reason: 'note',
+        message: `Account "${name}" was ${oldLabel} with no postings; updated to ${newLabel} to match your imported file.`,
+      });
+      return 'retyped';
+    }
+    conflictWith = matched;
+    return 'separate';
+  };
+
   // Books imported with 1.8.14 hold an account such as "Касса 1" under the code its digit gave
   // ("-1", or a variant "-1-2" when another name gave "-1" too; see codeFromName). The CSV import
   // finds accounts by code, so the same file imported again made a second one. Such a name is
   // looked up by name, under the same parent, as an account whose code was taken is below.
   const legacyCode = input.code?.trim() ? '' : sanitiseCode(name);
   if (!byCode && legacyCode && legacyCode !== code) {
-    const old = (
+    const candidates = (
       await ctx.db
-        .select({ id: accounts.id, code: accounts.code, parentId: accounts.parentId })
+        .select({
+          id: accounts.id,
+          code: accounts.code,
+          name: accounts.name,
+          type: accounts.type,
+          subtype: accounts.subtype,
+          parentId: accounts.parentId,
+        })
         .from(accounts)
         .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.name, name)))
-    ).find(sameAccount);
+    ).filter(sameAccount);
+    const old = candidates.find((c) => !isConflict(c)) ?? candidates[0];
     if (old) {
-      counts.skipped++;
-      counts.issues.push({
-        entity: 'account',
-        name,
-        code: old.code,
-        reason: 'duplicate',
-        message: `Account "${name}" already exists (code ${old.code}).`,
-      });
-      return null;
+      const action = await tryHandleExistingMatch(old, `Account "${name}" already exists (code ${old.code}).`);
+      if (action === 'duplicate') return null;
+      if (action === 'retyped') return { id: old.id, code: old.code, retyped: true };
     }
   }
 
   if (byCode && byCode.name === name && sameAccount(byCode)) {
-    counts.skipped++;
-    counts.issues.push({
-      entity: 'account',
-      name,
-      code,
-      reason: 'duplicate',
-      message: `Account "${name}" (code ${code}) already exists.`,
-    });
-    return null;
+    const action = await tryHandleExistingMatch(byCode, `Account "${name}" (code ${code}) already exists.`);
+    if (action === 'duplicate') return null;
+    if (action === 'retyped') return { id: byCode.id, code: byCode.code, retyped: true };
   }
 
   if (byCode) {
-    const byName = (
+    const nameMatches = (
       await ctx.db
-        .select({ id: accounts.id, code: accounts.code, parentId: accounts.parentId })
+        .select({
+          id: accounts.id,
+          code: accounts.code,
+          name: accounts.name,
+          type: accounts.type,
+          subtype: accounts.subtype,
+          parentId: accounts.parentId,
+        })
         .from(accounts)
         .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.name, name)))
-    ).find(sameAccount);
+    ).filter(sameAccount);
+    const byName = nameMatches.find((c) => !isConflict(c)) ?? (byCode.name === name ? undefined : nameMatches[0]);
     if (byName) {
-      counts.skipped++;
-      counts.issues.push({
-        entity: 'account',
-        name,
-        code: byName.code,
-        reason: 'duplicate',
-        message: `Account "${name}" already exists (code ${byName.code}).`,
-      });
-      return null;
+      const action = await tryHandleExistingMatch(byName, `Account "${name}" already exists (code ${byName.code}).`);
+      if (action === 'duplicate') return null;
+      if (action === 'retyped') return { id: byName.id, code: byName.code, retyped: true };
     }
 
     const remapped = await findAvailableCode(ctx, code);
@@ -1309,13 +1370,15 @@ async function importAccountRow(
       });
       return null;
     }
-    counts.issues.push({
-      entity: 'account',
-      name,
-      code: remapped,
-      reason: 'code-collision',
-      message: `Code ${code} is taken by "${byCode.name}"; imported as ${remapped}.`,
-    });
+    if (!conflictWith) {
+      counts.issues.push({
+        entity: 'account',
+        name,
+        code: remapped,
+        reason: 'code-collision',
+        message: `Code ${code} is taken by "${byCode.name}"; imported as ${remapped}.`,
+      });
+    }
     code = remapped;
   }
 
@@ -1329,6 +1392,15 @@ async function importAccountRow(
       parentId: input.parentId ?? null,
     });
     counts.accounts++;
+    if (conflictWith) {
+      counts.issues.push({
+        entity: 'account',
+        name,
+        code,
+        reason: 'note',
+        message: `Account "${name}" (${qbAccountTypeLabel(incomingType)}) has a different type from existing "${conflictWith.code} ${conflictWith.name}" (${qbAccountTypeLabel(conflictWith)}). Created a separate ${qbAccountTypeLabel(incomingType)} account (${code}) so balances do not land on the wrong type.`,
+      });
+    }
     return { id: row.id, code };
   } catch (caught) {
     const err = importRowError(caught) ?? caught;
@@ -1357,6 +1429,8 @@ export interface AccountRef {
 
 export interface AccountLookup {
   byPath: Map<string, AccountRef>;
+  /** All accounts sharing a full path (e.g. when a type conflict created a separate account). */
+  byPathAll: Map<string, AccountRef[]>;
   /** Exact (lowercase) account NAME → accounts with that name (leaf names can collide). */
   byLowerName: Map<string, AccountRef[]>;
   byCode: Map<string, AccountRef>;
@@ -1389,16 +1463,24 @@ export async function loadAccountLookup(ctx: ServiceContext): Promise<AccountLoo
     }
     return parts.join(':');
   };
-  const lookup: AccountLookup = { byPath: new Map(), byLowerName: new Map(), byCode: new Map() };
+  const lookup: AccountLookup = { byPath: new Map(), byPathAll: new Map(), byLowerName: new Map(), byCode: new Map() };
   for (const r of rows) addToLookup(lookup, { id: r.id, type: r.type, subtype: r.subtype, code: r.code, name: r.name, path: pathOf(r.id) });
   return lookup;
 }
 
 function addToLookup(lookup: AccountLookup, ref: AccountRef) {
-  lookup.byPath.set(normPath(ref.path), ref);
+  const pathKey = normPath(ref.path);
+  lookup.byPath.set(pathKey, ref);
+  const pathList = lookup.byPathAll.get(pathKey) ?? [];
+  const pIdx = pathList.findIndex((x) => x.id === ref.id);
+  if (pIdx >= 0) pathList[pIdx] = ref;
+  else pathList.push(ref);
+  lookup.byPathAll.set(pathKey, pathList);
   const k = ref.name.trim().toLowerCase();
   const list = lookup.byLowerName.get(k) ?? [];
-  if (!list.some((x) => x.id === ref.id)) list.push(ref);
+  const nIdx = list.findIndex((x) => x.id === ref.id);
+  if (nIdx >= 0) list[nIdx] = ref;
+  else list.push(ref);
   lookup.byLowerName.set(k, list);
   lookup.byCode.set(ref.code, ref);
 }
@@ -1511,28 +1593,73 @@ async function importIifAccounts(
     const segsOriginal = (def?.name ?? key).split(':').map((s) => s.trim()).filter(Boolean);
     const leaf = def ? segsOriginal[segsOriginal.length - 1] : titleFromKey(key, rows);
     const displayPath = def?.name ?? key;
-    if (lookup.byPath.has(key)) {
-      if (def) {
-        const existing = lookup.byPath.get(key)!;
+    const existingAtPath = lookup.byPathAll.get(key) ?? (lookup.byPath.has(key) ? [lookup.byPath.get(key)!] : []);
+    let typeConflictWith: AccountRef | null = null;
+    if (existingAtPath.length > 0) {
+      if (!def) continue;
+      const incoming = typeOfPath.get(key)!;
+      const typeGiven = Boolean(def.accntType?.trim());
+      const compatible = existingAtPath.find((e) => !typeGiven || !accountTypesConflict(e, incoming));
+      if (compatible) {
+        lookup.byPath.set(key, compatible);
         counts.skipped++;
         counts.issues.push({
           entity: 'account',
           name: displayPath,
-          code: existing.code,
+          code: compatible.code,
           reason: 'duplicate',
           message: `Account "${displayPath}" already exists.`,
         });
-        const ob = readOb(def, displayPath, existing.code);
+        const ob = readOb(def, displayPath, compatible.code);
         if (ob && !Money.isZero(ob)) {
-          if (!postOpeningBalances) unposted(displayPath, existing.code, ob, notOptedIn);
+          if (!postOpeningBalances) unposted(displayPath, compatible.code, ob, notOptedIn);
           else {
-            const why = await postOpeningOnExisting(ctx, existing, ob, obDate);
-            if (why) unposted(displayPath, existing.code, ob, why);
-            else postedOpeningAccountIds.add(existing.id);
+            const why = await postOpeningOnExisting(ctx, compatible, ob, obDate);
+            if (why) unposted(displayPath, compatible.code, ob, why);
+            else postedOpeningAccountIds.add(compatible.id);
           }
         }
+        continue;
       }
-      continue;
+      // Every existing account at this path has a different type (or control/COGS detail).
+      // Retype an unused one in place; if already in use, create a separate account of the right
+      // type below and report the conflict (never fold it away as a silent duplicate).
+      let retyped: AccountRef | null = null;
+      for (const candidate of existingAtPath) {
+        if (await canRetypeAccount(ctx, candidate, incoming)) {
+          const oldLabel = qbAccountTypeLabel(candidate);
+          const newLabel = qbAccountTypeLabel(incoming);
+          await retypeUnusedAccount(
+            ctx,
+            candidate,
+            incoming,
+            'Chart of accounts import: updated unused account type to match imported IIF',
+          );
+          candidate.type = incoming.type;
+          candidate.subtype = incoming.subtype;
+          lookup.byPath.set(key, candidate);
+          counts.issues.push({
+            entity: 'account',
+            name: displayPath,
+            code: candidate.code,
+            reason: 'note',
+            message: `Account "${displayPath}" was ${oldLabel} with no postings; updated to ${newLabel} to match your imported file.`,
+          });
+          const ob = readOb(def, displayPath, candidate.code);
+          if (ob && !Money.isZero(ob)) {
+            if (!postOpeningBalances) unposted(displayPath, candidate.code, ob, notOptedIn);
+            else {
+              const why = await postOpeningOnExisting(ctx, candidate, ob, obDate);
+              if (why) unposted(displayPath, candidate.code, ob, why);
+              else postedOpeningAccountIds.add(candidate.id);
+            }
+          }
+          retyped = candidate;
+          break;
+        }
+      }
+      if (retyped) continue;
+      typeConflictWith = existingAtPath[0];
     }
     const parentKey = key.includes(':') ? key.slice(0, key.lastIndexOf(':')) : null;
     const parent = parentKey ? lookup.byPath.get(parentKey) ?? null : null;
@@ -1553,13 +1680,15 @@ async function importIifAccounts(
         counts.issues.push({ entity: 'account', name: displayPath, code, reason: 'code-collision', message: `No free account code near ${code}.` });
         continue;
       }
-      counts.issues.push({
-        entity: 'account',
-        name: displayPath,
-        code: free,
-        reason: 'code-collision',
-        message: `Code ${code} is already used by "${lookup.byCode.get(code)!.path}"; imported as ${free}.`,
-      });
+      if (!typeConflictWith) {
+        counts.issues.push({
+          entity: 'account',
+          name: displayPath,
+          code: free,
+          reason: 'code-collision',
+          message: `Code ${code} is already used by "${lookup.byCode.get(code)!.path}"; imported as ${free}.`,
+        });
+      }
       code = free;
     }
     // A parent of a different account type cannot hold the child — keep it top level.
@@ -1609,6 +1738,15 @@ async function importIifAccounts(
         row = await createAccount(ctx, base);
       }
       counts.accounts++;
+      if (typeConflictWith) {
+        counts.issues.push({
+          entity: 'account',
+          name: displayPath,
+          code: row.code,
+          reason: 'note',
+          message: `Account "${displayPath}" (${qbAccountTypeLabel(t)}) has a different type from existing "${typeConflictWith.code} ${typeConflictWith.name}" (${qbAccountTypeLabel(typeConflictWith)}). Created a separate ${qbAccountTypeLabel(t)} account (${row.code}) so balances do not land on the wrong type.`,
+        });
+      }
       const ref: AccountRef = {
         id: row.id,
         type: row.type,
@@ -2027,7 +2165,14 @@ async function importIIFRows(
   const starterChart = replaceStarter
     ? parsed.accounts.map((a) => {
         const t = mapIifType(a.accntType, a.name);
-        return { name: a.name, accntType: iifTypeFor(t.type, t.subtype), number: a.accnum?.trim() || undefined };
+        return {
+          name: a.name,
+          accntType: iifTypeFor(t.type, t.subtype),
+          number: a.accnum?.trim() || undefined,
+          type: a.accntType?.trim() ? t.type : undefined,
+          subtype: a.accntType?.trim() ? t.subtype : undefined,
+          subtypeExplicit: Boolean(a.accntType?.trim()),
+        };
       })
     : [];
   const starterPlan = replaceStarter ? await prepareChartReplace(ctx, starterChart, counts) : null;
@@ -4750,12 +4895,18 @@ async function importAccountRows(
         .filter((r) => col('name', r))
         .map((r) => {
           const fullName = col('name', r);
-          const t = resolveCsvAccountType(col('type', r), col('subtype', r), fullName);
+          const rawType = col('type', r);
+          const rawSubtype = col('subtype', r);
+          const t = resolveCsvAccountType(rawType, rawSubtype, fullName);
           const parent = col('parent', r);
+          const subtypeExplicit = !OUR_ACCOUNT_TYPES.has(rawType.trim().toLowerCase()) || Boolean(rawSubtype);
           return {
             name: parent ? `${parent}:${fullName}` : fullName,
-            accntType: iifTypeFor(t.type, t.subtype),
+            accntType: rawType ? iifTypeFor(t.type, t.subtype) : '',
             number: col('code', r) || undefined,
+            type: rawType ? t.type : undefined,
+            subtype: rawType ? t.subtype : undefined,
+            subtypeExplicit,
           };
         })
     : [];
@@ -4771,7 +4922,11 @@ async function importAccountRows(
     const segs = fullName.split(':').map((s) => s.trim()).filter(Boolean);
     const name = segs[segs.length - 1];
     const parentRef = col('parent', row) || (segs.length > 1 ? segs.slice(0, -1).join(':') : '');
-    const { type, subtype } = resolveCsvAccountType(col('type', row), col('subtype', row), fullName);
+    const rawType = col('type', row);
+    const rawSubtype = col('subtype', row);
+    const typeGiven = Boolean(rawType);
+    const subtypeExplicit = !OUR_ACCOUNT_TYPES.has(rawType.trim().toLowerCase()) || Boolean(rawSubtype);
+    const { type, subtype } = resolveCsvAccountType(rawType, rawSubtype, fullName);
     let parentId: string | null = null;
     if (parentRef) {
       const p = resolveAccount(lookup, parentRef);
@@ -4792,13 +4947,47 @@ async function importAccountRows(
     // "Office:Telephone" as a copy of "Utilities:Telephone".
     // Replacing the starter chart: a starter account of the same name IS that account, whatever
     // the number (as the IIF import matches by name), so it isn't created a second time.
+    // Type conflicts are never silently skipped as duplicates: unused accounts are retyped to
+    // match the file, and already-used accounts get a separate account with an explicit note.
+    let conflictWith: AccountRef | null = null;
     {
       const parentRow = parentId ? [...lookup.byPath.values()].find((r) => r.id === parentId) : null;
-      const existing = lookup.byPath.get(normPath(parentRow ? `${parentRow.path}:${name}` : name));
-      if (existing && (!col('code', row) || starterPlan?.matched.has(existing.id))) {
+      const pathKey = normPath(parentRow ? `${parentRow.path}:${name}` : name);
+      const existingAtPath = lookup.byPathAll.get(pathKey) ?? (lookup.byPath.has(pathKey) ? [lookup.byPath.get(pathKey)!] : []);
+      const compatible = existingAtPath.find((e) => !typeGiven || !accountTypesConflict(e, { type, subtype, subtypeExplicit }));
+      if (compatible && (!col('code', row) || starterPlan?.matched.has(compatible.id))) {
         counts.skipped++;
-        counts.issues.push({ entity: 'account', name: fullName, code: existing.code, reason: 'duplicate', message: `Account "${fullName}" already exists.` });
+        counts.issues.push({ entity: 'account', name: fullName, code: compatible.code, reason: 'duplicate', message: `Account "${fullName}" already exists.` });
         continue;
+      }
+      if (!compatible && existingAtPath.length > 0 && typeGiven) {
+        let retyped = false;
+        for (const candidate of existingAtPath) {
+          if ((!col('code', row) || candidate.code === col('code', row)) && (await canRetypeAccount(ctx, candidate, { type, subtype }))) {
+            const oldLabel = qbAccountTypeLabel(candidate);
+            const newLabel = qbAccountTypeLabel({ type, subtype });
+            await retypeUnusedAccount(
+              ctx,
+              candidate,
+              { type, subtype },
+              'Chart of accounts import: updated unused account type to match imported file',
+            );
+            candidate.type = type;
+            candidate.subtype = subtype;
+            lookup.byPath.set(pathKey, candidate);
+            counts.issues.push({
+              entity: 'account',
+              name: fullName,
+              code: candidate.code,
+              reason: 'note',
+              message: `Account "${fullName}" was ${oldLabel} with no postings; updated to ${newLabel} to match your imported file.`,
+            });
+            retyped = true;
+            break;
+          }
+        }
+        if (retyped) continue;
+        conflictWith = existingAtPath[0];
       }
     }
     const created = await importAccountRow(ctx, counts, {
@@ -4808,6 +4997,9 @@ async function importAccountRows(
       subtype,
       description: col('description', row) || null,
       parentId,
+      typeGiven,
+      subtypeExplicit,
+      conflictWith,
     });
     if (created) {
       const parent = parentId ? [...lookup.byPath.values()].find((r) => r.id === parentId) : null;

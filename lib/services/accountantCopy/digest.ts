@@ -199,7 +199,11 @@ export const NAME_COLUMNS: Record<NameType, { table: string; cols: Record<string
 
 const minus = (cols: string[]) => cols.map((c) => ` - '${c}'`).join('');
 
-function docDigestSql(spec: DigestSpec): string {
+/**
+ * Legacy pre-G3-1 digest (whole row with NULL keys included). Kept only so copies opened before
+ * null-stripped digests still match untouched records on export / client record-locking checks.
+ */
+function legacyDocDigestSql(spec: DigestSpec): string {
   const parts = [`(to_jsonb(t)${minus(spec.exclude)})::text`];
   for (const c of spec.children) {
     const j = `(to_jsonb(c)${minus(c.exclude)})`;
@@ -215,6 +219,41 @@ function docDigestSql(spec: DigestSpec): string {
     );
   }
   return `md5(${parts.join(` || '#' || `)})`;
+}
+
+/**
+ * G3-1: null-stripped substance digest (`v2:<header-md5>:<lines-md5>`).
+ *
+ * Wrapping every `to_jsonb(...)` in `jsonb_strip_nulls` means an app update that adds a new
+ * nullable column (like migrations 0100, 0104–0107, 0112) leaves the digest of every untouched
+ * record bit-for-bit identical, even across client and accountant running different versions.
+ * Keeping the header and line hashes separate also lets the export verify that no child lines
+ * changed when falling back to version equality.
+ */
+function docDigestSql(spec: DigestSpec): string {
+  const header = `jsonb_strip_nulls(to_jsonb(t)${minus(spec.exclude)})::text`;
+  const childParts: string[] = [];
+  for (const c of spec.children) {
+    const j = `jsonb_strip_nulls(to_jsonb(c)${minus(c.exclude)})`;
+    const order = c.ordered ? `c.line_order, ${j}::text` : `${j}::text`;
+    childParts.push(
+      `coalesce((SELECT string_agg(${j}::text, '|' ORDER BY ${order}) FROM ${c.table} c WHERE c.${c.fk} = t.id${c.where ? ` AND ${c.where}` : ''}), '')`,
+    );
+  }
+  if (spec.inv) {
+    const j = `jsonb_strip_nulls(to_jsonb(d) - 'id' - 'company_id' - 'created_at' - 'source_id' - 'source_type')`;
+    childParts.push(
+      `coalesce((SELECT string_agg(${j}::text, '|' ORDER BY d.line_order, ${j}::text) FROM inventory_line_details d WHERE d.source_type = '${spec.inv}' AND d.source_id = t.id), '')`,
+    );
+  }
+  const linesExpr = childParts.length ? childParts.join(` || '#' || `) : `''`;
+  return `'v2:' || md5(${header}) || ':' || md5(${linesExpr})`;
+}
+
+/** True when two v2 document digests have identical child-line hashes (or either is a legacy single hash). */
+export function sameDocLinesDigest(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b || !a.startsWith('v2:') || !b.startsWith('v2:')) return true;
+  return a.split(':')[2] === b.split(':')[2];
 }
 
 function nameDigestSql(type: NameType): string {
@@ -255,12 +294,17 @@ function tableOf(type: VersionedType): string {
   return type in DOC_DIGEST ? DOC_DIGEST[type as keyof typeof DOC_DIGEST].table : NAME_COLUMNS[type as NameType].table;
 }
 
-function selectSql(type: VersionedType): { digest: string; state: string; date: string } {
+function selectSql(type: VersionedType): { digest: string; legacyDigest: string; state: string; date: string } {
   if (type in DOC_DIGEST) {
     const spec = DOC_DIGEST[type as keyof typeof DOC_DIGEST];
-    return { digest: docDigestSql(spec), state: spec.state, date: `t.${spec.date}` };
+    return { digest: docDigestSql(spec), legacyDigest: legacyDocDigestSql(spec), state: spec.state, date: `t.${spec.date}` };
   }
-  return { digest: nameDigestSql(type as NameType), state: `CASE WHEN t.is_active THEN 'live' ELSE 'inactive' END`, date: 'NULL::timestamp' };
+  return {
+    digest: nameDigestSql(type as NameType),
+    legacyDigest: 'NULL::text',
+    state: `CASE WHEN t.is_active THEN 'live' ELSE 'inactive' END`,
+    date: 'NULL::timestamp',
+  };
 }
 
 /**
@@ -282,13 +326,17 @@ export function baselineInsertSql(type: VersionedType, copyId: string, companyId
 
 export interface RecordState {
   id: string;
+  /** Record version timestamp (updated_at, or edited_at for items), UTC-normalized. */
+  version: Date | null;
   digest: string;
+  /** Pre-G3-1 unstripped digest for backward-compatible matching against older baselines/files. */
+  legacyDigest: string | null;
   state: string;
   /** 'YYYY-MM-DD' of the record (null for names / items). */
   day: string | null;
 }
 
-/** Current digest / state / date of records of one type (all of them when `ids` is omitted). */
+/** Current digest / version / state / date of records of one type (all of them when `ids` is omitted). */
 export async function recordStates(
   ctx: Pick<ServiceContext, 'db' | 'companyId'>,
   type: VersionedType,
@@ -297,13 +345,28 @@ export async function recordStates(
   const out = new Map<string, RecordState>();
   if (ids && ids.length === 0) return out;
   const s = selectSql(type);
+  const vcol = versionColumn(type);
   const idFilter = ids ? sql` AND t.id IN (${sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `)})` : sql``;
   const res = await ctx.db.execute(
-    sql`SELECT t.id::text AS id, ${sql.raw(s.digest)} AS digest, ${sql.raw(s.state)} AS state, to_char(${sql.raw(s.date)}, 'YYYY-MM-DD') AS day
+    sql`SELECT t.id::text AS id,
+               to_char(t.${sql.raw(vcol)}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version,
+               ${sql.raw(s.digest)} AS digest,
+               ${sql.raw(s.legacyDigest)} AS legacy_digest,
+               ${sql.raw(s.state)} AS state,
+               to_char(${sql.raw(s.date)}, 'YYYY-MM-DD') AS day
           FROM ${sql.raw(tableOf(type))} t WHERE t.company_id = ${ctx.companyId}::uuid${idFilter}`,
   );
-  for (const r of (res as unknown as { rows: Array<{ id: string; digest: string; state: string; day: string | null }> }).rows) {
-    out.set(r.id, { id: r.id, digest: r.digest, state: r.state, day: r.day });
+  for (const r of (res as unknown as {
+    rows: Array<{ id: string; version: string | null; digest: string; legacy_digest: string | null; state: string; day: string | null }>;
+  }).rows) {
+    out.set(r.id, {
+      id: r.id,
+      version: r.version ? new Date(r.version) : null,
+      digest: r.digest,
+      legacyDigest: r.legacy_digest ?? null,
+      state: r.state,
+      day: r.day,
+    });
   }
   return out;
 }

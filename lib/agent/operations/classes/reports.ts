@@ -404,7 +404,7 @@ export const REPORTS_CLASSES: ClassificationMap = {
   'GET /api/export/[list]': {
     class: 'file',
     describe: 'Export the {list} list as a file',
-    why: "A File Utilities read that produces a file (the route map asks for File Utilities' Print right), so class file: an Admin approves it. CSV and XLSX leave tax IDs and SSNs out. The IIF format of vendors, employees and \"all\" leaves tax IDs and SSNs blank unless revealed (it never writes a masked value). Described only, never dry run: a dry run would hand the agent the file before anyone approved it.",
+    why: "A File Utilities read that produces a file (the route map asks for File Utilities' Print right), so class file: an Admin approves it. CSV and XLSX leave tax IDs and SSNs out. The IIF format of vendors, employees and \"all\" leaves tax IDs and SSNs blank unless revealed (it never writes a masked value), accounts IIF masks account numbers unless the caller holds View full bank / account numbers, and journal IIF masks labelled account numbers in entry descriptions and line memos (lib/services/journal.ts lineMemoFor), so an ssn reveal still keeps account numbers masked. Described only, never dry run: a dry run would hand the agent the file before anyone approved it.",
     output: 'file',
     reveal: 'ssn',
     dryRun: 'none',

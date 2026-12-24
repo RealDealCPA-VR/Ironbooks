@@ -839,6 +839,10 @@ export function shapeRecord(v) {
       out[key] = typeof val === 'string' && isDay(key) && /^\d{4}-\d{2}-\d{2}T/.test(val) ? val.slice(0, 10) : shapeRecord(val);
     }
     if (v.postedEntryId) out.journal_entry_id = v.postedEntryId;
+    // Invoices store the resolved dollar discount even when discountType was 'percent' (matching
+    // app/invoices/page.tsx); normalize to 'amount' so a read-modify-write does not re-apply the
+    // dollar figure as a percentage.
+    if (out.discount_type === 'percent') out.discount_type = 'amount';
     return out;
   }
   return v;

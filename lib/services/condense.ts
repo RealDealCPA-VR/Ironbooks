@@ -92,6 +92,7 @@ import { journalOpenItems } from './journal';
 import { activeCopy } from './accountantCopy/guard';
 import { inventoryValuationDetail } from './inventory';
 import { salesTaxActivity } from './accountant/salesTaxLedger';
+export { assertNotCondensed, condensedBeforeDate, isCondensedDocument } from './postedEdit';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1072,7 +1073,21 @@ async function runCondense(
       });
     }
 
-    // f) Audit row — condense is itself auditable.
+    // f) Record the company's latest condense cutoff in settings so condensed documents are
+    //    detected reliably even if audit logs are later pruned.
+    const [coRow] = await tx.db
+      .select({ settings: companies.settings })
+      .from(companies)
+      .where(eq(companies.id, tx.companyId));
+    const prevSettings = (coRow?.settings ?? {}) as Record<string, unknown>;
+    const prevCutoff = typeof prevSettings.condensedBeforeDate === 'string' ? prevSettings.condensedBeforeDate : null;
+    const nextCutoff = !prevCutoff || preview.beforeDate > prevCutoff ? preview.beforeDate : prevCutoff;
+    await tx.db
+      .update(companies)
+      .set({ settings: { ...prevSettings, condensedBeforeDate: nextCutoff }, updatedAt: new Date() })
+      .where(eq(companies.id, tx.companyId));
+
+    // g) Audit row — condense is itself auditable.
     await writeAudit(tx, {
       action: 'delete',
       entityType: 'condense',

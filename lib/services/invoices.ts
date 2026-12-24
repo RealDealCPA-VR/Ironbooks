@@ -32,6 +32,8 @@
 import { systemAccountIdByCode, systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertAccountantDatesOpen, assertAccountantMayBillCosts } from './accountantCopy/guard';
 import { hasAccountantCost, keptSaleCosts, withKeptSaleCostQueue } from './accountantCopy/inventoryCost';
+import { accountantKeptLineTaxRates, accountantKeptTaxRate } from './accountantCopy/keptTaxRates';
+import { assertClosedPeriodEdit, assertNotCondensed } from './postedEdit';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { assertSalesTaxAllowed } from '@/lib/featureGate';
 import { creditLimitFixes } from '@/lib/errorFixes';
@@ -686,6 +688,12 @@ async function prepareInvoice(
     keptTaxRate?: string | null;
     /** The per-line tax item rates it was charged at ({taxRateId: rate}). */
     keptLineRates?: Record<string, string> | null;
+    /**
+     * J1b-1: when editing an invoice whose stored discountType is 'percent', its stored resolved
+     * dollar discount. An API/agent round-trip sending back those stored dollars with
+     * discountType === 'percent' means "keep this dollar discount", not "apply it as a percentage".
+     */
+    storedPercentDiscount?: ReturnType<typeof Money.zero> | null;
   },
 ): Promise<PreparedInvoice> {
   // --- Validate inputs ---
@@ -743,7 +751,8 @@ async function prepareInvoice(
     if (!taxRow) throw notFound('Tax rate');
     // An edit keeps the rate the invoice was charged at: re-reading today's rate re-taxed old
     // invoices (and periods already paid) whenever the rate had changed since.
-    taxRateDecimal = Money.of(opts?.keptTaxRate ?? taxRow.rate);
+    // Accountant's Copy import (G3-3) keeps the rate the accountant's file charged.
+    taxRateDecimal = Money.of(accountantKeptTaxRate() ?? opts?.keptTaxRate ?? taxRow.rate);
   }
   const taxRateValue = input.taxRateId ? taxRateDecimal.toFixed(6) : null;
 
@@ -896,7 +905,9 @@ async function prepareInvoice(
       .from(taxRates)
       .where(and(eq(taxRates.companyId, ctx.companyId), inArray(taxRates.id, lineTaxRateIds)));
     // An edit keeps the rate each line's tax item was charged at (as the invoice's own, 0090).
-    for (const r of rateRows) lineTaxRateMap.set(r.id, Money.of(opts?.keptLineRates?.[r.id] ?? r.rate));
+    // Accountant's Copy import (G3-3) keeps the per-line rates from the accountant's file.
+    const mergedLineRates = { ...opts?.keptLineRates, ...accountantKeptLineTaxRates() };
+    for (const r of rateRows) lineTaxRateMap.set(r.id, Money.of(mergedLineRates[r.id] ?? r.rate));
     for (const id of lineTaxRateIds) {
       if (!lineTaxRateMap.has(id)) throw notFound(`Tax rate ${id}`);
     }
@@ -1062,9 +1073,16 @@ async function prepareInvoice(
   if (discountRaw.lessThan(0)) throw validation('Discount cannot be negative.');
   let discount: ReturnType<typeof Money.zero>;
   if (discountType === 'percent') {
-    // Interpret discountRaw as a percentage value, e.g. 10 means 10%.
-    if (discountRaw.greaterThan(100)) throw validation('Percent discount cannot exceed 100%.');
-    discount = Money.round2(Money.mul(subtotal, Money.div(discountRaw, 100)));
+    // Round-trip guard (J1b-1): invoices store the resolved dollar discount alongside
+    // discountType='percent'. If an API/agent edit sends back that stored dollar discount with
+    // discountType='percent', keep it as the dollar discount rather than treating it as a %.
+    if (opts?.storedPercentDiscount && discountRaw.greaterThan(0) && discountRaw.equals(opts.storedPercentDiscount)) {
+      discount = discountRaw;
+    } else {
+      // Interpret discountRaw as a percentage value, e.g. 10 means 10%.
+      if (discountRaw.greaterThan(100)) throw validation('Percent discount cannot exceed 100%.');
+      discount = Money.round2(Money.mul(subtotal, Money.div(discountRaw, 100)));
+    }
   } else {
     discount = discountRaw;
   }
@@ -2497,6 +2515,71 @@ function assertInvoiceNotDatedAfterItsDeposit(deposit: { date: Date }, invoiceDa
   }
 }
 
+/**
+ * B1-1: preserve each line's stored `accountId` through an edit when a caller (UI, API, or agent)
+ * omits `accountId` (`undefined`) and the line matches an old line with NO item change. Protects
+ * lines without an item (billable costs, retainage, finance charges, QB open-items conversion,
+ * bad-debt write-offs) and lines with explicit account overrides from silently falling back to
+ * default Sales Income (4000). Changing `itemId` or explicitly passing `accountId` (or `null`)
+ * leaves the caller's intent untouched. Each stored line is matched at most once.
+ */
+export function keepStoredLineAccounts<
+  T extends {
+    itemId?: string | null;
+    accountId?: string | null;
+    description?: string | null;
+    rate?: string | number | null;
+  },
+>(
+  lines: T[],
+  oldLines: Array<{
+    itemId: string | null;
+    accountId: string | null;
+    description: string | null;
+    rate: string;
+  }>,
+): T[] {
+  const pool = oldLines.filter((o) => Boolean(o.accountId));
+  if (pool.length === 0) return lines;
+  const norm = (d: string | null | undefined) => (d ?? '').trim();
+  const sameItem = (o: (typeof pool)[number], l: T) => (o.itemId ?? null) === (l.itemId ?? null);
+  const sameRate = (o: (typeof pool)[number], l: T) => {
+    if (l.rate == null || l.rate === '') return false;
+    try {
+      return Money.of(o.rate).equals(Money.of(l.rate));
+    } catch {
+      return false;
+    }
+  };
+
+  const out = lines.map((l) => ({ ...l }));
+  // Reserve old lines whose account was explicitly sent so a newly added line cannot borrow them.
+  for (const l of out) {
+    if (!l.accountId) continue;
+    let at = pool.findIndex(
+      (o) => sameItem(o, l) && o.accountId === l.accountId && norm(o.description) === norm(l.description) && sameRate(o, l),
+    );
+    if (at < 0) at = pool.findIndex((o) => sameItem(o, l) && o.accountId === l.accountId);
+    if (at >= 0) pool.splice(at, 1);
+  }
+
+  const passes: Array<(o: (typeof pool)[number], l: T) => boolean> = [
+    (o, l) => sameItem(o, l) && norm(o.description) === norm(l.description) && sameRate(o, l),
+    (o, l) => sameItem(o, l) && norm(o.description).length > 0 && norm(o.description) === norm(l.description),
+    (o, l) => sameItem(o, l) && sameRate(o, l),
+  ];
+  for (const match of passes) {
+    for (const l of out) {
+      if (l.accountId !== undefined) continue;
+      const at = pool.findIndex((o) => match(o, l));
+      if (at < 0) continue;
+      l.accountId = pool[at].accountId;
+      pool.splice(at, 1);
+    }
+  }
+  return out;
+}
+
 export async function updateInvoice(ctx: ServiceContext, id: string, input: CreateInvoiceInput) {
   input = await applyCustomerTaxDefaults(ctx, input);
   input = await applyTermsDueDate(ctx, input);
@@ -2509,10 +2592,14 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
   if (existing.status === 'void') {
     throw new ServiceError('CONFLICT', 'Cannot edit a voided invoice.');
   }
+  if (existing.status !== 'draft') {
+    await assertNotCondensed(ctx, existing.date, existing.postedEntryId, 'invoice', 'edit');
+  }
   if (input.lines?.length) {
     const stored = await ctx.db
       .select({
         itemId: invoiceLines.itemId,
+        accountId: invoiceLines.accountId,
         description: invoiceLines.description,
         quantity: invoiceLines.quantity,
         rate: invoiceLines.rate,
@@ -2522,7 +2609,10 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
       .from(invoiceLines)
       .where(eq(invoiceLines.invoiceId, id))
       .orderBy(invoiceLines.lineOrder);
-    input = { ...input, lines: keepExactProgressAmounts(input.lines, stored) };
+    input = {
+      ...input,
+      lines: keepStoredLineAccounts(keepExactProgressAmounts(input.lines, stored), stored),
+    };
   }
   // Payments/credits already applied stay applied (QB lets you edit a paid invoice) as long as
   // the edit keeps them valid; see assertEditKeepsApplications.
@@ -2553,6 +2643,10 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
     alreadyApplied: externalPaidPre,
     keptTaxRate: input.taxRateId && input.taxRateId === existing.taxRateId ? existing.taxRateValue : null,
     keptLineRates: existing.lineTaxRates ?? null,
+    storedPercentDiscount:
+      existing.discountType === 'percent' && Money.gt(existing.discount, 0)
+        ? Money.round2(existing.discount)
+        : null,
   });
   assertEditKeepsApplications(existing, input, prep, externalPaidPre);
   // The payment-item lines are in a bank deposit: that deposit took exactly their amount out of
@@ -2696,6 +2790,7 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
     if (invoice.status === 'void') {
       throw new ServiceError('CONFLICT', 'Cannot edit a voided invoice.');
     }
+    await assertNotCondensed(tx, invoice.date, invoice.postedEntryId, 'invoice', 'edit');
     const externalPaid = await externalPaidAmount(tx, invoice);
     assertEditKeepsApplications(invoice, input, prep, externalPaid);
     // Same deposit rule as the pre-check, again inside the transaction: a deposit of the
@@ -2753,6 +2848,8 @@ export async function updateInvoice(ctx: ServiceContext, id: string, input: Crea
     // 1) Void the original A/R journal entry (assertPeriodOpen runs on its date).
     if (invoice.postedEntryId) {
       await voidJournalEntry(tx, invoice.postedEntryId);
+    } else {
+      await assertClosedPeriodEdit(tx, { entryId: null, what: 'invoice', date: invoice.date });
     }
 
     // The cost each average-cost line was sold at, read before the COGS entries are voided: a line
@@ -2994,6 +3091,9 @@ export async function voidInvoice(ctx: ServiceContext, id: string) {
   if (invoice.status === 'void') {
     throw new ServiceError('CONFLICT', 'Invoice is already voided.');
   }
+  if (invoice.status !== 'draft') {
+    await assertNotCondensed(ctx, invoice.date, invoice.postedEntryId, 'invoice', 'void');
+  }
 
   // Payment-item lines live INSIDE the invoice's own entry (voided with it);
   // only externally applied payments/credits block the void.
@@ -3024,6 +3124,9 @@ export async function voidInvoice(ctx: ServiceContext, id: string) {
     if (!current) throw notFound('Invoice');
     if (current.status === 'void') {
       throw new ServiceError('CONFLICT', 'Invoice is already voided.');
+    }
+    if (current.status !== 'draft') {
+      await assertNotCondensed(tx, current.date, current.postedEntryId, 'invoice', 'void');
     }
     if (await hasExternalPayments(tx, current)) {
       throw new ServiceError(
@@ -3064,6 +3167,8 @@ export async function voidInvoice(ctx: ServiceContext, id: string) {
     // Reverse the GL entry.
     if (current.postedEntryId) {
       await voidJournalEntry(tx, current.postedEntryId);
+    } else if (current.status !== 'draft') {
+      await assertClosedPeriodEdit(tx, { entryId: null, what: 'invoice', date: current.date });
     }
     // An open item brought in from QuickBooks: its conversion offset goes with it (openItemsOffset.ts).
     await voidOpenItemOffset(tx, { kind: 'invoice', memo: current.memo, total: current.total, date: current.date });

@@ -46,6 +46,8 @@
 import { systemAccountIdByCode } from './accountRoles';
 import { assertAccountantDatesOpen } from './accountantCopy/guard';
 import { averageAfter, takeAccountantCost } from './accountantCopy/inventoryCost';
+import { accountantKeptTaxRate } from './accountantCopy/keptTaxRates';
+import { assertClosedPeriodEdit, assertNotCondensed } from './postedEdit';
 import { cogsAccountForItem, fifoLayerValue, valueRemainderAfter } from './inventory';
 import { isCustomerRefundSourceAccount } from '@/lib/accountTypes';
 import { assertSalesTaxAllowed } from '@/lib/featureGate';
@@ -67,7 +69,7 @@ import {
 import { Money, allocate, toAmountString } from '@/lib/money';
 import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry } from '@/lib/services/posting';
 import { voidOpenItemOffset } from './openItemsOffset';
-import { markPaidAmount } from './invoices';
+import { keepStoredLineAccounts, markPaidAmount } from './invoices';
 import { assertPeriodOpen, recordClosingDateException, type PeriodCheck } from './fiscalPeriods';
 import { assertHomeCurrencyAccounts } from './currencies';
 import { effectiveHomeCurrency } from './multiCurrency';
@@ -283,7 +285,8 @@ async function prepareCreditMemo(ctx: ServiceContext, input: CreateCreditMemoInp
       .where(and(eq(taxRates.companyId, ctx.companyId), eq(taxRates.id, input.taxRateId)));
     if (!taxRow) throw notFound('Tax rate');
     // An edit keeps the rate the document was charged at (never today's rate on an old one).
-    taxRateDecimal = Money.of(keptTaxRate ?? taxRow.rate);
+    // Accountant's Copy import (G3-3) keeps the rate the accountant's file charged.
+    taxRateDecimal = Money.of(accountantKeptTaxRate() ?? keptTaxRate ?? taxRow.rate);
   }
   const taxRateValue = input.taxRateId ? taxRateDecimal.toFixed(6) : null;
 
@@ -1300,7 +1303,7 @@ async function restockCostsByItem(
  */
 async function reverseCreditMemoPostings(
   tx: ServiceContext,
-  memo: { id: string; postedEntryId: string | null },
+  memo: { id: string; date: Date; postedEntryId: string | null },
 ) {
   const lines = await tx.db
     .select()
@@ -1514,6 +1517,8 @@ async function reverseCreditMemoPostings(
   // Reverse the main credit memo entry.
   if (memo.postedEntryId) {
     await voidJournalEntry(tx, memo.postedEntryId);
+  } else {
+    await assertClosedPeriodEdit(tx, { entryId: null, what: 'credit memo', date: memo.date });
   }
 }
 
@@ -1542,6 +1547,7 @@ async function voidCreditMemoInTx(ctx: ServiceContext, id: string) {
   if (memo.status === 'void') {
     return memo; // idempotent
   }
+  await assertNotCondensed(ctx, memo.date, memo.postedEntryId, 'credit memo', 'void');
 
   // Block void if any of the credit has been refunded by check.
   if (Money.of(memo.refundedAmount).greaterThan(0)) {
@@ -1635,6 +1641,20 @@ export async function updateCreditMemo(
     .where(and(eq(creditMemos.companyId, ctx.companyId), eq(creditMemos.id, id)));
   if (!existing) throw notFound('Credit memo');
   if (existing.status === 'void') throw new ServiceError('CONFLICT', 'Cannot edit a voided credit memo.');
+  await assertNotCondensed(ctx, existing.date, existing.postedEntryId, 'credit memo', 'edit');
+  if (input.lines?.length) {
+    const storedLines = await ctx.db
+      .select({
+        itemId: creditMemoLines.itemId,
+        accountId: creditMemoLines.accountId,
+        description: creditMemoLines.description,
+        rate: creditMemoLines.rate,
+      })
+      .from(creditMemoLines)
+      .where(eq(creditMemoLines.creditMemoId, id))
+      .orderBy(asc(creditMemoLines.lineOrder));
+    input = { ...input, lines: keepStoredLineAccounts(input.lines, storedLines) };
+  }
   await assertSalesTaxAllowed(ctx, input, [existing.taxRateId]);
   // An edit that does not mention the class / job keeps the memo's (older clients, the
   // Accountant's Copy import).
@@ -1654,6 +1674,7 @@ export async function updateCreditMemo(
     if (!memo || memo.status === 'void') {
       throw new ServiceError('CONFLICT', 'Cannot edit a voided credit memo.');
     }
+    await assertNotCondensed(tx, memo.date, memo.postedEntryId, 'credit memo', 'edit');
     const used = Money.round2(Money.of(memo.total).minus(Money.of(memo.unapplied)));
     if (used.greaterThan(0)) {
       if (input.customerId !== memo.customerId) {

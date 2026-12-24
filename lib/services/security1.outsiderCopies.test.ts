@@ -104,9 +104,39 @@ async function clientCredentials() {
   };
 }
 
-function expectNoClientSecret(buffer: Buffer, what: string) {
-  for (const [name, s] of Object.entries(SECRETS)) {
-    expect(buffer.includes(Buffer.from(s)), `${what} carries ${name}`).toBe(false);
+const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+
+/**
+ * Collect the raw bytes plus every decompressed entry of a zip archive (recursing into any nested
+ * zips) so secret scans inspect uncompressed payloads rather than raw deflate streams.
+ */
+function collectArchiveBytes(buf: Buffer, depth = 0): Buffer[] {
+  const out: Buffer[] = [buf];
+  if (depth >= 5 || buf.length < 4 || !buf.subarray(0, 4).equals(ZIP_MAGIC)) return out;
+  const zip = new AdmZip(buf);
+  for (const entry of zip.getEntries()) {
+    if (entry.isDirectory) continue;
+    out.push(...collectArchiveBytes(entry.getData(), depth + 1));
+  }
+  return out;
+}
+
+function archiveContains(chunks: readonly Buffer[], needle: Buffer): boolean {
+  return chunks.some((chunk) => chunk.includes(needle));
+}
+
+function expectNoClientSecret(
+  buffer: Buffer,
+  what: string,
+  opts: { expectZip?: boolean; extra?: Record<string, string> } = {},
+) {
+  const { expectZip = true, extra = {} } = opts;
+  const chunks = collectArchiveBytes(buffer);
+  if (expectZip) {
+    expect(chunks.length, `${what} should contain decompressed zip entries`).toBeGreaterThan(1);
+  }
+  for (const [name, s] of Object.entries({ ...SECRETS, ...extra })) {
+    expect(archiveContains(chunks, Buffer.from(s)), `${what} carries ${name}`).toBe(false);
   }
 }
 
@@ -199,10 +229,13 @@ describe("the Accountant's Copy carries only what signing in to it needs", () =>
     // The closing date password stays (the accountant needs it to change a closed period).
     const settings = rows(transfer, 'companies')[0].settings as Record<string, unknown>;
     expect(typeof settings.closingDatePasswordHash).toBe('string');
-    // Nothing of it anywhere in the file (audit trail, transaction log included).
-    expectNoClientSecret(transfer, 'the transfer file');
-    expect(transfer.includes(Buffer.from(String(before.ai && (before.ai as Array<{ apiKeyEnc: string }>)[0].apiKeyEnc)))).toBe(false);
-    expect(transfer.includes(Buffer.from(String(before.mail)))).toBe(false);
+    // Nothing of it anywhere in the decompressed archive entries (audit trail, transaction log included).
+    expectNoClientSecret(transfer, 'the transfer file', {
+      extra: {
+        aiKeyEnc: String(before.ai && (before.ai as Array<{ apiKeyEnc: string }>)[0].apiKeyEnc),
+        mailPasswordEnc: String(before.mail),
+      },
+    });
   });
 
   it('opens on the accountant side (verified like any portable file), and the accountant signs in with the user name and password', async () => {
@@ -228,7 +261,9 @@ describe("the Accountant's Copy carries only what signing in to it needs", () =>
       ],
     });
     const changes = (await exportChangesFile(actx, { note: 'One adjustment.' })).buffer;
-    expectNoClientSecret(changes, 'the changes file');
+    // The .ibcx changes file is plain UTF-8 JSON (not a zip archive).
+    expect(() => JSON.parse(changes.toString('utf8'))).not.toThrow();
+    expectNoClientSecret(changes, 'the changes file', { expectZip: false });
     await importChangesFile(ctx, changes);
     const imported = await db
       .select()
@@ -258,5 +293,7 @@ describe("the owner's own portable file is unchanged", () => {
     expect(rows(own, 'user_sessions').length).toBeGreaterThan(0);
     expect(rows(own, 'password_history')).toHaveLength(1);
     expect(rows(own, 'file_secrets')).toHaveLength(1);
+    // Positive control: the decompressed scan really catches a client secret when present in a zip.
+    expect(archiveContains(collectArchiveBytes(own), Buffer.from(SECRETS.totp))).toBe(true);
   });
 });

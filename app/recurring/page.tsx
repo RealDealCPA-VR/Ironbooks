@@ -65,8 +65,9 @@ interface RecurringTemplate {
   docType: DocType;
   frequency: Frequency;
   nextRunDate: string | null;
+  anchorDay?: number | null;
   isActive: boolean;
-  template: Record<string, unknown> & { __options?: { autoEnter?: boolean } };
+  template: Record<string, unknown> & { __options?: { autoEnter?: boolean; skippedDates?: string[] } };
   createdAt: string;
   mode?: Mode;
   groupName?: string | null;
@@ -75,6 +76,101 @@ interface RecurringTemplate {
   lastRunAt?: string | null;
   /** Why the last automatic entry failed (cleared when an entry succeeds). */
   lastError?: string | null;
+}
+
+interface SkippedOccurrence {
+  templateId: string;
+  templateName: string;
+  docType: DocType;
+  dates: string[];
+}
+
+function skippedDatesOf(tpl: RecurringTemplate): string[] {
+  const list = tpl.template?.__options?.skippedDates;
+  if (!Array.isArray(list)) return [];
+  return list.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+}
+
+function formatSkippedList(dates: string[]): string {
+  const shown = dates.slice(0, 4).map((d) => formatDate(d));
+  return dates.length > 4 ? `${shown.join(', ')}, and ${dates.length - 4} more` : shown.join(', ');
+}
+
+function lastDayOfUtcMonth(y: number, m: number): number {
+  return new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+}
+
+function advanceScheduleIso(iso: string, frequency: Frequency, anchorDay?: number | null): string | null {
+  if (frequency === 'never') return null;
+  const d = new Date(`${iso}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  const addMonths = (months: number) => {
+    const day = d.getUTCDate();
+    const keep =
+      anchorDay != null &&
+      Number.isInteger(anchorDay) &&
+      anchorDay >= 1 &&
+      anchorDay <= 31 &&
+      Math.min(anchorDay, lastDayOfUtcMonth(d.getUTCFullYear(), d.getUTCMonth())) === day
+        ? anchorDay
+        : day;
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + months);
+    d.setUTCDate(Math.min(keep, lastDayOfUtcMonth(d.getUTCFullYear(), d.getUTCMonth())));
+    return d.toISOString().slice(0, 10);
+  };
+  switch (frequency) {
+    case 'daily':
+      d.setUTCDate(d.getUTCDate() + 1);
+      return d.toISOString().slice(0, 10);
+    case 'weekly':
+      d.setUTCDate(d.getUTCDate() + 7);
+      return d.toISOString().slice(0, 10);
+    case 'biweekly':
+      d.setUTCDate(d.getUTCDate() + 14);
+      return d.toISOString().slice(0, 10);
+    case 'every_four_weeks':
+      d.setUTCDate(d.getUTCDate() + 28);
+      return d.toISOString().slice(0, 10);
+    case 'semimonthly': {
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth();
+      const day = d.getUTCDate();
+      if (day <= 15) return new Date(Date.UTC(y, m, Math.min(day + 15, lastDayOfUtcMonth(y, m)))).toISOString().slice(0, 10);
+      const valid = anchorDay != null && Number.isInteger(anchorDay) && anchorDay >= 1 && anchorDay <= 15 ? anchorDay : null;
+      const derived = day === lastDayOfUtcMonth(y, m) && day < 30 ? 15 : Math.min(day - 15, 15);
+      return new Date(Date.UTC(y, m + 1, valid ?? derived)).toISOString().slice(0, 10);
+    }
+    case 'monthly':
+      return addMonths(1);
+    case 'bimonthly':
+      return addMonths(2);
+    case 'quarterly':
+      return addMonths(3);
+    case 'semiannually':
+      return addMonths(6);
+    case 'yearly':
+      return addMonths(12);
+  }
+}
+
+/** Mirror the server's recordRun advance so the Enter Now dialog accurately states any skipped overdue dates. */
+function previewEnterNowSchedule(tpl: RecurringTemplate): { nextDate: string | null; skipped: string[] } {
+  if (tpl.frequency === 'never') return { nextDate: null, skipped: [] };
+  const today = todayISO();
+  const fromIso = tpl.nextRunDate ? String(tpl.nextRunDate).slice(0, 10) : enterNowDateIso(tpl);
+  const remainingAfter = tpl.remaining === null || tpl.remaining === undefined ? null : Math.max(0, tpl.remaining - 1);
+  let next = advanceScheduleIso(fromIso, tpl.frequency, tpl.anchorDay);
+  const skipped: string[] = [];
+  let guard = 0;
+  while (next && next < today && guard < 500) {
+    if (remainingAfter !== 0 && (remainingAfter === null || skipped.length < remainingAfter)) {
+      skipped.push(next);
+    }
+    next = advanceScheduleIso(next, tpl.frequency, tpl.anchorDay);
+    guard++;
+  }
+  return { nextDate: next, skipped };
 }
 
 /**
@@ -925,9 +1021,11 @@ export default function RecurringPage() {
   const [deleteTarget, setDeleteTarget] = useState<RecurringTemplate | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [groupRunning, setGroupRunning] = useState<string | null>(null);
+  const [missedBusy, setMissedBusy] = useState<string | null>(null);
   const groups = Array.from(
     new Set(templates.map((t) => t.groupName).filter((g): g is string => !!g)),
   ).sort();
+  const templatesWithSkipped = templates.filter((t) => t.isActive && skippedDatesOf(t).length > 0);
 
   // ---------------------------------------------------------------------------
   // Data fetching
@@ -957,6 +1055,16 @@ export default function RecurringPage() {
   // Run due now (all)
   // ---------------------------------------------------------------------------
 
+  function notifySkipped(list?: SkippedOccurrence[]) {
+    for (const s of list ?? []) {
+      if (!s.dates?.length) continue;
+      toast(
+        `"${s.templateName}" skipped ${s.dates.length} missed ${s.dates.length === 1 ? 'date' : 'dates'} (${formatSkippedList(s.dates)}) — enter them from the list below if needed.`,
+        'info',
+      );
+    }
+  }
+
   async function handleRunDue() {
     setRunning(true);
     try {
@@ -964,12 +1072,14 @@ export default function RecurringPage() {
         generated: GeneratedDoc[];
         reminders?: TemplateReminder[];
         failed?: { templateName: string; error: string }[];
+        skippedDates?: SkippedOccurrence[];
       }>('/api/recurring/run', { asOf: todayISO() }); // today on this computer's calendar
       const count = result.generated.length;
       const reminders = result.reminders?.length ?? 0;
       for (const f of result.failed ?? []) {
         toast(`"${f.templateName}" could not be entered: ${f.error}`, 'danger');
       }
+      notifySkipped(result.skippedDates);
       const parts: string[] = [
         count === 0
           ? 'No auto-post templates were due.'
@@ -997,15 +1107,81 @@ export default function RecurringPage() {
     if (!runNowTarget) return;
     setRunNowLoading(true);
     try {
-      // No date: the server dates it from the row as it is then (an overlapping run may have moved it).
-      await api.post('/api/recurring/run', { id: runNowTarget.id });
+      // Send the nextRunDate shown on screen so the server refuses with CONFLICT if another run
+      // or user already entered this occurrence.
+      const expectedNextRunDate = runNowTarget.nextRunDate ? String(runNowTarget.nextRunDate).slice(0, 10) : null;
+      const result = await api.post<{
+        generated: GeneratedDoc[];
+        skippedDates?: SkippedOccurrence[];
+      }>('/api/recurring/run', { id: runNowTarget.id, expectedNextRunDate });
       toast(`Generated 1 ${docNoun(runNowTarget.docType)} from "${runNowTarget.name}"`, 'success');
+      notifySkipped(result.skippedDates);
       setRunNowTarget(null);
       await fetchTemplates();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Run failed', 'danger');
+      if (err instanceof ApiError && err.status === 409) {
+        setRunNowTarget(null);
+        await fetchTemplates();
+      }
     } finally {
       setRunNowLoading(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Enter or dismiss missed overdue dates
+  // ---------------------------------------------------------------------------
+
+  async function handleEnterMissed(tpl: RecurringTemplate, missedDate: string) {
+    const key = `${tpl.id}:${missedDate}`;
+    setMissedBusy(key);
+    try {
+      await api.post('/api/recurring/run', { id: tpl.id, date: missedDate, enterMissedDate: true });
+      toast(`Entered missed ${docNoun(tpl.docType)} for "${tpl.name}" (${formatDate(missedDate)})`, 'success');
+      await fetchTemplates();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to enter missed date', 'danger');
+      if (err instanceof ApiError && err.status === 409) await fetchTemplates();
+    } finally {
+      setMissedBusy(null);
+    }
+  }
+
+  async function handleEnterAllMissed(tpl: RecurringTemplate) {
+    const dates = skippedDatesOf(tpl);
+    if (!dates.length) return;
+    const key = `${tpl.id}:all`;
+    setMissedBusy(key);
+    let entered = 0;
+    try {
+      for (const missedDate of dates) {
+        await api.post('/api/recurring/run', { id: tpl.id, date: missedDate, enterMissedDate: true });
+        entered++;
+      }
+      toast(`Entered ${entered} missed ${docNoun(tpl.docType)}${entered === 1 ? '' : 's'} for "${tpl.name}"`, 'success');
+    } catch (err) {
+      if (entered > 0) {
+        toast(`Entered ${entered} missed occurrence${entered === 1 ? '' : 's'} before stopping.`, 'info');
+      }
+      toast(err instanceof ApiError ? err.message : 'Failed to enter missed dates', 'danger');
+    } finally {
+      setMissedBusy(null);
+      await fetchTemplates();
+    }
+  }
+
+  async function handleDismissMissed(tpl: RecurringTemplate) {
+    const key = `${tpl.id}:dismiss`;
+    setMissedBusy(key);
+    try {
+      await api.patch(`/api/recurring/${tpl.id}`, { clearSkippedDates: true });
+      toast(`Dismissed missed dates for "${tpl.name}"`, 'info');
+      await fetchTemplates();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Failed to dismiss missed dates', 'danger');
+    } finally {
+      setMissedBusy(null);
     }
   }
 
@@ -1109,15 +1285,24 @@ export default function RecurringPage() {
   async function handleRunGroup(group: string) {
     setGroupRunning(group);
     try {
-      const result = await api.post<{ generated: GeneratedDoc[]; failed?: { templateName: string; error: string }[] }>(
-        '/api/recurring/run',
-        { group },
-      );
+      const expectedNextRunDates: Record<string, string | null> = {};
+      for (const t of templates) {
+        if (t.groupName === group && t.isActive && t.remaining !== 0) {
+          expectedNextRunDates[t.id] = t.nextRunDate ? String(t.nextRunDate).slice(0, 10) : null;
+        }
+      }
+      const result = await api.post<{
+        generated: GeneratedDoc[];
+        failed?: { templateName: string; error: string }[];
+        skippedDates?: SkippedOccurrence[];
+      }>('/api/recurring/run', { group, expectedNextRunDates });
       toast(`Entered ${result.generated.length} transaction(s) from group "${group}"`, 'success');
       for (const f of result.failed ?? []) toast(`"${f.templateName}" could not be entered: ${f.error}`, 'danger');
+      notifySkipped(result.skippedDates);
       await fetchTemplates();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Failed to enter the group', 'danger');
+      if (err instanceof ApiError && err.status === 409) await fetchTemplates();
     } finally {
       setGroupRunning(null);
     }
@@ -1158,6 +1343,18 @@ export default function RecurringPage() {
         Ctrl+M), or build one here. Each entry posts through the normal form, so the books always stay in
         balance.
       </p>
+
+      {templatesWithSkipped.length > 0 && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-navy"
+        >
+          <strong className="font-semibold">Missed overdue occurrences were skipped</strong> on{' '}
+          {templatesWithSkipped.length} memorized transaction
+          {templatesWithSkipped.length === 1 ? '' : 's'} when the schedule jumped ahead to today. Review
+          and enter any missed dates below, or dismiss them if you do not want them posted.
+        </div>
+      )}
 
       {groups.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -1242,6 +1439,52 @@ export default function RecurringPage() {
                           Could not be entered: {tpl.lastError}
                         </div>
                       )}
+                      {(() => {
+                        const skipped = skippedDatesOf(tpl);
+                        if (!skipped.length || !tpl.isActive) return null;
+                        return (
+                          <div className="mt-1.5 rounded border border-amber-300 bg-amber-50/80 px-2 py-1.5 text-xs text-navy">
+                            <div className="font-medium text-amber-900">
+                              {skipped.length} missed {skipped.length === 1 ? 'date' : 'dates'} skipped:
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {skipped.slice(0, 6).map((d) => (
+                                <button
+                                  key={d}
+                                  type="button"
+                                  disabled={missedBusy !== null}
+                                  onClick={() => handleEnterMissed(tpl, d)}
+                                  className="rounded bg-white px-1.5 py-0.5 text-[11px] font-medium text-navy border border-amber-300 hover:bg-amber-100 disabled:opacity-50"
+                                  title={`Enter missed ${docNoun(tpl.docType)} dated ${formatDate(d)}`}
+                                >
+                                  {missedBusy === `${tpl.id}:${d}` ? 'Entering…' : `Enter ${formatDate(d)}`}
+                                </button>
+                              ))}
+                              {skipped.length > 6 && (
+                                <span className="text-[11px] text-amber-900">+{skipped.length - 6} more</span>
+                              )}
+                              {skipped.length > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={missedBusy !== null}
+                                  onClick={() => handleEnterAllMissed(tpl)}
+                                  className="rounded bg-amber-600 px-1.5 py-0.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                                >
+                                  {missedBusy === `${tpl.id}:all` ? 'Entering…' : `Enter all (${skipped.length})`}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={missedBusy !== null}
+                                onClick={() => handleDismissMissed(tpl)}
+                                className="rounded px-1.5 py-0.5 text-[11px] text-navy/60 hover:text-navy hover:bg-amber-100 disabled:opacity-50"
+                              >
+                                {missedBusy === `${tpl.id}:dismiss` ? 'Dismissing…' : 'Dismiss'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </Td>
                     <Td>
                       <Badge tone={auto ? 'info' : mode === 'remind' ? 'warning' : 'neutral'}>
@@ -1411,17 +1654,38 @@ export default function RecurringPage() {
         open={!!runNowTarget}
         title="Enter Transaction Now"
         message={
-          <>
-            Generate one{' '}
-            <strong className="text-navy">
-              {docNoun(runNowTarget?.docType)}
-            </strong>{' '}
-            from template{' '}
-            <strong className="text-navy">&quot;{runNowTarget?.name}&quot;</strong>, dated{' '}
-            <strong className="text-navy">{runNowTarget ? formatDate(enterNowDateIso(runNowTarget)) : ''}</strong>?
-            The next date moves ahead one period
-            {runNowTarget ? ` (${FREQUENCY_LABEL[runNowTarget.frequency] ?? runNowTarget.frequency})` : ''}.
-          </>
+          runNowTarget ? (
+            (() => {
+              const preview = previewEnterNowSchedule(runNowTarget);
+              return (
+                <>
+                  Generate one{' '}
+                  <strong className="text-navy">{docNoun(runNowTarget.docType)}</strong> from template{' '}
+                  <strong className="text-navy">&quot;{runNowTarget.name}&quot;</strong>, dated{' '}
+                  <strong className="text-navy">{formatDate(enterNowDateIso(runNowTarget))}</strong>?{' '}
+                  {runNowTarget.frequency === 'never' ? (
+                    'This template has no schedule.'
+                  ) : preview.skipped.length > 0 ? (
+                    <>
+                      This template is overdue: the next date will jump ahead to{' '}
+                      <strong className="text-navy">
+                        {preview.nextDate ? formatDate(preview.nextDate) : 'none'}
+                      </strong>{' '}
+                      and {preview.skipped.length} missed{' '}
+                      {preview.skipped.length === 1 ? 'date' : 'dates'} (
+                      {formatSkippedList(preview.skipped)}) will be listed so you can enter{' '}
+                      {preview.skipped.length === 1 ? 'it' : 'them'} separately.
+                    </>
+                  ) : (
+                    <>
+                      The next date moves ahead one period (
+                      {FREQUENCY_LABEL[runNowTarget.frequency] ?? runNowTarget.frequency}).
+                    </>
+                  )}
+                </>
+              );
+            })()
+          ) : null
         }
         confirmLabel="Yes, Generate Now"
         loading={runNowLoading}

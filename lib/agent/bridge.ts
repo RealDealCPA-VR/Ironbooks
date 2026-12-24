@@ -227,6 +227,7 @@ import { classForInput, dryRunForInput, factsOf, withLedgerAccounts } from './fa
 import { allowedFolder, overlapsAppData, readStagedFile, stageAnswerFile } from './files';
 import { applySecrets, guardInput, maskAccountsInText, plainIsoTime, redactAnswer } from './guards';
 import { loadRouteHandler, operationById, operationForPath, type RouteHandler, type RouteParams } from './operations/registry';
+import { describeSchemas } from './operations/schemas';
 import type { EffectKind, EffectPreview, Operation, RecordDiff, RequestFacts, RiskClass, SecretKind, WarningPreview } from './operations/types';
 import { requestBaseClass } from './policy';
 import { markRecipientsNotOnFile } from './recipientsOnFile';
@@ -3110,15 +3111,325 @@ interface Collected {
   preview: OperationPreview;
   /** What the run moves in the ledger (facts). */
   ledger: LedgerTotals;
+  /** Entity ids and dates observed on the existing target record and touched ledger entries. */
+  observed: ObservedTargetFacts;
   stalenessKey: string;
 }
 
-/** What the run read before the handler ran, in its transaction (versionsOf, draftsBefore). */
+/** Entity ids and dates observed from the database before/during the run (J1a-1 / J1a-2). */
+interface ObservedTargetFacts {
+  entityIds: string[] | null;
+  dates: string[] | null;
+}
+
+interface TargetTableSpec {
+  table: string;
+  entityCols: readonly string[];
+  dateCols: readonly string[];
+  lineTable?: string;
+  lineFk?: string;
+  lineEntityCols?: readonly string[];
+}
+
+const SALES_FORM_SPECS: Readonly<Record<string, TargetTableSpec>> = {
+  invoice: { table: 'invoices', entityCols: ['customer_id', 'job_id'], dateCols: ['date'], lineTable: 'invoice_lines', lineFk: 'invoice_id', lineEntityCols: ['job_id'] },
+  estimate: { table: 'estimates', entityCols: ['customer_id', 'job_id'], dateCols: ['date'] },
+  sales_order: { table: 'sales_orders', entityCols: ['customer_id'], dateCols: ['date'] },
+  sales_receipt: { table: 'sales_receipts', entityCols: ['customer_id'], dateCols: ['date'], lineTable: 'sales_receipt_lines', lineFk: 'sales_receipt_id', lineEntityCols: ['job_id'] },
+  credit_memo: { table: 'credit_memos', entityCols: ['customer_id', 'job_id'], dateCols: ['date'], lineTable: 'credit_memo_lines', lineFk: 'credit_memo_id', lineEntityCols: ['job_id'] },
+};
+
+const ROUTE_TARGET_SPECS: ReadonlyArray<{ prefix: string; spec: TargetTableSpec }> = [
+  { prefix: '/api/invoices/statement-charges/[id]', spec: SALES_FORM_SPECS.invoice },
+  { prefix: '/api/invoices/[id]', spec: SALES_FORM_SPECS.invoice },
+  { prefix: '/api/estimates/[id]', spec: SALES_FORM_SPECS.estimate },
+  { prefix: '/api/sales-orders/[id]', spec: SALES_FORM_SPECS.sales_order },
+  { prefix: '/api/sales-receipts/[id]', spec: SALES_FORM_SPECS.sales_receipt },
+  { prefix: '/api/credit-memos/[id]', spec: SALES_FORM_SPECS.credit_memo },
+  { prefix: '/api/payments/[id]', spec: { table: 'payments_received', entityCols: ['customer_id'], dateCols: ['date'] } },
+  { prefix: '/api/bills/[id]', spec: { table: 'bills', entityCols: ['vendor_id'], dateCols: ['date'], lineTable: 'bill_lines', lineFk: 'bill_id', lineEntityCols: ['customer_id', 'job_id'] } },
+  { prefix: '/api/bill-payments/[id]', spec: { table: 'bill_payments', entityCols: ['vendor_id'], dateCols: ['date'] } },
+  {
+    prefix: '/api/purchase-orders/[id]',
+    spec: {
+      table: 'purchase_orders',
+      entityCols: ['vendor_id', 'ship_to_customer_id'],
+      dateCols: ['date'],
+      lineTable: 'purchase_order_lines',
+      lineFk: 'purchase_order_id',
+      lineEntityCols: ['customer_id', 'job_id'],
+    },
+  },
+  {
+    prefix: '/api/vendor-credits/[id]',
+    spec: {
+      table: 'vendor_credits',
+      entityCols: ['vendor_id'],
+      dateCols: ['date'],
+      lineTable: 'vendor_credit_lines',
+      lineFk: 'vendor_credit_id',
+      lineEntityCols: ['customer_id', 'job_id'],
+    },
+  },
+  { prefix: '/api/item-receipts/[id]', spec: { table: 'item_receipts', entityCols: ['vendor_id'], dateCols: ['date'] } },
+  {
+    prefix: '/api/expenses/[id]',
+    spec: {
+      table: 'expenses',
+      entityCols: ['vendor_id', 'other_name_id'],
+      dateCols: ['date'],
+      lineTable: 'expense_lines',
+      lineFk: 'expense_id',
+      lineEntityCols: ['customer_id', 'job_id'],
+    },
+  },
+  { prefix: '/api/deposits/[id]', spec: { table: 'deposits', entityCols: [], dateCols: ['date'], lineTable: 'deposit_lines', lineFk: 'deposit_id', lineEntityCols: ['entity_id'] } },
+  { prefix: '/api/transfers/[id]', spec: { table: 'transfers', entityCols: [], dateCols: ['date'] } },
+  {
+    prefix: '/api/journal-entries/[id]',
+    spec: { table: 'journal_entries', entityCols: [], dateCols: ['date'], lineTable: 'journal_entry_lines', lineFk: 'journal_entry_id', lineEntityCols: ['entity_id'] },
+  },
+  { prefix: '/api/paychecks/[id]', spec: { table: 'paychecks', entityCols: ['employee_id'], dateCols: ['pay_date'] } },
+  { prefix: '/api/expense-reports/[id]', spec: { table: 'expense_reports', entityCols: ['employee_id'], dateCols: [] } },
+  { prefix: '/api/time-entries/[id]', spec: { table: 'time_entries', entityCols: ['employee_id', 'vendor_id', 'other_name_id', 'customer_id', 'job_id'], dateCols: ['date'] } },
+  { prefix: '/api/mileage/[id]', spec: { table: 'mileage_logs', entityCols: ['employee_id', 'customer_id', 'job_id'], dateCols: ['date'] } },
+  { prefix: '/api/loans/[id]', spec: { table: 'loans', entityCols: ['lender_vendor_id'], dateCols: [] } },
+  { prefix: '/api/jobs/[id]', spec: { table: 'jobs', entityCols: ['customer_id'], dateCols: [] } },
+  { prefix: '/api/notes/[id]', spec: { table: 'entity_notes', entityCols: ['entity_id'], dateCols: [] } },
+];
+
+function targetSpecFor(operation: Pick<Operation, 'route'>, params: RouteParams): TargetTableSpec | null {
+  const route = operation.route;
+  if (route.startsWith('/api/sales-forms/[kind]/[id]')) {
+    const kind = typeof params.kind === 'string' ? params.kind : '';
+    return Object.hasOwn(SALES_FORM_SPECS, kind) ? SALES_FORM_SPECS[kind] : null;
+  }
+  for (const entry of ROUTE_TARGET_SPECS) {
+    if (route === entry.prefix || route.startsWith(`${entry.prefix}/`)) return entry.spec;
+  }
+  return null;
+}
+
+function isoDayValue(v: unknown): string | null {
+  if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.toISOString().slice(0, 10) : null;
+  if (typeof v !== 'string') return null;
+  const m = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(v.trim());
+  return m ? m[1] : null;
+}
+
+/**
+ * Look up the existing target record's prior entity ids (customer, vendor, employee, job, etc.)
+ * and date before the handler mutates it (J1a-1 / J1a-2). Scoped to `companyId`, and only
+ * queries child lines when the parent row belongs to this company.
+ */
+async function priorTargetFacts(db: DB, companyId: string, operation: Operation, params: RouteParams): Promise<{ targetId: string | null; entityIds: string[]; dates: string[] }> {
+  const rawId = typeof params.id === 'string' ? params.id.trim() : '';
+  const targetId = UUID.test(rawId) ? rawId.toLowerCase() : null;
+  if (!targetId) return { targetId: null, entityIds: [], dates: [] };
+  const spec = targetSpecFor(operation, params);
+  if (!spec) return { targetId, entityIds: [], dates: [] };
+
+  const entityIds = new Set<string>();
+  const dates = new Set<string>();
+  const cols = [...spec.entityCols, ...spec.dateCols];
+  const selectCols = cols.length ? cols.map((c) => `"${c}"::text AS "${c}"`).join(', ') : 'id::text AS id';
+  const parent = (await db.execute(
+    sql`SELECT ${sql.raw(selectCols)} FROM ${sql.raw(`"${spec.table}"`)} WHERE id = ${targetId}::uuid AND company_id = ${companyId}`,
+  )) as unknown as { rows: Array<Record<string, string | null>> };
+  const row = parent.rows[0];
+  if (!row) return { targetId, entityIds: [], dates: [] };
+  for (const c of spec.entityCols) {
+    const v = row[c]?.trim();
+    if (v) entityIds.add(v);
+  }
+  for (const c of spec.dateCols) {
+    const d = isoDayValue(row[c]);
+    if (d) dates.add(d);
+  }
+  if (spec.lineTable && spec.lineFk && spec.lineEntityCols?.length) {
+    const lineCols = spec.lineEntityCols.map((c) => `"${c}"::text AS "${c}"`).join(', ');
+    const child = (await db.execute(
+      sql`SELECT ${sql.raw(lineCols)} FROM ${sql.raw(`"${spec.lineTable}"`)} WHERE ${sql.raw(`"${spec.lineFk}"`)} = ${targetId}::uuid`,
+    )) as unknown as { rows: Array<Record<string, string | null>> };
+    for (const lr of child.rows) {
+      for (const c of spec.lineEntityCols) {
+        const v = lr[c]?.trim();
+        if (v) entityIds.add(v);
+      }
+    }
+  }
+  return { targetId, entityIds: [...entityIds], dates: [...dates] };
+}
+
+/** Top-level object keys allowed by a JSON Schema; null when open or unknown. */
+function schemaTopKeys(schema: unknown): Set<string> | null {
+  if (!isObject(schema)) return null;
+  const out = new Set<string>();
+  const walk = (node: unknown): boolean => {
+    if (!isObject(node)) return false;
+    if (node.additionalProperties === true || isObject(node.additionalProperties)) return false;
+    let structured = false;
+    if (isObject(node.properties)) {
+      structured = true;
+      for (const k of Object.keys(node.properties)) out.add(k);
+    }
+    for (const comb of ['anyOf', 'oneOf', 'allOf'] as const) {
+      if (Array.isArray(node[comb]) && node[comb].length > 0) {
+        structured = true;
+        for (const branch of node[comb]) {
+          if (!walk(branch)) return false;
+        }
+      }
+    }
+    return structured;
+  };
+  return walk(schema) && out.size > 0 ? out : null;
+}
+
+/**
+ * Top-level body keys consumed by an `[id]`-targeted operation, so unconsumed keys (such as a
+ * spoofed `customerId` on `POST /api/invoices/[id]/email`) are ignored by `factsOf` (J1a-2).
+ */
+async function allowedBodyKeysFor(operation: Operation): Promise<ReadonlySet<string> | null> {
+  if (operation.body === 'none') return null;
+  if (!operation.route.includes('[id]') && !operation.params.includes('id')) return null;
+  if (Array.isArray(operation.bodyFields) && operation.bodyFields.length > 0) return new Set(operation.bodyFields);
+  if (!operation.bodySchema) return null;
+  try {
+    const described = await describeSchemas(operation);
+    return schemaTopKeys(described.body);
+  } catch {
+    return null;
+  }
+}
+
+const AUDIT_ENTITY_KEYS: ReadonlySet<string> = new Set([
+  'customerId',
+  'customer_id',
+  'vendorId',
+  'vendor_id',
+  'employeeId',
+  'employee_id',
+  'entityId',
+  'entity_id',
+  'nameId',
+  'name_id',
+  'otherNameId',
+  'other_name_id',
+  'payeeId',
+  'payee_id',
+  'customerJobId',
+  'customer_job_id',
+  'jobId',
+  'job_id',
+  'shipToCustomerId',
+  'ship_to_customer_id',
+  'lenderVendorId',
+  'lender_vendor_id',
+  'preferredVendorId',
+  'preferred_vendor_id',
+]);
+
+const AUDIT_DATE_KEYS: readonly string[] = [
+  'date',
+  'txnDate',
+  'txn_date',
+  'entryDate',
+  'entry_date',
+  'paymentDate',
+  'payment_date',
+  'payDate',
+  'pay_date',
+  'depositDate',
+  'deposit_date',
+  'checkDate',
+  'check_date',
+  'openingBalanceDate',
+  'opening_balance_date',
+];
+
+/**
+ * Combine prior target-record facts with entity ids and dates observed in the transaction's made
+ * ledger lines, touched ledger entries, and the target record's own audit `old_values`.
+ */
+async function observedFactsOf(
+  ctx: ServiceContext,
+  before: Before,
+  made: readonly LedgerRow[],
+  touched: readonly TouchedEntry[],
+  audit: readonly AuditRow[],
+): Promise<ObservedTargetFacts> {
+  let entitiesUnknown = touched.some((t) => t.accountsUnknown);
+  const entityIds = new Set<string>(before.priorEntityIds);
+  const dates = new Set<string>(before.priorDates);
+
+  for (const r of made) {
+    if (typeof r.entity_id === 'string' && r.entity_id.trim()) entityIds.add(r.entity_id.trim());
+    const d = isoDayValue(r.date);
+    if (d) dates.add(d);
+  }
+
+  const liveTouched = touched.filter((t) => t.status !== 'deleted').map((t) => t.id.toLowerCase()).filter((id) => UUID.test(id));
+  if (liveTouched.length) {
+    const list = sql.raw(`ARRAY[${liveTouched.map((id) => `'${id}'`).join(',')}]::uuid[]`);
+    const res = (await ctx.db.execute(sql`
+      SELECT DISTINCT l.entity_id::text AS entity_id FROM journal_entry_lines l
+       WHERE l.journal_entry_id = ANY(${list}) AND l.entity_id IS NOT NULL`)) as unknown as { rows: Array<{ entity_id: string }> };
+    for (const r of res.rows) if (r.entity_id?.trim()) entityIds.add(r.entity_id.trim());
+  }
+
+  for (const t of touched) {
+    if (t.counted !== null || t.unknown || t.how !== 'changed') {
+      const d = isoDayValue(t.date);
+      if (d) dates.add(d);
+    }
+    if (t.status !== 'deleted') continue;
+    const row = audit.filter((r) => r.entity_type === 'journal_entry' && r.action === 'delete' && r.entity_id.toLowerCase() === t.id.toLowerCase()).pop();
+    const old = row && isObject(row.old_values) ? row.old_values : {};
+    const inBooks = t.counted !== null || t.unknown;
+    if (!Array.isArray(old.lines)) {
+      if (inBooks) entitiesUnknown = true;
+      continue;
+    }
+    for (const l of old.lines) {
+      if (isObject(l) && typeof l.entityId === 'string' && l.entityId.trim()) entityIds.add(l.entityId.trim());
+    }
+  }
+
+  // Backstop for any `[id]` target record whose table is not in ROUTE_TARGET_SPECS: inspect its own
+  // pre-mutation audit `old_values` (never unrelated linked records like a paid invoice).
+  if (before.targetId) {
+    for (const r of audit) {
+      if (r.action === 'create' || r.entity_id.toLowerCase() !== before.targetId || !isObject(r.old_values)) continue;
+      for (const [k, v] of Object.entries(r.old_values)) {
+        if (AUDIT_ENTITY_KEYS.has(k) && typeof v === 'string' && v.trim()) entityIds.add(v.trim());
+      }
+      for (const k of AUDIT_DATE_KEYS) {
+        const d = isoDayValue(r.old_values[k]);
+        if (d) {
+          dates.add(d);
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    entityIds: entitiesUnknown ? null : [...entityIds],
+    dates: [...dates],
+  };
+}
+
+/** What the run read before the handler ran, in its transaction (versionsOf, draftsBefore, priorTargetFacts). */
 interface Before {
   /** The ids the input names: records that were there before the run (or nothing at all). */
   inputIds: readonly string[];
   named: readonly string[];
   drafts: ReadonlySet<string> | null;
+  /** The target record's id (when targeting `[id]`), plus its prior entity ids and dates. */
+  targetId: string | null;
+  priorEntityIds: readonly string[];
+  priorDates: readonly string[];
   /** The app's clock as the run starts (its today, with the clock at its end: todayOf). */
   startedAt: number;
   /** The company's time zone (Preferences > Company), for its today. */
@@ -3129,13 +3440,24 @@ interface Before {
   givenNumbers: ReadonlySet<string>;
 }
 
-async function readBefore(ctx: ServiceContext, companyId: string, input: OperationInput, timeZone: string | null): Promise<Before> {
+async function readBefore(
+  ctx: ServiceContext,
+  companyId: string,
+  operation: Operation,
+  params: RouteParams,
+  input: OperationInput,
+  timeZone: string | null,
+): Promise<Before> {
   const startedAt = Date.now();
   const inputIds = namedIds(input);
+  const prior = await priorTargetFacts(ctx.db, companyId, operation, params);
   return {
     inputIds,
     named: await versionsOf(ctx.db, companyId, inputIds),
     drafts: await draftsBefore(ctx.db, companyId),
+    targetId: prior.targetId,
+    priorEntityIds: prior.entityIds,
+    priorDates: prior.dates,
     startedAt,
     timeZone,
     givenDays: givenDaysOf(input),
@@ -3230,6 +3552,7 @@ async function collect(
     records.length > PREVIEW_ROW_LIMIT;
   return {
     ledger: ledgerTotals(lines, touched, editsExistingRecord(rows, made), await ledgerAccountsOf(ctx, lines, touched, rows)),
+    observed: await observedFactsOf(ctx, before, lines, touched, rows),
     stalenessKey: stalenessKeyOf({ operation, status, named, ledger: lines, audit: rows, effects, touched, made, taken, takenOnRecords, span, today, givenDays: before.givenDays }),
     preview: {
       ledger: { entries: [...madeShown, ...touchedShown], changes: ledger.changes.slice(0, PREVIEW_ROW_LIMIT) } satisfies ChangePreview,
@@ -3523,8 +3846,21 @@ function stoppedAtNetwork(raw: RawAnswer, operation: Operation, actor: BridgeAct
  *    posted entry touches an entry and moves none of it: "0.00". A touched entry whose total cannot
  *    be known keeps null (fail closed).
  */
-function factsFor(operation: Operation, input: OperationInput, closingDate: string | null, answer: unknown, ledger: LedgerTotals | null): RequestFacts {
-  const named = factsOf(operation, input, answer === undefined ? { closingDate } : { closingDate, answer });
+function factsFor(
+  operation: Operation,
+  input: OperationInput,
+  closingDate: string | null,
+  answer: unknown,
+  ledger: LedgerTotals | null,
+  allowedBodyKeys: ReadonlySet<string> | null = null,
+  observed: ObservedTargetFacts | null = null,
+): RequestFacts {
+  const named = factsOf(operation, input, {
+    closingDate,
+    ...(answer === undefined ? {} : { answer }),
+    ...(allowedBodyKeys ? { allowedBodyKeys } : {}),
+    ...(observed ? { observedEntityIds: observed.entityIds, observedDates: observed.dates } : {}),
+  });
   if (ledger === null) return named;
   // The accounts the run posts to, besides those the body and the answer name (an item line's).
   const facts = withLedgerAccounts(named, ledger.accountIds);
@@ -3679,14 +4015,17 @@ export const runOperation = (async (
   const scope = scopeOf(request);
   const sentFlags = Array.isArray(asked.confirm) ? asked.confirm : [];
 
+  const allowedBodyKeys = await allowedBodyKeysFor(operation);
+
   // A dry run of what cannot be rolled back is described, not run. (A read is simply read.) So is a
   // read the agent may see only once approved, whatever its dryRun says: its answer is the point.
   const answerFirst = !isRead && readsByMethod(operation);
   if (!isRead && mode === 'dry_run' && (dryRun !== 'transaction' || answerFirst)) {
     const effects: EffectPreview[] = operation.effects.map((kind) => ({ kind, summary: EFFECT_WORDS[kind], detail: { declared: true } }));
     const note = answerFirst ? NOT_TRIED.answer : dryRun === 'preview' ? NOT_TRIED.preview : NOT_TRIED.none;
+    const prior = await priorTargetFacts(db, base.companyId, operation, built.params);
     return {
-      ...blank(mode, factsOf(operation, asked, { closingDate: gates.closingDate })),
+      ...blank(mode, factsFor(operation, asked, gates.closingDate, undefined, null, allowedBodyKeys, { entityIds: prior.entityIds, dates: prior.dates })),
       preview: {
         ledger: null,
         records: [],
@@ -3702,7 +4041,8 @@ export const runOperation = (async (
   // 6. Run.
   const handler = await loadRouteHandler(operation);
   const limit = isReportRoute(operation.route) ? BRIDGE_REPORT_TIME_LIMIT_MS : BRIDGE_TIME_LIMIT_MS;
-  const facts = (answer: unknown, ledger: LedgerTotals | null) => factsFor(operation, asked, gates.closingDate, answer, ledger);
+  const facts = (answer: unknown, ledger: LedgerTotals | null, observed: ObservedTargetFacts | null = null) =>
+    factsFor(operation, asked, gates.closingDate, answer, ledger, allowedBodyKeys, observed);
   const timeout = () =>
     errorResult(mode, startFacts, {
       message:
@@ -3842,7 +4182,7 @@ export const runOperation = (async (
       try {
         await db.transaction(async (txRaw) => {
           const ctx = handlerContext(txRaw as unknown as DB, parts, false);
-          const before = await readBefore(ctx, base.companyId, asked, gates.timeZone);
+          const before = await readBefore(ctx, base.companyId, operation, built.params, asked, gates.timeZone);
           if (sentFlags.length) withheld = await withheldWarnings(txRaw as unknown as DB, d);
           if (d.expired) throw new TimedOut();
           const run = await collectRun('capture', ctx, false);
@@ -3851,7 +4191,7 @@ export const runOperation = (async (
           const done = await collect(ctx, operation, access, run.effects, before, run.value.status, withheld);
           const seen = interpret(run.value, operation, actor, sentFlags);
           throw new RolledBack({
-            ...blank(mode, facts(seen.answer, done.ledger)),
+            ...blank(mode, facts(seen.answer, done.ledger, done.observed)),
             httpStatus: run.value.status,
             outcome: seen.outcome,
             result: seen.result,
@@ -3941,7 +4281,7 @@ export const runOperation = (async (
       const kept = await db.transaction(async (txRaw) => {
         const ctx = handlerContext(txRaw as unknown as DB, parts, false);
         if (actor.approval?.grantId) await countGrantUse(ctx, actor.approval.grantId);
-        const before = await readBefore(ctx, base.companyId, asked, gates.timeZone);
+        const before = await readBefore(ctx, base.companyId, operation, built.params, asked, gates.timeZone);
         const run = await collectRun('defer', ctx, false);
         try {
           if (d.expired) throw new TimedOut();
@@ -3955,7 +4295,7 @@ export const runOperation = (async (
           }
           const file = await stage(seen.file);
           const result: BridgeResult = {
-            ...blank(mode, facts(seen.answer, done.ledger)),
+            ...blank(mode, facts(seen.answer, done.ledger, done.observed)),
             httpStatus: run.value.status,
             outcome: seen.outcome,
             result: seen.result,

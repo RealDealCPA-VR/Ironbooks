@@ -15,6 +15,7 @@ import { useRouter } from 'next/navigation';
 import { Receipt, X } from 'lucide-react';
 import { RECEIPT_MAX_BYTES } from '@/lib/receipts/files';
 import { readBankFileText } from '@/lib/bankFileClient';
+import { navigateGuarded } from '@/lib/shortcuts';
 
 export interface UploadedReceipt {
   id: string;
@@ -120,21 +121,50 @@ export default function ReceiptDropZone({ enabled }: { enabled: boolean }) {
       e.preventDefault();
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (!files.length) return;
-      // Web Connect bank files (.qbo/.ofx/.qfx/.qif) dropped anywhere open directly in Banking with preview.
-      const webConnect = files.find((f) => looksLikeWebConnectFile(f));
-      if (webConnect) {
+      // Web Connect bank files (.qbo/.ofx/.qfx/.qif) dropped anywhere open directly in Banking with
+      // preview (through navigateGuarded so unsaved work on the current form is never lost). Any
+      // non-bank files dropped in the same batch are still uploaded/reported as receipts.
+      const webConnectFiles = files.filter((f) => looksLikeWebConnectFile(f));
+      const otherFiles = files.filter((f) => !looksLikeWebConnectFile(f));
+      if (webConnectFiles.length > 0) {
+        const added: UploadedReceipt[] = [];
+        const failed: { name: string; error: string }[] = [];
+        if (otherFiles.length > 0) {
+          setBusy(true);
+          setResult(null);
+          try {
+            const uploaded = await uploadReceiptFiles(otherFiles);
+            added.push(...uploaded.added);
+            failed.push(...uploaded.failed);
+          } finally {
+            setBusy(false);
+          }
+        }
+        const primary = webConnectFiles[0];
+        for (const extra of webConnectFiles.slice(1)) {
+          failed.push({
+            name: extra.name,
+            error: `Only one bank file can be opened at a time (opened ${primary.name}). Drop this file on Banking next.`,
+          });
+        }
+        let wcReady = false;
         try {
-          const content = await readBankFileText(webConnect);
+          const content = await readBankFileText(primary);
           sessionStorage.setItem(
             WEB_CONNECT_DROP_KEY,
-            JSON.stringify({ filename: webConnect.name, content }),
+            JSON.stringify({ filename: primary.name, content }),
           );
-          router.push(`/banking?webconnect=${Date.now()}`);
-          return;
+          wcReady = true;
         } catch {
-          setResult({ added: [], failed: [{ name: webConnect.name, error: 'Could not read that bank file.' }] });
-          return;
+          failed.push({ name: primary.name, error: 'Could not read that bank file.' });
         }
+        if (added.length > 0 || failed.length > 0) {
+          setResult({ added, failed });
+        }
+        if (wcReady) {
+          navigateGuarded(`/banking?webconnect=${Date.now()}`, (href) => router.push(href));
+        }
+        return;
       }
       setBusy(true);
       setResult(null);

@@ -19,13 +19,18 @@ import { postJournalEntry } from './posting';
 import { trialBalance } from './reports';
 import { yearEndClose } from './fiscalClose';
 
-const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-fiscal-close');
+const TEST_ROOT = path.resolve(process.cwd(), '.bookkeeper-data', 'test-fiscal-close');
+const TEST_DIR = path.join(TEST_ROOT, 'data');
+let prevDataDir: string | undefined;
 let ctx: ServiceContext;
 let db: DB;
 const acct: Record<string, string> = {};
 
 describe('yearEndClose', () => {
   beforeAll(async () => {
+    prevDataDir = process.env.BKA_DATA_DIR;
+    process.env.BKA_DATA_DIR = TEST_DIR;
+    fs.rmSync(TEST_ROOT, { recursive: true, force: true });
     db = await getDb(TEST_DIR);
 
     const [u] = await db
@@ -123,7 +128,9 @@ describe('yearEndClose', () => {
 
   afterAll(async () => {
     await closeDb(TEST_DIR);
-    fs.rmSync(TEST_DIR, { recursive: true, force: true });
+    if (prevDataDir === undefined) delete process.env.BKA_DATA_DIR;
+    else process.env.BKA_DATA_DIR = prevDataDir;
+    fs.rmSync(TEST_ROOT, { recursive: true, force: true });
   });
 
   it('computes correct net income for fiscal year 2024', async () => {

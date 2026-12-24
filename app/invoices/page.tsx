@@ -204,6 +204,7 @@ interface InvoiceDetail extends Invoice {
   lines: Array<{
     id: string;
     itemId: string | null;
+    accountId?: string | null;
     description: string | null;
     quantity: string;
     rate: string;
@@ -237,6 +238,9 @@ interface LineRow {
   /** Find-as-you-type item field (datalist); itemId resolves on exact name match. */
   itemName: string;
   itemId: string | null;
+  /** The line's own income/offset account (billable costs, retainage, finance charges, imports):
+   *  round-tripped through an edit and cleared when the row's item changes (B1-1). */
+  accountId?: string | null;
   itemType: ItemType | null;
   unitOfMeasure: string | null;
   description: string;
@@ -647,6 +651,7 @@ function InvoiceModal({
         editing.lines.map((l) => ({
           itemName: l.itemName ?? (l.itemId ? (itemNameById.get(l.itemId) ?? '') : ''),
           itemId: l.itemId,
+          accountId: l.accountId ?? null,
           itemType: l.itemType,
           unitOfMeasure: l.unitOfMeasure,
           description: l.description ?? '',
@@ -933,10 +938,11 @@ function InvoiceModal({
     setLines((prev) => {
       const next = [...prev];
       const row = { ...next[idx], ...patch };
-      // A row switched to a different item no longer bills its estimate line.
+      // A row switched to a different item no longer bills its estimate line or keeps its prior account override.
       if ('itemId' in patch && patch.itemId !== next[idx].itemId) {
         row.estimateLineId = null;
         row.billableSource = null;
+        if (!('accountId' in patch)) row.accountId = null;
       }
       next[idx] = row;
       return next;
@@ -1347,6 +1353,7 @@ function InvoiceModal({
           // Convert the live %-of-preceding-lines amount into a flat negative rate.
           return {
             itemId: l.itemId,
+            ...(l.accountId ? { accountId: l.accountId } : {}),
             description: l.description || null,
             quantity: 1,
             rate: totals.amounts[idx].toFixed(2),
@@ -1360,6 +1367,7 @@ function InvoiceModal({
         }
         return {
           itemId: l.itemId,
+          ...(l.accountId ? { accountId: l.accountId } : {}),
           description: l.description || null,
           quantity: l.quantity,
           rate: l.rate,

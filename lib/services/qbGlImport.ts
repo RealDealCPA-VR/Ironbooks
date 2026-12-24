@@ -325,11 +325,12 @@ export async function loadExistingAccounts(ctx: ServiceContext): Promise<Existin
   return rows.map((r) => ({ ...r, type: String(r.type), subtype: String(r.subtype) }));
 }
 
-/** Comparable account name: lowercase words, no separators ('Payroll · Wages' = 'payroll wages'). */
+/** Comparable account name: lowercase Unicode words, no separators ('Payroll · Wages' = 'payroll wages', '現金' = '現金'). */
 function nameKey(s: string): string {
   return s
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^a-z0-9&]+/g, ' ')
+    .replace(/[^\p{L}\p{N}&]+/gu, ' ')
     .trim();
 }
 
@@ -361,7 +362,9 @@ function accountForms(number: string | undefined, name: string, fullName?: strin
 /** One name is the other with words added ('payroll' / 'payroll expenses'), never a stray letter. */
 function namesCompatible(a: Set<string>, b: Set<string>): boolean {
   for (const x of a) {
+    if (!x) continue;
     for (const y of b) {
+      if (!y) continue;
       if (x === y) return true;
       const [short, long] = x.length <= y.length ? [x, y] : [y, x];
       if (short.length >= 4 && (` ${long} `.includes(` ${short} `))) return true;
@@ -373,13 +376,15 @@ function namesCompatible(a: Set<string>, b: Set<string>): boolean {
 /**
  * A full 'Parent:Child' name in its comparable forms, parent by parent ('Payroll Wages' is not
  * 'Payroll:Wages'): as written, and with a number typed in front of a part left out
- * ('6000 Payroll:6010 Wages' = 'Payroll:Wages').
+ * ('6000 Payroll:6010 Wages' = 'Payroll:Wages'). Returns '' if any segment has no comparable
+ * characters, so empty keys never match '' === ''.
  */
 function fullNameKeys(segments: string[]): { written: string; stripped: string } {
   const parts = segments.map((s) => s.trim()).filter(Boolean);
+  const joinNonEmpty = (vals: string[]) => (vals.length > 0 && vals.every(Boolean) ? vals.join(':') : '');
   return {
-    written: parts.map(nameKey).join(':'),
-    stripped: parts.map((s) => nameKey(leadingNumber(s)?.name ?? s)).join(':'),
+    written: joinNonEmpty(parts.map(nameKey)),
+    stripped: joinNonEmpty(parts.map((s) => nameKey(leadingNumber(s)?.name ?? s))),
   };
 }
 
@@ -467,8 +472,10 @@ export function suggestMatch(
 
   const segments = (a.fullName || a.name).split(':');
   const glFull = fullNameKeys(segments);
-  let byFull = forms.filter((f) => f.full.written === glFull.written);
-  if (!byFull.length) byFull = forms.filter((f) => f.full.stripped === glFull.stripped);
+  let byFull = glFull.written ? forms.filter((f) => f.full.written !== '' && f.full.written === glFull.written) : [];
+  if (!byFull.length && glFull.stripped) {
+    byFull = forms.filter((f) => f.full.stripped !== '' && f.full.stripped === glFull.stripped);
+  }
   const byFullType = byFull.filter((f) => f.e.type === bkType);
   if (byFullType.length === 1) return hit(byFullType[0].e, 'same name and type');
   if (byFullType.length > 1) return null;
@@ -478,11 +485,13 @@ export function suggestMatch(
   // 'Parent:Child' name (a chart kept without sub-accounts) is not "under other parents".
   const leaf = accountForms(undefined, a.name).names;
   const selfFull = nameKey(a.fullName || a.name);
-  const sameLeafPeers = peers.filter(
-    (p) => nameKey(p.fullName || p.name) !== selfFull && [...accountForms(undefined, p.name).names].some((n) => leaf.has(n)),
-  );
-  const wholeName = (f: ChartForms) => glFull.written.includes(':') && f.names.has(selfFull);
-  const byName = forms.filter((f) => [...gl.names].some((n) => f.names.has(n)));
+  const sameLeafPeers = leaf.size
+    ? peers.filter(
+        (p) => nameKey(p.fullName || p.name) !== selfFull && [...accountForms(undefined, p.name).names].some((n) => leaf.has(n)),
+      )
+    : [];
+  const wholeName = (f: ChartForms) => Boolean(selfFull) && glFull.written.includes(':') && f.names.has(selfFull);
+  const byName = gl.names.size ? forms.filter((f) => [...gl.names].some((n) => f.names.has(n))) : [];
   const byNameType = byName.filter((f) => f.e.type === bkType);
   if (byNameType.length === 1 && (wholeName(byNameType[0]) || !sameLeafPeers.some((p) => p.bkType === bkType))) {
     return hit(byNameType[0].e, 'same name and type');

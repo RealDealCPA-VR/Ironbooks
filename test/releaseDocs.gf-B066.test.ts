@@ -57,11 +57,11 @@ describe('the documents that name the version', () => {
 
 describe('a release run with no code signing', () => {
   it('the workflow comments say it stops unless ALLOW_UNSIGNED_RELEASE is true', () => {
-    const header = yml.slice(yml.indexOf('# Code signing'), yml.indexOf('AZURE_TENANT_ID:'));
+    const header = yml.slice(yml.indexOf('# Code signing'), yml.indexOf('ALLOW_UNSIGNED_RELEASE:'));
     expect(header).toContain('ALLOW_UNSIGNED_RELEASE');
     expect(header).not.toMatch(/exactly as before, unsigned/);
-    // The comment over the build step that also runs when nothing signs.
-    const build = yml.indexOf('- name: Build & publish');
+    // The comment over the unsigned package/publish step.
+    const build = yml.indexOf('- name: Package & publish NSIS installer + portable + latest.yml (unsigned)');
     const comment = yml.slice(yml.lastIndexOf('# ---', build), build);
     expect(comment).toContain('ALLOW_UNSIGNED_RELEASE');
   });

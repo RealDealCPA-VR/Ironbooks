@@ -185,6 +185,7 @@ interface SalesReceiptDetail extends SalesReceipt {
   reconciled?: { isReconciled: true; statementDate: string; glAccountName: string; reconciledAmount: string } | null;
   lines: Array<{
     itemId: string | null;
+    accountId?: string | null;
     description: string | null;
     quantity: string;
     rate: string;
@@ -204,6 +205,8 @@ interface SalesReceiptDetail extends SalesReceipt {
 
 interface LineRow {
   itemId: string;
+  /** The line's own income/offset account: round-tripped through an edit and cleared when itemId changes (B1-1). */
+  accountId?: string | null;
   description: string;
   quantity: string;
   rate: string;
@@ -359,6 +362,7 @@ function NewReceiptModal({
       setLines(
         editing.lines.map((l) => ({
           itemId: l.itemId ?? '',
+          accountId: l.accountId ?? null,
           description: l.description ?? '',
           quantity: String(Number(l.quantity)),
           rate: String(Number(l.rate)),
@@ -485,7 +489,11 @@ function NewReceiptModal({
   function updateLine(idx: number, patch: Partial<LineRow>) {
     setLines((prev) => {
       const next = [...prev];
-      next[idx] = { ...next[idx], ...patch };
+      const row = { ...next[idx], ...patch };
+      if ('itemId' in patch && patch.itemId !== next[idx].itemId && !('accountId' in patch)) {
+        row.accountId = null;
+      }
+      next[idx] = row;
       return next;
     });
   }
@@ -519,9 +527,11 @@ function NewReceiptModal({
     const code = item ? itemLineTaxCode(item, taxCodes) : null;
     setLines((prev) => {
       const next = [...prev];
+      const changedItem = itemId !== next[idx].itemId;
       next[idx] = {
         ...next[idx],
         itemId,
+        ...(changedItem ? { accountId: null } : {}),
         description: next[idx].description || item?.name || '',
         rate: item?.salesPrice ?? next[idx].rate,
         quantity: next[idx].quantity || '1',
@@ -625,6 +635,7 @@ function NewReceiptModal({
       customerMessageId: customerMessagePayload(customerMessageId),
       lines: validLines.map((l) => ({
         itemId: l.itemId || null,
+        ...(l.accountId ? { accountId: l.accountId } : {}),
         description: l.description || null,
         // A Subtotal item has no quantity or price: the server works out its amount.
         ...(itemType(l.itemId) === 'subtotal' ? { quantity: '1', rate: '0' } : { quantity: l.quantity, rate: l.rate }),
@@ -711,6 +722,7 @@ function NewReceiptModal({
                 reference: null,
                 lines: p.lines.map((l) => ({
                   itemId: l.itemId,
+                  ...('accountId' in l && l.accountId ? { accountId: l.accountId } : {}),
                   description: l.description,
                   quantity: l.quantity,
                   rate: l.rate,

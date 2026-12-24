@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { ArrowRight, Landmark, ListChecks, Plus } from 'lucide-react';
 import {
   Button,
@@ -22,7 +23,7 @@ import {
   toast,
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
-import { formatCurrency } from '@/lib/money';
+import { Money, formatCurrency, toAmountString } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { HIDDEN_BALANCE_TITLE } from '@/lib/permissions/balances';
 import { StatementReview, type StatementExtract, type ReviewedStatement } from '@/components/StatementReview';
@@ -69,8 +70,18 @@ interface BankAccount {
   balance?: string | null;
   glAccountName: string;
   glAccountCode: string;
+  glAccountType?: string;
+  glAccountSubtype?: string | null;
+  currency?: string | null;
   /** prefsperms: no View Balance on Bank Accounts (lib/permissions/balances.ts). */
   balanceHidden?: boolean;
+}
+
+/** Format a Web Connect feed balance in the account's currency, negating liability/card balances so owed is positive. */
+function formatFeedBalance(raw: string, isLiability: boolean, currency?: string | null): string {
+  const v = Money.of(raw);
+  const display = isLiability && !v.isZero() ? v.negated() : v;
+  return formatCurrency(toAmountString(display), currency ?? undefined);
 }
 
 /** A line of the file the database refused (lib/services/import.ts ImportErrorRow). */
@@ -582,6 +593,56 @@ function desktopFileBridge(): DesktopBridge | undefined {
   return (window as unknown as { bookkeeper?: DesktopBridge }).bookkeeper;
 }
 
+/**
+ * Reacts to `?webconnectToken=` (Electron double-click) and `?webconnect=` (app-wide drag & drop)
+ * query changes even when the user is already on /banking. Wrapped in `<Suspense>` for Next 15.
+ */
+function PendingWebConnect({
+  onLoaded,
+}: {
+  onLoaded: (content: string, filename: string) => void;
+}) {
+  const params = useSearchParams();
+  const wcToken = params?.get('webconnectToken') ?? null;
+  const wcDrop = params?.get('webconnect') ?? null;
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
+
+  useEffect(() => {
+    if (wcToken) {
+      let active = true;
+      const bridge = desktopFileBridge();
+      if (bridge?.webConnect?.takePending) {
+        bridge.webConnect
+          .takePending(wcToken)
+          .then((res) => {
+            if (!active || !res) return;
+            if (res.error) toast(res.error, 'danger');
+            else if (res.content != null) onLoadedRef.current(res.content, res.filename);
+          })
+          .catch(() => {});
+      }
+      return () => {
+        active = false;
+      };
+    }
+    if (wcDrop) {
+      try {
+        const raw = sessionStorage.getItem(WEB_CONNECT_DROP_KEY);
+        if (raw) {
+          sessionStorage.removeItem(WEB_CONNECT_DROP_KEY);
+          const parsed = JSON.parse(raw) as { filename?: string; content?: string };
+          if (parsed?.content && parsed?.filename) onLoadedRef.current(parsed.content, parsed.filename);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [wcToken, wcDrop]);
+
+  return null;
+}
+
 /** OFX / QBO / QIF / CSV are text files; a statement (PDF or scan) and Excel are read on the server. */
 type ImportKind = 'ofx' | 'qbo' | 'qif' | 'csv' | 'statement' | 'xlsx';
 const BINARY_KINDS: ImportKind[] = ['statement', 'xlsx'];
@@ -988,7 +1049,7 @@ export default function BankingPage() {
     }
   }
 
-  function applyLoadedFile(content: string, filename: string) {
+  const applyLoadedFile = useCallback((content: string, filename: string) => {
     setImportContent(content);
     setImportFilename(filename);
     const inferred = fileTypeFromName(filename);
@@ -998,41 +1059,6 @@ export default function BankingPage() {
     autoMatchOnNextPreview.current = true;
     setImportSummary(null);
     toast(`Loaded: ${filename}`, 'info');
-  }
-
-  // Pick up Web Connect files dropped anywhere in the app (sessionStorage) or double-clicked in
-  // Explorer/Finder (Electron webConnect:takePending token).
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const wcToken = params.get('webconnectToken');
-    if (wcToken) {
-      const bridge = desktopFileBridge();
-      if (bridge?.webConnect?.takePending) {
-        bridge.webConnect
-          .takePending(wcToken)
-          .then((res) => {
-            if (!res) return;
-            if (res.error) toast(res.error, 'danger');
-            else if (res.content != null) applyLoadedFile(res.content, res.filename);
-          })
-          .catch(() => {});
-      }
-      return;
-    }
-    if (params.get('webconnect')) {
-      try {
-        const raw = sessionStorage.getItem(WEB_CONNECT_DROP_KEY);
-        if (raw) {
-          sessionStorage.removeItem(WEB_CONNECT_DROP_KEY);
-          const parsed = JSON.parse(raw) as { filename?: string; content?: string };
-          if (parsed?.content && parsed?.filename) applyLoadedFile(parsed.content, parsed.filename);
-        }
-      } catch {
-        // ignore storage errors
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Electron file picker (browser <input type=file> fallback below)
@@ -1140,6 +1166,9 @@ export default function BankingPage() {
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
+      <Suspense fallback={null}>
+        <PendingWebConnect onLoaded={applyLoadedFile} />
+      </Suspense>
       <PageHeader
         title="Banking"
         icon={Landmark}
@@ -1195,7 +1224,15 @@ export default function BankingPage() {
               </Tr>
             </thead>
             <tbody>
-              {bankAccounts.map((ba) => (
+              {bankAccounts.map((ba) => {
+                const gl = allAccounts.find((a) => a.id === ba.accountId);
+                const isLiability =
+                  ba.glAccountType === 'liability' ||
+                  ba.glAccountSubtype === 'credit_card' ||
+                  gl?.type === 'liability' ||
+                  gl?.subtype === 'credit_card';
+                const acctCurrency = ba.currency ?? gl?.currency ?? undefined;
+                return (
                 <Tr key={ba.id}>
                   <Td className="font-medium">{ba.bankName}</Td>
                   <Td className="font-mono text-sm">{ba.accountNumber || '—'}</Td>
@@ -1216,7 +1253,7 @@ export default function BankingPage() {
                     ) : ba.balance != null ? (
                       <span
                         title={
-                          multiCurrency && allAccounts.find((a) => a.id === ba.accountId)?.currency
+                          multiCurrency && acctCurrency
                             ? `In the home currency${homeCode ? ` (${homeCode})` : ''}, as on Registers`
                             : undefined
                         }
@@ -1232,7 +1269,7 @@ export default function BankingPage() {
                       <span className="text-navy/50" title={HIDDEN_BALANCE_TITLE}>Hidden</span>
                     ) : ba.lastFeedBalance != null ? (
                       <div>
-                        <span>{formatCurrency(ba.lastFeedBalance)}</span>
+                        <span>{formatFeedBalance(ba.lastFeedBalance, isLiability, acctCurrency)}</span>
                         {ba.lastFeedBalanceDate && (
                           <span className="block text-[11px] text-navy/50">
                             as of {formatDate(ba.lastFeedBalanceDate)}
@@ -1248,7 +1285,7 @@ export default function BankingPage() {
                     {ba.balanceHidden ? (
                       <span className="text-navy/50" title={HIDDEN_BALANCE_TITLE}>Hidden</span>
                     ) : ba.lastReconciledBalance != null ? (
-                      formatCurrency(ba.lastReconciledBalance)
+                      formatCurrency(ba.lastReconciledBalance, acctCurrency)
                     ) : (
                       '—'
                     )}
@@ -1257,7 +1294,7 @@ export default function BankingPage() {
                     <Td>
                       <Select
                         aria-label={`Currency of ${ba.bankName}`}
-                        value={allAccounts.find((a) => a.id === ba.accountId)?.currency ?? ''}
+                        value={gl?.currency ?? ''}
                         onChange={(e) => changeAccountCurrency(ba.accountId, e.target.value)}
                       >
                         <option value="">{homeCode ? `${homeCode} (home)` : 'Home currency'}</option>
@@ -1292,7 +1329,8 @@ export default function BankingPage() {
                     </span>
                   </Td>
                 </Tr>
-              ))}
+                );
+              })}
             </tbody>
           </Table>
         )}
@@ -1358,6 +1396,9 @@ export default function BankingPage() {
                   // card's purchases are negative): read the file again for this account.
                   setStatementExtract(null);
                   setStatementAccountId('');
+                  // Reset explicit statement selection so a multi-account Web Connect file re-matches
+                  // the newly chosen bank account instead of keeping the previous statement index.
+                  setOfxStatementIndex(undefined);
                 }}
                 required
               >
@@ -1426,6 +1467,12 @@ export default function BankingPage() {
 
               {ofxPreview && (() => {
                 const st = ofxPreview.statements[ofxPreview.selectedStatementIndex];
+                const selectedBa = bankAccounts.find((b) => b.id === importBankAccountId);
+                const previewCurrency =
+                  st?.currency ??
+                  selectedBa?.currency ??
+                  allAccounts.find((a) => a.id === selectedBa?.accountId)?.currency ??
+                  undefined;
                 return (
                   <>
                     {ofxPreview.statements.length > 1 && (
@@ -1434,7 +1481,16 @@ export default function BankingPage() {
                         <Select
                           id="ofx-statement-picker"
                           value={String(ofxPreview.selectedStatementIndex)}
-                          onChange={(e) => setOfxStatementIndex(Number(e.target.value))}
+                          onChange={(e) => {
+                            const idx = Number(e.target.value);
+                            setOfxStatementIndex(idx);
+                            const picked = ofxPreview.statements.find((s) => s.index === idx);
+                            if (picked?.suggestedBankAccountId && picked.suggestedBankAccountId !== importBankAccountId) {
+                              const matched = bankAccounts.find((b) => b.id === picked.suggestedBankAccountId);
+                              setImportBankAccountId(picked.suggestedBankAccountId);
+                              if (matched) toast(`Switched bank account to ${matched.bankName}.`, 'info');
+                            }
+                          }}
                         >
                           {ofxPreview.statements.map((s) => (
                             <option key={s.index} value={s.index}>
@@ -1468,7 +1524,7 @@ export default function BankingPage() {
                         <span className="block text-navy/50">Bank Ending Balance</span>
                         <span className="font-semibold font-mono text-navy">
                           {st?.ledgerBalance != null
-                            ? `${formatCurrency(st.ledgerBalance, st.currency ?? undefined)}${
+                            ? `${formatFeedBalance(st.ledgerBalance, st.kind === 'credit_card', previewCurrency)}${
                                 st.ledgerBalanceDate ? ` (${formatDate(st.ledgerBalanceDate)})` : ''
                               }`
                             : 'Not in file'}

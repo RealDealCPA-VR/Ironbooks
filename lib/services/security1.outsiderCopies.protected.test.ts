@@ -48,6 +48,23 @@ let companyId = '';
 let admin = '';
 const ctx = () => ({ db, companyId, userId: admin, role: 'owner' as const, access: fullAccess() });
 
+const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+
+function collectArchiveBytes(buf: Buffer, depth = 0): Buffer[] {
+  const out: Buffer[] = [buf];
+  if (depth >= 5 || buf.length < 4 || !buf.subarray(0, 4).equals(ZIP_MAGIC)) return out;
+  const zip = new AdmZip(buf);
+  for (const entry of zip.getEntries()) {
+    if (entry.isDirectory) continue;
+    out.push(...collectArchiveBytes(entry.getData(), depth + 1));
+  }
+  return out;
+}
+
+function archiveContains(chunks: readonly Buffer[], needle: Buffer): boolean {
+  return chunks.some((chunk) => chunk.includes(needle));
+}
+
 function rows(zipBuffer: Buffer, table: string): Array<Record<string, unknown>> {
   const text = new AdmZip(zipBuffer).getEntry(`data/${table}.jsonl`)?.getData().toString('utf8') ?? '';
   return text ? text.split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
@@ -109,10 +126,16 @@ describe("an Accountant's Copy of a protected company file", () => {
     expect(opened && fileCrypto.keyCheckOf(opened)).toBe(carried.keyCheck);
     expect(opened!.equals(realKey)).toBe(false);
     expect(rows(plain, 'file_protection')[0]).toMatchObject({ key_check: carried.keyCheck, previous_key_check: null });
-    // No challenge question or answer in the copy, nor the file key itself.
-    expect(plain.includes(Buffer.from('Name of your first pet'))).toBe(false);
-    expect(plain.includes(Buffer.from(realKey.toString('base64')))).toBe(false);
-    expect(plain.includes(Buffer.from(realKey.toString('hex')))).toBe(false);
+    // No challenge question or answer in any decompressed entry of the copy, nor the real file key.
+    const chunks = collectArchiveBytes(plain);
+    expect(chunks.length).toBeGreaterThan(1);
+    // Positive control: the decompressed scan really detects key material that IS in the copy.
+    expect(archiveContains(chunks, Buffer.from(carried.fileKey))).toBe(true);
+    expect(archiveContains(chunks, Buffer.from('Name of your first pet'))).toBe(false);
+    expect(archiveContains(chunks, Buffer.from(ANSWER))).toBe(false);
+    expect(archiveContains(chunks, Buffer.from(realKey.toString('base64')))).toBe(false);
+    expect(archiveContains(chunks, Buffer.from(realKey.toString('hex')))).toBe(false);
+    expect(archiveContains(chunks, realKey)).toBe(false);
 
     // It still opens on the accountant's side, protected with the copy's key and the same password.
     const target = path.join(ROOT, 'accountant', 'data');

@@ -529,11 +529,15 @@ describe('ledger invariants — adversarial QA', () => {
     expect(Money.eq(past.totalAssets, Money.add(past.totalLiabilities, past.totalEquity))).toBe(true);
     expect(Money.eq(past.retainedEarnings, '380.00')).toBe(true);
     expect(Money.eq(Money.add(past.priorYearsEarnings, past.currentYearNetIncome), past.retainedEarnings)).toBe(true);
+    const asOf2026 = await balanceSheet(ctx, new Date('2026-12-31T23:59:59Z'));
+    expect(asOf2026.balanced).toBe(true);
+    expect(Money.eq(Money.add(asOf2026.priorYearsEarnings, asOf2026.currentYearNetIncome), asOf2026.retainedEarnings)).toBe(true);
+    // As of 2026, the 2025 earnings are prior-years earnings (pinned so 2026 activity cannot shift
+    // into priorYearsEarnings once the calendar reaches 2027).
+    expect(Money.eq(asOf2026.priorYearsEarnings, '380.00')).toBe(true);
     const now = await balanceSheet(ctx);
     expect(now.balanced).toBe(true);
     expect(Money.eq(Money.add(now.priorYearsEarnings, now.currentYearNetIncome), now.retainedEarnings)).toBe(true);
-    // As of 2026, the 2025 earnings are prior-years earnings.
-    expect(Money.gte(now.priorYearsEarnings, '380.00')).toBe(true);
   });
 
   it('cash-basis balance sheet earnings agree with the cash-basis P&L (all A/R accounts, e.g. Retainage)', async () => {

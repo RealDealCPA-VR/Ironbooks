@@ -22,13 +22,111 @@
  *     report (reconciledEdits.ts). An edit that keeps the reconciled lines as they are needs no
  *     confirmation.
  */
-import { and, eq } from 'drizzle-orm';
-import { journalEntries, journalEntryLines } from '@/lib/db/schema';
+import { and, eq, or, sql } from 'drizzle-orm';
+import { auditLogs, companies, journalEntries, journalEntryLines } from '@/lib/db/schema';
 import { Money } from '@/lib/money';
 import { type ServiceContext, ServiceError } from './_base';
 import type { PostingLine } from './posting';
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { prepareReconciledRepost } from './reconciledEdits';
+
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CONDENSE_DESC_RE = /\(condensed through (\d{4}-\d{2}-\d{2})\)/;
+
+/**
+ * Latest Condense Data cutoff date ('YYYY-MM-DD', exclusive: entries dated strictly before this
+ * date were summarized) recorded for this company, or null if Condense Data has never run.
+ * Checks companies.settings.condensedBeforeDate, audit_logs (entity_type = 'condense'), and
+ * condense summary journal entries so files condensed by earlier versions or with pruned audit
+ * logs are still detected.
+ */
+export async function condensedBeforeDate(
+  ctx: Pick<ServiceContext, 'db' | 'companyId'>,
+): Promise<string | null> {
+  let latest: string | null = null;
+  const consider = (d: unknown) => {
+    if (typeof d === 'string' && ISO_DAY_RE.test(d) && (!latest || d > latest)) latest = d;
+  };
+
+  const [co] = await ctx.db
+    .select({ settings: companies.settings })
+    .from(companies)
+    .where(eq(companies.id, ctx.companyId));
+  consider((co?.settings as Record<string, unknown> | null)?.condensedBeforeDate);
+
+  const [auditRow] = await ctx.db
+    .select({ maxDate: sql<string | null>`MAX(${auditLogs.newValues}->>'beforeDate')` })
+    .from(auditLogs)
+    .where(and(eq(auditLogs.companyId, ctx.companyId), eq(auditLogs.entityType, 'condense')));
+  consider(auditRow?.maxDate);
+
+  const summaryRows = await ctx.db
+    .select({ date: journalEntries.date, description: journalEntries.description })
+    .from(journalEntries)
+    .where(
+      and(
+        eq(journalEntries.companyId, ctx.companyId),
+        or(
+          sql`COALESCE(${journalEntries.sourceRef}, '') LIKE 'condense:%'`,
+          sql`COALESCE(${journalEntries.reference}, '') LIKE 'condense:%'`,
+        ),
+      ),
+    );
+  for (const row of summaryRows) {
+    const match = row.description?.match(CONDENSE_DESC_RE);
+    if (match) {
+      consider(match[1]);
+    } else if (row.date) {
+      consider(new Date(new Date(row.date).getTime() + 86_400_000).toISOString().slice(0, 10));
+    }
+  }
+
+  return latest;
+}
+
+/**
+ * True when a non-draft posting document has no linked GL entry (`postedEntryId == null`) and is
+ * dated on or before the company's Condense Data cutoff — meaning Condense Data summarized its
+ * entry away. Do not call for documents that legitimately never post (draft invoices, credits-only
+ * $0 customer payments, or non-posting payroll YTD adjustments).
+ */
+export async function isCondensedDocument(
+  ctx: Pick<ServiceContext, 'db' | 'companyId'>,
+  docDate: Date | string,
+  postedEntryId: string | null | undefined,
+): Promise<boolean> {
+  if (postedEntryId) return false;
+  const cutoff = await condensedBeforeDate(ctx);
+  if (!cutoff) return false;
+  const day = new Date(docDate).toISOString().slice(0, 10);
+  return day <= cutoff;
+}
+
+/**
+ * Refuse voiding or ledger-changing edits of a document whose GL entry was summarized by Condense
+ * Data (`postedEntryId == null` on or before the company's condensed cutoff). Tells the user to
+ * post a correcting journal entry instead, and never allows bypassing the closing-date lock.
+ */
+export async function assertNotCondensed(
+  ctx: Pick<ServiceContext, 'db' | 'companyId'>,
+  docDate: Date | string,
+  postedEntryId: string | null | undefined,
+  kind: string,
+  action: 'edit' | 'void' = 'edit',
+): Promise<void> {
+  if (postedEntryId) return;
+  const cutoff = await condensedBeforeDate(ctx);
+  if (!cutoff) return;
+  const day = new Date(docDate).toISOString().slice(0, 10);
+  if (day <= cutoff) {
+    const verb = action === 'void' ? 'voided' : 'edited';
+    throw new ServiceError(
+      'CONFLICT',
+      `This ${kind} was summarized by Condense Data (before ${cutoff}), so it cannot be ${verb}. Post a correcting journal entry instead.`,
+      { condensed: true, condensedBeforeDate: cutoff },
+    );
+  }
+}
 
 /** Canonical key of a posting line (2dp amounts, nulls normalised). */
 export function lineKey(l: {
@@ -79,9 +177,26 @@ export async function planPostedEdit(
     allowReconciledEdit?: boolean | null;
     /** When true, the caller rewrites reconciled offsets in place via rewriteReconciledOffsetsInPlace (do not arm a void+repost). */
     inPlace?: boolean;
+    /** Existing document date (used to detect condensed documents and check the closing-date lock when entryId is null). */
+    docDate?: Date | null;
   },
 ): Promise<EditPlan> {
-  if (!params.entryId) return 'repost';
+  if (!params.entryId) {
+    if (params.docDate) {
+      await assertNotCondensed(ctx, params.docDate, null, params.what, 'edit');
+    } else {
+      const cutoff = await condensedBeforeDate(ctx);
+      if (cutoff) {
+        throw new ServiceError(
+          'CONFLICT',
+          `This ${params.what} was summarized by Condense Data (before ${cutoff}), so it cannot be edited. Post a correcting journal entry instead.`,
+          { condensed: true, condensedBeforeDate: cutoff },
+        );
+      }
+    }
+    await assertClosedPeriodEdit(ctx, { entryId: null, what: params.what, date: params.docDate ?? params.date });
+    return 'repost';
+  }
   const [entry] = await ctx.db
     .select()
     .from(journalEntries)

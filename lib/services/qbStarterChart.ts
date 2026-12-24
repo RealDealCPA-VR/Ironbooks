@@ -25,6 +25,7 @@
  */
 import { and, eq, sql } from 'drizzle-orm';
 import { accounts, companies, journalEntryLines } from '@/lib/db/schema';
+import { qbAccountTypeLabel } from '@/lib/accountTypes';
 import { type ServiceContext, inTransaction, writeAudit } from './_base';
 import { ACCOUNT_ROLES_KEY, roleForCode } from './accountRoles';
 import type { ImportCounts } from './qbImport';
@@ -36,6 +37,12 @@ export interface ChartRowLike {
   accntType: string;
   /** The account's number in the file, when it has one. */
   number?: string;
+  /** Resolved Ironbooks primary type (asset/liability/equity/revenue/expense), when known. */
+  type?: string;
+  /** Resolved Ironbooks subtype, when known. */
+  subtype?: string;
+  /** False when a CSV gave only a bare primary type without a subtype column. */
+  subtypeExplicit?: boolean;
 }
 
 type IssueSink = Pick<ImportCounts, 'issues'>;
@@ -70,6 +77,7 @@ const SYSTEM_CODES = new Set(SYSTEM_STARTERS.map((s) => s.code));
 export function iifTypeFor(type: string, subtype: string | null | undefined): string {
   const st = subtype ?? '';
   if (type === 'asset') {
+    if (st === 'non_posting') return 'NONPOSTING';
     if (st === 'checking' || st === 'savings') return 'BANK';
     if (st === 'accounts_receivable') return 'AR';
     if (st === 'fixed_assets') return 'FIXASSET';
@@ -88,6 +96,88 @@ export function iifTypeFor(type: string, subtype: string | null | undefined): st
   return '';
 }
 
+/**
+ * True when an imported account's type (or control / COGS / statement-section detail type)
+ * disagrees with an existing account of the same name. Matching by name alone would fold Fixed
+ * Assets onto Expense or COGS onto Operating Expense; callers must retype an unused account or
+ * keep them separate and report the conflict.
+ */
+export function accountTypesConflict(
+  existing: { type: string; subtype: string | null | undefined },
+  incoming: { type: string; subtype: string; subtypeExplicit?: boolean },
+): boolean {
+  if (existing.type !== incoming.type) return true;
+  if (incoming.subtypeExplicit === false) return false;
+  const a = iifTypeFor(existing.type, existing.subtype);
+  const b = iifTypeFor(incoming.type, incoming.subtype);
+  return Boolean(a && b && a !== b);
+}
+
+/**
+ * True when an existing account can safely be retyped in place to match an imported chart:
+ * it has zero journal postings, is not a system starter / pinned settings account, and (when its
+ * primary type would change) has no child accounts under it.
+ */
+export async function canRetypeAccount(
+  ctx: ServiceContext,
+  existing: { id: string; code?: string; type: string; subtype: string | null | undefined; parentId?: string | null },
+  incoming: { type: string; subtype: string },
+  opts?: { isSystem?: boolean; settingsText?: string },
+): Promise<boolean> {
+  if (opts?.isSystem) return false;
+  if (existing.code && !existing.parentId && SYSTEM_CODES.has(existing.code)) return false;
+  const [line] = await ctx.db
+    .select({ id: journalEntryLines.id })
+    .from(journalEntryLines)
+    .where(eq(journalEntryLines.accountId, existing.id))
+    .limit(1);
+  if (line) return false;
+  if (existing.type !== incoming.type) {
+    const [child] = await ctx.db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(and(eq(accounts.companyId, ctx.companyId), eq(accounts.parentId, existing.id)))
+      .limit(1);
+    if (child) return false;
+  }
+  let settingsText = opts?.settingsText;
+  if (settingsText === undefined) {
+    const [co] = await ctx.db
+      .select({ settings: companies.settings })
+      .from(companies)
+      .where(eq(companies.id, ctx.companyId));
+    settingsText = JSON.stringify(co?.settings ?? {});
+  }
+  if (settingsText.includes(existing.id)) return false;
+  return true;
+}
+
+/** Update an unused account's type and subtype to match an imported chart, with an audit entry. */
+export async function retypeUnusedAccount(
+  ctx: ServiceContext,
+  existing: { id: string; type: string; subtype: string | null | undefined },
+  incoming: { type: string; subtype: string },
+  reason: string,
+): Promise<void> {
+  await inTransaction(ctx, async (tx) => {
+    await tx.db
+      .update(accounts)
+      .set({
+        type: incoming.type as never,
+        subtype: incoming.subtype as never,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(accounts.id, existing.id), eq(accounts.companyId, tx.companyId)));
+    await writeAudit(tx, {
+      action: 'update',
+      entityType: 'account',
+      entityId: existing.id,
+      oldValues: { type: existing.type, subtype: existing.subtype },
+      newValues: { type: incoming.type, subtype: incoming.subtype, reason },
+    });
+  });
+}
+
 const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 const normPath = (s: string) =>
   s
@@ -101,14 +191,24 @@ interface Row {
   id: string;
   code: string;
   name: string;
+  type: string;
+  subtype: string;
   parentId: string | null;
 }
 
 async function chartRows(ctx: ServiceContext): Promise<Row[]> {
-  return ctx.db
-    .select({ id: accounts.id, code: accounts.code, name: accounts.name, parentId: accounts.parentId })
+  const rows = await ctx.db
+    .select({
+      id: accounts.id,
+      code: accounts.code,
+      name: accounts.name,
+      type: accounts.type,
+      subtype: accounts.subtype,
+      parentId: accounts.parentId,
+    })
     .from(accounts)
     .where(eq(accounts.companyId, ctx.companyId));
+  return rows.map((r) => ({ ...r, type: String(r.type), subtype: String(r.subtype) }));
 }
 
 function pathsOf(rows: Row[]): Map<string, string> {
@@ -160,16 +260,53 @@ export async function prepareChartReplace(
   sink: IssueSink,
 ): Promise<ChartReplacePlan> {
   const rows = await chartRows(ctx);
+  const [co] = await ctx.db.select({ settings: companies.settings }).from(companies).where(eq(companies.id, ctx.companyId));
+  const settingsText = JSON.stringify(co?.settings ?? {});
   const before = rows.map((r) => ({ id: r.id, code: r.code, name: r.name }));
   const system = new Set(rows.filter((r) => !r.parentId && SYSTEM_CODES.has(r.code)).map((r) => r.id));
   const paths = pathsOf(rows);
   const fileByPath = new Map(file.map((f) => [normPath(f.name), f]));
   const counterpart = new Map<string, ChartRowLike>(); // existing id → file row
 
-  // Same full name: that IS the account.
+  // Same full name: compare account type (and control / COGS detail). If an unused starter
+  // account has a different type, retype it to match the imported chart; if it already has
+  // postings (or is a system account / has children), leave it separate so balances never land
+  // on the wrong account type.
   for (const r of rows) {
     const f = fileByPath.get(paths.get(r.id)!);
-    if (f) counterpart.set(r.id, f);
+    if (!f) continue;
+    const conflict =
+      f.type && f.subtype
+        ? accountTypesConflict(r, { type: f.type, subtype: f.subtype, subtypeExplicit: f.subtypeExplicit })
+        : Boolean(f.accntType && iifTypeFor(r.type, r.subtype) && iifTypeFor(r.type, r.subtype) !== f.accntType);
+    if (!conflict) {
+      counterpart.set(r.id, f);
+      continue;
+    }
+    if (
+      f.type &&
+      f.subtype &&
+      (await canRetypeAccount(ctx, r, { type: f.type, subtype: f.subtype }, { isSystem: system.has(r.id), settingsText }))
+    ) {
+      const oldLabel = qbAccountTypeLabel(r);
+      const newLabel = qbAccountTypeLabel({ type: f.type, subtype: f.subtype });
+      await retypeUnusedAccount(
+        ctx,
+        r,
+        { type: f.type, subtype: f.subtype },
+        'Chart of accounts import: updated unused account type to match imported chart',
+      );
+      r.type = f.type;
+      r.subtype = f.subtype;
+      counterpart.set(r.id, f);
+      sink.issues.push({
+        entity: 'account',
+        name: f.name.trim(),
+        code: f.number?.trim() || r.code,
+        reason: 'note',
+        message: `Account "${f.name.trim()}" was ${oldLabel} with no postings; updated to ${newLabel} to match your imported chart.`,
+      });
+    }
   }
   const claimed = new Set([...counterpart.values()].map((f) => normPath(f.name)));
 

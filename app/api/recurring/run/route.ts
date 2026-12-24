@@ -11,7 +11,7 @@ import { asc } from 'drizzle-orm';
 import { getServerContext, isArchivedCompany } from '@/lib/context';
 import { getDb, sealedMode } from '@/lib/db';
 import { companies } from '@/lib/db/schema';
-import { runDue, runGroup, runTemplateNow, todayUtcMidnight } from '@/lib/services/recurring';
+import { runDue, runGroup, runTemplateNow, todayUtcMidnight, type SkippedOccurrence } from '@/lib/services/recurring';
 import { ServiceError, type ServiceContext } from '@/lib/services/_base';
 import { zodErrorBody } from '@/lib/validation/helpers';
 import { runRecurringSchema } from '@/lib/validation/recurring';
@@ -51,13 +51,14 @@ type DueResult = Awaited<ReturnType<typeof runDue>>;
 
 /** Trusted timer: run every due template in EVERY non-archived company; one failure never stops the rest. */
 async function runDueForCompanies(ctxs: ServiceContext[], asOf: Date | undefined): Promise<DueResult> {
-  const out: DueResult = { generated: [], reminders: [], failed: [] };
+  const out: DueResult = { generated: [], reminders: [], failed: [], skippedDates: [] };
   for (const ctx of ctxs) {
     try {
       const r = await runDue(ctx, asOf);
       out.generated.push(...r.generated);
       out.reminders.push(...r.reminders);
       out.failed.push(...r.failed);
+      out.skippedDates.push(...r.skippedDates);
     } catch (err) {
       console.error(`[recurring/run] company ${ctx.companyId} failed:`, err);
     }
@@ -103,12 +104,24 @@ export async function POST(req: NextRequest) {
 
     // If an explicit template id is provided, run just that one immediately.
     if (parsed.data.id) {
-      const doc = await runTemplateNow(ctx, parsed.data.id, parsed.data.date ?? undefined);
-      return NextResponse.json({ generated: [doc], reminders: [], failed: [] });
+      const doc = await runTemplateNow(ctx, parsed.data.id, parsed.data.date ?? undefined, {
+        ...(parsed.data.expectedNextRunDate !== undefined
+          ? { expectedNextRunDate: parsed.data.expectedNextRunDate }
+          : {}),
+        ...(parsed.data.enterMissedDate ? { enterMissedDate: true } : {}),
+      });
+      const skippedDates: SkippedOccurrence[] = doc.skippedDates.length
+        ? [{ templateId: doc.templateId, templateName: doc.templateName, docType: doc.docType, dates: doc.skippedDates }]
+        : [];
+      return NextResponse.json({ generated: [doc], reminders: [], failed: [], skippedDates });
     }
     // A memorized group: enter every template in it now.
     if (parsed.data.group) {
-      const result = await runGroup(ctx, parsed.data.group);
+      const result = await runGroup(
+        ctx,
+        parsed.data.group,
+        parsed.data.expectedNextRunDates ? { expectedNextRunDates: parsed.data.expectedNextRunDates } : undefined,
+      );
       return NextResponse.json({ ...result, reminders: [] });
     }
 

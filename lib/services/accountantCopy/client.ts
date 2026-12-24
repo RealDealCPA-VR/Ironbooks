@@ -42,6 +42,7 @@ import {
   paymentsReceived,
   reconciliations,
   salesReceipts,
+  taxRates,
   transfers,
   users,
   vendors,
@@ -87,11 +88,13 @@ import {
 } from './format';
 import { formatDividingDate, runAccountantImport } from './guard';
 import { withAccountantCosts } from './inventoryCost';
+import { withAccountantTaxRates } from './keptTaxRates';
 import { NAME_COLUMNS, changedNameFields, recordStates } from './digest';
 import {
   DOC_LABEL,
   DOC_ORDER,
   accountantCostsOf,
+  accountantTaxRatesOf,
   NAME_LABEL,
   createDoc,
   createName,
@@ -103,6 +106,7 @@ import {
   nameEditSummary,
   namePayload,
   otherNameVersion,
+  savedDocTotal,
   updateDoc,
   updateName,
   voidDoc,
@@ -535,10 +539,24 @@ const acctLabel = (m: NameMaps, id: string | null) => {
   return a ? `${a.code} · ${a.name}` : '(unknown account)';
 };
 
-function journalLines(m: NameMaps, p: { lines: JournalPayload['lines'] }): string[] {
+function formatFxRate(rate: string): string {
+  return Money.of(rate).toFixed(8).replace(/(\.\d{2,}?)0+$/, '$1');
+}
+
+function journalLines(
+  m: NameMaps,
+  p: { currency?: string | null; exchangeRate?: string | null; lines: JournalPayload['lines'] },
+): string[] {
   return p.lines.map((l) => {
     const side = l.debit ? `debit ${formatCurrency(l.debit)}` : `credit ${formatCurrency(l.credit ?? 0)}`;
+    const fxCur = l.currency ?? p.currency ?? null;
+    const fxRate = l.exchangeRate ?? (fxCur && fxCur === p.currency ? p.exchangeRate : null);
+    const fx =
+      l.foreignAmount != null
+        ? `${fxCur ? `${fxCur} ` : ''}${toAmountString(l.foreignAmount)}${fxRate ? ` @ ${formatFxRate(fxRate)}` : ''}`
+        : null;
     const extras = [
+      fx,
       l.entityId ? m.names.get(l.entityId) ?? 'a name' : null,
       l.classId ? `class ${m.classes.get(l.classId) ?? '?'}` : null,
       l.memo || null,
@@ -567,7 +585,20 @@ async function currentJournal(ctx: ServiceContext, m: NameMaps, id: string) {
     .where(and(eq(journalEntries.id, id), eq(journalEntries.companyId, ctx.companyId)));
   if (!e) return null;
   const lines = await ctx.db.select().from(journalEntryLines).where(eq(journalEntryLines.journalEntryId, id));
-  const p = { lines: lines.map((l) => ({ accountId: l.accountId, debit: l.debit, credit: l.credit, memo: l.memo, classId: l.classId, entityType: null, entityId: l.entityId })) };
+  const p = {
+    lines: lines.map((l) => ({
+      accountId: l.accountId,
+      debit: l.debit,
+      credit: l.credit,
+      memo: l.memo,
+      classId: l.classId,
+      entityType: null,
+      entityId: l.entityId,
+      ...(l.foreignAmount != null ? { foreignAmount: toAmountString(l.foreignAmount) } : {}),
+      ...(l.currency ? { currency: l.currency } : {}),
+      ...(l.exchangeRate != null ? { exchangeRate: String(l.exchangeRate) } : {}),
+    })),
+  };
   return {
     row: e,
     text: [`#${e.entryNumber} ${day(e.date)} — ${e.description}${e.status === 'void' ? ' (void)' : ''}`, ...journalLines(m, p)],
@@ -945,7 +976,7 @@ async function recordUnchanged(
   if (!baseVersion || version.getTime() === new Date(baseVersion).getTime()) return 'ok';
   if (baseDigest && type !== 'inventory_adjustment') {
     const st = (await recordStates(ctx, type, [id])).get(id);
-    if (st && st.digest === baseDigest) return 'ok';
+    if (st && (st.digest === baseDigest || (st.legacyDigest != null && st.legacyDigest === baseDigest))) return 'ok';
   }
   return 'changed';
 }
@@ -1079,6 +1110,83 @@ export async function inventoryCostNote(ctx: ServiceContext, type: DocType, p: R
     );
   }
   return out.length ? out.join(' ') : null;
+}
+
+const pctText = (fraction: string | number) => `${Money.of(fraction).times(100).toFixed(4).replace(/\.?0+$/, '')}%`;
+
+/**
+ * G3-3: compare the sales tax rate(s) carried on a taxed form against the client's current rate(s).
+ * When the file carries `taxRateValue` / `lineTaxRates`, the import keeps the accountant's rate
+ * and the review notes the difference; when an older file lacks them and the client's rate would
+ * produce a different total, flag it before import.
+ */
+async function taxRateReviewCheck(
+  ctx: ServiceContext,
+  type: DocType,
+  op: 'add' | 'edit',
+  p: Record<string, unknown>,
+): Promise<{ note: string | null; problem: string | null }> {
+  if (type !== 'invoice' && type !== 'sales_receipt' && type !== 'credit_memo') {
+    return { note: null, problem: null };
+  }
+  const lineTaxIds = ((p.lines as Array<Record<string, unknown>> | undefined) ?? [])
+    .map((l) => (typeof l.taxRateId === 'string' ? l.taxRateId : null))
+    .filter((x): x is string => !!x);
+  const allRateIds = [...new Set([...(typeof p.taxRateId === 'string' ? [p.taxRateId] : []), ...lineTaxIds])];
+  if (!allRateIds.length) return { note: null, problem: null };
+  const rows = await ctx.db
+    .select({ id: taxRates.id, name: taxRates.name, rate: taxRates.rate })
+    .from(taxRates)
+    .where(and(eq(taxRates.companyId, ctx.companyId), inArray(taxRates.id, allRateIds)));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+
+  const notes: string[] = [];
+  if (typeof p.taxRateId === 'string' && typeof p.taxRateValue === 'string') {
+    const cur = byId.get(p.taxRateId);
+    if (cur && !Money.eq(cur.rate, p.taxRateValue)) {
+      notes.push(
+        `Sales tax rate ${pctText(p.taxRateValue)} is kept from your accountant's file (your current rate for "${cur.name}" is ${pctText(cur.rate)}).`,
+      );
+    }
+  }
+  const keptLines =
+    p.lineTaxRates && typeof p.lineTaxRates === 'object' && !Array.isArray(p.lineTaxRates)
+      ? (p.lineTaxRates as Record<string, string>)
+      : null;
+  if (keptLines) {
+    for (const [rateId, keptRate] of Object.entries(keptLines)) {
+      const cur = byId.get(rateId);
+      if (cur && !Money.eq(cur.rate, keptRate)) {
+        notes.push(
+          `Line sales tax rate ${pctText(keptRate)} is kept from your accountant's file (your current rate for "${cur.name}" is ${pctText(cur.rate)}).`,
+        );
+      }
+    }
+  }
+  // Older file without carried taxRateValue on an added form: check if a simple taxable estimate
+  // disagrees with the file's total so the review flags it up front (import also verifies total).
+  let problem: string | null = null;
+  if (op === 'add' && typeof p.taxRateId === 'string' && p.taxRateValue == null && typeof p.total === 'string') {
+    const cur = byId.get(p.taxRateId);
+    const lines = (p.lines as Array<Record<string, unknown>> | undefined) ?? [];
+    const simpleLines = lines.every((l) => l.rate != null && !l.taxRateId);
+    if (cur && simpleLines && !p.discount) {
+      let sub = Money.zero();
+      let taxable = Money.zero();
+      for (const l of lines) {
+        const amt = Money.round2(Money.mul(String(l.quantity ?? '1'), String(l.rate ?? '0')));
+        sub = sub.plus(amt);
+        if (l.taxable !== false) taxable = taxable.plus(amt);
+      }
+      const expectedAtCurrent = Money.round2(sub.plus(Money.round2(taxable.times(Money.of(cur.rate)))));
+      if (!expectedAtCurrent.equals(Money.round2(p.total))) {
+        problem =
+          `Your current rate for "${cur.name}" (${pctText(cur.rate)}) would give this ${DOC_LABEL[type].toLowerCase()} a total of ${formatCurrency(toAmountString(expectedAtCurrent))} instead of ${formatCurrency(p.total)}. ` +
+          'Ask your accountant to re-export the changes file from an updated Ironbooks so the original tax rate travels with it.';
+      }
+    }
+  }
+  return { note: notes.length ? notes.join(' ') : null, problem };
 }
 
 async function numberTaken(ctx: ServiceContext, type: DocType, p: Record<string, unknown>): Promise<boolean> {
@@ -1476,6 +1584,11 @@ export async function reviewChangesFile(ctx: ServiceContext, buffer: Buffer): Pr
     }
     const costNote = d.op === 'void' ? null : await inventoryCostNote(ctx, d.type, d.after);
     if (costNote) note = note ? `${note} ${costNote}` : costNote;
+    if (d.op !== 'void') {
+      const taxCheck = await taxRateReviewCheck(ctx, d.type, d.op, d.after);
+      if (taxCheck.note) note = note ? `${note} ${taxCheck.note}` : taxCheck.note;
+      problem ??= taxCheck.problem;
+    }
     const verb = d.op === 'add' ? 'New' : d.op === 'edit' ? 'Changed' : 'Voided';
     items.push({
       key: `${d.type}:${d.op}:${d.id}`,
@@ -1934,18 +2047,35 @@ export async function importChangesFile(ctx: ServiceContext, buffer: Buffer, opt
         count: d.op === 'add' ? 'added' : 'changed',
         run: async (c) => {
           const input = await decodePayload(d.after, DOC_SHAPES[d.type], helpers(c));
-          // Inventory lines are costed as the accountant's file costed them (inventoryCost.ts).
+          // Inventory lines are costed as the accountant's file costed them (inventoryCost.ts),
+          // and taxed forms keep the sales tax rate(s) the accountant's file charged (keptTaxRates.ts).
           const costs = accountantCostsOf(d.type, input);
+          const keptTax = accountantTaxRatesOf(d.type, input);
           await assertInventoryCostItems(c, costs);
-          await withAccountantCosts(costs, async () => {
-            if (d.op === 'add') {
-              idMap.set(d.id, await createDoc(c, d.type, input));
-            } else {
-              await locked(c, d.type as VersionedEntity, d.id, d.baseVersion, (cc) => updateDoc(cc, d.type, d.id, input));
-            }
-            // Estimate lines made in the copy → the client's new lines (an invoice may bill them).
-            if (d.type === 'estimate') await mapEstimateLines(c, mapId(d.id), (d.after.lines as Array<Record<string, unknown>>) ?? [], idMap);
-          });
+          await withAccountantTaxRates(keptTax, () =>
+            withAccountantCosts(costs, async () => {
+              if (d.op === 'add') {
+                idMap.set(d.id, await createDoc(c, d.type, input));
+              } else {
+                await locked(c, d.type as VersionedEntity, d.id, d.baseVersion, (cc) => updateDoc(cc, d.type, d.id, input));
+              }
+              // G3-3: verify imported total of taxed forms matches the changes file's total.
+              if (d.type === 'invoice' || d.type === 'sales_receipt' || d.type === 'credit_memo') {
+                const expectedTotal = typeof d.after.total === 'string' ? d.after.total : null;
+                if (expectedTotal != null) {
+                  const actualTotal = await savedDocTotal(c, d.type, mapId(d.id));
+                  if (actualTotal != null && !Money.eq(actualTotal, expectedTotal)) {
+                    throw new ServiceError(
+                      'CONFLICT',
+                      `The imported total (${formatCurrency(actualTotal)}) differs from the changes file (${formatCurrency(expectedTotal)}). A sales tax rate may have changed in your file since the Accountant's Copy was created.`,
+                    );
+                  }
+                }
+              }
+              // Estimate lines made in the copy → the client's new lines (an invoice may bill them).
+              if (d.type === 'estimate') await mapEstimateLines(c, mapId(d.id), (d.after.lines as Array<Record<string, unknown>>) ?? [], idMap);
+            }),
+          );
         },
       });
       const txnOf = (op: 'edit' | 'add', types: TxnType[]) =>
@@ -2038,6 +2168,8 @@ export async function importChangesFile(ctx: ServiceContext, buffer: Buffer, opt
           description: p.description,
           reference: p.reference,
           isAdjusting: p.isAdjusting,
+          ...(p.currency ? { currency: p.currency } : {}),
+          ...(p.exchangeRate != null ? { exchangeRate: p.exchangeRate } : {}),
           lines: p.lines.map(
             (l): PostingLine => ({
               accountId: mapId(l.accountId),
@@ -2047,6 +2179,7 @@ export async function importChangesFile(ctx: ServiceContext, buffer: Buffer, opt
               classId: mapId(l.classId),
               entityType: l.entityType,
               entityId: mapId(l.entityId),
+              ...(l.foreignAmount != null ? { foreignAmount: l.foreignAmount } : {}),
             }),
           ),
         };

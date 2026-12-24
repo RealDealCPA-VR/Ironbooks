@@ -1094,11 +1094,10 @@ describe('an agent with the Admin role', () => {
     }
     expect(seen.get('adminTrusted')).toContain('enter_journal_entry:run');
     expect(seen.get('adminAsks')).toContain('enter_journal_entry:ask');
-    // Statement lines: whatever the registry says of a rows import (the loop above holds the
-    // action to run_operation's own answer for the same request), "Full, with asks" does it
-    // itself: it is prepare work (lib/agent/operations/classes/documents.ts), which that preset
-    // allows, as it would bulk work within its cap.
-    expect(seen.get('adminFull')).toContain('import_statement_lines:run');
+    // Statement lines: POST /api/import is now class 'enter' with alwaysAsk (matching demo-feed,
+    // because opening Bank Review auto-posts lines matched by automatic rules), so even "Full, with
+    // asks" asks a person before lines enter the feed.
+    expect(seen.get('adminFull')).toContain('import_statement_lines:ask');
     expect(await fingerprint(['agent_requests'])).toEqual(before);
   });
 
@@ -1108,14 +1107,15 @@ describe('an agent with the Admin role', () => {
     expect(curated).toMatchObject({ outcome: 'asked', operation: 'vendors.delete', status: 'pending' });
     expect(generic).toMatchObject({ outcome: 'asked', operation: 'vendors.delete', status: 'pending' });
     expect(curated.needs).toEqual(generic.needs);
-    // The Admin-role agent's own statement import, within its cap, is staged and posts nothing.
+    // The Admin-role agent's statement import now always asks a person before staging lines, and
+    // replaying the same request id through either door returns the same pending request.
     const ledger = (await books()).ledger;
-    const imported = await ok(tokens.adminFull, { action: 'import_statement_lines', input: pairs()[6].input, requestId: 'admin-import-1' });
-    expect(imported).toMatchObject({ outcome: 'done', operation: 'import', result: { added_to_feed: 1, tied_out: true, difference: '0.00' } });
+    const imported = await ok(tokens.adminFull, { action: 'import_statement_lines', input: pairs()[6].input, requestId: 'admin-import-1', reason: 'Import statement lines.' });
+    expect(imported).toMatchObject({ outcome: 'asked', operation: 'import', status: 'pending' });
     expect((await books()).ledger).toEqual(ledger);
     // Asked again, through either door, it is the same request.
-    expect(await ok(tokens.adminFull, { action: 'import_statement_lines', input: pairs()[6].input, requestId: 'admin-import-1' })).toMatchObject({ replayed: true, outcome: 'done' });
-    expect(await ok(tokens.adminFull, { verb: 'run_operation', operation: 'import', ...pairs()[6].request, requestId: 'admin-import-1' })).toMatchObject({ replayed: true, outcome: 'done' });
+    expect(await ok(tokens.adminFull, { action: 'import_statement_lines', input: pairs()[6].input, requestId: 'admin-import-1', reason: 'Import statement lines.' })).toMatchObject({ replayed: true, outcome: 'asked', status: 'pending' });
+    expect(await ok(tokens.adminFull, { verb: 'run_operation', operation: 'import', ...pairs()[6].request, requestId: 'admin-import-1', reason: 'Import statement lines.' })).toMatchObject({ replayed: true, outcome: 'asked', status: 'pending' });
   });
 });
 
@@ -1208,9 +1208,13 @@ describe('too much at once', () => {
         expect(r.retryAfter, label).toBe('2');
         expect(r.json.error, label).toMatch(/requests under way/);
       }
-      // A run of the action's own gives its place back, however it ends.
+      // A run of the action's own (and a door-routed warning) gives its place back, however it ends.
       resetAgentRateLimits();
-      expect((await act(tokens.adminFull, { action: 'import_statement_lines', input: { ...lines, closingBalance: '-9.00' }, dryRun: true })).status).toBe(400);
+      const off = await act(tokens.adminFull, { action: 'import_statement_lines', input: { ...lines, closingBalance: '-9.00' }, dryRun: true });
+      expect(off.status).toBe(200);
+      expect(off.json.outcome).toBe('needs_confirmation');
+      expect(store.__bkaAgentDoorRuns!.get(agentIds.adminFull) ?? 0).toBe(0);
+      expect((await act(tokens.adminFull, { action: 'bank_feed_suggestions', input: { bankAccountId: 'not-a-uuid' } })).status).toBe(400);
       expect(store.__bkaAgentDoorRuns!.get(agentIds.adminFull) ?? 0).toBe(0);
     } finally {
       resetAgentRateLimits();

@@ -734,9 +734,11 @@ describe('a bank statement, start to finish', () => {
 
   it('the lines must add up to the statement, and a dry run keeps nothing', async () => {
     const start = await fingerprint();
-    const off = await run(poster, 'import_statement_lines', { ...statement(), closing_balance: '780.00', dry_run: true });
-    expect(off.ok).toBe(false);
-    expect(off.text).toMatch(/off from the statement by/);
+    // Since POST /api/import always asks, the action goes through the door where an off-balance
+    // statement answers needs_confirmation (statement.acknowledgeDifference) and stages nothing.
+    const off = await ok(poster, 'import_statement_lines', { ...statement(), closing_balance: '780.00', dry_run: true });
+    expect(off.outcome).toBe('needs_confirmation');
+    expect(JSON.stringify(off)).toMatch(/off from the statement by/);
     const dry = await ok(poster, 'import_statement_lines', { ...statement(), dry_run: true });
     expect(dry).toMatchObject({ outcome: 'dry_run', result: { lines_read: 3, added_to_feed: 3, already_there: 0, tied_out: true } });
     expect(dry.would_post).toEqual([]);
@@ -744,13 +746,20 @@ describe('a bank statement, start to finish', () => {
     expect((await ok(poster, 'get_bank_feed', { bank_account_id: bankAccountId })).count).toBe(0);
   });
 
-  it('import_statement_lines puts the lines in the feed, once, and posts nothing', async () => {
+  it('import_statement_lines asks a person first (alwaysAsk) and, once approved, puts the lines in the feed once and posts nothing', async () => {
     const ledgerBefore = (await fingerprint()).journal;
-    const out = await ok(poster, 'import_statement_lines', { ...statement(), filename: 'Recon Checking 2026-05', request_id: 'recon-import-1' });
-    expect(out).toMatchObject({ outcome: 'done', said: 'Done. Nothing was posted to the ledger.', result: { added_to_feed: 3, already_there: 0, tied_out: true, difference: '0.00' } });
+    const asked = await ok(poster, 'import_statement_lines', { ...statement(), filename: 'Recon Checking 2026-05', request_id: 'recon-import-1', reason: 'Import May bank statement.' });
+    expect(asked).toMatchObject({ outcome: 'asked', status: 'pending' });
+    expect((await ok(poster, 'get_bank_feed', { bank_account_id: bankAccountId })).count).toBe(0);
+    expect((await approveAgentRequest(admin, asked.request_id, {}, { atHost: true })).status).toBe('executed');
+    const out = await ok(poster, 'import_statement_lines', { ...statement(), filename: 'Recon Checking 2026-05', request_id: 'recon-import-1', reason: 'Import May bank statement.' });
+    expect(out).toMatchObject({ outcome: 'done', repeated: true, result: { added_to_feed: 3, already_there: 0, tied_out: true, difference: '0.00' } });
     expect((await fingerprint()).journal).toEqual(ledgerBefore);
-    // The same statement again, under a new request id: every line is already there.
-    const again = await ok(poster, 'import_statement_lines', { ...statement(), request_id: 'recon-import-2' });
+    // The same statement again, under a new request id: asks, and once approved every line is already there.
+    const againAsked = await ok(poster, 'import_statement_lines', { ...statement(), request_id: 'recon-import-2', reason: 'Re-import May statement.' });
+    expect(againAsked).toMatchObject({ outcome: 'asked', status: 'pending' });
+    expect((await approveAgentRequest(admin, againAsked.request_id, {}, { atHost: true })).status).toBe('executed');
+    const again = await ok(poster, 'import_statement_lines', { ...statement(), request_id: 'recon-import-2', reason: 'Re-import May statement.' });
     expect(again.result).toMatchObject({ added_to_feed: 0, already_there: 3 });
   });
 
@@ -894,19 +903,18 @@ describe('a bank statement, start to finish', () => {
       body: { bankAccountId: bank, fileType: 'rows', rows: statement.lines, statement: { kind: 'bank', openingBalance: '0.00', closingBalance: '-18.00' }, filename: 'statement lines from an agent' },
     });
     expect(['asked', 'done'], importWould).toContain(importWould);
-    const imported = await ok(proposer, 'import_statement_lines', { ...statement, request_id: 'prop-import-1' });
+    const imported = await ok(proposer, 'import_statement_lines', { ...statement, request_id: 'prop-import-1', reason: 'Import June bank statement.' });
     expect(imported.outcome).toBe(importWould);
     if (importWould === 'asked') {
       expect(imported.status).toBe('pending');
       expect((await ok(proposer, 'get_bank_feed', { bank_account_id: bank })).count).toBe(0);
+      // Approve the asked import so the line enters the feed (nothing is posted).
+      expect((await approveAgentRequest(admin, imported.request_id, {}, { atHost: true })).status).toBe('executed');
+      const done = await ok(proposer, 'import_statement_lines', { ...statement, request_id: 'prop-import-1', reason: 'Import June bank statement.' });
+      expect(done).toMatchObject({ outcome: 'done', repeated: true, result: { added_to_feed: 1 } });
     } else {
       expect(imported.result).toMatchObject({ added_to_feed: 1 });
     }
-    // An agent allowed to lay them out does so itself (or finds them laid out already); nothing is posted.
-    expect(await ok(poster, 'import_statement_lines', { ...statement, request_id: 'prop-import-by-poster' })).toMatchObject({
-      outcome: 'done',
-      result: importWould === 'asked' ? { added_to_feed: 1 } : { added_to_feed: 0, already_there: 1 },
-    });
     const feed = (await ok(proposer, 'get_bank_feed', { bank_account_id: bank })).lines as Out[];
     expect(feed).toHaveLength(1);
     // A reconciliation in progress is prepare work: done directly, nothing posted.
@@ -980,5 +988,32 @@ describe('the routes the tools used', () => {
       expect(own || agentDirectReadAllowed(operationForRoute('GET', pattern)), pattern).toBe(true);
     }
     expect([...reached].sort()).toEqual(Object.keys(ROUTES).sort());
+  });
+});
+
+describe('J1b-1: MCP shapeRecord normalizes percent invoice discounts to amount', () => {
+  it('returns discount_type: amount beside the stored dollar discount when discountType is percent', async () => {
+    const { shapeRecord } = (await import('@/mcp/write-tools.mjs')) as {
+      shapeRecord: (v: unknown) => Record<string, unknown>;
+    };
+    const shaped = shapeRecord({
+      id: 'inv-1',
+      discountType: 'percent',
+      discountAmount: '25.00',
+      total: '75.00',
+      date: '2026-05-10T12:00:00.000Z',
+    });
+    expect(shaped).toMatchObject({
+      id: 'inv-1',
+      discount_type: 'amount',
+      discount_amount: '25.00',
+      total: '75.00',
+      date: '2026-05-10',
+    });
+    // Non-percent discounts stay 'amount' too.
+    expect(shapeRecord({ id: 'inv-2', discountType: 'amount', discountAmount: '10.00' })).toMatchObject({
+      discount_type: 'amount',
+      discount_amount: '10.00',
+    });
   });
 });

@@ -254,9 +254,26 @@ describe('buildSetupPlan — feature toggles match the answers (P1)', () => {
     const scorp = buildSetupPlan({ ...base, entityType: 's_corp' });
     expect(scorp.taxForm).toBe('1120S');
     const names = scorp.accounts.map((a) => a.name);
-    expect(names).toEqual(expect.arrayContaining(['Capital Stock', 'Shareholder Distributions']));
-    expect(scorp.accounts.find((a) => a.name === 'Shareholder Distributions')?.taxLine).toBe('1120S:L26');
+    expect(names).toEqual(expect.arrayContaining(['Capital Stock', 'Additional Paid-in Capital', 'Shareholder Distributions']));
+    expect(scorp.accounts.find((a) => a.name === 'Capital Stock')?.taxLine).toBe('1120S:L22');
+    expect(scorp.accounts.find((a) => a.name === 'Additional Paid-in Capital')?.taxLine).toBe('1120S:L23');
+    // T04-1: S-corp distributions map to Schedule K line 16d, never Schedule L treasury stock (L26).
+    expect(scorp.accounts.find((a) => a.name === 'Shareholder Distributions')?.taxLine).toBe('1120S:K16d');
     expect(scorp.accounts.find((a) => a.name === 'Merchandise Sales')?.taxLine).toBe('1120S:1a');
+    // T04-3: 1120-S Other deductions is line 20 (not 19).
+    expect(scorp.accounts.find((a) => a.name === 'Merchant Account Fees')?.taxLine).toBe('1120S:20');
+
+    const ccorp = buildSetupPlan({ ...base, entityType: 'c_corp' });
+    expect(ccorp.taxForm).toBe('1120');
+    expect(ccorp.accounts.find((a) => a.name === 'Capital Stock')?.taxLine).toBe('1120:L22');
+    expect(ccorp.accounts.find((a) => a.name === 'Additional Paid-in Capital')?.taxLine).toBe('1120:L23');
+    // T04-1 / T04-2: C-corp dividends reduce unappropriated retained earnings (L25), not L26/L27.
+    expect(ccorp.accounts.find((a) => a.name === 'Dividends Paid')?.taxLine).toBe('1120:L25');
+
+    const partnership = buildSetupPlan({ ...base, entityType: 'partnership' });
+    expect(partnership.taxForm).toBe('1065');
+    expect(partnership.accounts.find((a) => a.name === 'Partner Contributions')?.taxLine).toBe('1065:L21');
+    expect(partnership.accounts.find((a) => a.name === 'Partner Distributions')?.taxLine).toBe('1065:K19a');
 
     const sole = buildSetupPlan({ ...base, entityType: 'sole_prop' });
     expect(sole.taxForm).toBe('SCHC');
@@ -278,6 +295,19 @@ describe('buildSetupPlan — feature toggles match the answers (P1)', () => {
     expect(suggestTaxLine('1120', { name: 'Rent', type: 'expense', subtype: 'operating_expenses' })).toBe('1120:16');
     expect(suggestTaxLine('SCHC', { name: 'Payroll Expense', type: 'expense', subtype: 'payroll' })).toBe('SCHC:26');
     expect(suggestTaxLine('1065', { name: 'Checking', type: 'asset', subtype: 'checking' })).toBe('1065:L1');
+    // T04-2: Form-specific Schedule L numbering across 1065, 1120-S and 1120.
+    expect(suggestTaxLine('1065', { name: 'Accounts Payable', type: 'liability', subtype: 'accounts_payable' })).toBe('1065:L15');
+    expect(suggestTaxLine('1065', { name: 'Other Current Liab', type: 'liability', subtype: 'other_current_liability' })).toBe('1065:L17');
+    expect(suggestTaxLine('1065', { name: 'Long Term Loan', type: 'liability', subtype: 'long_term_liability' })).toBe('1065:L19b');
+    expect(suggestTaxLine('1065', { name: 'Buildings', type: 'asset', subtype: 'fixed_assets' })).toBe('1065:L9a');
+    expect(suggestTaxLine('1065', { name: 'Other Assets', type: 'asset', subtype: 'other_asset' })).toBe('1065:L13');
+    expect(suggestTaxLine('1065', { name: 'Retained Earnings', type: 'equity', subtype: 'retained_earnings' })).toBe('1065:L21');
+    expect(suggestTaxLine('1120S', { name: 'Accounts Payable', type: 'liability', subtype: 'accounts_payable' })).toBe('1120S:L16');
+    expect(suggestTaxLine('1120S', { name: 'Retained Earnings', type: 'equity', subtype: 'retained_earnings' })).toBe('1120S:L24');
+    expect(suggestTaxLine('1120S', { name: 'Treasury Stock', type: 'equity', subtype: 'owners_equity' })).toBe('1120S:L26');
+    expect(suggestTaxLine('1120S', { name: 'Office Supplies', type: 'expense', subtype: 'operating_expenses' })).toBe('1120S:20');
+    expect(suggestTaxLine('1120', { name: 'Retained Earnings', type: 'equity', subtype: 'retained_earnings' })).toBe('1120:L25');
+    expect(suggestTaxLine('1120', { name: 'Treasury Stock', type: 'equity', subtype: 'owners_equity' })).toBe('1120:L27');
     expect(suggestTaxLine(null, { name: 'Rent', type: 'expense' })).toBeNull();
   });
 

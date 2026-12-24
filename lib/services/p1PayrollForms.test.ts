@@ -84,8 +84,8 @@ describe('P1 payroll forms — Form 941 and Form 940', () => {
 
     const pay = (date: string, items: Array<[string, string]>) =>
       payPayrollLiabilities(ctx, { date: d(date), paymentAccountId: acct['1000'], items: items.map(([name, amount]) => ({ name, amount })) });
-    // A Q4 2024 deposit made in January — belongs to the previous quarter.
-    await pay('2025-01-10', [['Federal Income Tax', '99.00']]);
+    // A Q4 2024 deposit made in early January (before any 2025 payday) — belongs to the previous quarter.
+    await pay('2025-01-05', [['Federal Income Tax', '99.00']]);
     await pay('2025-02-14', [['Federal Income Tax', '1000.00'], ['Social Security', '1240.00'], ['Medicare', '290.00']]);
     await pay('2025-03-14', [['Federal Income Tax', '500.00'], ['Social Security', '595.20'], ['Medicare', '139.20']]);
     await pay('2025-04-15', [['Federal Income Tax', '1000.00'], ['Social Security', '1240.01'], ['Medicare', '290.00'], ['Federal Unemployment (FUTA)', '42.00']]);

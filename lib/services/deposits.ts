@@ -67,7 +67,7 @@ import {
 } from './_base';
 import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertNotControlLineAccount, postJournalEntry, voidJournalEntry, type PostingLine } from './posting';
-import { planPostedEdit, retitleEntry } from './postedEdit';
+import { assertClosedPeriodEdit, assertNotCondensed, planPostedEdit, retitleEntry } from './postedEdit';
 import {
   carryReconciledLines,
   getEntryReconciliationStatus,
@@ -1144,6 +1144,7 @@ export async function updateDeposit(ctx: ServiceContext, id: string, input: Crea
 
   return inTransaction(ctx, async (tx) => {
     await assertDepositUnchanged(tx, existing);
+    await assertNotCondensed(tx, existing.date, existing.postedEntryId, 'deposit', 'edit');
     const oldLines = await tx.db.select().from(depositLines).where(eq(depositLines.depositId, id));
     // A deposit saved before the Undeposited Funds / Inventory Asset rule keeps its own lines.
     const keep = new Set<string>();
@@ -1161,6 +1162,7 @@ export async function updateDeposit(ctx: ServiceContext, id: string, input: Crea
     const prep = await prepareDeposit(tx, input, id, keep, existing.depositAccountId);
     let plan = await planPostedEdit(tx, {
       entryId: existing.postedEntryId,
+      docDate: existing.date,
       date: input.date,
       lines: prep.glLines,
       what: 'deposit',
@@ -1295,8 +1297,11 @@ export async function voidDeposit(ctx: ServiceContext, id: string) {
         'A check in this deposit was recorded as bounced, and the bank already took that money back. This deposit can no longer be voided.',
       );
     }
+    await assertNotCondensed(tx, deposit.date, deposit.postedEntryId, 'deposit', 'void');
     if (deposit.postedEntryId) {
       await voidJournalEntry(tx, deposit.postedEntryId);
+    } else {
+      await assertClosedPeriodEdit(tx, { entryId: null, what: 'deposit', date: deposit.date });
     }
 
     const [updated] = await tx.db

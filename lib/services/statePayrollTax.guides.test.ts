@@ -230,11 +230,13 @@ describe('New York 2026: NYS-50-T-NYS (1/26) Method II exact calculation', () =>
 });
 
 describe('the unconfirmed list after the check', () => {
-  it('only Massachusetts 2025 and New York 2025 remain', () => {
-    expect(UNCONFIRMED_TABLES).toEqual({ MA: [2025], NY: [2025] });
+  it('only Massachusetts 2025, New Jersey 2025-2026, and New York 2025 remain', () => {
+    expect(UNCONFIRMED_TABLES).toEqual({ MA: [2025], NJ: [2025, 2026], NY: [2025] });
     for (const [state, year] of [['CA', 2025], ['GA', 2026], ['IL', 2025], ['KY', 2025], ['MI', 2025], ['NY', 2026], ['UT', 2025], ['VA', 2025]] as const) {
       expect(unconfirmed(calc(state, year, '2000', 26, { filingStatus: 'single' }).notes), `${state} ${year}`).toBe(false);
     }
     expect(unconfirmed(calc('NY', 2025, '2000', 26, { filingStatus: 'single' }).notes)).toBe(true);
+    expect(unconfirmed(calc('NJ', 2025, '2000', 26, { filingStatus: 'single' }).notes)).toBe(true);
+    expect(unconfirmed(calc('NJ', 2026, '2000', 26, { filingStatus: 'single' }).notes)).toBe(true);
   });
 });

@@ -113,18 +113,50 @@ describe('ai.bank-suggestions.run is judged by its action', () => {
     }
   });
 
-  it("standing permission stays the operation's own: Admin only, the short window, as grantCovers judges it", () => {
-    const { facts } = judge({ action: 'auto-apply', bankAccountId: BANK });
-    expect(effectiveClass(op(), facts)).toBe('bulk');
-    const needs = approvalNeeds(op(), 'bulk', facts, { twoPersonOver: null });
+  it("standing permission stays the operation's own: Admin only, the short window, and bulk auto-apply still enforces a record-count cap", () => {
+    const { facts: omitted } = judge({ action: 'auto-apply', bankAccountId: BANK });
+    expect(effectiveClass(op(), omitted)).toBe('bulk');
+    const needs = approvalNeeds(op(), 'bulk', omitted, { twoPersonOver: null });
     expect(needs.grantable).toBe('short');
     expect(needs.grantAdminOnly).toBe(true);
-    expect(grantNeedsAdmin(op(), facts)).toBe(true);
-    // A short grant covers it (no two-person amount set), whatever its action.
-    expect(grantCovers(grant(), op(), facts, NOW)).toBe(true);
-    const asked = judge({ action: 'auto-apply', bankAccountId: BANK }, resolvePolicy('ask_every_change', []), [grant()]);
-    expect(asked.decision).toMatchObject({ outcome: 'run', grantId: 'g1' });
+    expect(grantNeedsAdmin(op(), omitted)).toBe(true);
+
+    // Omitting bankTransactionIds (count: null) must NOT bypass the record-count cap under a short
+    // grant, with or without maxCount.
+    const cappedGrant: AgentGrant = { ...grant(), constraints: { maxCount: 5 } };
+    expect(grantCovers(grant(), op(), omitted, NOW)).toBe(false);
+    expect(grantCovers(cappedGrant, op(), omitted, NOW)).toBe(false);
+    expect(judge({ action: 'auto-apply', bankAccountId: BANK }, resolvePolicy('ask_every_change', []), [grant()]).decision).toMatchObject({
+      outcome: 'ask',
+      effectiveClass: 'bulk',
+    });
+    expect(judge({ action: 'auto-apply', bankAccountId: BANK }, resolvePolicy('ask_every_change', []), [cappedGrant]).decision).toMatchObject({
+      outcome: 'ask',
+      effectiveClass: 'bulk',
+    });
+
+    // Named lines within maxCount and bulkCap run under a capped short grant, never an uncapped one.
+    const { facts: three } = judge({ action: 'auto-apply', bankAccountId: BANK, bankTransactionIds: ids(3) });
+    expect(grantCovers(grant(), op(), three, NOW)).toBe(false);
+    expect(grantCovers(cappedGrant, op(), three, NOW)).toBe(true);
+    expect(judge({ action: 'auto-apply', bankAccountId: BANK, bankTransactionIds: ids(3) }, resolvePolicy('ask_every_change', []), [cappedGrant]).decision).toMatchObject({
+      outcome: 'run',
+      grantId: 'g1',
+    });
+    // Above maxCount asks; above policy.bulkCap is refused.
+    expect(judge({ action: 'auto-apply', bankAccountId: BANK, bankTransactionIds: ids(6) }, resolvePolicy('ask_every_change', []), [cappedGrant]).decision).toMatchObject({
+      outcome: 'ask',
+      effectiveClass: 'bulk',
+    });
+    expect(
+      judge({ action: 'auto-apply', bankAccountId: BANK, bankTransactionIds: ids(4) }, resolvePolicy('ask_every_change', [], { bulkCap: 3 }), [cappedGrant]).decision,
+    ).toMatchObject({ outcome: 'refuse', code: 'bulk_cap' });
+
+    // Non-bulk action 'llm' is still covered by a short grant without maxCount.
+    const { facts: llmFacts } = judge({ action: 'llm', bankTransactionId: ids(1)[0] });
+    expect(grantCovers(grant(), op(), llmFacts, NOW)).toBe(true);
     // A day-long one covers nothing, so none is offered.
-    expect(grantCovers({ ...grant(), expiresAt: '2026-12-20T23:00:00.000Z' }, op(), facts, NOW)).toBe(false);
+    expect(grantCovers({ ...cappedGrant, expiresAt: '2026-12-20T23:00:00.000Z' }, op(), three, NOW)).toBe(false);
+    expect(grantCovers({ ...grant(), expiresAt: '2026-12-20T23:00:00.000Z' }, op(), llmFacts, NOW)).toBe(false);
   });
 });

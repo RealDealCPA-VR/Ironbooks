@@ -117,8 +117,10 @@ export interface W2PdfInput {
   box12?: Array<{ code: string; amount: string | number }> | null;
   /** Box 14: other (informational). */
   box14?: Array<{ label: string; amount: string | number }> | null;
-  /** Boxes 15-17: state code, state wages, state income tax withheld. */
+  /** Boxes 15-17: single state (legacy callers; ignored when `states` is provided). */
   state?: { code: string | null; wages: string | number; withheld: string | number } | null;
+  /** Boxes 15-17: one row per state the employee worked in (multi-state W-2). */
+  states?: Array<{ code: string | null; wages: string | number; withheld: string | number }> | null;
   /** Boxes 18-20: local wages, local income tax and the locality's name, one entry per place. */
   local?: Array<{ locality: string; wages: string | number; withheld: string | number }> | null;
   /**
@@ -128,8 +130,19 @@ export interface W2PdfInput {
   unmaskSsn?: boolean;
 }
 
+/**
+ * Mask every digit of an SSN except the last 4, preserving dashes and formatting
+ * (e.g. "123-45-6789" -> "***-**-6789", "123456789" -> "*****6789").
+ */
+export function maskSsnDisplay(ssn: string): string {
+  const totalDigits = (ssn.match(/\d/g) ?? []).length;
+  const toMask = Math.max(0, totalDigits - 4);
+  let seen = 0;
+  return ssn.replace(/\d/g, (ch) => (++seen <= toMask ? '*' : ch));
+}
+
 function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input: W2PdfInput) {
-  const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+  let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
 
   // Convenience helpers
   function hRule(y: number, x1 = ML, x2 = MR, thickness = 0.5, color = C_LIGHT) {
@@ -149,6 +162,13 @@ function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input:
   }
 
   let cursor = PAGE_H - 48;
+
+  function ensure(space: number) {
+    if (cursor - space < 56) {
+      page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+      cursor = PAGE_H - 48;
+    }
+  }
 
   // ----- Header -----
   txt('W-2 Wage and Tax Statement', ML, cursor, { font: bold, size: 18, color: C_NAVY });
@@ -192,7 +212,7 @@ function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input:
   if (input.employee.ssn) {
     const displaySsn = input.unmaskSsn
       ? input.employee.ssn
-      : input.employee.ssn.replace(/\d(?=\d{4})/g, '*');
+      : maskSsnDisplay(input.employee.ssn);
     txt('d  Employee SSN', MR - 180, cursor + 14, { size: 8, color: C_GRAY });
     txt(displaySsn, MR - 180, cursor, { size: 11, color: C_BLACK });
   }
@@ -285,20 +305,28 @@ function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input:
     if (((hasBox10 ? 1 : 0) + Math.min(box12.length, 4)) % 2 === 1) cursor -= 50;
   }
 
-  // Boxes 15-17: state code / state wages / state income tax (third-width boxes).
-  if (input.state) {
+  // Boxes 15-17: state code / state wages / state income tax (one row per state worked).
+  const stateRows =
+    input.states !== undefined && input.states !== null
+      ? input.states
+      : input.state
+        ? [input.state]
+        : [];
+  for (const st of stateRows) {
+    ensure(54);
     const BOX3W = (MR - ML) / 3 - 4;
     const COL3B = ML + (MR - ML) / 3 + 2;
     const COL3C = ML + (2 * (MR - ML)) / 3 + 4;
-    drawTextBox('State',                 '15', input.state.code ?? '—', COL1,  cursor, BOX3W);
-    drawBox('State wages, tips, etc.',   '16', input.state.wages,        COL3B, cursor, BOX3W);
-    drawBox('State income tax',          '17', input.state.withheld,     COL3C, cursor, BOX3W);
+    drawTextBox('State',                 '15', st.code ?? '—', COL1,  cursor, BOX3W);
+    drawBox('State wages, tips, etc.',   '16', st.wages,       COL3B, cursor, BOX3W);
+    drawBox('State income tax',          '17', st.withheld,    COL3C, cursor, BOX3W);
     cursor -= 50;
   }
 
   // Boxes 18-20: local wages / local income tax / locality name, one row per place.
   const local = (input.local ?? []).filter((l) => parseFloat(String(l.withheld)) > 0);
   for (const l of local) {
+    ensure(54);
     const BOX3W = (MR - ML) / 3 - 4;
     const COL3B = ML + (MR - ML) / 3 + 2;
     const COL3C = ML + (2 * (MR - ML)) / 3 + 4;
@@ -309,6 +337,7 @@ function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input:
   }
 
   // ----- Totals summary -----
+  ensure(42);
   cursor -= 8;
   hRule(cursor);
   cursor -= 18;
@@ -320,6 +349,18 @@ function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input:
     parseFloat(String(input.federalWithheld)) +
     parseFloat(String(input.socialSecurity)) +
     parseFloat(String(input.medicare));
+
+  const stateSummaryRows: Array<[string, string | number]> = stateRows.flatMap((st) => {
+    const codeLabel = st.code ?? 'state';
+    const withheldLabel =
+      stateRows.length > 1
+        ? `Box 17 — State income tax withheld (${codeLabel})`
+        : 'Box 17 — State income tax withheld';
+    return [
+      [`Box 16 — State wages (${codeLabel})`, st.wages],
+      [withheldLabel, st.withheld],
+    ];
+  });
 
   const rows: Array<[string, string | number]> = [
     ['Box 1 — Wages, tips, other compensation',   input.wages],
@@ -333,12 +374,7 @@ function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input:
     ...(input.box14 ?? [])
       .filter((b) => parseFloat(String(b.amount)) > 0)
       .map((b) => [`Box 14 — ${b.label}`, b.amount] as [string, string | number]),
-    ...(input.state
-      ? ([
-          [`Box 16 — State wages (${input.state.code ?? 'state'})`, input.state.wages],
-          ['Box 17 — State income tax withheld',                    input.state.withheld],
-        ] as Array<[string, string | number]>)
-      : []),
+    ...stateSummaryRows,
     ...local.flatMap(
       (l) =>
         [
@@ -350,12 +386,14 @@ function drawW2Page(pdfDoc: PDFDocument, regular: PDFFont, bold: PDFFont, input:
   ];
 
   for (const [label, value] of rows) {
+    ensure(18);
     txt(label, ML, cursor, { size: 10, color: C_GRAY });
     txt(fmt(value), MR, cursor, { font: bold, size: 10, color: C_BLACK, rightAlign: true });
     cursor -= 16;
   }
 
   // ----- Footer -----
+  ensure(36);
   cursor -= 16;
   hRule(cursor, ML, MR, 0.5, C_LIGHT);
   cursor -= 14;
@@ -409,6 +447,9 @@ export interface Form941PdfInput {
     total: string;
     scheduleB: Array<{ month: number; days: Array<{ day: number; amount: string }>; total: string }> | null;
   };
+  /** Counted liability deposits included on line 13 (from form941Data; optional for direct callers). */
+  deposits?: Array<{ date: string; item: string; amount: string }>;
+  depositsOverridden?: boolean;
   notes?: string[];
 }
 
@@ -553,6 +594,24 @@ export async function render941Pdf(input: Form941PdfInput): Promise<Uint8Array> 
   if (s.kind === 'monthly') {
     s.months.forEach((m, i) => line('', `Month ${i + 1} (${MONTH_NAMES[firstMonth + i]})`, $(m)));
     line('', 'Total liability for quarter (must equal line 12)', $(s.total), null, true);
+  }
+
+  // ----- Counted deposits making up line 13 -----
+  if (!input.depositsOverridden && input.deposits?.length) {
+    heading('Deposits counted on line 13');
+    for (const d of input.deposits) {
+      ensure(16);
+      txt(d.date, ML, cursor, { size: 8.5, color: C_GRAY });
+      txt(d.item, ML + 68, cursor, { size: 8.5, color: C_BLACK });
+      txt(fmt(d.amount), MR, cursor, { size: 8.5, color: C_BLACK, rightAlign: true });
+      cursor -= 4;
+      hRule(cursor, ML, MR, 0.3, C_LIGHT);
+      cursor -= 11;
+    }
+    ensure(18);
+    txt('Total deposits counted (line 13)', ML, cursor, { font: bold, size: 8.5, color: C_NAVY });
+    txt(fmt(L.line13), MR, cursor, { font: bold, size: 8.5, color: C_BLACK, rightAlign: true });
+    cursor -= 14;
   }
 
   if (input.notes?.length) {

@@ -15,8 +15,16 @@ describe('state withholding figures not yet confirmed against the published guid
     const ny = calculateStateWithholding({ ...base, state: 'NY', year: 2026 } as never);
     expect(ny.notes.some((n) => /not yet confirmed/.test(n))).toBe(false);
   });
-  it('lists only the figures still unchecked (checked against the guides on 2026-12-20)', () => {
+  it('New Jersey 2025 and 2026 carry an unconfirmed NJ-WT warning note (E1-4)', () => {
+    for (const year of [2025, 2026] as const) {
+      const nj = calculateStateWithholding({ ...base, state: 'NJ', year } as never);
+      expect(nj.notes.some((n) => /not yet confirmed/.test(n) && /NJ-WT/.test(n))).toBe(true);
+      expect(Number(nj.amount)).toBeGreaterThan(0);
+    }
+  });
+  it('lists only the figures still unchecked', () => {
     expect(UNCONFIRMED_TABLES.MA).toContain(2025);
+    expect(UNCONFIRMED_TABLES.NJ).toEqual([2025, 2026]);
     expect(UNCONFIRMED_TABLES.NY).toEqual([2025]);
     for (const s of ['CA', 'GA', 'IL', 'KY', 'MI', 'OH', 'UT', 'VA']) expect(UNCONFIRMED_TABLES[s], s).toBeUndefined();
   });

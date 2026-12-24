@@ -3,11 +3,17 @@
  * computes tax and credits Sales Tax Payable. This service manages the rate/agency master data
  * (what is owed is read from the ledger: lib/services/accountant/salesTaxLedger.ts).
  */
-import { and, count, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import {
   accounts,
+  creditMemos,
+  customers,
+  invoiceLines,
+  invoices,
   journalEntries,
   paymentChecks,
+  salesReceiptLines,
+  salesReceipts,
   salesTaxLineLinks,
   taxAgencies,
   taxRateComponents,
@@ -380,12 +386,129 @@ export async function createTaxRate(
 }
 
 /**
+ * True when any posted (non-draft, non-void) sales document — invoice, invoice line, sales
+ * receipt, sales receipt line, or credit memo (including legacy receipts / credit memos that
+ * fell back to the customer's default rate) — references `taxRateId`.
+ *
+ * Used to block changing a rate's agency or component split once sales tax has already been
+ * collected under it, because doing so would retroactively re-split historical sales tax
+ * reports and Pay Sales Tax balances across agencies.
+ */
+export async function isTaxRateUsedOnPostedDocs(
+  ctx: ServiceContext,
+  taxRateId: string,
+): Promise<boolean> {
+  const nonPosted = ['draft', 'void'] as const;
+
+  const [inv] = await ctx.db
+    .select({ id: invoices.id })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.companyId, ctx.companyId),
+        eq(invoices.taxRateId, taxRateId),
+        notInArray(invoices.status, [...nonPosted]),
+      ),
+    )
+    .limit(1);
+  if (inv) return true;
+
+  const [invLine] = await ctx.db
+    .select({ id: invoiceLines.id })
+    .from(invoiceLines)
+    .innerJoin(invoices, eq(invoiceLines.invoiceId, invoices.id))
+    .where(
+      and(
+        eq(invoices.companyId, ctx.companyId),
+        eq(invoiceLines.taxRateId, taxRateId),
+        notInArray(invoices.status, [...nonPosted]),
+      ),
+    )
+    .limit(1);
+  if (invLine) return true;
+
+  const [sr] = await ctx.db
+    .select({ id: salesReceipts.id })
+    .from(salesReceipts)
+    .where(
+      and(
+        eq(salesReceipts.companyId, ctx.companyId),
+        eq(salesReceipts.taxRateId, taxRateId),
+        notInArray(salesReceipts.status, [...nonPosted]),
+      ),
+    )
+    .limit(1);
+  if (sr) return true;
+
+  const [srLine] = await ctx.db
+    .select({ id: salesReceiptLines.id })
+    .from(salesReceiptLines)
+    .innerJoin(salesReceipts, eq(salesReceiptLines.salesReceiptId, salesReceipts.id))
+    .where(
+      and(
+        eq(salesReceipts.companyId, ctx.companyId),
+        eq(salesReceiptLines.taxRateId, taxRateId),
+        notInArray(salesReceipts.status, [...nonPosted]),
+      ),
+    )
+    .limit(1);
+  if (srLine) return true;
+
+  const [cm] = await ctx.db
+    .select({ id: creditMemos.id })
+    .from(creditMemos)
+    .where(
+      and(
+        eq(creditMemos.companyId, ctx.companyId),
+        eq(creditMemos.taxRateId, taxRateId),
+        notInArray(creditMemos.status, [...nonPosted]),
+      ),
+    )
+    .limit(1);
+  if (cm) return true;
+
+  // Legacy sales receipts / credit memos without their own taxRateId fall back to customers.taxRateId.
+  const [legacySr] = await ctx.db
+    .select({ id: salesReceipts.id })
+    .from(salesReceipts)
+    .innerJoin(customers, eq(salesReceipts.customerId, customers.id))
+    .where(
+      and(
+        eq(salesReceipts.companyId, ctx.companyId),
+        isNull(salesReceipts.taxRateId),
+        eq(customers.taxRateId, taxRateId),
+        notInArray(salesReceipts.status, [...nonPosted]),
+        sql`${salesReceipts.taxAmount} <> 0`,
+      ),
+    )
+    .limit(1);
+  if (legacySr) return true;
+
+  const [legacyCm] = await ctx.db
+    .select({ id: creditMemos.id })
+    .from(creditMemos)
+    .innerJoin(customers, eq(creditMemos.customerId, customers.id))
+    .where(
+      and(
+        eq(creditMemos.companyId, ctx.companyId),
+        isNull(creditMemos.taxRateId),
+        eq(customers.taxRateId, taxRateId),
+        notInArray(creditMemos.status, [...nonPosted]),
+        sql`${creditMemos.taxAmount} <> 0`,
+      ),
+    )
+    .limit(1);
+  return Boolean(legacyCm);
+}
+
+/**
  * Edit a sales tax rate item (QB: edit the Sales Tax Item). A new rate applies to transactions
  * entered from now on — saved invoices, sales receipts and credit memos keep the tax they were
- * charged (they store the item and the tax AMOUNT; their taxAmount and journal entries are not
- * touched). Note: re-saving one of those documents after an edit works its tax out again from the
- * item's current rate (the documents do not store the percentage). Deactivating hides the item
- * from new transactions (GET /api/tax-rates lists active items only).
+ * charged (they store the item, the charged rate and the tax AMOUNT; their taxAmount and journal
+ * entries are not touched). Changing the tax agency of an item already used on posted sales is
+ * refused because it would move already-collected tax between agencies; make it inactive and
+ * create a new item instead. Deactivating hides the item from new transactions (GET /api/tax-rates
+ * lists active items only).
  */
 export async function updateTaxRate(
   ctx: ServiceContext,
@@ -431,6 +554,12 @@ export async function updateTaxRate(
     }
   }
   return inTransaction(ctx, async (tx) => {
+    if ((agencyAfter ?? null) !== (before.agencyId ?? null) && (await isTaxRateUsedOnPostedDocs(tx, id))) {
+      throw new ServiceError(
+        'CONFLICT',
+        `"${before.name}" has already been used on posted sales, so its tax agency cannot be changed without moving sales tax already collected and paid to another agency. Make this item inactive and create a new sales tax item instead.`,
+      );
+    }
     if (name.toLowerCase() !== before.name.toLowerCase()) await assertTaxRateNameFree(tx, name, id);
     const [row] = await tx.db
       .update(taxRates)

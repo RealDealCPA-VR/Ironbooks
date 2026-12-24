@@ -37,7 +37,7 @@ import {
   writeAudit,
 } from './_base';
 import { postJournalEntry, voidJournalEntry, type PostingLine } from './posting';
-import { planPostedEdit, retitleEntry } from './postedEdit';
+import { assertClosedPeriodEdit, assertNotCondensed, planPostedEdit, retitleEntry } from './postedEdit';
 import { currencyRate, foreignCode, homeCode, parseRate, toHome } from './exchangeRates';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
 import { syncLineMemos } from './entryLineMemos';
@@ -351,9 +351,11 @@ export async function updateTransfer(ctx: ServiceContext, id: string, input: Cre
 
   return inTransaction(ctx, async (tx) => {
     await assertTransferUnchanged(tx, existing);
+    await assertNotCondensed(tx, existing.date, existing.postedEntryId, 'transfer', 'edit');
     const lines = transferLines(input, fx);
     let plan = await planPostedEdit(tx, {
       entryId: existing.postedEntryId,
+      docDate: existing.date,
       date: input.date,
       lines,
       what: 'transfer',
@@ -439,7 +441,9 @@ export async function voidTransfer(ctx: ServiceContext, id: string) {
   if (existing.voidedAt) return existing; // idempotent
   return inTransaction(ctx, async (tx) => {
     await assertTransferUnchanged(tx, existing);
+    await assertNotCondensed(tx, existing.date, existing.postedEntryId, 'transfer', 'void');
     if (existing.postedEntryId) await voidJournalEntry(tx, existing.postedEntryId);
+    else await assertClosedPeriodEdit(tx, { entryId: null, what: 'transfer', date: existing.date });
     const [updated] = await tx.db
       .update(transfers)
       .set({ voidedAt: new Date() })

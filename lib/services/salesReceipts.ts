@@ -54,6 +54,8 @@ import { assertNotControlAccount, postJournalEntry, voidJournalEntry } from './p
 import { armReconciledRepost, confirmReconciledRepost, getEntryReconciliationStatus } from './reconciledEdits';
 import { recordCOGS, restoreItemCosts, snapshotItemCosts, valueRemainderAfter } from './inventory';
 import { keptSaleCosts, withKeptSaleCostQueue } from './accountantCopy/inventoryCost';
+import { accountantKeptLineTaxRates, accountantKeptTaxRate } from './accountantCopy/keptTaxRates';
+import { assertClosedPeriodEdit, assertNotCondensed } from './postedEdit';
 import { consumeStock, restoreConsumedStock } from './fifo';
 import {
   type InventoryLineDetail,
@@ -65,7 +67,7 @@ import { type AppliedPricing, resolveLinePricing } from './pricing';
 import { applyCustomerShipToDefault, applyCustomerTaxDefaults } from './customerDefaults';
 import { resolveCustomerMessage, resolvePaymentMethod, storedLineTaxCode } from './salesFormLists';
 import { allocateDocNumber, docRef, renumberDoc } from './docNumbers';
-import { shippingColumns } from './invoices';
+import { keepStoredLineAccounts, shippingColumns } from './invoices';
 import { assertHomeCurrencyAccounts } from './currencies';
 import { assertLineJobs } from './jobCustomers';
 import { type SalesLineKind, SalesLineTotals, salesLineKind } from './salesLineKinds';
@@ -245,7 +247,8 @@ async function prepareSalesReceipt(
       .where(and(eq(taxRates.companyId, ctx.companyId), eq(taxRates.id, input.taxRateId)));
     if (!taxRow) throw notFound('Tax rate');
     // An edit keeps the rate the document was charged at (never today's rate on an old one).
-    taxRateDecimal = Money.of(keptTaxRate ?? taxRow.rate);
+    // Accountant's Copy import (G3-3) keeps the rate the accountant's file charged.
+    taxRateDecimal = Money.of(accountantKeptTaxRate() ?? keptTaxRate ?? taxRow.rate);
   }
   const taxRateValue = input.taxRateId ? taxRateDecimal.toFixed(6) : null;
 
@@ -308,7 +311,9 @@ async function prepareSalesReceipt(
       .from(taxRates)
       .where(and(eq(taxRates.companyId, ctx.companyId), inArray(taxRates.id, lineTaxRateIds)));
     // An edit keeps the rate each line's tax item was charged at (as the receipt's own, 0090).
-    for (const r of rateRows) lineTaxRateMap.set(r.id, Money.of(keptLineRates?.[r.id] ?? r.rate));
+    // Accountant's Copy import (G3-3) keeps the per-line rates from the accountant's file.
+    const mergedLineRates = { ...keptLineRates, ...accountantKeptLineTaxRates() };
+    for (const r of rateRows) lineTaxRateMap.set(r.id, Money.of(mergedLineRates[r.id] ?? r.rate));
     for (const id of lineTaxRateIds) {
       if (!lineTaxRateMap.has(id)) throw notFound(`Tax rate ${id}`);
     }
@@ -882,6 +887,8 @@ async function reverseSalesReceiptPostings(
   // Reverse the main income/payment entry.
   if (receipt.postedEntryId) {
     await voidJournalEntry(tx, receipt.postedEntryId);
+  } else {
+    await assertClosedPeriodEdit(tx, { entryId: null, what: 'sales receipt', date: receipt.date });
   }
 }
 
@@ -906,6 +913,7 @@ export async function voidSalesReceipt(ctx: ServiceContext, id: string) {
   if (receipt.status === 'void') {
     throw new ServiceError('CONFLICT', 'Sales receipt is already voided.');
   }
+  await assertNotCondensed(ctx, receipt.date, receipt.postedEntryId, 'sales receipt', 'void');
   // Swept into a bank deposit: voiding would take the money out of Undeposited Funds a second time.
   if (await isDeposited(ctx, id)) {
     throw new ServiceError(
@@ -923,6 +931,7 @@ export async function voidSalesReceipt(ctx: ServiceContext, id: string) {
     if (!current || current.status === 'void') {
       throw new ServiceError('CONFLICT', 'Sales receipt is already voided.');
     }
+    await assertNotCondensed(tx, current.date, current.postedEntryId, 'sales receipt', 'void');
     if (await isDeposited(tx, id)) {
       throw new ServiceError(
         'CONFLICT',
@@ -991,11 +1000,22 @@ export async function updateSalesReceipt(ctx: ServiceContext, id: string, input:
     .where(and(eq(salesReceipts.companyId, ctx.companyId), eq(salesReceipts.id, id)));
   if (!existing) throw notFound('Sales receipt');
   if (existing.status === 'void') throw new ServiceError('CONFLICT', 'Cannot edit a voided sales receipt.');
-  const keptTaxLines = await ctx.db
-    .select({ taxRateId: salesReceiptLines.taxRateId })
+  await assertNotCondensed(ctx, existing.date, existing.postedEntryId, 'sales receipt', 'edit');
+  const storedLines = await ctx.db
+    .select({
+      itemId: salesReceiptLines.itemId,
+      accountId: salesReceiptLines.accountId,
+      description: salesReceiptLines.description,
+      rate: salesReceiptLines.rate,
+      taxRateId: salesReceiptLines.taxRateId,
+    })
     .from(salesReceiptLines)
-    .where(eq(salesReceiptLines.salesReceiptId, id));
-  await assertSalesTaxAllowed(ctx, input, [existing.taxRateId, ...keptTaxLines.map((l) => l.taxRateId)]);
+    .where(eq(salesReceiptLines.salesReceiptId, id))
+    .orderBy(salesReceiptLines.lineOrder);
+  if (input.lines?.length) {
+    input = { ...input, lines: keepStoredLineAccounts(input.lines, storedLines) };
+  }
+  await assertSalesTaxAllowed(ctx, input, [existing.taxRateId, ...storedLines.map((l) => l.taxRateId)]);
   // B7: the Payment Method entry (an edit that does not send it keeps the saved one while the
   // method type stays the same).
   const pm = await resolvePaymentMethod(
@@ -1021,6 +1041,7 @@ export async function updateSalesReceipt(ctx: ServiceContext, id: string, input:
     if (!receipt || receipt.status === 'void') {
       throw new ServiceError('CONFLICT', 'Cannot edit a voided sales receipt.');
     }
+    await assertNotCondensed(tx, receipt.date, receipt.postedEntryId, 'sales receipt', 'edit');
     // Again inside the transaction: a deposit (or an edit) saved since the check above.
     await assertDepositedReceiptEdit(tx, id, receipt, prep, input);
     return updateSalesReceiptInTx(tx, id, input, prep, receipt);

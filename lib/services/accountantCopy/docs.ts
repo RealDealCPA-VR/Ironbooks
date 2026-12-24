@@ -68,6 +68,7 @@ import {
   type Shape,
 } from './format';
 import { NAME_COLUMNS } from './digest';
+import type { AccountantTaxRates } from './keptTaxRates';
 
 type P = Record<string, unknown>;
 
@@ -166,6 +167,10 @@ async function invoicePayload(ctx: ServiceContext, id: string): Promise<P> {
     dueDate: iso(r.dueDate),
     terms: r.terms,
     taxRateId: r.taxRateId,
+    // G3-3: carry the rate(s) this file charged so an added (or re-taxed) form imports at the same
+    // tax rate even if the client updated that sales tax item meanwhile.
+    taxRateValue: r.taxRateId && r.taxRateValue != null ? dec(r.taxRateValue) : null,
+    lineTaxRates: r.lineTaxRates && Object.keys(r.lineTaxRates).length ? r.lineTaxRates : null,
     classId: r.classId,
     jobId: r.jobId,
     salesRepId: r.salesRepId,
@@ -227,6 +232,9 @@ async function salesReceiptPayload(ctx: ServiceContext, id: string): Promise<P> 
     customerId: r.customerId,
     date: iso(r.date),
     taxRateId: r.taxRateId,
+    // G3-3: kept tax rate(s) from the accountant's file.
+    taxRateValue: r.taxRateId && r.taxRateValue != null ? dec(r.taxRateValue) : null,
+    lineTaxRates: r.lineTaxRates && Object.keys(r.lineTaxRates).length ? r.lineTaxRates : null,
     depositAccountId: r.depositAccountId,
     method: r.method,
     paymentMethodId: r.paymentMethodId ?? null,
@@ -252,6 +260,8 @@ async function salesReceiptPayload(ctx: ServiceContext, id: string): Promise<P> 
       taxable: l.taxable,
       salesTaxCodeId: l.salesTaxCodeId ?? null,
       taxRateId: l.taxRateId,
+      // G3-4: preserve Customer:Job on sales receipt lines across adds and edits.
+      jobId: l.jobId ?? null,
       ...invOf(l as P),
       ...(l.itemId && inventory.has(l.itemId) && costs.has(l.id) ? { cost: costs.get(l.id) } : {}),
     })),
@@ -267,6 +277,8 @@ async function creditMemoPayload(ctx: ServiceContext, id: string): Promise<P> {
     customerId: r.customerId,
     date: iso(r.date),
     taxRateId: r.taxRateId,
+    // G3-3: kept tax rate from the accountant's file.
+    taxRateValue: r.taxRateId && r.taxRateValue != null ? dec(r.taxRateValue) : null,
     memo: r.memo,
     toBePrinted: r.toBePrinted,
     toBeEmailed: r.toBeEmailed,
@@ -768,6 +780,8 @@ async function decodeField(v: unknown, spec: FieldSpec, h: DecodeHelpers): Promi
       return h.mapId(v as string);
     case 'ids':
       return (v as string[]).map(h.mapId);
+    case 'decmap':
+      return Object.fromEntries(Object.entries(v as Record<string, string>).map(([k, val]) => [h.mapId(k), val]));
     case 'date':
       return h.toDate(v as string);
     case 'lineRef':
@@ -800,8 +814,37 @@ function journalParts(p: P, target: 'invoiceId' | 'billId') {
 }
 
 function withoutDisplay(p: P): P {
-  const { total: _t, status: _s, ...rest } = p;
+  const { total: _t, status: _s, taxRateValue: _trv, lineTaxRates: _ltr, ...rest } = p;
   return rest;
+}
+
+/** G3-3: the stored sales tax rates a decoded taxed-form payload carries (null when none). */
+export function accountantTaxRatesOf(type: DocType, p: P): AccountantTaxRates | null {
+  if (type !== 'invoice' && type !== 'sales_receipt' && type !== 'credit_memo') return null;
+  const taxRateValue = typeof p.taxRateValue === 'string' ? p.taxRateValue : null;
+  const lineTaxRates =
+    p.lineTaxRates && typeof p.lineTaxRates === 'object' && !Array.isArray(p.lineTaxRates)
+      ? (p.lineTaxRates as Record<string, string>)
+      : null;
+  if (taxRateValue == null && !lineTaxRates) return null;
+  return { taxRateValue, lineTaxRates };
+}
+
+/** G3-3: persisted total of an imported taxed form, for verifying against the changes file's `total`. */
+export async function savedDocTotal(tx: ServiceContext, type: DocType, id: string): Promise<string | null> {
+  const table =
+    type === 'invoice'
+      ? 'invoices'
+      : type === 'sales_receipt'
+        ? 'sales_receipts'
+        : type === 'credit_memo'
+          ? 'credit_memos'
+          : null;
+  if (!table) return null;
+  const res = await tx.db.execute(
+    sql`SELECT total::text AS total FROM ${sql.raw(table)} WHERE company_id = ${tx.companyId}::uuid AND id = ${id}::uuid`,
+  );
+  return (res as unknown as { rows: Array<{ total: string | null }> }).rows[0]?.total ?? null;
 }
 
 /**
@@ -959,9 +1002,26 @@ export async function updateDoc(tx: ServiceContext, type: DocType, id: string, p
       if (postNow) await postDraftInvoice(tx, id, { overrideCreditLimit: true, allowOverBilling: true });
       return;
     }
-    case 'sales_receipt':
-      await updateSalesReceipt(tx, id, asInput<CreateSalesReceiptInput>(input));
+    case 'sales_receipt': {
+      // G3-4: older changes files omit `jobId` on sales receipt lines. Because updateSalesReceipt
+      // replaces all lines, keep the client's stored line job when the payload didn't carry it.
+      let srInput = input;
+      const incoming = (input.lines as P[] | undefined) ?? [];
+      if (incoming.some((l) => !('jobId' in l))) {
+        const oldJobs = (
+          (await tx.db.execute(
+            sql`SELECT line_order AS "lineOrder", job_id::text AS "jobId"
+                  FROM sales_receipt_lines WHERE sales_receipt_id = ${id}::uuid ORDER BY line_order`,
+          )) as unknown as { rows: Array<{ lineOrder: number; jobId: string | null }> }
+        ).rows;
+        srInput = {
+          ...input,
+          lines: incoming.map((l, i) => ('jobId' in l ? l : { ...l, jobId: oldJobs[i]?.jobId ?? null })),
+        };
+      }
+      await updateSalesReceipt(tx, id, asInput<CreateSalesReceiptInput>(srInput));
       return;
+    }
     case 'credit_memo':
       await updateCreditMemo(tx, id, asInput<CreateCreditMemoInput>(input));
       return;

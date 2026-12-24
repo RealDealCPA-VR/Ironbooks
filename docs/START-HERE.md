@@ -40,7 +40,8 @@ Open **Company > AI & Automation** (`/ai-settings`) and pick one:
 - **Set up free AI on this computer.** One click on Windows: Ironbooks installs Ollama, downloads
   a starter model and connects it. Nothing leaves your PC.
 - **Continue with ChatGPT.** Sign in with your ChatGPT Plus or Pro plan in your browser. No API
-  key and no extra bill. Then turn on **Allow cloud AI for this company**.
+  key and no extra bill. Signing in turns cloud AI on for this company (not in Offline mode); untick
+  **Allow cloud AI for this company** to turn it off.
 
 You can use both: the local model answers first. [Full guide](./guide/ai-and-automation.md#connect-ai)
 

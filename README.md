@@ -247,7 +247,7 @@ starts from the other end: the model comes to your books.
 |---|:---:|---|
 | This computer (Ollama, LM Studio, any OpenAI-compatible server) | ✅ | Nothing |
 | Your LAN or **Tailscale tailnet** | ✅ | Nothing beyond your own network |
-| A cloud provider | Opt-in per company | The question and the figures from your books it needs (report and ledger results, the lines it categorizes or reviews), with **names, SSNs, TINs and account numbers redacted**. Never the company file |
+| A cloud provider | Opt-in per company | The question and the figures from your books it needs (report and ledger results, the lines it categorizes or reviews), with **names on your company's lists, emails, phone numbers, addresses, SSNs, TINs and account numbers replaced** (other free text, such as bank line descriptions and bill or receipt text, is sent as is). Never the company file |
 
 **Bring your own AI. No API key needed.** Company > AI & Automation offers two choices up front:
 

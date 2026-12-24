@@ -73,7 +73,7 @@ import {
   postDocumentInventory,
   reverseDocumentInventory,
 } from './inventorySites';
-import { assertClosedPeriodEdit, planPostedEdit, retitleEntry } from './postedEdit';
+import { assertClosedPeriodEdit, assertNotCondensed, planPostedEdit, retitleEntry } from './postedEdit';
 import {
   carryReconciledLines,
   getEntryReconciliationStatus,
@@ -379,6 +379,13 @@ async function prepareExpense(
       'Item lines are not supported on a credit card credit. Record returned items with a vendor credit or an inventory adjustment.',
     );
   }
+  // C1-1: credit-card credits store negative line amounts (matching the negative header total)
+  // so job costing, unbilled costs, and edit/audit comparisons reflect the refund direction.
+  if (isRefund) {
+    for (const l of lines) {
+      l.amount = toAmountString(Money.of(l.amount).abs().negated());
+    }
+  }
   const absTotal = total.abs();
   if (absTotal.isZero()) throw validation('Expense total must be non-zero.');
 
@@ -511,7 +518,7 @@ function lineRowsFor(expenseId: string, prep: PreparedExpense) {
     quantity: l.quantity,
     unitCost: l.unitCostTxn,
     description: l.description,
-    amount: l.amount,
+    amount: prep.isRefund ? toAmountString(Money.of(l.amount).abs().negated()) : l.amount,
     classId: l.classId,
     customerId: l.customerId,
     jobId: l.jobId,
@@ -761,7 +768,9 @@ export async function updateExpense(ctx: ServiceContext, id: string, input: Crea
       .orderBy(asc(expenseLines.lineOrder));
 
     const glLines = buildGlLines(prep, input.method, input.paymentAccountId);
+    const curIsRefund = Money.of(cur.total).isNegative();
     const sameItems =
+      curIsRefund === prep.isRefund &&
       oldLines.length === prep.lines.length &&
       oldLines.every(
         (o, i) =>
@@ -771,7 +780,9 @@ export async function updateExpense(ctx: ServiceContext, id: string, input: Crea
           // other order) put one line's billable customer / description on another's amount.
           o.accountId === prep.lines[i].accountId &&
           (o.classId ?? null) === (prep.lines[i].classId ?? null) &&
-          Money.of(o.amount).equals(Money.of(prep.lines[i].amount)),
+          (curIsRefund ? Money.of(o.amount).abs().negated() : Money.of(o.amount)).equals(
+            Money.of(prep.lines[i].amount),
+          ),
       );
     const sameCurrency = (cur.currency ?? null) === prep.currency;
     const what = input.method === 'credit_card' ? 'charge' : 'check';
@@ -782,6 +793,7 @@ export async function updateExpense(ctx: ServiceContext, id: string, input: Crea
       what,
       allowReconciledEdit: input.allowReconciledEdit,
       inPlace: true,
+      docDate: cur.date,
     });
     if (plan === 'unchanged' && !(sameItems && sameCurrency && cur.method === input.method)) plan = 'repost';
 
@@ -812,6 +824,9 @@ export async function updateExpense(ctx: ServiceContext, id: string, input: Crea
             customerId: o.billedInvoiceId ? o.customerId : prep.lines[i].customerId,
             jobId: o.billedInvoiceId ? o.jobId : prep.lines[i].jobId,
             unitCost: prep.lines[i].unitCostTxn,
+            ...(curIsRefund && !o.billedInvoiceId && Money.of(o.amount).greaterThan(0)
+              ? { amount: prep.lines[i].amount }
+              : {}),
           })
           .where(eq(expenseLines.id, o.id));
       }
@@ -1141,8 +1156,11 @@ async function voidExpenseInTx(ctx: ServiceContext, id: string) {
   }
 
   return inTransaction(ctx, async (tx) => {
+    await assertNotCondensed(tx, expense.date, expense.postedEntryId, 'expense', 'void');
     if (expense.postedEntryId) {
       await voidJournalEntry(tx, expense.postedEntryId);
+    } else {
+      await assertClosedPeriodEdit(tx, { entryId: null, what: 'expense', date: expense.date });
     }
     await reverseExpenseStock(tx, expense, 'expense_void');
 

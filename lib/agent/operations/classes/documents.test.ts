@@ -125,18 +125,19 @@ describe('classification: documents', () => {
     expect(JSON.stringify(approved)).toContain('6789');
   });
 
-  it('a bank import is prepare work, whatever the body: for an agent it only stages lines, and posting is asked about on its own', () => {
+  it('a bank import always asks as enter work because opening Bank Review auto-posts lines matched by automatic rules', () => {
     const imp = op('import');
-    expect(imp).toMatchObject({ method: 'POST', class: 'prepare', countField: 'rows' });
+    expect(imp).toMatchObject({ method: 'POST', class: 'enter', alwaysAsk: true, countField: 'rows' });
     // Its dry run is kept: an agent's import (and any rolled-back preview) loads no AI settings.
     expect(imp.dryRun).toBe('transaction');
-    // A statement that does not tie out, sent anyway, is one class higher and never under a grant.
+    // A statement that does not tie out, sent anyway, is one class higher (change) and never under a grant.
     expect(imp.confirmFlags).toEqual(['statement.acknowledgeDifference']);
-    expect(effectiveClass(imp, { ...PLAIN, confirm: ['statement.acknowledgeDifference'] })).toBe('enter');
-    expect(effectiveClass(imp, PLAIN)).toBe('prepare');
-    // The why cites the service's own rule and the operation that posts.
+    expect(effectiveClass(imp, { ...PLAIN, confirm: ['statement.acknowledgeDifference'] })).toBe('change');
+    expect(effectiveClass(imp, PLAIN)).toBe('enter');
+    // The why cites the service's own rule, the auto-posting bank-rules risk (matching demo-feed), and the AI posting operation.
     expect(imp.why).toMatch(/autoPostHere/);
     expect(imp.why).toMatch(/ai\.bank-suggestions\.run/);
+    expect(imp.why).toMatch(/Add automatically/);
     expect(imp.why).not.toMatch(/every body can post|ledger preview shows what would post/);
     expect(op('ai.bank-suggestions.run').class).not.toBe('prepare');
   });

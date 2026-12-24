@@ -133,6 +133,7 @@ interface CreditMemoDetail extends CreditMemo {
   poNumber?: string | null;
   lines: Array<{
     itemId: string | null;
+    accountId?: string | null;
     description: string | null;
     quantity: string;
     rate: string;
@@ -194,6 +195,8 @@ interface TaxRate {
 
 interface LineRow {
   itemId: string;
+  /** The line's own income/offset account (e.g. Bad Debt write-off): kept through an edit and cleared when itemId changes (B1-1). */
+  accountId?: string | null;
   description: string;
   quantity: string;
   rate: string;
@@ -345,6 +348,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
       setLines(
         editing.lines.map((l) => ({
           itemId: l.itemId ?? '',
+          accountId: l.accountId ?? null,
           description: l.description ?? '',
           quantity: String(Number(l.quantity)),
           rate: String(Number(l.rate)),
@@ -396,7 +400,11 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
   function updateLine(idx: number, patch: Partial<LineRow>) {
     setLines((prev) => {
       const next = [...prev];
-      next[idx] = { ...next[idx], ...patch };
+      const row = { ...next[idx], ...patch };
+      if ('itemId' in patch && patch.itemId !== next[idx].itemId && !('accountId' in patch)) {
+        row.accountId = null;
+      }
+      next[idx] = row;
       return next;
     });
   }
@@ -577,6 +585,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
         poNumber: poNumber.trim() || null,
         lines: validLines.map((l) => ({
           itemId: l.itemId || null,
+          ...(l.accountId ? { accountId: l.accountId } : {}),
           description: l.description || null,
           // A Subtotal item has no quantity or price: the server works out its amount.
           ...(itemType(l.itemId) === 'subtotal' ? { quantity: '1', rate: '0' } : { quantity: l.quantity, rate: l.rate }),
@@ -636,6 +645,7 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
                 customerMessageId: customerMessagePayload(customerMessageId),
                 lines: valid.map((l) => ({
                   itemId: l.itemId || null,
+                  ...(l.accountId ? { accountId: l.accountId } : {}),
                   description: l.description || null,
                   quantity: l.quantity,
                   rate: l.rate,

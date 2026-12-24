@@ -53,7 +53,7 @@ import { getPreferences } from './company';
 import { assertLineAccountsInDocumentCurrency, homeAmounts, resolveDocumentCurrency, sameCurrencyAccountIds } from './currencies';
 import { postJournalEntry, voidJournalEntry, type PostingLine } from '@/lib/services/posting';
 import { voidOpenItemOffset } from './openItemsOffset';
-import { assertClosedPeriodEdit, retitleEntry, sameLedgerLines } from './postedEdit';
+import { assertClosedPeriodEdit, assertNotCondensed, retitleEntry, sameLedgerLines } from './postedEdit';
 import { syncLineMemos } from './entryLineMemos';
 import { subledgerAccountReason } from '@/lib/registerEntryPlan';
 import { companyToday } from './salesDates';
@@ -1289,6 +1289,7 @@ export async function updateBill(ctx: ServiceContext, id: string, input: CreateB
   if (existing.status === 'void') {
     throw new ServiceError('CONFLICT', 'Cannot edit a voided bill.');
   }
+  await assertNotCondensed(ctx, existing.date, existing.postedEntryId, 'bill', 'edit');
   // Loan Manager bills stay locked to the loan schedule (void and set the payment up again), and a
   // bill with landed cost allocated from it stays locked until the allocation is voided.
   await assertNotLoanBill(ctx, id);
@@ -1373,6 +1374,7 @@ export async function updateBill(ctx: ServiceContext, id: string, input: CreateB
     if (bill.status === 'void') {
       throw new ServiceError('CONFLICT', 'Cannot edit a voided bill.');
     }
+    await assertNotCondensed(tx, bill.date, bill.postedEntryId, 'bill', 'edit');
     if (bill.amountPaid && Money.gt(bill.amountPaid, 0)) {
       throw new ServiceError(
         'CONFLICT',
@@ -1446,6 +1448,8 @@ export async function updateBill(ctx: ServiceContext, id: string, input: CreateB
     // 1) Void the original journal entry (assertPeriodOpen runs on its date).
     if (bill.postedEntryId) {
       await voidJournalEntry(tx, bill.postedEntryId);
+    } else {
+      await assertClosedPeriodEdit(tx, { entryId: null, what: 'bill', date: bill.date });
     }
 
     // 2) Reverse stock received from the OLD item lines (reads old lines — must
@@ -1746,6 +1750,7 @@ async function voidBillInTx(ctx: ServiceContext, id: string) {
     // Idempotent — already voided.
     return bill;
   }
+  await assertNotCondensed(ctx, bill.date, bill.postedEntryId, 'bill', 'void');
 
   if (bill.amountPaid && Money.gt(bill.amountPaid, 0)) {
     throw new ServiceError(
@@ -1769,8 +1774,11 @@ async function voidBillInTx(ctx: ServiceContext, id: string) {
     await clearSettledForeignApplications(tx, { billId: id });
 
     // Reverse the GL entry.
+    await assertNotCondensed(tx, bill.date, bill.postedEntryId, 'bill', 'void');
     if (bill.postedEntryId) {
       await voidJournalEntry(tx, bill.postedEntryId);
+    } else {
+      await assertClosedPeriodEdit(tx, { entryId: null, what: 'bill', date: bill.date });
     }
     // An open item brought in from QuickBooks: its conversion offset goes with it (openItemsOffset.ts).
     await voidOpenItemOffset(tx, { kind: 'bill', memo: bill.memo, total: bill.total, date: bill.date });

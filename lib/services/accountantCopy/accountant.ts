@@ -39,7 +39,7 @@ import {
 } from '@/lib/db/schema';
 import { dataDirOf } from '@/lib/db/txHooks';
 import { qbAccountTypeOf } from '@/lib/accountTypes';
-import { toAmountString } from '@/lib/money';
+import { Money, toAmountString } from '@/lib/money';
 import { type ServiceContext, ServiceError, validation, writeAudit } from '../_base';
 import { getExpense } from '../expenses';
 import { defaultPortableRestoreDir, readPortableManifest, restorePortableCompanyFile } from '../portableFile';
@@ -66,7 +66,7 @@ import {
   safeCompanyName,
   serializeChangesFile,
 } from './format';
-import { DIGEST_TYPES, baselineInsertSql, changedNameFields, recordStates } from './digest';
+import { DIGEST_TYPES, baselineInsertSql, changedNameFields, recordStates, sameDocLinesDigest } from './digest';
 import {
   DOC_LABEL,
   DOC_ORDER,
@@ -304,6 +304,22 @@ async function journalPayload(ctx: ServiceContext, entry: typeof journalEntries.
     .from(journalEntryLines)
     .where(eq(journalEntryLines.journalEntryId, entry.id))
     .orderBy(asc(journalEntryLines.createdAt), asc(journalEntryLines.id));
+  // G3-2: carry entry-level currency + exchangeRate when foreign lines share one currency and rate
+  // (preserves exact 8-decimal rates even when home/foreign rounding differs slightly), and carry
+  // each foreign line's own foreignAmount / currency / exchangeRate so multi-currency entries keep
+  // every line exact on import instead of re-converting at the client's current list rate.
+  const fxLines = lines.filter((l) => l.currency);
+  const distinctCurs = new Set(fxLines.map((l) => l.currency!));
+  const rated = fxLines.filter((l) => l.exchangeRate != null && Money.of(l.exchangeRate).greaterThan(0));
+  let entryCurrency: string | null = null;
+  let entryRate: string | null = null;
+  if (distinctCurs.size === 1 && rated.length > 0) {
+    const firstRate = rated[0].exchangeRate!;
+    if (rated.every((l) => Money.eq(l.exchangeRate!, firstRate))) {
+      entryCurrency = [...distinctCurs][0];
+      entryRate = String(firstRate);
+    }
+  }
   return {
     date: new Date(entry.date).toISOString(),
     description: entry.description,
@@ -311,6 +327,7 @@ async function journalPayload(ctx: ServiceContext, entry: typeof journalEntries.
     isAdjusting: entry.isAdjusting,
     entryNumber: entry.entryNumber,
     postedId: entry.id,
+    ...(entryCurrency ? { currency: entryCurrency, exchangeRate: entryRate } : {}),
     lines: lines.map((l) => ({
       accountId: l.accountId,
       debit: l.debit != null && Number(l.debit) !== 0 ? toAmountString(l.debit) : null,
@@ -319,6 +336,9 @@ async function journalPayload(ctx: ServiceContext, entry: typeof journalEntries.
       classId: l.classId,
       entityType: (l.entityType as JournalPayload['lines'][number]['entityType']) ?? null,
       entityId: l.entityId,
+      ...(l.foreignAmount != null ? { foreignAmount: toAmountString(l.foreignAmount) } : {}),
+      ...(l.currency ? { currency: l.currency } : {}),
+      ...(l.exchangeRate != null ? { exchangeRate: String(l.exchangeRate) } : {}),
     })),
   };
 }
@@ -631,7 +651,16 @@ export async function accountantChanges(ctx: ServiceContext): Promise<Accountant
       }
       const was = userState(type, row.state ?? 'live');
       const now = userState(type, st.state);
-      if (row.digest === st.digest && was === now) continue;
+      // G3-1: match current null-stripped digest OR legacy digest from an older baseline; also
+      // treat an untouched row whose version equals the baseline version (and whose lines did not
+      // change) as unchanged so an app update adding a column never marks every form "changed".
+      const sameDigest = row.digest === st.digest || (st.legacyDigest != null && row.digest === st.legacyDigest);
+      const unchangedByVersion =
+        row.version != null &&
+        st.version != null &&
+        sameVersion(st.version, row.version) &&
+        sameDocLinesDigest(row.digest, st.digest);
+      if (was === now && (sameDigest || unchangedByVersion)) continue;
       if (was === 'void') continue; // a void record can't be changed back
       if (now === 'void') {
         documents.push({ op: 'void', type, id: st.id, baseVersion: iso(row.version), baseDigest: row.digest });
@@ -721,7 +750,15 @@ export function summarize(c: Omit<AccountantChanges, 'summary'>, L: Labels): Cha
     let amount: string | null = null;
     if (t.op !== 'void') {
       if (t.type === 'journal_entry') {
-        title += `: ${t.after.description}`;
+        const fxParts = t.after.lines
+          .filter((l) => l.foreignAmount != null)
+          .map((l) => {
+            const cur = l.currency ?? t.after.currency ?? '';
+            const rate = l.exchangeRate ?? (cur && cur === t.after.currency ? t.after.exchangeRate : null);
+            const rateStr = rate ? ` @ ${Money.of(rate).toFixed(8).replace(/(\.\d{2,}?)0+$/, '$1')}` : '';
+            return `${cur ? `${cur} ` : ''}${toAmountString(l.foreignAmount!)}${rateStr}`;
+          });
+        title += `: ${t.after.description}${fxParts.length ? ` (${fxParts.join(', ')})` : ''}`;
         amount = toAmountString(t.after.lines.reduce((s, l) => s + Number(l.debit ?? 0), 0));
       } else if (t.type === 'expense') {
         title += ` to ${t.after.vendorId ? L.name(t.after.vendorId) : t.after.payeeName ?? 'payee'}`;

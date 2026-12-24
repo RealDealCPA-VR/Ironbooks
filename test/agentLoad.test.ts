@@ -349,21 +349,29 @@ describe.skipIf(LOAD_RUNS_SKIPPED)('2,000 bank lines, brought in and added to th
     pacer = new MinutePacer(clock, AGENT_CALLS_PER_MINUTE);
   });
 
-  // Bringing statement lines into the feed is prepare work (lib/agent/operations/classes/
-  // documents.ts: for an agent the import only stages lines, never posts), which "Ask for every
-  // change" allows: the agent's ten imports run straight away and post nothing.
-  it('the agent brings in 2,000 statement lines itself: ten imports of 200 rows, staged for review, nothing posted', async () => {
-    expect(operationById(IMPORT)?.class).toBe('prepare');
+  // Bringing statement lines into the feed always asks (class enter, alwaysAsk: true — opening Bank
+  // Review auto-posts lines matched by automatic rules): each of the ten imports is asked and
+  // approved by the admin, staging 200 rows per batch with nothing posted.
+  it('the agent brings in 2,000 statement lines with approval: ten imports of 200 rows, staged for review, nothing posted', async () => {
+    expect(operationById(IMPORT)).toMatchObject({ class: 'enter', alwaysAsk: true });
     const statement = Array.from({ length: LINES }, (_, i) => statementRow(i, amountOf));
     const entriesBefore = await agentEntries(feeder.id);
     const times: number[] = [];
     for (let n = 0; n < LINES / PER_IMPORT; n++) {
       pacer.before(1);
-      const t = await timed(() =>
-        feeder.run({ operation: IMPORT, body: importBody(bank.bankAccountId, statement.slice(n * PER_IMPORT, (n + 1) * PER_IMPORT)), requestId: `load-import-${n + 1}`, reason: 'Bringing in the October statement.' }),
-      );
-      expect(t.value.outcome, JSON.stringify(t.value).slice(0, 400)).toBe('done');
-      expect((t.value.result as { imported?: number }).imported).toBe(PER_IMPORT);
+      const t = await timed(async () => {
+        const asked = await feeder.run({
+          operation: IMPORT,
+          body: importBody(bank.bankAccountId, statement.slice(n * PER_IMPORT, (n + 1) * PER_IMPORT)),
+          requestId: `load-import-${n + 1}`,
+          reason: 'Bringing in the October statement.',
+        });
+        expect(asked.outcome, JSON.stringify(asked).slice(0, 400)).toBe('asked');
+        const approved = await s.admin.approve(asked.requestId!);
+        expectExecuted(approved);
+        return approved.request.result as { imported?: number };
+      });
+      expect(t.value.imported).toBe(PER_IMPORT);
       times.push(t.ms);
     }
 

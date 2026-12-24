@@ -7,6 +7,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerContext } from '@/lib/context';
+import { balancesForContext } from '@/lib/services/access';
 import { listFileImports } from '@/lib/services/import';
 import { routeError } from '@/lib/routeErrors';
 
@@ -14,7 +15,12 @@ export async function GET(req: NextRequest) {
   try {
     const ctx = await getServerContext();
     const limit = req.nextUrl.searchParams.get('limit');
-    return NextResponse.json({ imports: await listFileImports(ctx, { limit: limit ? Number(limit) : undefined }) });
+    const imports = balancesForContext(
+      ctx,
+      'banking.bank_accounts',
+      await listFileImports(ctx, { limit: limit ? Number(limit) : undefined }),
+    );
+    return NextResponse.json({ imports });
   } catch (err) {
     return routeError(err, 'GET /api/import/history');
   }

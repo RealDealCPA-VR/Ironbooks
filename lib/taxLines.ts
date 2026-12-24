@@ -29,13 +29,38 @@ export const INCOME_TAX_FORMS: { value: IncomeTaxForm; label: string; help: stri
 
 type Row = [line: string, label: string, section: TaxLine['section']];
 
-const SCHEDULE_L: Row[] = [
+/** Form 1065 (Partnership) Schedule L — Balance Sheets per Books (lines 1-21; line 22 is Total). */
+const SCHEDULE_L_1065: Row[] = [
   ['L1', 'Sch L: Cash', 'balance_sheet'],
   ['L2', 'Sch L: Trade notes and accounts receivable', 'balance_sheet'],
   ['L3', 'Sch L: Inventories', 'balance_sheet'],
   ['L4', 'Sch L: U.S. government obligations', 'balance_sheet'],
   ['L6', 'Sch L: Other current assets', 'balance_sheet'],
-  ['L7', 'Sch L: Loans to shareholders / partners', 'balance_sheet'],
+  ['L7a', 'Sch L: Loans to partners', 'balance_sheet'],
+  ['L8', 'Sch L: Other investments', 'balance_sheet'],
+  ['L9a', 'Sch L: Buildings and other depreciable assets', 'balance_sheet'],
+  ['L9b', 'Sch L: Less accumulated depreciation', 'balance_sheet'],
+  ['L11', 'Sch L: Land', 'balance_sheet'],
+  ['L12a', 'Sch L: Intangible assets', 'balance_sheet'],
+  ['L13', 'Sch L: Other assets', 'balance_sheet'],
+  ['L15', 'Sch L: Accounts payable', 'balance_sheet'],
+  ['L16', 'Sch L: Mortgages, notes, bonds payable in less than 1 year', 'balance_sheet'],
+  ['L17', 'Sch L: Other current liabilities', 'balance_sheet'],
+  ['L18', 'Sch L: All nonrecourse loans', 'balance_sheet'],
+  ['L19a', 'Sch L: Loans from partners', 'balance_sheet'],
+  ['L19b', 'Sch L: Mortgages, notes, bonds payable in 1 year or more', 'balance_sheet'],
+  ['L20', 'Sch L: Other liabilities', 'balance_sheet'],
+  ['L21', "Sch L: Partners' capital accounts", 'balance_sheet'],
+];
+
+/** Corporate Schedule L assets + liabilities (Form 1120-S and Form 1120 share lines 1-23). */
+const SCHEDULE_L_CORP_COMMON: Row[] = [
+  ['L1', 'Sch L: Cash', 'balance_sheet'],
+  ['L2', 'Sch L: Trade notes and accounts receivable', 'balance_sheet'],
+  ['L3', 'Sch L: Inventories', 'balance_sheet'],
+  ['L4', 'Sch L: U.S. government obligations', 'balance_sheet'],
+  ['L6', 'Sch L: Other current assets', 'balance_sheet'],
+  ['L7', 'Sch L: Loans to shareholders', 'balance_sheet'],
   ['L9', 'Sch L: Other investments', 'balance_sheet'],
   ['L10a', 'Sch L: Buildings and other depreciable assets', 'balance_sheet'],
   ['L10b', 'Sch L: Less accumulated depreciation', 'balance_sheet'],
@@ -45,12 +70,28 @@ const SCHEDULE_L: Row[] = [
   ['L16', 'Sch L: Accounts payable', 'balance_sheet'],
   ['L17', 'Sch L: Mortgages, notes, bonds payable in less than 1 year', 'balance_sheet'],
   ['L18', 'Sch L: Other current liabilities', 'balance_sheet'],
-  ['L19', 'Sch L: Loans from shareholders / partners', 'balance_sheet'],
+  ['L19', 'Sch L: Loans from shareholders', 'balance_sheet'],
   ['L20', 'Sch L: Mortgages, notes, bonds payable in 1 year or more', 'balance_sheet'],
   ['L21', 'Sch L: Other liabilities', 'balance_sheet'],
-  ['L22', 'Sch L: Capital stock / partners\' capital', 'balance_sheet'],
+  ['L22', 'Sch L: Capital stock', 'balance_sheet'],
+  ['L23', 'Sch L: Additional paid-in capital', 'balance_sheet'],
+];
+
+/** Form 1120-S Schedule L (line 24 Retained earnings, 25 Adjustments, 26 Treasury stock). */
+const SCHEDULE_L_1120S: Row[] = [
+  ...SCHEDULE_L_CORP_COMMON,
   ['L24', 'Sch L: Retained earnings', 'balance_sheet'],
-  ['L26', 'Sch L: Less cost of treasury stock / distributions', 'balance_sheet'],
+  ['L25', "Sch L: Adjustments to shareholders' equity", 'balance_sheet'],
+  ['L26', 'Sch L: Less cost of treasury stock', 'balance_sheet'],
+];
+
+/** Form 1120 Schedule L (line 24 Appropriated RE, 25 Unappropriated RE, 26 Adjustments, 27 Treasury stock). */
+const SCHEDULE_L_1120: Row[] = [
+  ...SCHEDULE_L_CORP_COMMON,
+  ['L24', 'Sch L: Retained earnings — Appropriated', 'balance_sheet'],
+  ['L25', 'Sch L: Retained earnings — Unappropriated', 'balance_sheet'],
+  ['L26', "Sch L: Adjustments to shareholders' equity", 'balance_sheet'],
+  ['L27', 'Sch L: Less cost of treasury stock', 'balance_sheet'],
 ];
 
 const ROWS: Record<IncomeTaxForm, Row[]> = {
@@ -111,7 +152,7 @@ const ROWS: Record<IncomeTaxForm, Row[]> = {
     ['K13a', 'Sch K: Charitable contributions', 'other'],
     ['K19a', 'Sch K: Distributions (cash)', 'other'],
     ['M1-4b', 'Sch M-1: Travel and entertainment (nondeductible)', 'other'],
-    ...SCHEDULE_L,
+    ...SCHEDULE_L_1065,
   ],
   '1120S': [
     ['1a', 'Gross receipts or sales', 'income'],
@@ -131,12 +172,12 @@ const ROWS: Record<IncomeTaxForm, Row[]> = {
     ['16', 'Advertising', 'deduction'],
     ['17', 'Pension, profit-sharing plans', 'deduction'],
     ['18', 'Employee benefit programs', 'deduction'],
-    ['19', 'Other deductions', 'deduction'],
+    ['20', 'Other deductions', 'deduction'],
     ['K4', 'Sch K: Interest income', 'other'],
     ['K12a', 'Sch K: Charitable contributions', 'other'],
     ['K16d', 'Sch K: Distributions', 'other'],
     ['M1-3b', 'Sch M-1: Travel and entertainment (nondeductible)', 'other'],
-    ...SCHEDULE_L,
+    ...SCHEDULE_L_1120S,
   ],
   '1120': [
     ['1a', 'Gross receipts or sales', 'income'],
@@ -165,7 +206,7 @@ const ROWS: Record<IncomeTaxForm, Row[]> = {
     ['26', 'Other deductions', 'deduction'],
     ['M1-5c', 'Sch M-1: Travel and entertainment (nondeductible)', 'other'],
     ['M1-5a', 'Sch M-1: Federal income tax', 'other'],
-    ...SCHEDULE_L,
+    ...SCHEDULE_L_1120,
   ],
 };
 

@@ -3,7 +3,7 @@
  * importing transactions or reconciling. (Account numbers should be encrypted at rest — Phase 12.4.)
  */
 import { and, count, eq } from 'drizzle-orm';
-import { accounts, bankAccounts, bankTransactions, reconciliations, transactionRules } from '@/lib/db/schema';
+import { accounts, bankAccounts, bankTransactions, fileImports, reconciliations, transactionRules } from '@/lib/db/schema';
 import { type ServiceContext, ServiceError, inTransaction, notFound, validation, writeAudit } from './_base';
 import { maskForContext } from './access';
 import { isMaskedValue } from '@/lib/permissions/mask';
@@ -237,6 +237,12 @@ export async function deleteBankAccount(ctx: ServiceContext, id: string): Promis
       });
     }
 
+    // Detach historical file_imports rows pointing at this bank account (e.g. failed or 0-row
+    // imports) before deleting the link so the FK constraint never blocks unlinking.
+    await tx.db
+      .update(fileImports)
+      .set({ bankAccountId: null })
+      .where(and(eq(fileImports.companyId, tx.companyId), eq(fileImports.bankAccountId, id)));
     await tx.db.delete(bankAccounts).where(mine);
     // The audit trail is read by people who may not see full numbers: the last four digits only.
     await writeAudit(tx, {

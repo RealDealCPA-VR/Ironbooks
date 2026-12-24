@@ -1256,6 +1256,10 @@ const SOFT_REF_KEYS: Record<string, Set<string>> = {
   todos: new Set(['entityId']),
   todoItems: new Set(['entityId']),
   receiptScans: new Set(['txnId']),
+  // H1-2: voided landed-cost allocations keep their row, and editing the source bill later
+  // replaces bill_lines with fresh ids — leaving billLineId pointing at a deleted bill line
+  // (NOT NULL, no FK). Active allocations still remap via idMap; voided ones keep the old id.
+  landedCostAllocations: new Set(['billLineId']),
 };
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;

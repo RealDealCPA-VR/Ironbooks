@@ -17,6 +17,7 @@ import { exportJournalIif, exportListsIif, qbAccountType } from './iifExport';
 import { EXPORTABLE_LISTS, exportList } from './listExport';
 import { readXlsx } from './qbGlFiles';
 import { buildXlsx } from '@/lib/export/xlsx';
+import { fullAccess } from '@/lib/permissions/model';
 
 const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-iif-export-w2');
 let db: DB;
@@ -236,5 +237,42 @@ describe('IIF export round trip + list exports', () => {
     const c3: ServiceContext = { db, companyId: cc.id, userId: user2.id };
     const ir = await importListXlsx(c3, 'items', new Uint8Array(itemsX.body as Buffer), { name: 'Name', type: 'Type', salesPrice: 'Sales Price', description: 'Description' });
     expect(ir.items).toBeGreaterThanOrEqual(5);
+  });
+
+  it('J2a-2: exportJournalIif masks labelled account numbers in descriptions and line memos for restricted/agent callers', async () => {
+    const accts = await db.select().from(accounts).where(eq(accounts.companyId, a.companyId));
+    const checking = accts.find((x) => x.name === 'Checking')!;
+    const sales = accts.find((x) => x.name === 'Sales Income')!;
+    await postJournalEntry(a, {
+      date: new Date('2026-06-15T12:00:00Z'),
+      description: 'Wire from Acct # 000123456789',
+      lines: [
+        { accountId: checking.id, debit: '50.00', memo: 'Origin Account Number: 9876543210' },
+        { accountId: sales.id, credit: '50.00', memo: 'Routing Acct No. 1122334455' },
+      ],
+    });
+    const range = { from: new Date('2026-06-01T00:00:00Z'), to: new Date('2026-06-30T23:59:59Z') };
+
+    // An agent / restricted caller without fullAccountNumbers must see masked account numbers only.
+    const maskedAccess = fullAccess();
+    maskedAccess.flags.fullAccountNumbers = false;
+    const agentCtx: ServiceContext = {
+      ...a,
+      access: maskedAccess,
+      agent: { id: 'agent-iif-test', name: 'IIF Agent', mode: 'read_only' },
+    };
+    const maskedIif = await exportJournalIif(agentCtx, range);
+    expect(maskedIif).not.toContain('000123456789');
+    expect(maskedIif).not.toContain('9876543210');
+    expect(maskedIif).not.toContain('1122334455');
+    expect(maskedIif).toContain('••••6789');
+    expect(maskedIif).toContain('••••3210');
+    expect(maskedIif).toContain('••••4455');
+
+    // A caller holding fullAccountNumbers (or trusted context without access) keeps the full text.
+    const fullIif = await exportJournalIif({ ...a, access: fullAccess() }, range);
+    expect(fullIif).toContain('000123456789');
+    expect(fullIif).toContain('9876543210');
+    expect(fullIif).toContain('1122334455');
   });
 });

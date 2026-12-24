@@ -56,9 +56,14 @@ describe('2025 / 2026 formulas', () => {
     expect(calc('IL', 2025, '2000', 26, { allowances: 1, additionalAllowances: 1 }).amount).toBe('91.67');
   });
 
-  it('NC flat rate after the standard deduction (2025 4.25%, 2026 3.99%)', () => {
-    expect(calc('NC', 2025, '5000', 12, { filingStatus: 'single' }).amount).toBe('167.34');
-    expect(calc('NC', 2026, '5000', 12, { filingStatus: 'single' }).amount).toBe('157.11');
+  it('NC NC-30 flat rate after standard deduction, rounded to whole dollar (2025 4.35%, 2026 4.09%)', () => {
+    // 2025: (60,000 - 12,750) * 4.35% / 12 = 171.28 -> $171.00 (single and married share $12,750)
+    expect(calc('NC', 2025, '5000', 12, { filingStatus: 'single' }).amount).toBe('171.00');
+    expect(calc('NC', 2025, '5000', 12, { filingStatus: 'married' }).amount).toBe('171.00');
+    // 2026: (60,000 - 12,750) * 4.09% / 12 = 161.04 -> $161.00; HOH ($19,125) -> $139.00
+    expect(calc('NC', 2026, '5000', 12, { filingStatus: 'single' }).amount).toBe('161.00');
+    expect(calc('NC', 2026, '5000', 12, { filingStatus: 'married' }).amount).toBe('161.00');
+    expect(calc('NC', 2026, '5000', 12, { filingStatus: 'head_of_household' }).amount).toBe('139.00');
   });
 
   it('NY brackets after the deduction', () => {

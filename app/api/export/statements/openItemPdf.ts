@@ -76,7 +76,7 @@ export async function renderOpenItemStatementPdf(
   }
   const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+  let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
 
   let cursor = PAGE_H - 48;
 
@@ -128,17 +128,40 @@ export async function renderOpenItemStatementPdf(
   const COL_BAL = MARGIN_R;
   const TH = 8;
 
-  page.drawText('DATE', { x: COL_DATE, y: cursor, font: bold, size: TH, color: COLOR_GRAY });
-  page.drawText('INVOICE #', { x: COL_NUM, y: cursor, font: bold, size: TH, color: COLOR_GRAY });
-  page.drawText('DUE DATE', { x: COL_DUE, y: cursor, font: bold, size: TH, color: COLOR_GRAY });
-  drawRight('AMOUNT', COL_TOTAL, cursor, bold, TH, COLOR_GRAY);
-  drawRight('DAYS PAST DUE', COL_DAYS, cursor, bold, TH, COLOR_GRAY);
-  drawRight('OPEN BALANCE', COL_BAL, cursor, bold, TH, COLOR_GRAY);
-  cursor -= 6;
-  drawRule(cursor);
-  cursor -= 14;
+  function drawTableHeader() {
+    page.drawText('DATE', { x: COL_DATE, y: cursor, font: bold, size: TH, color: COLOR_GRAY });
+    page.drawText('INVOICE #', { x: COL_NUM, y: cursor, font: bold, size: TH, color: COLOR_GRAY });
+    page.drawText('DUE DATE', { x: COL_DUE, y: cursor, font: bold, size: TH, color: COLOR_GRAY });
+    drawRight('AMOUNT', COL_TOTAL, cursor, bold, TH, COLOR_GRAY);
+    drawRight('DAYS PAST DUE', COL_DAYS, cursor, bold, TH, COLOR_GRAY);
+    drawRight('OPEN BALANCE', COL_BAL, cursor, bold, TH, COLOR_GRAY);
+    cursor -= 6;
+    drawRule(cursor);
+    cursor -= 14;
+  }
+
+  function startContinuationPage(withTableHeader: boolean) {
+    page = pdfDoc.addPage([PAGE_W, PAGE_H]);
+    cursor = PAGE_H - 48;
+    page.drawText(`${trunc(data.customer.displayName, 45)} — Statement (continued)`, {
+      x: MARGIN_L,
+      y: cursor,
+      font: bold,
+      size: 10,
+      color: COLOR_NAVY,
+    });
+    drawRight(`As of ${fmtDate(data.asOf)}`, MARGIN_R, cursor, regular, 9, COLOR_GRAY);
+    cursor -= 12;
+    drawRule(cursor, COLOR_PURPLE, 1);
+    cursor -= 18;
+    if (withTableHeader) drawTableHeader();
+  }
+
+  drawTableHeader();
 
   const ROW_H = 15;
+  const ROW_MIN_Y = 72; // leave room for "(continued on next page)" above the footer rule (y=46)
+  const SUMMARY_MIN_Y = 148; // TOTAL DUE band + aging boxes need ~84pt above the footer rule
 
   // ---- Rows ----
   if (data.lines.length === 0) {
@@ -149,10 +172,9 @@ export async function renderOpenItemStatementPdf(
   } else {
     let idx = 0;
     for (const line of data.lines) {
-      if (cursor < 170) {
+      if (cursor < ROW_MIN_Y) {
         page.drawText('(continued on next page)', { x: MARGIN_L, y: cursor, font: regular, size: 8, color: COLOR_GRAY });
-        cursor -= ROW_H;
-        break;
+        startContinuationPage(true);
       }
       if (idx % 2 === 0) {
         page.drawRectangle({
@@ -176,7 +198,11 @@ export async function renderOpenItemStatementPdf(
     }
   }
 
-  // ---- Total due ----
+  // ---- Total due + aging summary (kept together on the final page) ----
+  if (cursor < SUMMARY_MIN_Y) {
+    page.drawText('(continued on next page)', { x: MARGIN_L, y: cursor, font: regular, size: 8, color: COLOR_GRAY });
+    startContinuationPage(false);
+  }
   cursor -= 4;
   page.drawLine({ start: { x: MARGIN_L, y: cursor }, end: { x: MARGIN_R, y: cursor }, thickness: 1.5, color: COLOR_NAVY });
   cursor -= 16;
@@ -211,14 +237,25 @@ export async function renderOpenItemStatementPdf(
     });
   });
 
-  // ---- Footer ----
+  // ---- Footer (every page; include page numbers on multi-page statements) ----
   const FOOTER_Y = 36;
-  drawRule(FOOTER_Y + 10, COLOR_LIGHT, 0.5);
   const footerText = `${companyName}  —  Questions? Contact us regarding this statement.`;
   const ftW = regular.widthOfTextAtSize(footerText, 8);
-  page.drawText(footerText, {
-    x: Math.max(MARGIN_L, (PAGE_W - ftW) / 2), y: FOOTER_Y, font: regular, size: 8, color: COLOR_GRAY,
-  });
+  const allPages = pdfDoc.getPages();
+  for (let i = 0; i < allPages.length; i++) {
+    const p = allPages[i];
+    p.drawLine({ start: { x: MARGIN_L, y: FOOTER_Y + 10 }, end: { x: MARGIN_R, y: FOOTER_Y + 10 }, thickness: 0.5, color: COLOR_LIGHT });
+    if (allPages.length > 1) {
+      p.drawText(trunc(footerText, 70), { x: MARGIN_L, y: FOOTER_Y, font: regular, size: 8, color: COLOR_GRAY });
+      const pageLabel = `Page ${i + 1} of ${allPages.length}`;
+      const plW = regular.widthOfTextAtSize(pageLabel, 8);
+      p.drawText(pageLabel, { x: MARGIN_R - plW, y: FOOTER_Y, font: regular, size: 8, color: COLOR_GRAY });
+    } else {
+      p.drawText(footerText, {
+        x: Math.max(MARGIN_L, (PAGE_W - ftW) / 2), y: FOOTER_Y, font: regular, size: 8, color: COLOR_GRAY,
+      });
+    }
+  }
 
   await stampSandbox(pdfDoc); // printed from a sandbox copy: stamped SANDBOX
   return pdfDoc.save();

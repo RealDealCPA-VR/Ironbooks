@@ -878,16 +878,22 @@ export default function BankReviewPage() {
       }
     }
     const items = addIds.map((id) => {
+      const txn = transactions.find((t) => t.id === id);
       const sg = sugg[id];
       const accountId = rowAccountId[id];
       const classId = rowClassId[id] || null;
       const keeps = !!sg && sg.accountId === accountId;
+      const entity = parsePayeeRef(rowPayeeRef[id]);
+      const typedMemo = rowMemo[id]?.trim() || null;
+      const typedRef = (rowReference[id] ?? txn?.checkNumber ?? '').trim() || null;
       return {
         bankTransactionId: id,
         accountId,
         classId,
-        payee: keeps ? sg.payee : null,
-        memo: keeps ? sg.memo : null,
+        ...entity,
+        payee: !entity.vendorId && !entity.otherNameId && keeps ? sg.payee : null,
+        memo: typedMemo ?? (keeps ? sg.memo : null),
+        ...(typedRef ? { reference: typedRef } : {}),
         splits: keeps && sg.splits ? sg.splits : null,
         ...(choseAdd.current.has(id) ? { addAnyway: true } : {}),
       };
@@ -899,20 +905,41 @@ export default function BankReviewPage() {
     if (!selectedBankAccountId) return;
     // The server accepts its OWN suggestion for every high-confidence line. A line whose account
     // or class was changed here would be posted to the suggested account, not the one showing:
-    // such lines are left out (and said so), and the rest are sent one by one, still taking the
-    // server's suggestion.
+    // such lines are left out (and said so). Any typed vendor/payee, memo, or reference on the
+    // remaining rows is forwarded so bulk accept never drops user input.
     const high = unreviewedRows.filter((t) => !!sugg[t.id]?.accountId && (sugg[t.id]?.confidence ?? 0) >= highConfidence);
     const changedHere = (id: string) => {
       const sg = sugg[id];
       const account = rowAccountId[id];
       return (!!account && account !== sg.accountId) || (id in rowClassId && (rowClassId[id] || null) !== (sg.classId ?? null));
     };
+    const hasRowDetails = (t: BankTransaction) => {
+      const entity = parsePayeeRef(rowPayeeRef[t.id]);
+      const typedMemo = rowMemo[t.id]?.trim() || '';
+      const typedRef = (rowReference[t.id] ?? '').trim();
+      const origRef = (t.checkNumber ?? '').trim();
+      return Boolean(
+        entity.vendorId || entity.otherNameId || typedMemo || (t.id in rowReference && typedRef !== origRef),
+      );
+    };
     const changed = high.filter((t) => changedHere(t.id));
-    if (changed.length === 0) {
+    if (changed.length === 0 && !high.some(hasRowDetails)) {
       runBulkAccept({ bankAccountId: selectedBankAccountId, allHighConfidence: true }, 'Accept all high-confidence');
       return;
     }
-    const items = high.filter((t) => !changedHere(t.id)).map((t) => ({ bankTransactionId: t.id }));
+    const items = high
+      .filter((t) => !changedHere(t.id))
+      .map((t) => {
+        const entity = parsePayeeRef(rowPayeeRef[t.id]);
+        const typedMemo = rowMemo[t.id]?.trim() || null;
+        const typedRef = (rowReference[t.id] ?? t.checkNumber ?? '').trim() || null;
+        return {
+          bankTransactionId: t.id,
+          ...entity,
+          ...(typedMemo ? { memo: typedMemo } : {}),
+          ...(typedRef ? { reference: typedRef } : {}),
+        };
+      });
     const skipped: BulkResult['failed'] = changed.map((t) => ({
       bankTransactionId: t.id,
       reason: 'You changed the account or class on this line, so it was left out. Use Add on the line, or tick it and use Accept selected.',

@@ -542,7 +542,7 @@ export function SalesTaxItemsPanel({ onChanged }: { onChanged?: () => void }) {
             />
             <p className="mt-1 text-xs text-navy/50">
               {hasComponents
-                ? 'This item is made of component rates; change the components below and the total updates itself.'
+                ? 'This item is made of component rates. Once used on posted sales, its components cannot be changed — make it inactive and create a new sales tax item if a rate changes.'
                 : editing
                   ? 'A new rate applies to sales you enter from now on. Saved invoices and receipts keep the tax they were saved with.'
                   : 'Enter the percentage you charge.'}
@@ -563,6 +563,11 @@ export function SalesTaxItemsPanel({ onChanged }: { onChanged?: () => void }) {
               ))}
               <option value={NEW_AGENCY}>+ Add a new tax agency…</option>
             </Select>
+            {editing && (
+              <p className="mt-1 text-xs text-navy/50">
+                Once this item has been used on posted sales, its tax agency cannot be changed. Make it inactive and add a new item instead.
+              </p>
+            )}
           </div>
           {form.agencyId === NEW_AGENCY && (
             <div>

@@ -40,6 +40,7 @@ import {
 import { patternOf, pickRule, splitError, type RuleSplit } from '@/lib/bankRules/core';
 import { activeBankRules, noteRuleApplied } from './bankRules';
 import { postJournalEntry, voidJournalEntry } from './posting';
+import { retitleEntry } from './postedEdit';
 import { createExpense, voidExpense } from './expenses';
 import { createDeposit, voidDeposit } from './deposits';
 import { createTransfer, voidTransfer } from './transfers';
@@ -509,6 +510,7 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
 
     let entryId: string;
     let createdDoc: CreatedBankDocument;
+    const refText = (input.reference?.trim() || txn.checkNumber?.trim() || '').slice(0, 100) || null;
 
     if (isTransferPair && singleOffset) {
       const offsetCur = norm(singleOffset.currency);
@@ -540,6 +542,7 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
                 : {}),
           });
       entryId = tr.postedEntryId!;
+      if (refText) await retitleEntry(tx, entryId, { reference: refText });
       createdDoc = { kind: 'transfer', id: tr.id };
     } else if ((isBank && amt.lessThan(0)) || isCC) {
       const fallbackPayee = (
@@ -548,8 +551,14 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
         txn.description?.trim() ||
         'Bank transaction'
       ).slice(0, 255);
-      const refText = (input.reference?.trim() || txn.checkNumber?.trim() || '').slice(0, 100) || null;
-      const isCheckOutflow = isBank && amt.lessThan(0) && Boolean(refText) && (txn.trnType === 'CHECK' || /^\d+$/.test(refText!));
+      // Treat a bank outflow as a paper check ONLY when OFX explicitly labeled it CHECK, or when
+      // a non-OFX source (CSV/QIF, no trnType) populated txn.checkNumber from its check column.
+      // Never turn POS/ATM/DEBIT/FEE numeric trace IDs or typed confirmation numbers into checks
+      // (which would advance the account's next check number).
+      const isCheckOutflow =
+        isBank &&
+        amt.lessThan(0) &&
+        (txn.trnType === 'CHECK' || (!txn.trnType && Boolean(txn.checkNumber?.trim()) && Boolean(refText)));
       const exp = await createExpense(tx, {
         date: feedDate,
         method: isCC ? 'credit_card' : isCheckOutflow ? 'check' : 'cash',
@@ -594,12 +603,13 @@ export async function categorize(ctx: ServiceContext, input: CategorizeInput) {
         })),
       });
       entryId = dep.postedEntryId!;
+      if (refText) await retitleEntry(tx, entryId, { reference: refText });
       createdDoc = { kind: 'deposit', id: dep.id };
     } else {
       const je = await postJournalEntry(tx, {
         date: feedDate,
         description,
-        reference: input.memo ? input.memo.slice(0, 100) : undefined,
+        reference: refText ?? (input.memo ? input.memo.slice(0, 100) : undefined),
         sourceRef: `bank_transaction:${txn.id}`,
         lines: fallbackLines,
         ...(fx ? { currency: fx.currency, exchangeRate: fx.rate.toFixed(8) } : {}),

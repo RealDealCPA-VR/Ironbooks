@@ -293,6 +293,8 @@ async function releaseClosedCompany() {
   remotePin = null;
   launchPassOnWindow = false;
   lockLostNoticeShown = false;
+  recurringAfterSignIn = false;
+  updateCheckAfterSignIn = false;
   pendingAccessRequest = null;
   answeredRequests.clear();
   favoriteItems = [];
@@ -644,7 +646,8 @@ function revealAgentServiceWindow() {
     lockHeartbeat().catch(() => {});
     noteRecoveredWork();
   }
-  if (serverUrl) {
+  if (serverUrl && !remoteHostOrigin) {
+    recurringAfterSignIn = Boolean(openFile && openFile.sealed && !openFile.appUser);
     runDueRecurring(serverUrl);
     if (!sandboxActive()) {
       scheduleBackgroundJobs(serverUrl);
@@ -794,6 +797,17 @@ function deliverPendingWebConnect() {
       detail:
         `${path.basename(filePath)} is a Web Connect bank statement. Open your company file, ` +
         'then double-click the file again or drop it onto Banking.',
+    });
+    return;
+  }
+  if (remoteHostOrigin) {
+    dialog.showMessageBox(parentWindow(), {
+      noLink: true,
+      type: 'info',
+      message: 'Import from Banking when connected to a host',
+      detail:
+        `${path.basename(filePath)} is a Web Connect bank statement. Because this computer is connected to a multi-user host, ` +
+        'open Banking and choose or drop the file there to import it.',
     });
     return;
   }
@@ -4006,6 +4020,9 @@ async function createWindow() {
     await startAgentService(url);
     return;
   }
+  // A password-protected file starts sealed, so the launch-time run below finds the books closed;
+  // remember to run due memorized transactions and scheduled reports on the first sign-in.
+  recurringAfterSignIn = Boolean(openFile && openFile.sealed);
   runDueRecurring(url);
   if (!inSandbox) {
     // Sandbox mode: no auto-backups (the server-side backup scheduler is started from
@@ -4044,6 +4061,12 @@ function runDueRecurring(url) {
           // Failures are kept on each template (shown on Memorized Transactions and in Reminders).
           for (const f of result?.failed ?? []) {
             console.warn(`[recurring] "${f.templateName}" could not be entered: ${f.error}`);
+          }
+          // Skipped overdue dates are persisted on each template (shown on Memorized Transactions and Reminders).
+          for (const s of result?.skippedDates ?? []) {
+            if (Array.isArray(s.dates) && s.dates.length > 0) {
+              console.warn(`[recurring] "${s.templateName}" skipped ${s.dates.length} overdue date(s): ${s.dates.join(', ')}`);
+            }
           }
         }
       })
@@ -4430,6 +4453,17 @@ ipcMain.handle('company:signedIn', (e, name) => {
     openFile.appUser = clean;
     lockHeartbeat().catch(() => {});
   }
+  // A protected company file starts sealed, so the launch-time recurring and scheduled-report runs
+  // found the books closed: run them once on the first sign-in instead of waiting an hour.
+  if (recurringAfterSignIn && serverUrl && !remoteHostOrigin && !agentServiceHidden) {
+    recurringAfterSignIn = false;
+    const url = serverUrl;
+    const runReports = !sandboxActive();
+    setImmediate(() => {
+      runDueRecurring(url);
+      if (runReports) runDueScheduledReports(url);
+    });
+  }
   // A protected company file starts sealed, so the check at opening could not read its Privacy &
   // Network settings: the sign-in has opened the books, check now rather than in four hours.
   if (updateCheckAfterSignIn) {
@@ -4539,7 +4573,7 @@ ipcMain.handle('company:setProtected', (e, val) => {
 // ---------------------------------------------------------------------------
 ipcMain.handle('hosting:status', (e) => (fromAppOrigin(e) ? hostingStatus() : null));
 ipcMain.handle('hosting:setEnabled', (e, enable, mode) => {
-  if (!fromLocalApp(e)) return hostingStatus();
+  if (!fromLocalApp(e)) return fromAppOrigin(e) ? hostingStatus() : null;
   if (enable && mode === 'office') return openFile ? switchToMultiUserFlow() : hostingStatus();
   return setHosting(Boolean(enable));
 });
@@ -4620,6 +4654,12 @@ const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
  * (company:signedIn) instead of four hours later (electron/updateChecks.js).
  */
 let updateCheckAfterSignIn = false;
+/**
+ * The open company file is protected with passwords and started sealed, so the launch-time
+ * memorized-transaction and scheduled-report runs found the books closed: run them once on the
+ * first sign-in (company:signedIn) instead of waiting an hour.
+ */
+let recurringAfterSignIn = false;
 
 function setUpdateState(next) {
   updateState = next;

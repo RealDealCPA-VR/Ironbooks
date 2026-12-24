@@ -53,6 +53,12 @@ export interface JournalLinePayload {
   classId: string | null;
   entityType: 'customer' | 'vendor' | 'employee' | 'other' | null;
   entityId: string | null;
+  /** G3-2: foreign-currency amount on a foreign bank/card line (absent in older files). */
+  foreignAmount?: string | null;
+  /** G3-2: line foreign currency code (for display and multi-currency entries). */
+  currency?: string | null;
+  /** G3-2: booked exchange rate (home units per 1 foreign unit). */
+  exchangeRate?: string | null;
 }
 
 export interface JournalPayload {
@@ -66,6 +72,10 @@ export interface JournalPayload {
   entryNumber: number;
   /** Format 3: the accountant-file id of the posted entry (maps General Journal line references). */
   postedId?: string | null;
+  /** G3-2: entry-level foreign currency when foreign lines share one currency and rate. */
+  currency?: string | null;
+  /** G3-2: entry-level exchange rate (home units per 1 unit of `currency`). */
+  exchangeRate?: string | null;
 }
 
 export interface ExpenseLinePayload {
@@ -363,7 +373,30 @@ export function parseChangesFile(buffer: Buffer): ChangesFile {
   if (costError) {
     throw new ServiceError('VALIDATION', `The changes file can't be imported: ${costError}. Nothing was imported.`);
   }
+  const taxError = taxRateProblem(parsed.documents);
+  if (taxError) {
+    throw new ServiceError('VALIDATION', `The changes file can't be imported: ${taxError}. Nothing was imported.`);
+  }
   return parsed;
+}
+
+/** Carried sales tax rates (G3-3) must be valid fractions in [0, 1] before anything runs. */
+export function taxRateProblem(documents: DocChange[]): string | null {
+  const validFraction = (v: unknown) => isDec(v) && !new Decimal(v).isNegative() && new Decimal(v).lessThanOrEqualTo(1);
+  for (const d of documents) {
+    if (d.op === 'void') continue;
+    const what = `the ${d.op === 'add' ? 'new' : 'changed'} ${d.type.replace(/_/g, ' ')} dated ${String(d.after.date).slice(0, 10)}`;
+    if (d.after.taxRateValue !== undefined && d.after.taxRateValue !== null && !validFraction(d.after.taxRateValue)) {
+      return `${what} has an invalid sales tax rate (${String(d.after.taxRateValue)})`;
+    }
+    if (d.after.lineTaxRates !== undefined && d.after.lineTaxRates !== null) {
+      if (!isObj(d.after.lineTaxRates)) return `${what} has invalid per-line sales tax rates`;
+      for (const [id, rate] of Object.entries(d.after.lineTaxRates)) {
+        if (!isId(id) || !validFraction(rate)) return `${what} has an invalid per-line sales tax rate (${String(rate)})`;
+      }
+    }
+  }
+  return null;
 }
 
 const COST_DOC_NAME: Partial<Record<DocType, string>> = {
@@ -423,6 +456,8 @@ const idList = (v: unknown) => Array.isArray(v) && v.every(isId);
 
 function journalOk(a: unknown): boolean {
   if (!isObj(a) || !isDate(a.date) || !optStr(a.description) || !optStr(a.reference) || !Array.isArray(a.lines)) return false;
+  if (!optStr(a.currency) || !optDec(a.exchangeRate)) return false;
+  if (a.exchangeRate != null && !new Decimal(a.exchangeRate as string).greaterThan(0)) return false;
   return a.lines.every(
     (l) =>
       isObj(l) &&
@@ -432,7 +467,12 @@ function journalOk(a: unknown): boolean {
       optStr(l.memo) &&
       optId(l.classId) &&
       optStr(l.entityType) &&
-      optId(l.entityId),
+      optId(l.entityId) &&
+      optDec(l.foreignAmount) &&
+      (l.foreignAmount == null || !new Decimal(l.foreignAmount as string).isNegative()) &&
+      optStr(l.currency) &&
+      optDec(l.exchangeRate) &&
+      (l.exchangeRate == null || new Decimal(l.exchangeRate as string).greaterThan(0)),
   ) && optId(a.postedId);
 }
 
@@ -534,12 +574,13 @@ const classOk = (c: unknown) => isObj(c) && c.op === 'add' && isId(c.id) && isSt
  */
 export type FieldSpec =
   | 'id' | 'id?' | 'dec' | 'dec?' | 'date' | 'date?' | 'str' | 'str?' | 'bool' | 'bool?'
-  | 'strmap?' | 'strs?' | 'ids?' | 'lineRef' | 'lineRef?'
+  | 'strmap?' | 'decmap?' | 'strs?' | 'ids?' | 'lineRef' | 'lineRef?'
   | { arr: Shape; opt?: boolean }
   | { obj: Shape; opt?: boolean };
 export type Shape = { readonly [key: string]: FieldSpec };
 
 const isStrMap = (v: unknown) => isObj(v) && Object.values(v).every((x) => typeof x === 'string' || typeof x === 'boolean' || x === null);
+const isDecMap = (v: unknown) => isObj(v) && Object.entries(v).every(([k, x]) => isId(k) && isDec(x));
 
 export const LINE_REF_SHAPE: Shape = {
   lineId: 'id',
@@ -587,6 +628,8 @@ function fieldOk(v: unknown, spec: FieldSpec): boolean {
       return typeof v === 'boolean';
     case 'strmap':
       return isStrMap(v);
+    case 'decmap':
+      return isDecMap(v);
     case 'strs':
       return Array.isArray(v) && v.every(isStr);
     case 'ids':
@@ -611,7 +654,8 @@ const JOURNAL_OFFSET: Shape = { line: 'lineRef', chargeLine: 'lineRef', amount: 
  */
 export const DOC_SHAPES: Record<DocType, Shape> = {
   invoice: {
-    refNumber: 'str?', customerId: 'id', date: 'date', dueDate: 'date?', terms: 'str?', taxRateId: 'id?', classId: 'id?',
+    refNumber: 'str?', customerId: 'id', date: 'date', dueDate: 'date?', terms: 'str?', taxRateId: 'id?',
+    taxRateValue: 'dec?', lineTaxRates: 'decmap?', classId: 'id?',
     jobId: 'id?', salesRepId: 'id?', discount: 'dec?', discountType: 'str?', retainagePercent: 'dec?', memo: 'str?',
     currency: 'str?', exchangeRate: 'dec?', status: 'str', customFields: 'strmap?', shipDate: 'date?', shipVia: 'str?',
     fob: 'str?', trackingNumber: 'str?', shipTo: 'strmap?', poNumber: 'str?', toBePrinted: 'bool?', toBeEmailed: 'bool?',
@@ -625,20 +669,21 @@ export const DOC_SHAPES: Record<DocType, Shape> = {
     },
   },
   sales_receipt: {
-    refNumber: 'str?', customerId: 'id?', date: 'date', taxRateId: 'id?', depositAccountId: 'id?', method: 'str?',
-    paymentMethodId: 'id?', customerMessageId: 'id?',
+    refNumber: 'str?', customerId: 'id?', date: 'date', taxRateId: 'id?', taxRateValue: 'dec?', lineTaxRates: 'decmap?',
+    depositAccountId: 'id?', method: 'str?', paymentMethodId: 'id?', customerMessageId: 'id?',
     reference: 'str?', memo: 'str?', classId: 'id?', shipDate: 'date?', shipVia: 'str?', fob: 'str?',
     trackingNumber: 'str?', shipTo: 'strmap?', poNumber: 'str?', toBePrinted: 'bool?', toBeEmailed: 'bool?', total: 'dec',
     lines: {
       arr: {
         itemId: 'id?', accountId: 'id?', description: 'str?', quantity: 'dec', rate: 'dec?', taxable: 'bool?',
-        salesTaxCodeId: 'id?', taxRateId: 'id?', cost: 'dec?', ...INV,
+        salesTaxCodeId: 'id?', taxRateId: 'id?', jobId: 'id?', cost: 'dec?', ...INV,
       },
     },
   },
   credit_memo: {
-    refNumber: 'str?', customerId: 'id', date: 'date', taxRateId: 'id?', memo: 'str?', toBePrinted: 'bool?',
-    toBeEmailed: 'bool?', classId: 'id?', jobId: 'id?', customerMessageId: 'id?', poNumber: 'str?', total: 'dec',
+    refNumber: 'str?', customerId: 'id', date: 'date', taxRateId: 'id?', taxRateValue: 'dec?', memo: 'str?',
+    toBePrinted: 'bool?', toBeEmailed: 'bool?', classId: 'id?', jobId: 'id?', customerMessageId: 'id?',
+    poNumber: 'str?', total: 'dec',
     lines: {
       arr: {
         itemId: 'id?', accountId: 'id?', description: 'str?', quantity: 'dec', rate: 'dec?', taxable: 'bool?',

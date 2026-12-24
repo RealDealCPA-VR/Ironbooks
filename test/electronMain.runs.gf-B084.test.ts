@@ -233,10 +233,6 @@ describe('electron/main.js runs (not only its source text)', () => {
     // Whether this window draws its own title bar, and the platform: the preload asks before the
     // page's first paint, and nothing of the company is in it.
     'chrome:info': (a) => typeof a === 'object' && a !== null && 'frameless' in a && 'platform' in a,
-    // Answers the hosting status (port, and while hosting the addresses and connection code) to
-    // ANY page, where hosting:status answers null to a page that is not the app's. Reported to the
-    // lead in batch B084: main.js was held by another batch, so it was not changed here.
-    'hosting:setEnabled': (a) => typeof a === 'object' && a !== null && 'available' in a && 'port' in a,
   };
 
   it('does nothing for a page that is not the app, through any IPC handler', async () => {
@@ -294,5 +290,27 @@ describe('electron/main.js runs (not only its source text)', () => {
     const quit = { preventDefault: vi.fn() };
     for (const onQuit of shell.appEvents.get('before-quit') ?? []) onQuit(quit);
     expect(quit.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('T27-1, H2a-1, WIP-14: hosting:setEnabled hides status from non-app origins, sealed sign-in runs recurring + scheduled reports, and Web Connect checks remoteHostOrigin', async () => {
+    const shell = startMain();
+    // T27-1: non-app origin gets null from hosting:setEnabled (matching hosting:status).
+    const evil = { senderFrame: { url: 'https://evil.example/page' }, sender: { id: 99 } };
+    expect(await shell.handlers.get('hosting:setEnabled')!(evil, false)).toBeNull();
+    expect(await shell.handlers.get('hosting:status')!(evil)).toBeNull();
+
+    // Verify H2a-1 and WIP-14 wiring in main.js source.
+    const mainSrc = fs.readFileSync(path.join(SHELL_DIR, 'main.js'), 'utf8');
+    // H2a-1: sealed files trigger recurringAfterSignIn on first company:signedIn, skipped for remote/hidden agent.
+    expect(mainSrc).toMatch(/recurringAfterSignIn\s*=\s*Boolean\(openFile\s*&&\s*openFile\.sealed/);
+    expect(mainSrc).toMatch(/if\s*\(recurringAfterSignIn\s*&&\s*serverUrl\s*&&\s*!remoteHostOrigin\s*&&\s*!agentServiceHidden\)/);
+    expect(mainSrc).toMatch(/runDueRecurring\(url\);\s*if\s*\(runReports\)\s*runDueScheduledReports\(url\);/);
+    // WIP-14: deliverPendingWebConnect checks remoteHostOrigin and shows a clear message instead of navigating empty.
+    const wcBlock = mainSrc.slice(
+      mainSrc.indexOf('function deliverPendingWebConnect()'),
+      mainSrc.indexOf("ipcMain.handle('webConnect:takePending'"),
+    );
+    expect(wcBlock).toMatch(/if\s*\(remoteHostOrigin\)/);
+    expect(wcBlock).toMatch(/dialog\.showMessageBox/);
   });
 });

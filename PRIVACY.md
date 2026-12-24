@@ -14,7 +14,7 @@ This document lists everything that can leave the machine, and what controls it.
 | --- | --- | --- |
 | Company data (books, customers, vendors, payroll, attachments) | **Never stored remotely.** | — |
 | Multi-user hosting | Only to devices on **your** Tailscale tailnet, or in office-network mode to devices on your private network, and only while hosting is on. Starting tailnet hosting asks Tailscale for an HTTPS certificate, which makes this computer's `*.ts.net` name public (see below). | File > Host multi-user access; File > Switch to Multi-user Mode (office network) |
-| AI (assistant, categorization, AI Review "Analyze") | Model servers on this computer, your LAN or your tailnet by default; a cloud AI provider only if opted in. What goes is what the feature works on: the question with the report and ledger figures Ask AI looks up, the bank lines and statement, bill or receipt text it reads, the entries AI Review checks; redacted before it goes to a cloud provider, never pictures, never the company file | AI & Automation (providers) + Privacy & Network → AI assistance |
+| AI (assistant, categorization, AI Review "Analyze") | Model servers on this computer, your LAN or your tailnet by default; a cloud AI provider only if opted in. What goes is what the feature works on: the question with the report and ledger figures Ask AI looks up, the bank lines and statement, bill or receipt text it reads, the entries AI Review checks; names on your company's lists, emails, phone numbers, addresses, SSNs, tax IDs and account numbers are redacted before it goes to a cloud provider (other free text, such as bank line descriptions and bill or receipt text, is sent as is), never pictures, never the company file | AI & Automation (providers) + Privacy & Network → AI assistance |
 | Email (forms, reports, notices) | What you send, or set up to be sent, through your mail server to the addresses on it: invoices, statements, purchase orders and other forms as PDF; reports as PDF, Excel or CSV, including **scheduled reports, mailed on their own** to their saved recipients; a copy of each to the company's "Always send a copy to" list and, if you ticked "Send me a copy (Bcc)", to you; and, if an Admin turns it on, a short notice to the Admins when an agent waits for approval (see below) | Privacy & Network → Email |
 | Bank transactions | **Nothing.** Ironbooks never connects to your bank or a feed service; transactions come only from statement files you import. | — |
 | Vendor lookup (new vendors only) | Only the vendor's name (store numbers and long digit runs removed), to **your own** SearXNG, which searches public engines. **Off by default**; needs your OK even when SearXNG is on your tailnet; never in Offline mode. | Privacy & Network → Vendor lookup (your SearXNG) |
@@ -104,8 +104,10 @@ files are not held.
   sees your password. For the sign-in, Ironbooks listens on `127.0.0.1` (this computer only) for
   OpenAI to hand back a one-time code, then stops listening. The resulting sign-in (an access and
   refresh token, plus your ChatGPT account email) is sealed inside the company file like an API
-  key. Requests go to `api.openai.com` with `store: false`, redacted like every cloud AI call, and
-  count against your ChatGPT plan's usage. **Disconnect** on the AI page removes the sign-in and
+  key. Requests go to `api.openai.com` with `store: false`, with names on your company's lists,
+  emails, phone numbers, addresses, SSNs, tax IDs and account numbers redacted like every cloud AI
+  call (other free text, such as bank line descriptions and bill or receipt text, is sent as is),
+  and count against your ChatGPT plan's usage. **Disconnect** on the AI page removes the sign-in and
   signs Ironbooks out at OpenAI. Clicking **Continue with ChatGPT** also turns cloud AI on for
   the company: Privacy & Network moves to *Allow cloud services I choose* with AI on (see the
   network modes above; never out of Offline), and **Allow cloud AI for this company** is ticked.

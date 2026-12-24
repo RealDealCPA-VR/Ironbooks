@@ -743,12 +743,15 @@ export function grantCovers(grant: AgentGrant, operation: Operation, facts: Requ
       if (!to || day > to) return false;
     }
   }
-  // A "capped" grant (bulk) always carries its count cap; one without it covers nothing.
-  if (grantable === 'capped' && c.maxCount === undefined) return false;
+  // Bulk work (either a 'bulk' operation or a request whose input makes it 'bulk', such as
+  // bank-feed AI auto-apply) always carries a record-count cap and needs a known count on the
+  // request: omitting the id list must never bypass bulkCap under a short standing grant.
+  const bulkWork = grantable === 'capped' || requestClasses(operation, facts).includes('bulk');
+  if (bulkWork && (c.maxCount === undefined || !isCount(facts.count))) return false;
   if (c.maxCount !== undefined) {
     const n = facts.count;
-    if (typeof c.maxCount !== 'number' || !Number.isFinite(c.maxCount)) return false;
-    if (typeof n !== 'number' || !Number.isFinite(n) || n > c.maxCount) return false;
+    if (!isCap(c.maxCount)) return false;
+    if (!isCount(n) || n > c.maxCount) return false;
   }
   return true;
 }
@@ -1164,7 +1167,9 @@ export function decide(input: PolicyInput): PolicyDecision {
   if (mayRunUnasked) return { outcome: 'run', effectiveClass: cls, grantId: null };
 
   // Ask. A grant answers it only when the person could have given one for this very question.
-  if (!needs.twoPerson && needs.grantable !== 'no') {
+  // Bulk work with an unknown count (omitted id list) never runs under a grant either: it must ask
+  // or be tried ahead first so its real count is checked against bulkCap and the grant's maxCount.
+  if (!needs.twoPerson && needs.grantable !== 'no' && (!involved.includes('bulk') || isCount(count))) {
     const grant = (grants ?? []).find((g) => grantCovers(g, operation, facts, now));
     if (grant) return { outcome: 'run', effectiveClass: cls, grantId: grant.id };
   }

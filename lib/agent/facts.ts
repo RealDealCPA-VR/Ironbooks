@@ -424,14 +424,100 @@ export function dryRunForInput(operation: Pick<Operation, 'dryRun' | 'classByInp
   return kind;
 }
 
-export const factsOf: FactsOf = (operation, input, opts) => {
+/**
+ * Sub-action routes on an existing `[id]` record that never take a customer/vendor/employee target
+ * in the request body, so top-level entity keys in the body are unconsumed and must not satisfy
+ * entity-scoped standing grants.
+ */
+const ID_SUBACTION_NO_ENTITY_RE =
+  /\/\[id\]\/(?:email|print|flags|post|reverse|dismiss|reject|extract|analyze|logo|portal-password|reset-password|components)$/;
+
+function isIdTargetRoute(operation: Pick<Operation, 'route' | 'params'>): boolean {
+  const route = typeof operation.route === 'string' ? operation.route : '';
+  if (route.includes('[id]')) return true;
+  return Array.isArray(operation.params) && operation.params.includes('id');
+}
+
+/**
+ * The portion of `input.body` that the operation can actually consume, for reading entity ids,
+ * account ids and dates. Unconsumed top-level body fields (e.g. a spoofed `customerId` on
+ * `POST /api/invoices/[id]/email` or any body on a `body: 'none'` route) are ignored so an agent
+ * cannot inject an allowed customer/vendor/date to satisfy a standing grant.
+ */
+function bodyForFacts(
+  operation: Pick<Operation, 'route' | 'method' | 'params' | 'body' | 'bodyFields'>,
+  input: OperationInput,
+  allowedBodyKeys?: ReadonlySet<string> | readonly string[] | null,
+): unknown {
+  if (operation.body === 'none') return undefined;
+  const body = input?.body;
+  if (!isPlainObject(body)) return body;
+
+  const allowed =
+    allowedBodyKeys instanceof Set
+      ? allowedBodyKeys
+      : Array.isArray(allowedBodyKeys)
+        ? new Set(allowedBodyKeys)
+        : isIdTargetRoute(operation) && Array.isArray(operation.bodyFields) && operation.bodyFields.length > 0
+          ? new Set(operation.bodyFields)
+          : null;
+
+  if (allowed) {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(body)) if (allowed.has(k)) out[k] = body[k];
+    return out;
+  }
+
+  if (isIdTargetRoute(operation) && (operation.method === 'DELETE' || ID_SUBACTION_NO_ENTITY_RE.test(operation.route ?? ''))) {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(body)) if (!ENTITY_KEYS.has(k)) out[k] = body[k];
+    return out;
+  }
+
+  return body;
+}
+
+export interface FactsOptions {
+  closingDate: string | null;
+  answer?: unknown;
+  /**
+   * Top-level keys of `input.body` that the operation consumes. When set, keys outside this set
+   * are ignored when gathering entity ids, account ids and dates.
+   */
+  allowedBodyKeys?: ReadonlySet<string> | readonly string[] | null;
+  /**
+   * Entity ids observed on the existing target record or touched ledger entries (before/during the
+   * run). `null` means they could not be determined (adds `UNREADABLE_ID`, fail closed).
+   */
+  observedEntityIds?: readonly string[] | null;
+  /**
+   * Dates observed on the existing target record or touched ledger entries. `null` means unreadable
+   * (clears single `date` and marks `closedPeriod` when a closing date is set).
+   */
+  observedDates?: readonly string[] | null;
+}
+
+export function factsOf(operation: Operation, input: OperationInput, opts: FactsOptions): RequestFacts {
   const safeInput: OperationInput = isPlainObject(input) ? input : {};
   const answer = opts?.answer;
+  const consumedInput: OperationInput = { ...safeInput, body: bodyForFacts(operation, safeInput, opts?.allowedBodyKeys) };
 
-  const scan = datesOf(safeInput, answer);
+  const scan = datesOf(consumedInput, answer);
+  if (opts?.observedDates !== undefined) {
+    if (opts.observedDates === null) {
+      scan.unreadable = true;
+    } else {
+      for (const raw of opts.observedDates) {
+        if (absent(raw)) continue;
+        const day = dayOf(raw);
+        if (day) scan.days.push(day);
+        else scan.unreadable = true;
+      }
+    }
+  }
   const distinct = [...new Set(scan.days)];
   // One date only when every date found agrees: a grant "dated within this month" must not cover
-  // rows dated elsewhere.
+  // rows dated elsewhere or moving an earlier document into this month.
   const date = !scan.unreadable && distinct.length === 1 ? distinct[0] : null;
 
   const closingText = opts?.closingDate ?? null;
@@ -443,20 +529,37 @@ export const factsOf: FactsOf = (operation, input, opts) => {
     closedPeriod = closing === null ? dated : scan.unreadable || scan.days.some((d) => d <= closing);
   }
 
+  const entityIds = idsOf(operation, consumedInput, answer, (k) => ENTITY_KEYS.has(k), ENTITY_ROUTES);
+  if (opts?.observedEntityIds !== undefined) {
+    const have = new Set(entityIds.map((id) => id.toLowerCase()));
+    const addObserved = (id: string) => {
+      const trimmed = id.trim();
+      if (!trimmed || have.has(trimmed.toLowerCase())) return;
+      have.add(trimmed.toLowerCase());
+      entityIds.push(trimmed);
+    };
+    if (opts.observedEntityIds === null) {
+      addObserved(UNREADABLE_ID);
+    } else {
+      for (const id of opts.observedEntityIds) if (typeof id === 'string') addObserved(id);
+    }
+  }
+
   const facts: RequestFacts = {
     confirm: confirmOf(operation, safeInput),
     reveal: safeInput.reveal === true,
     amount: amountOf(operation, safeInput, answer),
     count: countOf(operation, safeInput, answer),
-    entityIds: idsOf(operation, safeInput, answer, (k) => ENTITY_KEYS.has(k), ENTITY_ROUTES),
-    accountIds: idsOf(operation, safeInput, answer, isAccountKey, ACCOUNT_ROUTES),
+    entityIds,
+    accountIds: idsOf(operation, consumedInput, answer, isAccountKey, ACCOUNT_ROUTES),
     date,
     closedPeriod,
   };
   const inputClass = classForInput(operation, safeInput);
   if (inputClass !== null) facts.inputClass = inputClass;
   return facts;
-};
+}
+void (factsOf satisfies FactsOf);
 
 /**
  * The facts with the accounts a run's ledger lines are on added to those the request names

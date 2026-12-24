@@ -252,6 +252,7 @@ function BudgetGrid({
   onLineChange,
   customerId,
   classId = '',
+  revision = 0,
 }: {
   budget: BudgetWithLines;
   accounts: Account[];
@@ -260,6 +261,8 @@ function BudgetGrid({
   customerId: string;
   /** Class being budgeted ('' = none). */
   classId?: string;
+  /** Incremented after bulk tools reload lines so uncontrolled inputs remount with new values (S2-1). */
+  revision?: number;
 }) {
   // P&L budgets: income and expense accounts. Balance-sheet budgets: asset, liability, equity.
   const isBs = budget.kind === 'balance_sheet';
@@ -270,8 +273,8 @@ function BudgetGrid({
 
   return (
     <div className="overflow-x-auto">
-      {/* Keyed by budget so switching budgets remounts the uncontrolled inputs. */}
-      <table key={`${budget.id}:${customerId}:${classId}`} className="w-full border-collapse text-sm min-w-[900px]">
+      {/* Keyed by budget + slice + revision so switching budgets or reloading after bulk tools remounts uncontrolled inputs. */}
+      <table key={`${budget.id}:${customerId}:${classId}:${revision}`} className="w-full border-collapse text-sm min-w-[900px]">
         <thead>
           <tr>
             <th className="py-2.5 px-3 text-left font-semibold text-navy/70 border-b-2 border-navy/10 sticky left-0 bg-white z-10 min-w-[180px]">
@@ -482,6 +485,9 @@ export default function BudgetsPage() {
   // Currently selected budget detail.
   const [selected, setSelected] = useState<BudgetWithLines | null>(null);
   const [selectedLoading, setSelectedLoading] = useState(false);
+  // Bumped when bulk tools (Create from actuals / Adjust amounts) reload the selected budget so
+  // uncontrolled grid inputs remount with the updated server amounts (S2-1).
+  const [gridRevision, setGridRevision] = useState(0);
 
   // Accounts for the grid.
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -567,6 +573,7 @@ export default function BudgetsPage() {
     try {
       const full = await api.get<BudgetWithLines>(`/api/budgets/${budget.id}`);
       setSelected(full);
+      setGridRevision((r) => r + 1);
       // Open on the budget's own criteria (company / class / Customer:Job) and its first slice.
       const crit = criteriaOf(full.lines);
       setBy(crit ?? 'company');
@@ -582,6 +589,7 @@ export default function BudgetsPage() {
   async function reloadSelected() {
     if (!selected) return;
     setSelected(await api.get<BudgetWithLines>(`/api/budgets/${selected.id}`));
+    setGridRevision((r) => r + 1);
     setVsActual(null);
   }
 
@@ -893,7 +901,7 @@ export default function BudgetsPage() {
                     {sliceMissing ? (
                       <p className="py-8 text-center text-sm text-navy/50">Choose the {by === 'class' ? 'class' : 'Customer:Job'} to budget for.</p>
                     ) : (
-                      <BudgetGrid budget={selected} accounts={accounts} onLineChange={handleLineChange} customerId={gridCustomer} classId={gridClass} />
+                      <BudgetGrid budget={selected} accounts={accounts} onLineChange={handleLineChange} customerId={gridCustomer} classId={gridClass} revision={gridRevision} />
                     )}
                   </>
                 )}

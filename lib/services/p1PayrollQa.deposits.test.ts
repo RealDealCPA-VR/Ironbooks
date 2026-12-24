@@ -188,18 +188,18 @@ describe('P1 payroll 941 line 13 deposit attribution — tester re-test', () => 
     expect(q2.lines.line13).toBe('400.00');
   });
 
-  it('monthly filers ignore paydays: a Jan 8 deposit for a Jan 3 payday is still counted in Q4 (window)', async () => {
-    const co = await newCompany('Monthly Window Co');
+  it('monthly filers match deposits to unpaid paydays too (E1-3): an early Jan 8 deposit for a Jan 3 payday counts in Q1', async () => {
+    const co = await newCompany('Monthly Payday Match Co');
     await check(co, '2025-01-03');
     await pay(co, '2025-01-08');
-    expect((await form941Data(co.ctx, { quarter: 4, year: 2024 })).lines.line13).toBe(TAX);
-    expect((await form941Data(co.ctx, { quarter: 1, year: 2025, depositSchedule: 'monthly' })).lines.line13).toBe('0.00');
-    // The same data as a semiweekly filer puts it in Q1.
+    expect((await form941Data(co.ctx, { quarter: 1, year: 2025, depositSchedule: 'monthly' })).lines.line13).toBe(TAX);
+    expect((await form941Data(co.ctx, { quarter: 4, year: 2024 })).lines.line13).toBe('0.00');
+    // Semiweekly gives the same attribution.
     expect((await semi(co, 1, 2025)).lines.line13).toBe(TAX);
     expect((await semi(co, 4, 2024)).lines.line13).toBe('0.00');
   });
 
-  it('API: schedule=semiweekly reaches the deposit attribution', async () => {
+  it('API: schedule=semiweekly and monthly both reach payday deposit attribution', async () => {
     const co = await newCompany('Api Semi Co');
     await check(co, '2025-01-03');
     await pay(co, '2025-01-08');
@@ -209,7 +209,8 @@ describe('P1 payroll 941 line 13 deposit attribution — tester re-test', () => 
     expect(s.lines.line13).toBe(TAX);
     expect(s.lines.line14).toBe('0.00');
     const m = await (await get941(req('quarter=1&year=2025&format=json'))).json();
-    expect(m.lines.line13).toBe('0.00');
+    expect(m.lines.line13).toBe(TAX);
+    expect(m.lines.line14).toBe('0.00');
   });
 
   // PRODUCTION BUG (date-only matching, acknowledged as not done in the fix report): an off-cycle

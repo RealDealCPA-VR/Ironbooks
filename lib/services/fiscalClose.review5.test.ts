@@ -26,7 +26,9 @@ import { reverseEntry, voidEntry } from './journal';
 import { profitAndLoss } from './reports';
 import { isJournalScreenEntry } from '@/lib/journalScreen';
 
-const TEST_DIR = path.resolve(process.cwd(), '.bookkeeper-data', 'test-review5-fiscal-close');
+const TEST_ROOT = path.resolve(process.cwd(), '.bookkeeper-data', 'test-review5-fiscal-close');
+const TEST_DIR = path.join(TEST_ROOT, 'data');
+let prevDataDir: string | undefined;
 let db: DB;
 let ctx: ServiceContext;
 vi.mock('@/lib/context', () => ({ getServerContext: vi.fn(async () => ctx) }));
@@ -34,7 +36,9 @@ import { POST as yearEndPOST } from '@/app/api/year-end-close/route';
 
 describe('year-end close (review round 5)', () => {
   beforeAll(async () => {
-    fs.rmSync(TEST_DIR, { recursive: true, force: true });
+    prevDataDir = process.env.BKA_DATA_DIR;
+    process.env.BKA_DATA_DIR = TEST_DIR;
+    fs.rmSync(TEST_ROOT, { recursive: true, force: true });
     db = await getDb(TEST_DIR);
     const [user] = await db.insert(users).values({ email: 'r5@close.test', name: 'Cy', passwordHash: 'x' }).returning();
     const [company] = await db.insert(companies).values({ name: 'Review5 Close', ownerId: user.id }).returning();
@@ -42,9 +46,11 @@ describe('year-end close (review round 5)', () => {
   });
 
   afterAll(async () => {
-    await closeDb();
+    await closeDb(TEST_DIR);
+    if (prevDataDir === undefined) delete process.env.BKA_DATA_DIR;
+    else process.env.BKA_DATA_DIR = prevDataDir;
     try {
-      fs.rmSync(TEST_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      fs.rmSync(TEST_ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch {
       /* Windows may hold a handle; the next run wipes it */
     }

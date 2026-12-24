@@ -50,6 +50,7 @@ import { systemAccountIdByCodeOrNull } from './accountRoles';
 import { assertNotControlAccount, postJournalEntry, postPaymentCreditFxPlugs, voidJournalEntry, type PostingLine } from './posting';
 import { armReconciledRepost, confirmReconciledRepost, getEntryReconciliationStatus } from './reconciledEdits';
 import { paymentCreditEvents, unappliedAsOf } from './customerCredits'; // p1 fx
+import { assertNotCondensed, isCondensedDocument } from './postedEdit';
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { createInvoice, markPaidAmount } from './invoices';
 import { applyToInvoice, unapplyCreditApplication } from './creditMemos';
@@ -1684,22 +1685,57 @@ async function assertDepositedEditAllowed(
  */
 async function reversePaymentEffects(
   tx: ServiceContext,
-  payment: { id: string; postedEntryId: string | null; date: Date },
+  payment: { id: string; postedEntryId: string | null; date: Date; amount: string },
+  action: 'edit' | 'void',
 ) {
   const applications = await tx.db
     .select()
     .from(paymentApplications)
     .where(eq(paymentApplications.paymentId, payment.id));
 
-  // 1. Reverse the GL entry (includes any FX gain/loss and discount lines posted with it).
+  // 1. Refuse condensed payments; otherwise reverse the GL entry (includes any FX gain/loss and discount lines).
   if (payment.postedEntryId) {
     await voidJournalEntry(tx, payment.postedEntryId);
   } else {
+    const hadPosting =
+      Money.gt(payment.amount, 0) ||
+      applications.some((a) => Money.gt(a.discountAmount ?? 0, 0));
+    if (hadPosting) {
+      await assertNotCondensed(tx, payment.date, null, 'payment', action);
+    } else if (await isCondensedDocument(tx, payment.date, null)) {
+      // A $0 credits-only payment never posted its own GL entry, but refuse if it settled a
+      // condensed invoice or used a condensed credit memo (undoing it would reopen condensed A/R).
+      const invIds = applications.map((a) => a.invoiceId);
+      const creditAppsPre = await tx.db
+        .select({ invoiceId: creditApplications.invoiceId, creditMemoId: creditApplications.creditMemoId })
+        .from(creditApplications)
+        .where(and(eq(creditApplications.companyId, tx.companyId), eq(creditApplications.paymentId, payment.id)));
+      for (const ca of creditAppsPre) invIds.push(ca.invoiceId);
+      const uniqInv = [...new Set(invIds)];
+      const uniqCm = [...new Set(creditAppsPre.map((c) => c.creditMemoId))];
+      const condensedInv = uniqInv.length
+        ? await tx.db
+            .select({ id: invoices.id })
+            .from(invoices)
+            .where(and(eq(invoices.companyId, tx.companyId), inArray(invoices.id, uniqInv), isNull(invoices.postedEntryId)))
+            .limit(1)
+        : [];
+      const condensedCm = uniqCm.length
+        ? await tx.db
+            .select({ id: creditMemos.id })
+            .from(creditMemos)
+            .where(and(eq(creditMemos.companyId, tx.companyId), inArray(creditMemos.id, uniqCm), isNull(creditMemos.postedEntryId)))
+            .limit(1)
+        : [];
+      if (condensedInv.length > 0 || condensedCm.length > 0) {
+        await assertNotCondensed(tx, payment.date, null, 'payment', action);
+      }
+    }
     // Credits-only payment: no entry to void, so check the closing date here (and record a
     // password override, which voidJournalEntry would otherwise have done).
     await recordClosingDateException(tx, await assertPeriodOpen(tx, payment.date, { movable: false }), {
       entryId: payment.id,
-      operation: 'void',
+      operation: action,
       transactionDate: payment.date,
       sourceRef: `payment:${payment.id}`,
     });
@@ -1760,6 +1796,9 @@ export async function voidPayment(ctx: ServiceContext, id: string) {
     .where(and(eq(paymentsReceived.id, id), eq(paymentsReceived.companyId, ctx.companyId)));
   if (!payment) throw notFound('Payment');
   if (payment.voidedAt) return { ...payment, applications: [] }; // idempotent
+  if (!payment.postedEntryId && Money.gt(payment.amount, 0)) {
+    await assertNotCondensed(ctx, payment.date, null, 'payment', 'void');
+  }
 
   await assertPaymentReversible(ctx, payment, 'voided');
 
@@ -1772,8 +1811,11 @@ export async function voidPayment(ctx: ServiceContext, id: string) {
       .where(and(eq(paymentsReceived.id, id), eq(paymentsReceived.companyId, tx.companyId)));
     if (!current) throw notFound('Payment');
     if (current.voidedAt) return { ...current, applications: [] }; // idempotent
+    if (!current.postedEntryId && Money.gt(current.amount, 0)) {
+      await assertNotCondensed(tx, current.date, null, 'payment', 'void');
+    }
     await assertPaymentReversible(tx, current, 'voided');
-    const applications = await reversePaymentEffects(tx, current);
+    const applications = await reversePaymentEffects(tx, current, 'void');
 
     // Stamp the payment void.
     const [updated] = await tx.db
@@ -1822,6 +1864,9 @@ export async function updatePayment(ctx: ServiceContext, id: string, input: Rece
     .where(and(eq(paymentsReceived.id, id), eq(paymentsReceived.companyId, ctx.companyId)));
   if (!payment) throw notFound('Payment');
   if (payment.voidedAt) throw new ServiceError('CONFLICT', 'Cannot edit a voided payment.');
+  if (!payment.postedEntryId && Money.gt(payment.amount, 0)) {
+    await assertNotCondensed(ctx, payment.date, null, 'payment', 'edit');
+  }
   // C1: a deposited payment can still be re-applied / re-dated (same amount); otherwise it has to
   // come out of the deposit first, which removeFromDeposit does inside the same transaction.
   const deposit = await paymentDepositOf(ctx, id);
@@ -1855,6 +1900,9 @@ export async function updatePayment(ctx: ServiceContext, id: string, input: Rece
     if (current.bouncedAt) {
       throw new ServiceError('CONFLICT', 'This payment was recorded as a bounced check, so it cannot be edited.');
     }
+    if (!current.postedEntryId && Money.gt(current.amount, 0)) {
+      await assertNotCondensed(tx, current.date, null, 'payment', 'edit');
+    }
     payment = current;
     // The deposit / refund checks above ran outside the transaction: a deposit (or refund) saved
     // in between would let the edit change an amount the deposit already took out of Undeposited
@@ -1874,7 +1922,7 @@ export async function updatePayment(ctx: ServiceContext, id: string, input: Rece
     // Deposited straight to a bank and reconciled there: the re-post keeps it reconciled, and a
     // changed amount / account gives QB's warning once the new entry is posted (below).
     await armReconciledRepost(tx, { entryId: payment.postedEntryId, newDate: input.date, what: 'payment' });
-    const oldApps = await reversePaymentEffects(tx, payment);
+    const oldApps = await reversePaymentEffects(tx, payment, 'edit');
     await writeAudit(tx, {
       action: 'update',
       entityType: 'payment_received',
@@ -2194,6 +2242,9 @@ async function unapplyFromInvoiceInTx(ctx: ServiceContext, input: UnapplyFromInv
   if (!payment) throw notFound('Payment');
   if (payment.voidedAt) {
     throw new ServiceError('CONFLICT', 'Cannot unapply a voided payment.');
+  }
+  if (!payment.postedEntryId && Money.gt(payment.amount, 0)) {
+    await assertNotCondensed(ctx, payment.date, null, 'payment', 'edit');
   }
   // The application is part of the payment as of its date: removing it changes a closed period's
   // A/R aging (same rule as journalApplications).

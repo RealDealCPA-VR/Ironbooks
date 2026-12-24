@@ -14,6 +14,7 @@ import { importIIF, importAccountsCSV } from './qbImport';
 import { postJournalEntry } from './posting';
 import { iifTypeFor } from './qbStarterChart';
 import { resolveSystemAccount, systemAccountIdByCode } from './accountRoles';
+import { createAccount } from './accounts';
 import { createCustomer } from './customers';
 import { createVendor } from './vendors';
 import { createInvoice } from './invoices';
@@ -37,7 +38,15 @@ async function chart(ctx: ServiceContext) {
 
 async function allAccounts(ctx: ServiceContext) {
   return db
-    .select({ id: accounts.id, code: accounts.code, name: accounts.name, parentId: accounts.parentId, isActive: accounts.isActive })
+    .select({
+      id: accounts.id,
+      code: accounts.code,
+      name: accounts.name,
+      type: accounts.type,
+      subtype: accounts.subtype,
+      parentId: accounts.parentId,
+      isActive: accounts.isActive,
+    })
     .from(accounts)
     .where(eq(accounts.companyId, ctx.companyId));
 }
@@ -252,11 +261,140 @@ describe('replace the starter chart on a QuickBooks chart import', () => {
     expect(iifTypeFor('asset', 'checking')).toBe('BANK');
     expect(iifTypeFor('asset', 'accounts_receivable')).toBe('AR');
     expect(iifTypeFor('asset', 'inventory')).toBe('OCASSET');
+    expect(iifTypeFor('asset', 'non_posting')).toBe('NONPOSTING');
     expect(iifTypeFor('liability', 'accounts_payable')).toBe('AP');
     expect(iifTypeFor('liability', 'credit_card')).toBe('CCARD');
     expect(iifTypeFor('equity', 'retained_earnings')).toBe('EQUITY');
     expect(iifTypeFor('revenue', 'other_income')).toBe('EXINC');
     expect(iifTypeFor('expense', 'cost_of_goods_sold')).toBe('COGS');
     expect(iifTypeFor('expense', 'operating_expenses')).toBe('EXP');
+  });
+
+  // G1-1 regressions: matching an existing account by name must compare account type (and COGS/control detail).
+  it('G1-1: IIF replaceStarterChart retypes unused starter accounts whose type conflicts (Fixed Asset vs Expense, Asset vs COGS)', async () => {
+    const ctx = await newCompany();
+    // Simulate Services / Manufacturing starter accounts: Tools & Equipment (Expense) and Raw Materials (COGS).
+    await createAccount(ctx, { code: '6820', name: 'Tools & Equipment', type: 'expense', subtype: 'operating_expenses' });
+    await createAccount(ctx, { code: '5100', name: 'Raw Materials', type: 'expense', subtype: 'cost_of_goods_sold' });
+
+    const iif = [
+      '!ACCNT\tNAME\tACCNTTYPE\tACCNUM',
+      'ACCNT\tTools & Equipment\tFIXASSET\t15000',
+      'ACCNT\tRaw Materials\tOCASSET\t13500',
+      '',
+    ].join('\n');
+    const counts = await importIIF(ctx, iif, { replaceStarterChart: true });
+    const rows = await chart(ctx);
+    const tools = rows.filter((r) => r.name === 'Tools & Equipment');
+    const raw = rows.filter((r) => r.name === 'Raw Materials');
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({ code: '15000', type: 'asset', subtype: 'fixed_assets' });
+    expect(raw).toHaveLength(1);
+    expect(raw[0]).toMatchObject({ code: '13500', type: 'asset', subtype: 'other_current_asset' });
+    // Explicit non-duplicate notes recorded for both retypes.
+    expect(counts.issues.some((i) => i.reason === 'note' && /Tools & Equipment/.test(i.message) && /Fixed Asset/.test(i.message))).toBe(true);
+    expect(counts.issues.some((i) => i.reason === 'note' && /Raw Materials/.test(i.message) && /Other Current Asset/.test(i.message))).toBe(true);
+  });
+
+  it('G1-1: IIF never folds a Fixed Asset onto a posted Expense account — creates a separate Fixed Asset account and reports a non-duplicate conflict note', async () => {
+    const ctx = await newCompany();
+    const starterTools = await createAccount(ctx, {
+      code: '6820',
+      name: 'Tools & Equipment',
+      type: 'expense',
+      subtype: 'operating_expenses',
+    });
+    const checking = (await chart(ctx)).find((r) => r.code === '1000')!;
+    await postJournalEntry(ctx, {
+      date: new Date('2025-02-01'),
+      description: 'existing expense posting',
+      lines: [
+        { accountId: starterTools.id, debit: '125.00' },
+        { accountId: checking.id, credit: '125.00' },
+      ],
+    });
+
+    const iif = [
+      '!ACCNT\tNAME\tACCNTTYPE\tACCNUM',
+      'ACCNT\tTools & Equipment\tFIXASSET\t15000',
+      '',
+    ].join('\n');
+    const counts = await importIIF(ctx, iif, { replaceStarterChart: true });
+    const rows = await chart(ctx);
+    const tools = rows.filter((r) => r.name === 'Tools & Equipment');
+    expect(tools).toHaveLength(2);
+    expect(tools.find((r) => r.code === '6820')).toMatchObject({ type: 'expense', subtype: 'operating_expenses' });
+    expect(tools.find((r) => r.code === '15000')).toMatchObject({ type: 'asset', subtype: 'fixed_assets' });
+    // Reported as a non-duplicate issue so Conversion Report Card never hides it.
+    expect(counts.issues.some((i) => i.reason !== 'duplicate' && /Tools & Equipment/.test(i.message) && /different type/.test(i.message))).toBe(true);
+    expect(counts.issues.some((i) => i.reason === 'duplicate' && i.name === 'Tools & Equipment')).toBe(false);
+
+    // Re-importing the exact same IIF matches the Fixed Asset cleanly without creating a 3rd account.
+    const second = await importIIF(ctx, iif, { replaceStarterChart: false });
+    expect((await chart(ctx)).filter((r) => r.name === 'Tools & Equipment')).toHaveLength(2);
+    expect(second.accounts).toBe(0);
+  });
+
+  it('G1-1: COGS vs Operating Expense conflict (same primary type) is detected and handled cleanly', async () => {
+    const ctx = await newCompany();
+    const expSub = await createAccount(ctx, {
+      code: '6799',
+      name: 'Subcontractors',
+      type: 'expense',
+      subtype: 'operating_expenses',
+    });
+    const checking = (await chart(ctx)).find((r) => r.code === '1000')!;
+    await postJournalEntry(ctx, {
+      date: new Date('2025-03-01'),
+      description: 'existing subcontractor expense',
+      lines: [
+        { accountId: expSub.id, debit: '200.00' },
+        { accountId: checking.id, credit: '200.00' },
+      ],
+    });
+    const iif = ['!ACCNT\tNAME\tACCNTTYPE\tACCNUM', 'ACCNT\tSubcontractors\tCOGS\t5200', ''].join('\n');
+    const counts = await importIIF(ctx, iif);
+    const subs = (await chart(ctx)).filter((r) => r.name === 'Subcontractors');
+    expect(subs).toHaveLength(2);
+    expect(subs.find((r) => r.code === '6799')?.subtype).toBe('operating_expenses');
+    expect(subs.find((r) => r.code === '5200')?.subtype).toBe('cost_of_goods_sold');
+    expect(counts.issues.some((i) => i.reason !== 'duplicate' && /Subcontractors/.test(i.message))).toBe(true);
+  });
+
+  it('G1-1: CSV chart import retypes unused conflicting accounts and separates posted conflicting accounts', async () => {
+    const ctx = await newCompany();
+    await createAccount(ctx, { code: '6820', name: 'Tools & Equipment', type: 'expense', subtype: 'operating_expenses' });
+    const postedVeh = await createAccount(ctx, { code: '6830', name: 'Vehicles', type: 'expense', subtype: 'operating_expenses' });
+    const checking = (await chart(ctx)).find((r) => r.code === '1000')!;
+    await postJournalEntry(ctx, {
+      date: new Date('2025-03-01'),
+      description: 'posted vehicle expense',
+      lines: [
+        { accountId: postedVeh.id, debit: '75.00' },
+        { accountId: checking.id, credit: '75.00' },
+      ],
+    });
+    const csv = [
+      'Account,Type,Number',
+      'Tools & Equipment,Fixed Asset,15000',
+      'Vehicles,Fixed Asset,15100',
+      '',
+    ].join('\n');
+    const counts = await importAccountsCSV(
+      ctx,
+      csv,
+      { name: 'Account', type: 'Type', code: 'Number' },
+      { replaceStarterChart: true },
+    );
+    const rows = await chart(ctx);
+    const tools = rows.filter((r) => r.name === 'Tools & Equipment');
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({ code: '15000', type: 'asset', subtype: 'fixed_assets' });
+
+    const vehicles = rows.filter((r) => r.name === 'Vehicles');
+    expect(vehicles).toHaveLength(2);
+    expect(vehicles.find((r) => r.code === '6830')).toMatchObject({ type: 'expense', subtype: 'operating_expenses' });
+    expect(vehicles.find((r) => r.code === '15100')).toMatchObject({ type: 'asset', subtype: 'fixed_assets' });
+    expect(counts.issues.some((i) => i.reason !== 'duplicate' && /Vehicles/.test(i.message) && /different type/.test(i.message))).toBe(true);
   });
 });

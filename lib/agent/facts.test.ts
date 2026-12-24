@@ -369,3 +369,70 @@ describe('withLedgerAccounts: the accounts the run posts to', () => {
     expect({ ...out, accountIds: base.accountIds }).toEqual(base);
   });
 });
+
+describe('factsOf: target-record prior facts and unconsumed body filtering (J1a-1, J1a-2)', () => {
+  const emailOp = op({
+    id: 'invoices.email',
+    route: '/api/invoices/[id]/email',
+    method: 'POST',
+    params: ['id'],
+    class: 'outside',
+    bodyFields: ['templateId', 'to'],
+  });
+
+  it('ignores unconsumed body entity and date fields on [id] routes with bodyFields', () => {
+    const f = factsOf(
+      emailOp,
+      { params: { id: 'inv-globex' }, body: { to: 'billing@acme.test', customerId: 'cust-acme', vendorId: 'vend-acme', date: '2026-11-15' } },
+      { closingDate: null },
+    );
+    expect(f.entityIds).toEqual([]);
+    expect(f.date).toBeNull();
+  });
+
+  it('ignores body fields on body:none and DELETE/sub-action [id] routes', () => {
+    const delOp = op({ id: 'invoices.delete', route: '/api/invoices/[id]', method: 'DELETE', params: ['id'], body: 'none', class: 'change' });
+    const fDel = factsOf(delOp, { params: { id: 'inv-globex' }, body: { customerId: 'cust-acme', date: '2026-11-15' } }, { closingDate: null });
+    expect(fDel.entityIds).toEqual([]);
+    expect(fDel.date).toBeNull();
+
+    const postDraft = op({ id: 'invoices.post-draft', route: '/api/invoices/[id]/post', method: 'POST', params: ['id'], class: 'change' });
+    const fPost = factsOf(postDraft, { params: { id: 'inv-globex' }, body: { customerId: 'cust-acme', overrideCreditLimit: true } }, { closingDate: null });
+    expect(fPost.entityIds).toEqual([]);
+  });
+
+  it('merges observed prior entityIds and dates so moving customer or date fails narrow grants', () => {
+    const editOp = op({ id: 'invoices.replace', route: '/api/invoices/[id]', method: 'PUT', params: ['id'], class: 'change' });
+    // Moving Globex's Oct invoice to Acme in Nov: both customers and both dates count.
+    const moved = factsOf(
+      editOp,
+      { params: { id: 'inv-globex' }, body: { customerId: 'cust-acme', date: '2026-11-15' } },
+      { closingDate: '2026-10-31', observedEntityIds: ['cust-globex'], observedDates: ['2026-10-15'] },
+    );
+    expect(moved.entityIds.sort()).toEqual(['cust-acme', 'cust-globex']);
+    expect(moved.date).toBeNull();
+    expect(moved.closedPeriod).toBe(true);
+
+    // Editing Acme's Nov invoice in place keeps single customer and single date.
+    const same = factsOf(
+      editOp,
+      { params: { id: 'inv-acme' }, body: { customerId: 'cust-acme', date: '2026-11-15' } },
+      { closingDate: '2026-10-31', observedEntityIds: ['CUST-ACME'], observedDates: ['2026-11-15'] },
+    );
+    expect(same.entityIds).toEqual(['cust-acme']);
+    expect(same.date).toBe('2026-11-15');
+    expect(same.closedPeriod).toBe(false);
+  });
+
+  it('fails closed when observedEntityIds or observedDates are null', () => {
+    const editOp = op({ id: 'invoices.replace', route: '/api/invoices/[id]', method: 'PUT', params: ['id'], class: 'change' });
+    const unknown = factsOf(
+      editOp,
+      { params: { id: 'inv-1' }, body: { customerId: 'cust-acme', date: '2026-11-15' } },
+      { closingDate: '2026-10-31', observedEntityIds: null, observedDates: null },
+    );
+    expect(unknown.entityIds).toContain(UNREADABLE_ID);
+    expect(unknown.date).toBeNull();
+    expect(unknown.closedPeriod).toBe(true);
+  });
+});

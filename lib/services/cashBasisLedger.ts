@@ -65,7 +65,7 @@
  *    bounced-check row; the paid share stays recognized on the original payment date and is
  *    reversed on the bounce date (no past period changes).
  */
-import { and, eq, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import DecimalValue from 'decimal.js';
 type Decimal = DecimalValue;
 import {
@@ -195,13 +195,17 @@ export async function cashBasisLedger(ctx: ServiceContext, opts: { to?: Date } =
   const acct = new Map(acctRows.map((a) => [a.id, { type: String(a.type), subtype: a.subtype }]));
 
   // 1. Posted lines of every A/R / A/P document (and their COGS entries), plus refunds.
+  //    F1-1: read `refund:` entries WITHOUT the `<= to` bound so a credit memo or vendor credit
+  //    refunded AFTER `to` is still known as a dated settlement (not treated as an undated
+  //    remainder on `doc.date`). The `if (to && date > to) return` filter below still keeps the
+  //    later refund out of the prior period.
   const prefix = sql<string>`split_part(${journalEntries.sourceRef}, ':', 1)`;
   const conds: SQL[] = [
     eq(journalEntries.companyId, ctx.companyId),
     eq(journalEntries.status, 'posted'),
     sql`${prefix} IN ('invoice', 'invoice-cogs', 'credit_memo', 'creditmemo-cogs', 'bill', 'vendor_credit', 'refund')`,
   ];
-  if (to) conds.push(lte(journalEntries.date, to));
+  if (to) conds.push(or(lte(journalEntries.date, to), sql`${prefix} = 'refund'`)!);
   const lines = await ctx.db
     .select({
       entryId: journalEntries.id,

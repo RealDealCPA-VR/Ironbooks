@@ -38,16 +38,16 @@ describe('F20-02: cloud AI gets figures from the books, redacted', () => {
     expect(t).toMatch(/Never the company file itself/);
   });
 
-  it('the site, README and PRIVACY.md say figures from the books go too', () => {
+  it('the site, README and PRIVACY.md say figures from the books go too, and qualify what redaction covers', () => {
     const site = oneLine(read('site/index.html'));
     expect(site).not.toMatch(/Only the question is sent/);
-    expect(site).toMatch(/<h3>A cloud service<\/h3>.*?Your question goes with the figures from your books the AI needs to answer it: report and ledger results, and the lines it categorizes or reviews\. Names, SSNs, tax IDs and account numbers are replaced first\. Never the company file\./);
+    expect(site).toMatch(/<h3>A cloud service<\/h3>.*?Your question goes with the figures from your books the AI needs to answer it: report and ledger results, and the lines it categorizes or reviews\. Names on your company's lists, emails, phone numbers, addresses, SSNs, tax IDs and account numbers are replaced first \(other free text, such as bank line descriptions and bill or receipt text, is sent as is\)\. Never the company file\./);
     const readme = read('README.md');
     expect(readme).not.toMatch(/Only the prompt, with/);
-    expect(readme).toMatch(/\| A cloud provider \| Opt-in per company \| The question and the figures from your books it needs \(report and ledger results, the lines it categorizes or reviews\), with \*\*names, SSNs, TINs and account numbers redacted\*\*/);
+    expect(readme).toMatch(/\| A cloud provider \| Opt-in per company \| The question and the figures from your books it needs \(report and ledger results, the lines it categorizes or reviews\), with \*\*names on your company's lists, emails, phone numbers, addresses, SSNs, TINs and account numbers replaced\*\* \(other free text, such as bank line descriptions and bill or receipt text, is sent as is\)\. Never the company file \|/);
     const aiRow = read('PRIVACY.md').split('\n').find((l) => l.startsWith('| AI (assistant'));
     expect(aiRow).toMatch(/the question with the report and ledger figures Ask AI looks up/);
-    expect(aiRow).toMatch(/redacted before it goes to a cloud provider, never pictures, never the company file/);
+    expect(aiRow).toMatch(/names on your company's lists, emails, phone numbers, addresses, SSNs, tax IDs and account numbers are redacted before it goes to a cloud provider \(other free text, such as bank line descriptions and bill or receipt text, is sent as is\), never pictures, never the company file/);
   });
 });
 

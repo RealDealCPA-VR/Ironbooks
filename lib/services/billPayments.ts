@@ -56,7 +56,7 @@ import { allocateCheckNumber, assertCheckNumberAvailable } from './checkNumbers'
 import { getOrCreateExchangeGainLossAccount, resolveDocumentCurrency } from './currencies';
 import { effectiveHomeCurrency } from './multiCurrency';
 import { foreignCode } from './fxLines';
-import { assertClosedPeriodEdit } from './postedEdit';
+import { assertClosedPeriodEdit, assertNotCondensed } from './postedEdit';
 import { armReconciledRepost, confirmReconciledRepost, getEntryReconciliationStatus } from './reconciledEdits';
 import { assertPeriodOpen, recordClosingDateException } from './fiscalPeriods';
 import { applyToBill } from './vendorCredits';
@@ -892,6 +892,10 @@ export async function updateBillPayment(ctx: ServiceContext, id: string, input: 
         await renameLineMemos(tx, entryId, [billPaymentMemoRename(cur.reference, reference)]);
       }
     } else {
+      await assertNotCondensed(tx, cur.date, cur.postedEntryId, 'bill payment', 'edit');
+      if (!cur.postedEntryId) {
+        await assertClosedPeriodEdit(tx, { entryId: null, what: 'bill payment', date: cur.date });
+      }
       // A reconciled payment: re-posted and kept reconciled. The new posting is only known after
       // the bills are rolled back, so QB's warning comes once it is posted (confirmReconciledRepost):
       // re-applying the same total to other bills keeps the bank line and asks nothing.
@@ -1158,9 +1162,12 @@ async function voidBillPaymentInTx(ctx: ServiceContext, id: string) {
   if (payment.voidedAt) return { ...payment, applications: [] }; // idempotent
 
   return inTransaction(ctx, async (tx) => {
-    // 1. Reverse the GL entry.
+    // 1. Refuse voiding condensed bill payments; otherwise reverse the GL entry.
+    await assertNotCondensed(tx, payment.date, payment.postedEntryId, 'bill payment', 'void');
     if (payment.postedEntryId) {
       await voidJournalEntry(tx, payment.postedEntryId);
+    } else {
+      await assertClosedPeriodEdit(tx, { entryId: null, what: 'bill payment', date: payment.date });
     }
 
     // 2 + 3. Roll back each bill and delete the application rows.

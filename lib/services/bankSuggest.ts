@@ -284,8 +284,11 @@ export interface BulkItem {
   /** Omit to accept the current suggestion for the line. */
   accountId?: string | null;
   classId?: string | null;
+  vendorId?: string | null;
+  otherNameId?: string | null;
   payee?: string | null;
   memo?: string | null;
+  reference?: string | null;
   splits?: RuleSplit[] | null;
   exchangeRate?: string | null;
   /**
@@ -417,12 +420,16 @@ export async function bulkAccept(
       const sameSplits = !item.splits || (!!s?.splits && JSON.stringify(item.splits) === JSON.stringify(s.splits));
       const fromRule = !!s?.ruleId && (!explicit || (accountId === s.accountId && sameSplits));
       const r = await inTransaction(ctx, async (tx) => {
+        const hasEntity = Boolean(item.vendorId || item.otherNameId);
         const res = await categorize(tx, {
           bankTransactionId: item.bankTransactionId,
           accountId,
-          classId: explicit ? item.classId ?? null : s?.classId ?? null,
-          payee: (explicit ? item.payee : item.payee ?? s?.payee) || null,
-          memo: (explicit ? item.memo : item.memo ?? s?.memo) || null,
+          classId: explicit ? item.classId ?? null : item.classId !== undefined ? item.classId ?? null : s?.classId ?? null,
+          vendorId: item.vendorId ?? null,
+          otherNameId: item.otherNameId ?? null,
+          payee: hasEntity ? null : (explicit ? item.payee : item.payee ?? s?.payee) || null,
+          memo: (explicit ? item.memo : item.memo || s?.memo) || null,
+          reference: item.reference || null,
           splits,
           exchangeRate: item.exchangeRate ?? null,
           source: fromRule ? 'rule' : 'bulk',

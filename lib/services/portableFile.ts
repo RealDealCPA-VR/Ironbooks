@@ -38,16 +38,16 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import { PGlite, type Transaction } from '@electric-sql/pglite';
-import { asc, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { MIGRATIONS_FOLDER, closeDb, getDb, latestShippedMigrationAt, resolveDataDir, withDamagedFileAccess, type DB } from '@/lib/db';
-import { accounts, companies } from '@/lib/db/schema';
-import { Money } from '@/lib/money';
+import { companies } from '@/lib/db/schema';
+import { Money, toAmountString } from '@/lib/money';
 import { ServiceError, type ServiceContext } from './_base';
+import { assertTrialBalanceBalanced } from './ledgerAssert';
 import { allowLedgerRewriteRaw } from './posting';
-import { trialBalance } from './reports';
-import { TRANSACTION_LOG_FILE, transactionLogPath, readAllTransactionLog } from './transactionLog';
+import { TRANSACTION_LOG_FILE, readAllTransactionLog } from './transactionLog';
 import { adoptCarriedKey, adoptCopyKey, copyKeyFor, type CarriedCopyKey } from './fileProtection';
 import fileCrypto from '@/electron/fileCrypto';
 import format from '@/electron/companyFileFormat';
@@ -243,35 +243,97 @@ export async function computeTableDigests(
   });
 }
 
-/** Trial balance + cached balances per account, for every company in the database. */
-export async function computeLedgerChecksums(db: DB): Promise<Record<string, CompanyLedgerChecksum>> {
+/**
+ * Trial balance + cached balances per account, for every company, computed inside one
+ * Queryable/Transaction snapshot (H1-1) so concurrent writes cannot cause the manifest's
+ * ledger checksum to disagree with the dumped tables.
+ */
+async function computeLedgerChecksumsInTx(q: Queryable): Promise<Record<string, CompanyLedgerChecksum>> {
   const out: Record<string, CompanyLedgerChecksum> = {};
-  const cos = await db.select({ id: companies.id, name: companies.name }).from(companies).orderBy(asc(companies.id));
-  for (const co of cos) {
-    const tb = await trialBalance({ db, companyId: co.id, userId: null });
-    const accts = await db
-      .select({ code: accounts.code, id: accounts.id, balance: accounts.balance })
-      .from(accounts)
-      .where(eq(accounts.companyId, co.id))
-      .orderBy(asc(accounts.code), asc(accounts.id));
+  const cos = await q.query<{ id: string; name: string }>('SELECT id::text AS id, name FROM companies ORDER BY id ASC');
+  for (const co of cos.rows) {
+    const activity = await q.query<{ code: string; name: string; debit: string; credit: string }>(
+      `SELECT a.code, a.name,
+              COALESCE(SUM(jl.debit), 0)::text AS debit,
+              COALESCE(SUM(jl.credit), 0)::text AS credit
+         FROM journal_entry_lines jl
+         INNER JOIN journal_entries je ON jl.journal_entry_id = je.id
+         INNER JOIN accounts a ON jl.account_id = a.id
+        WHERE je.company_id = $1 AND je.status = 'posted'
+        GROUP BY jl.account_id, a.code, a.name, a.type`,
+      [co.id],
+    );
+    const trial: LedgerAccountChecksum[] = [];
+    let totalDebit = Money.zero();
+    let totalCredit = Money.zero();
+    for (const a of activity.rows) {
+      const net = Money.sub(a.debit, a.credit);
+      const debit = net.greaterThan(0) ? net : Money.zero();
+      const credit = net.lessThan(0) ? net.negated() : Money.zero();
+      if (debit.isZero() && credit.isZero()) continue;
+      totalDebit = totalDebit.plus(debit);
+      totalCredit = totalCredit.plus(credit);
+      trial.push({
+        code: a.code,
+        name: a.name,
+        debit: toAmountString(debit),
+        credit: toAmountString(credit),
+      });
+    }
+    trial.sort((x, y) => x.code.localeCompare(y.code));
+    assertTrialBalanceBalanced('Trial balance', totalDebit, totalCredit);
+    const totalDebitStr = toAmountString(totalDebit);
+    const totalCreditStr = toAmountString(totalCredit);
+
+    const accts = await q.query<{ code: string; id: string; balance: string }>(
+      'SELECT code, id::text AS id, balance::text AS balance FROM accounts WHERE company_id = $1 ORDER BY code ASC, id ASC',
+      [co.id],
+    );
     const accountBalances: Record<string, string> = {};
-    for (const a of accts) {
+    for (const a of accts.rows) {
       const key = accountBalances[a.code] === undefined ? a.code : `${a.code}#${a.id}`;
       accountBalances[key] = Money.of(a.balance).toFixed(2);
     }
-    const trial = tb.rows.map((r) => ({ code: r.code, name: r.name, debit: r.debit, credit: r.credit }));
-    const body = JSON.stringify({ trial, accountBalances, totalDebit: tb.totalDebit, totalCredit: tb.totalCredit });
+    const body = JSON.stringify({ trial, accountBalances, totalDebit: totalDebitStr, totalCredit: totalCreditStr });
     out[co.id] = {
       companyName: co.name,
-      totalDebit: tb.totalDebit,
-      totalCredit: tb.totalCredit,
-      balanced: tb.balanced,
+      totalDebit: totalDebitStr,
+      totalCredit: totalCreditStr,
+      balanced: Money.eq(totalDebit, totalCredit),
       trialBalance: trial,
       accountBalances,
       sha256: sha256(body),
     };
   }
   return out;
+}
+
+/** Trial balance + cached balances per account, for every company in the database. */
+export async function computeLedgerChecksums(db: DB): Promise<Record<string, CompanyLedgerChecksum>> {
+  const client = rawClient(db);
+  return client.transaction((tx) => computeLedgerChecksumsInTx(tx));
+}
+
+/** Parse record count and head hash directly from the transaction-log bytes copied in-snapshot. */
+function parseTransactionLogBytes(bytes: Buffer): { records: number; headHash: string | null } {
+  const text = bytes.toString('utf8');
+  const lines = text.split('\n');
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  let records = 0;
+  let headHash: string | null = null;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const rec = JSON.parse(line) as { seq?: unknown; hash?: unknown };
+      if (rec && typeof rec.seq === 'number' && typeof rec.hash === 'string') {
+        records += 1;
+        headHash = rec.hash;
+      }
+    } catch {
+      /* malformed line — mirrors readAllTransactionLog */
+    }
+  }
+  return { records, headHash };
 }
 
 /** Relative paths (posix) of every carried file under a data dir. */
@@ -454,7 +516,7 @@ export async function createPortableCompanyFile(
   }
 
   // One snapshot: the PGlite transaction holds the connection, so no other request can
-  // commit between table dumps. The ledger + log are read inside the same window.
+  // commit between table dumps, ledger checksums, and carried files/transaction-log capture (H1-1).
   const snapshot = await client.transaction(async (tx) => {
     const tables: PortableManifest['tables'] = {};
     for (const t of await listTables(tx)) {
@@ -466,25 +528,24 @@ export async function createPortableCompanyFile(
     }
     const schemaVersion = await migrationInfo(tx);
     const cos = await tx.query<{ id: string; name: string }>('SELECT id::text AS id, name FROM companies ORDER BY name, id');
+    const ledger = await computeLedgerChecksumsInTx(tx);
     // Files are copied while the connection is held, so the log cannot grow mid-copy.
     const files: PortableManifest['files'] = {};
+    let tlogBytes: Buffer | null = null;
     for (const rel of carriedFiles(dataDir)) {
       const bytes = fs.readFileSync(path.join(dataDir, rel));
       files[rel] = { bytes: bytes.length, sha256: sha256(bytes) };
       add(`files/${rel}`, bytes);
+      if (rel === TRANSACTION_LOG_FILE) tlogBytes = bytes;
     }
-    return { tables, schemaVersion, companies: cos.rows, files };
+    const tlog = files[TRANSACTION_LOG_FILE];
+    let transactionLog: PortableManifest['transactionLog'] = null;
+    if (tlog && tlogBytes) {
+      const parsed = parseTransactionLogBytes(tlogBytes);
+      transactionLog = { records: parsed.records, headHash: parsed.headHash, sha256: tlog.sha256 };
+    }
+    return { tables, schemaVersion, companies: cos.rows, files, ledger, transactionLog };
   });
-
-  const ledger = await computeLedgerChecksums(db);
-  const logFile = transactionLogPath(dataDir);
-  const tlog = snapshot.files[TRANSACTION_LOG_FILE];
-  let transactionLog: PortableManifest['transactionLog'] = null;
-  if (tlog && fs.existsSync(logFile)) {
-    const parsed = readAllTransactionLog(dataDir);
-    const last = parsed.records[parsed.records.length - 1];
-    transactionLog = { records: parsed.records.length, headHash: last?.hash ?? null, sha256: tlog.sha256 };
-  }
 
   const manifest: PortableManifest = {
     app: 'bookkeeper-ai',
@@ -497,9 +558,9 @@ export async function createPortableCompanyFile(
     schemaVersion: snapshot.schemaVersion,
     tables: snapshot.tables,
     rowCounts: Object.fromEntries(Object.entries(snapshot.tables).map(([k, v]) => [k, v.rows])),
-    ledger,
+    ledger: snapshot.ledger,
     files: snapshot.files,
-    transactionLog,
+    transactionLog: snapshot.transactionLog,
   };
   add(PORTABLE_MANIFEST_ENTRY, Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
   // A protected company file: the copy gets its OWN file key, with every slot that opens this
