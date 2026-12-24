@@ -81,8 +81,8 @@ describe('Import history (listFileImports)', () => {
     const list = await listFileImports(ctx);
     expect(list.map((r) => r.filename)).toEqual(['november-again.pdf', 'november.pdf']);
     expect(list[0]).toMatchObject({ id: again.fileImportId, total: 3, imported: 0, duplicates: 2, failed: 1 });
-    // Nothing of it was staged, so no line says which account it was for.
-    expect(list[0].bankAccount).toBeNull();
+    // file_imports.bank_account_id records the target account even when nothing new is staged.
+    expect(list[0].bankAccount).toMatchObject({ id: bankAccountId, bankName: 'First Bank', accountName: expect.any(String) });
   });
 
   it('keeps a file that could not be read, with the reason', async () => {
@@ -90,7 +90,16 @@ describe('Import history (listFileImports)', () => {
       importTransactions(ctx, { bankAccountId, fileType: 'csv', content: 'Date,Amount\n', filename: 'broken.csv', skipAutoPost: true }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
     const [h] = await listFileImports(ctx);
-    expect(h).toMatchObject({ filename: 'broken.csv', status: 'failed', total: 0, imported: 0, duplicates: 0, failed: 0, bankAccount: null, errorRows: [] });
+    expect(h).toMatchObject({
+      filename: 'broken.csv',
+      status: 'failed',
+      total: 0,
+      imported: 0,
+      duplicates: 0,
+      failed: 0,
+      bankAccount: { id: bankAccountId, bankName: 'First Bank', accountName: expect.any(String) },
+      errorRows: [],
+    });
     expect(h.fileError).toMatch(/csvMapping is required/);
   });
 

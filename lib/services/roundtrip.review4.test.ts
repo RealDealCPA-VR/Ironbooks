@@ -701,11 +701,16 @@ describe('review4: round-trip fidelity of every way data leaves and re-enters a 
     const res = await condensePeriod(ctx, { beforeDate: new Date('2026-02-01T00:00:00.000Z'), dataDir: dir });
     expect(res.entriesToCondense).toBeGreaterThan(5);
     const F = await fingerprint(ctx, dir, { users: true });
-    // By design: detail entries go and completed-reconciliation detail rows of removed lines go.
+    // By design: detail entries go, completed-reconciliation detail rows of removed lines go,
+    // and Condense Data stamps companies.settings.condensedBeforeDate (A2a-2).
+    expect((F.meta.settings as Record<string, unknown> | undefined)?.condensedBeforeDate).toBe('2026-02-01');
     const drop = (f: Fingerprint) => {
       const c = structuredClone(f);
       delete (c.docs as Record<string, unknown>).journal;
       c.recon = (c.recon as string[]).map((r) => r.replace(/ cleared=.*/, ''));
+      if (c.meta?.settings && typeof c.meta.settings === 'object') {
+        delete (c.meta.settings as Record<string, unknown>).condensedBeforeDate;
+      }
       return c;
     };
     expect.soft(compare(drop(F0), drop(F), ALL)).toEqual([]);

@@ -616,14 +616,27 @@ domTest('Memorized transactions: run what is due, enter one now, enter a group, 
 
   await click(button('Enter Now', rowOf('Office rent')!), 'Enter Now');
   const enter = await until(() => dialogWith('Enter Transaction Now'), 'the Enter Now confirmation');
-  check(textOf(enter).includes('Generate one bill from template "Office rent"') && textOf(enter).includes('(Monthly)'), `what will be entered (got ${textOf(enter)})`);
+  check(
+    textOf(enter).includes('Generate one bill from template "Office rent"') &&
+      textOf(enter).includes('This template is overdue') &&
+      textOf(enter).includes('missed'),
+    `what will be entered (got ${textOf(enter)})`,
+  );
   await click(button('Yes, Generate Now', enter), 'Yes, Generate Now');
   await until(() => textOf().includes('Generated 1 bill from "Office rent"'), 'the entry');
-  equal(JSON.stringify(posts(calls, '/api/recurring/run')[1].body), JSON.stringify({ id: RENT }), 'only the template is sent; the server dates it');
+  equal(
+    JSON.stringify(posts(calls, '/api/recurring/run')[1].body),
+    JSON.stringify({ id: RENT, expectedNextRunDate: '2026-01-01' }),
+    'the template and displayed next date are sent; the server dates it',
+  );
 
   await click(button('Enter Month End'), 'Enter Month End');
   await until(() => textOf().includes('Entered 2 transaction(s) from group "Month End"'), 'the group entered');
-  equal(JSON.stringify(posts(calls, '/api/recurring/run')[2].body), JSON.stringify({ group: 'Month End' }), 'the group');
+  equal(
+    JSON.stringify(posts(calls, '/api/recurring/run')[2].body),
+    JSON.stringify({ group: 'Month End', expectedNextRunDates: { [RENT]: '2026-01-01' } }),
+    'the group and displayed next dates',
+  );
 
   await click($('button[title="Edit the schedule"]', rowOf('Office rent')!), 'Edit the schedule');
   const sched = await until(() => dialogWith('Schedule: Office rent'), 'the schedule window');

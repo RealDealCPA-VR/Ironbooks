@@ -391,7 +391,7 @@ export async function w2Data(
   }
 
   const employerInfo = companyProfile(company);
-  const states = w2StateBoxesList(f);
+  const states = w2StateBoxes(f);
   const state: W2StateBoxes = states[0] ?? { code: null, wages: '0.00', withheld: '0.00' };
 
   // Box 3: Social Security wages capped at the year's wage base.
@@ -453,7 +453,7 @@ export async function allW2Data(
  *    if exempt / $0 withheld) or any state income tax was withheld. A no-income-tax state (TX, FL,
  *    WA, ...) with $0 withheld is omitted.
  */
-function w2StateBoxesList(f: EmployeeYearFigures): W2StateBoxes[] {
+function w2StateBoxes(f: EmployeeYearFigures): W2StateBoxes[] {
   const rows: W2StateBoxes[] = [];
   for (const [key, bucket] of f.byState) {
     const stateCode = key === NO_STATE_KEY ? null : key;
@@ -1445,7 +1445,7 @@ export async function w3Data(ctx: ServiceContext, input: W3DataInput): Promise<W
     for (const [k, v] of f.box12) t.box12.set(k, (t.box12.get(k) ?? Money.zero()).plus(v));
     ssWages = ssWages.plus(capAt(f.ficaWages, ssBase));
     const emp = empById.get(employeeId) ?? { w4: null, address: null };
-    for (const st of w2StateBoxesList(f)) {
+    for (const st of w2StateBoxes(f)) {
       stateWages = stateWages.plus(Money.of(st.wages));
     }
     for (const l of w2LocalBoxes(emp, f)) {
