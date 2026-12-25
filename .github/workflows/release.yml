@@ -120,6 +120,8 @@ jobs:
       # Build the Next.js standalone app with NO signing secrets and NO GH_TOKEN in the environment.
       - name: Build the app
         shell: bash
+        env:
+          NODE_OPTIONS: '--max-old-space-size=8192'
         run: npm run build
 
       # --- Azure Trusted Signing: electron-builder packages, signs and publishes ---

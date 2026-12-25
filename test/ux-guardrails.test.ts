@@ -741,7 +741,8 @@ describe('Missing-Recurring Radar (service, route, attention, month-end close)',
 });
 
 describe('Pillar 3 UI wiring & permission-lockout safety', () => {
-  const readSrc = (rel: string) => fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+  const readSrc = (rel: string) =>
+    fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8').replace(/\r\n/g, '\n');
 
   it('uses AbortController + fetch without resetting LeaveGuard, chains .catch(() => null), and guards bank-review control accounts', () => {
     const hookSrc = readSrc('lib/useEntryGuardrails.ts');

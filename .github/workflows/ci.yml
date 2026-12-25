@@ -51,8 +51,12 @@ jobs:
           key: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('app/**', 'components/**', 'lib/**') }}
           restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
       - name: Typecheck
+        env:
+          NODE_OPTIONS: '--max-old-space-size=8192'
         run: npm run typecheck
       - name: Production build
+        env:
+          NODE_OPTIONS: '--max-old-space-size=8192'
         run: npm run build
       # The production server just built, end to end through its HTTP API (scripts/e2e.mjs): the
       # first-run redirects, sign-up, a customer, an invoice paid in full and a report. The other
