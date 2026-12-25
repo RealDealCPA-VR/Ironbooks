@@ -4,7 +4,6 @@ import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  ArrowLeft,
   Lock,
   NotebookPen,
   Plus,
@@ -47,6 +46,7 @@ import { computeJournalBalance, journalPayloadAmount, journalPayloadLines, norma
 import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
 import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 import { Money, formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
 import { firstOfNextMonthISO, todayISO } from '@/lib/dates';
@@ -587,6 +587,7 @@ function EntryFormModal({
           </Button>
           <SaveAndNewButton disabled={saving || !canSubmit} />
           <Button
+            data-shortcut="save-close"
             onClick={() => void handleSubmit(false)}
             disabled={!canSubmit}
             loading={saving}
@@ -595,19 +596,13 @@ function EntryFormModal({
           >
             Save &amp; Close
           </Button>
-          {returnTarget && (
-            <Button
-              type="button"
-              variant="secondary"
-              data-nav-ignore
-              onClick={() => void handleSubmit(true)}
-              disabled={!canSubmit}
-              loading={saving}
-              title={blocker ?? undefined}
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {returnTarget.saveLabel}
-            </Button>
-          )}
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => void handleSubmit(true)}
+            disabled={!canSubmit}
+            loading={saving}
+            title={blocker ?? undefined}
+          />
         </>
       }
     >
@@ -1197,7 +1192,7 @@ function JournalPageContent() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap items-end gap-3" data-journal-dates="">
+      <div className="mb-4 flex flex-wrap items-end gap-3" data-journal-dates="" data-filter-form="">
         <div>
           <Label htmlFor="journal-from">From</Label>
           <DateInput
@@ -1265,8 +1260,15 @@ function JournalPageContent() {
                 <Tr
                   key={entry.id}
                   onClick={() => setDetailId(entry.id)}
+                  onDoubleClick={() => {
+                    if (entry.status === 'posted') {
+                      setDetailId(null);
+                      void openEdit(entry);
+                    }
+                  }}
                   className="cursor-pointer"
-                  title="View entry detail"
+                  title="Click for entry detail, double-click to edit"
+                  data-row-open=""
                   data-journal-entry={entry.id}
                 >
                   <Td className="font-mono text-xs text-navy/60">{entry.entryNumber}</Td>
@@ -1364,6 +1366,7 @@ function JournalPageContent() {
         nav={
           <TransactionNav
             sourceRef={null}
+            journalEntryId={editTarget?.id ?? null}
             onPrevious={nav.prev ? () => void goTo(nav.prev!) : null}
             onNext={nav.next ? () => void goTo(nav.next!) : null}
             onRevert={() => setFormKey((k) => k + 1)}
@@ -1407,7 +1410,7 @@ function JournalPageContent() {
         onReversed={fetchEntries}
       />
 
-      <EntryDetailModal entryId={detailId} onClose={() => setDetailId(null)} />
+      <EntryDetailModal entryId={detailId} back="/journal" onClose={() => setDetailId(null)} />
     </main>
   );
 }

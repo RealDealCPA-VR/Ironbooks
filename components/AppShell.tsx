@@ -38,17 +38,43 @@ import SelectSearch from './SelectSearch'; // type to search any long drop-down 
 import KeyboardCommands from './KeyboardCommands';
 import PageRefresh from './PageRefresh';
 import ProductInfo from './ProductInfo';
-import WindowList, { OPEN_WINDOWS_CHANGED_EVENT, readOpenWindows, windowLabelFor } from './WindowList';
+import WindowList, {
+  OPEN_WINDOW_LIST_EVENT,
+  OPEN_WINDOWS_CHANGED_EVENT,
+  WINDOW_TITLE_EVENT,
+  readOpenWindows,
+  windowLabelFor,
+  writeOpenWindows,
+} from './WindowList';
 import FavoritesMenu, { CUSTOMIZE_FAVORITES_EVENT } from './FavoritesMenu';
-import { globalShortcutFor, isEditableTarget, navigateGuarded } from '@/lib/shortcuts';
+import { openHelpWindow } from './ShortcutsHelp';
+import { globalShortcutFor, historyGuarded, isEditableTarget, navigateGuarded } from '@/lib/shortcuts';
 import { openDialog, selectedRow } from '@/lib/keyboardTargets';
 import { COMPANY_RENAMED_EVENT, type CompanyRenamed } from '@/lib/companyRename';
 import { toast } from '@/components/ui';
 import { usePickerKeys } from '@/lib/menuKeys';
-import { ArrowLeft, Briefcase, Building2, ChevronDown, ChevronRight, Layers, LogOut, PanelLeftClose, PanelLeftOpen, Search, SlidersHorizontal, Sparkles, Star, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Briefcase,
+  Building2,
+  ChevronDown,
+  ChevronRight,
+  Keyboard,
+  Layers,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  X,
+} from 'lucide-react';
 import { railClasses, railKey } from '@/lib/navRail';
 import { useReturnTarget } from '@/lib/useReturnTarget';
-import type { OpenWindow } from '@/lib/windowList';
+import { closeWindow, type OpenWindow } from '@/lib/windowList';
+import { isFavoritePath, MAX_FAVORITES } from '@/lib/preferences';
 
 // Routes that render without the app chrome (full-screen).
 const BARE = ['/login', '/signup', '/onboarding', '/reset-password', '/portal', '/unlock', '/m', '/change-password'];
@@ -84,8 +110,10 @@ function chromeMenuBridge(): ChromeMenuBridge | undefined {
   return (window as unknown as { bookkeeper?: { chrome?: ChromeMenuBridge } }).bookkeeper?.chrome;
 }
 
-/** Best-matching sidebar label for the current path (longest href prefix wins). */
-function pageLabelFor(pathname: string): string | null {
+/** Best-matching label for the current path + query (reports, catalog, cards, menus). */
+function pageLabelFor(pathname: string, search = ''): string | null {
+  const fromWindow = windowLabelFor(pathname, search);
+  if (fromWindow) return fromWindow;
   let best: { label: string; href: string } | null = null;
   for (const d of paletteDestinations) {
     if (pathname === d.href || pathname.startsWith(d.href + '/')) {
@@ -97,26 +125,38 @@ function pageLabelFor(pathname: string): string | null {
 
 /**
  * Keeps document.title in sync with the active page + company:
- * "Ironbooks — <page label> — <company>". The Electron window title
- * follows document.title automatically, so the native title bar updates too.
+ * "Ironbooks — <page label> — <company>". Listens to WINDOW_TITLE_EVENT so pages with dynamic
+ * titles (registers, specific reports, drilldowns) show their exact name in the Electron titlebar.
  */
 function TitleSync({ company }: { company: string | null }) {
   const pathname = usePathname() || '';
   React.useEffect(() => {
-    const label = pageLabelFor(pathname);
+    const search = typeof window !== 'undefined' ? window.location.search : '';
+    const label = pageLabelFor(pathname, search);
     document.title = ['Ironbooks', label, company].filter(Boolean).join(' — ');
+    const onCustom = (e: Event) => {
+      const custom = (e as CustomEvent<{ label?: string }>).detail?.label?.trim();
+      if (custom) document.title = ['Ironbooks', custom, company].filter(Boolean).join(' — ');
+    };
+    window.addEventListener(WINDOW_TITLE_EVENT, onCustom);
+    return () => window.removeEventListener(WINDOW_TITLE_EVENT, onCustom);
   }, [pathname, company]);
   return null;
 }
 
+/** Pages that render their own unified breadcrumb trail instead of the shell ReturnBackBar. */
+const SUPPRESS_RETURN_BAR = ['/reports/drilldown', '/reports/open'];
+
 /**
  * Return bar shown whenever the user QuickZoomed here from another screen
  * (e.g. Account Register, Reconcile, Bank Review, or a Report) via `?back=`.
+ * Suppressed on `/reports/drilldown` and `/reports/open`, which render unified breadcrumbs.
  */
 function ReturnBackBar() {
   const router = useRouter();
+  const pathname = usePathname() || '';
   const target = useReturnTarget();
-  if (!target) return null;
+  if (!target || SUPPRESS_RETURN_BAR.some((p) => pathname === p || pathname.startsWith(p + '/'))) return null;
   return (
     <div
       data-shell-chrome
@@ -208,9 +248,10 @@ function CompanyChip({
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       // Esc closes the list only (not the window): the keyboard goes back to the chip.
       e.preventDefault();
+      e.stopPropagation();
       const inList = rootRef.current?.contains(document.activeElement);
       setOpen(false);
       if (inList) chipRef.current?.focus();
@@ -432,7 +473,11 @@ const collapsedKey = (userId: string | undefined) => `bka.nav.collapsed.${userId
 
 function readLocal(key: string): string | null {
   try {
-    return typeof window === 'undefined' ? null : window.localStorage.getItem(key);
+    if (typeof window === 'undefined') return null;
+    const v = window.localStorage.getItem(key);
+    if (v !== null) return v;
+    const m = document.cookie.match(new RegExp(`(?:^|;\\s*)${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=([^;]*)`));
+    return m ? decodeURIComponent(m[1]) : null;
   } catch {
     return null;
   }
@@ -440,6 +485,10 @@ function readLocal(key: string): string | null {
 function writeLocal(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value);
+    // Mirror small shell preferences to a host-scoped cookie so Electron restarts on fallback ports keep them.
+    if (value.length <= 1500) {
+      document.cookie = `${key}=${encodeURIComponent(value)}; path=/; max-age=31536000; SameSite=Lax`;
+    }
   } catch {
     /* private mode: not remembered */
   }
@@ -568,7 +617,12 @@ function SidebarSearch({
             e.preventDefault();
             go(results[active].href);
           } else if (e.key === 'Escape') {
-            setOpen(false);
+            if (open || q) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (open) setOpen(false);
+              else setQ('');
+            }
           }
         }}
         className="w-full rounded-lg border border-transparent bg-navy/[.06] py-1.5 pl-8 pr-2 text-sm text-navy placeholder:text-navy/40 outline-none transition focus:border-electric/60 focus:bg-white focus:ring-4 focus:ring-electric/20"
@@ -727,7 +781,7 @@ function SidebarQuickBar({
   const router = useRouter();
   const [windows, setWindows] = React.useState<OpenWindow[]>([]);
   const [favOpen, setFavOpen] = React.useState(true);
-  const [winOpen, setWinOpen] = React.useState(false);
+  const [winOpen, setWinOpen] = React.useState(true);
 
   React.useEffect(() => {
     const sync = () => setWindows(readOpenWindows());
@@ -740,16 +794,11 @@ function SidebarQuickBar({
   const go = (href: string) => navigateGuarded(href, (h) => router.push(h));
 
   function closeWin(w: OpenWindow) {
-    const rest = readOpenWindows().filter((x) => x.path !== w.path);
-    try {
-      window.sessionStorage.setItem('ironbooks.openWindows', JSON.stringify(rest));
-      window.dispatchEvent(new Event(OPEN_WINDOWS_CHANGED_EVENT));
-    } catch {
-      /* ignore */
-    }
+    const { list: rest, show } = closeWindow(readOpenWindows(), w.path);
+    writeOpenWindows(rest);
     setWindows(rest);
     if (w.path === pathname) {
-      go(rest[rest.length - 1]?.href ?? '/dashboard');
+      go(show);
     }
   }
 
@@ -812,16 +861,26 @@ function SidebarQuickBar({
       {/* Open Windows (QuickBooks Desktop Left Icon Bar) */}
       {windows.length > 1 && (
         <div>
-          <button
-            type="button"
-            onClick={() => setWinOpen((v) => !v)}
-            aria-expanded={winOpen}
-            className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-[11px] font-semibold text-navy/50 hover:text-navy outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
-          >
-            {winOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-            <Layers className="h-3 w-3 text-electric/75" aria-hidden="true" />
-            Open Windows ({windows.length})
-          </button>
+          <div className="flex items-center justify-between px-2 py-1">
+            <button
+              type="button"
+              onClick={() => setWinOpen((v) => !v)}
+              aria-expanded={winOpen}
+              className="flex items-center gap-1.5 rounded text-[11px] font-semibold text-navy/50 hover:text-navy outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
+            >
+              {winOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+              <Layers className="h-3 w-3 text-electric/75" aria-hidden="true" />
+              Open Windows ({windows.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event(OPEN_WINDOW_LIST_EVENT))}
+              title="Open Window List (Ctrl+Tab)"
+              className="rounded px-1 text-[10px] font-semibold text-navy/40 hover:text-electric hover:bg-navy/[.05]"
+            >
+              All…
+            </button>
+          </div>
           {winOpen && (
             <div className="pl-2 space-y-0.5 max-h-36 overflow-y-auto">
               {windows.map((w) => {
@@ -939,17 +998,64 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       return next;
     });
   }
-  // The left menu collapsed to its icons (the Collapse / Expand button at its top), remembered
-  // on this computer for this user. Narrow windows always show the icons.
+  // The left menu collapsed to its icons (the Collapse / Expand button at its top, or Ctrl+\),
+  // remembered on this computer for this user. Narrow windows always show the icons.
   const [rail, setRail] = React.useState(false);
   React.useEffect(() => {
     setRail(readLocal(railKey(me?.id)) === '1');
   }, [me?.id]);
-  function toggleRail() {
+  const toggleRail = React.useCallback(() => {
     setRail((prev) => {
       writeLocal(railKey(me?.id), prev ? '0' : '1');
       return !prev;
     });
+  }, [me?.id]);
+  React.useEffect(() => {
+    if (bare) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === '\\' || e.code === 'Backslash')) {
+        e.preventDefault();
+        toggleRail();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [bare, toggleRail]);
+  const [openWinCount, setOpenWinCount] = React.useState(0);
+  React.useEffect(() => {
+    if (bare) return;
+    const sync = () => setOpenWinCount(readOpenWindows().length);
+    sync();
+    window.addEventListener(OPEN_WINDOWS_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(OPEN_WINDOWS_CHANGED_EVENT, sync);
+  }, [bare, pathname]);
+  const [pinning, setPinning] = React.useState(false);
+  const canPinCurrent = isFavoritePath(pathname) && pathname !== '/dashboard' && !hiddenPaths.has(pathname);
+  const isPinned = canPinCurrent && prefs.my.favorites.includes(pathname);
+  async function togglePinCurrent() {
+    if (!canPinCurrent || pinning) return;
+    const cur = prefs.my.favorites;
+    let next: string[];
+    if (cur.includes(pathname)) {
+      next = cur.filter((p) => p !== pathname);
+    } else {
+      if (cur.length >= MAX_FAVORITES) {
+        toast(`The Favorites menu holds at most ${MAX_FAVORITES} pages.`, 'info');
+        return;
+      }
+      next = [...cur, pathname];
+    }
+    setPinning(true);
+    try {
+      await api.patch('/api/preferences/my', { favorites: next });
+      await refreshPreferences();
+      toast(cur.includes(pathname) ? 'Removed from Favorites.' : 'Pinned to Favorites.', 'success');
+    } catch {
+      toast('Could not update Favorites.', 'danger');
+    } finally {
+      setPinning(false);
+    }
   }
   const rc = (classes: string) => railClasses(classes, rail);
   const visibleGroups = React.useMemo(
@@ -987,7 +1093,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <aside
         data-shell-chrome
         data-nav-rail={rail ? 'collapsed' : 'expanded'}
-        className={rc('w-20 lg:w-60 sticky top-[var(--titlebar-h)] h-screen bg-chrome/80 backdrop-blur-xl z-10 flex flex-col pt-4 pb-3 px-2 lg:px-3 border-r border-slate-200/80')}
+        className={rc('w-20 lg:w-60 sticky top-[calc(var(--titlebar-h)+var(--banner-h,0px))] h-[calc(100vh-var(--titlebar-h)-var(--banner-h,0px))] bg-chrome/80 backdrop-blur-xl z-10 flex flex-col pt-4 pb-3 px-2 lg:px-3 border-r border-slate-200/80')}
       >
         <div className={rc('flex items-center justify-center lg:justify-start gap-2.5 lg:px-2 mb-4 shrink-0')}>
           <div className="rounded-[10px] bg-gradient-to-b from-electric/85 to-electric h-9 w-9 flex items-center justify-center shadow-sm">
@@ -1001,7 +1107,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={toggleRail}
-              title="Collapse the menu"
+              title="Collapse the menu (Ctrl+\)"
               aria-label="Collapse the menu"
               aria-expanded="true"
               className="hidden lg:flex ml-auto h-7 w-7 items-center justify-center rounded-md text-navy/40 hover:text-navy hover:bg-navy/[.06] outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
@@ -1014,7 +1120,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={toggleRail}
-            title="Expand the menu"
+            title="Expand the menu (Ctrl+\)"
             aria-label="Expand the menu"
             aria-expanded="false"
             className="hidden lg:flex mx-auto -mt-2 mb-3 h-7 w-7 items-center justify-center rounded-md text-navy/40 hover:text-navy hover:bg-navy/[.06] outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
@@ -1061,6 +1167,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <div className="shrink-0 pt-3 mt-1 border-t border-slate-200/70">
           <BackupIndicator rail={rail} />
           <button
+            type="button"
+            onClick={() => openHelpWindow('shortcuts')}
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            className={rc('flex items-center justify-center lg:justify-start gap-2.5 text-navy/60 hover:text-navy hover:bg-navy/[.05] px-2 lg:px-2.5 py-1.5 rounded-lg w-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50')}
+          >
+            <Keyboard className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
+            <span className={rc('hidden lg:inline-block text-sm')}>Shortcuts</span>
+            <kbd className={rc('hidden lg:inline-block ml-auto rounded border border-slate-200 bg-white px-1 text-[10px] font-semibold text-navy/45')}>?</kbd>
+          </button>
+          <button
             onClick={logout}
             title="Sign out"
             className={rc('flex items-center justify-center lg:justify-start gap-2.5 text-navy/60 hover:text-red-500 hover:bg-red-50 px-2 lg:px-2.5 py-1.5 rounded-lg w-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50')}
@@ -1074,25 +1191,74 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
       <main className="flex-1 flex flex-col min-w-0">
-        <header className="relative z-20 flex items-center justify-end gap-3 px-6 pt-4 pb-1" data-shell-chrome>
-          {/* "What is this page?" — plain-language help for the current screen (lib/pageHelp.ts). */}
-          {pageHelpFor(pathname) ? (
-            <span className="mr-auto text-sm text-navy/60" data-page-help>
-              <Help key={pathname} page={pathname} side="bottom">
-                What is this page?
-              </Help>
-            </span>
-          ) : (
-            <span className="mr-auto" />
-          )}
-          {/* Narrow windows: the sidebar shows icons only, so page search and the menu switch live here. */}
+        <header className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-6 pt-4 pb-1" data-shell-chrome>
+          <div className="mr-auto flex items-center gap-1.5 min-w-0">
+            {/* Compact Back / Forward navigation (guarded through LeaveGuard, matching Alt+Left / Alt+Right). */}
+            <div className="inline-flex items-center rounded-full border border-slate-200 bg-white shadow-sm overflow-hidden">
+              <button
+                type="button"
+                onClick={() => void historyGuarded('back')}
+                title="Back (Alt+Left)"
+                aria-label="Go back"
+                className="flex h-8 w-7 items-center justify-center text-navy/60 hover:bg-slate-50 hover:text-navy transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-electric/50"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void historyGuarded('forward')}
+                title="Forward (Alt+Right)"
+                aria-label="Go forward"
+                className="flex h-8 w-7 items-center justify-center border-l border-slate-200/80 text-navy/60 hover:bg-slate-50 hover:text-navy transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-electric/50"
+              >
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            {openWinCount > 1 && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event(OPEN_WINDOW_LIST_EVENT))}
+                title="Open Window List (Ctrl+Tab to cycle)"
+                aria-label={`Open windows (${openWinCount})`}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 text-xs font-medium text-navy/70 shadow-sm hover:border-electric/50 hover:text-electric transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
+              >
+                <Layers className="h-3.5 w-3.5 text-electric/80" aria-hidden="true" />
+                <span className="hidden xl:inline">Windows</span>
+                <span className="tabular-nums font-semibold">{openWinCount}</span>
+              </button>
+            )}
+            {canPinCurrent && (
+              <button
+                type="button"
+                disabled={pinning}
+                onClick={() => void togglePinCurrent()}
+                aria-pressed={isPinned}
+                title={isPinned ? 'Unpin this page from Favorites' : 'Pin this page to Favorites'}
+                aria-label={isPinned ? 'Unpin this page from Favorites' : 'Pin this page to Favorites'}
+                className={`flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white shadow-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50 ${
+                  isPinned ? 'text-gold hover:bg-slate-50' : 'text-navy/45 hover:text-gold hover:bg-slate-50'
+                }`}
+              >
+                <Star className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} aria-hidden="true" />
+              </button>
+            )}
+            {/* "What is this page?" — plain-language help for the current screen (lib/pageHelp.ts). */}
+            {pageHelpFor(pathname) && (
+              <span className="ml-1 text-sm text-navy/60 whitespace-nowrap" data-page-help>
+                <Help key={pathname} page={pathname} side="bottom">
+                  What is this page?
+                </Help>
+              </span>
+            )}
+          </div>
+          {/* Narrow windows / collapsed rail: page search and menu switch live here. */}
           {prefs.my.showSearchBox && (
             <SidebarSearch
               permissions={me?.permissions}
               hiddenPaths={hiddenPaths}
               company={prefs.company}
               idPrefix="ts"
-              className={rc('relative w-48 sm:w-64 lg:hidden')}
+              className={rc('relative w-36 sm:w-44 lg:hidden')}
               everything={prefs.my.searchDefault === 'everything'}
             />
           )}

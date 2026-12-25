@@ -20,7 +20,8 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { AlertTriangle, ArrowRight, Bot, ChevronDown, ChevronRight, Cloud, Send, Sparkles, Wifi, X } from 'lucide-react';
-import { Badge, Button, Spinner, toast, type BadgeTone } from '@/components/ui';
+import { Badge, Button, CLOSE_DIALOG_EVENT, Spinner, toast, type BadgeTone } from '@/components/ui';
+import { openDialog, tabbables } from '@/lib/keyboardTargets';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 
@@ -615,6 +616,8 @@ export default function AssistantPanel({ open, onClose }: { open: boolean; onClo
   const [pending, setPending] = React.useState<Proposal[]>([]);
   /** Where this person's thread for this company is kept (null until known). */
   const keyRef = React.useRef<string | null>(null);
+  const panelRef = React.useRef<HTMLDivElement>(null);
+  const restoreFocusRef = React.useRef<HTMLElement | null>(null);
   const endRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
 
@@ -624,6 +627,7 @@ export default function AssistantPanel({ open, onClose }: { open: boolean; onClo
 
   React.useEffect(() => {
     if (!open) return;
+    restoreFocusRef.current = document.activeElement as HTMLElement | null;
     // Whose thread: the signed-in person in the open company. A different person or company on
     // this computer gets their own (or none).
     api
@@ -646,10 +650,48 @@ export default function AssistantPanel({ open, onClose }: { open: boolean; onClo
       .catch(() => setPending([]));
     inputRef.current?.focus();
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      if (e.defaultPrevented) return;
+      // Only handle Escape / Tab when no higher modal/palette is open above the assistant.
+      const top = openDialog();
+      if (top && panelRef.current && top !== panelRef.current) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && panelRef.current) {
+        const items = tabbables(panelRef.current);
+        if (items.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || !panelRef.current.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (active === last || !panelRef.current.contains(active))) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+    function onCloseDialog(e: Event) {
+      if (e.defaultPrevented) return;
+      const top = openDialog();
+      if (top && panelRef.current && top !== panelRef.current) return;
+      e.preventDefault();
+      onClose();
     }
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener(CLOSE_DIALOG_EVENT, onCloseDialog);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener(CLOSE_DIALOG_EVENT, onCloseDialog);
+      if (restoreFocusRef.current?.isConnected) restoreFocusRef.current.focus();
+    };
   }, [open, onClose]);
 
   async function send(text: string) {
@@ -695,7 +737,7 @@ export default function AssistantPanel({ open, onClose }: { open: boolean; onClo
 
   if (!open) return null;
   return (
-    <div className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-40 flex justify-end" role="dialog" aria-modal="true" aria-label="Bookkeeping assistant">
+    <div ref={panelRef} className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-40 flex justify-end" role="dialog" aria-modal="true" aria-label="Bookkeeping assistant" data-shell-chrome="">
       <div className="absolute inset-0 bg-black/20" onClick={onClose} />
       <div className="relative z-10 h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-100 flex flex-col">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">

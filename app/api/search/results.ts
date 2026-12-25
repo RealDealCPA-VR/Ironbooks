@@ -16,6 +16,27 @@ export interface SearchResultItem {
   label: string;
   href: string;
   id: string;
+  /** Optional subtitle (date · payee · amount · memo snippet) to disambiguate hits. */
+  description?: string;
+  /** For accounts: direct Account Register route (`/registers/<id>`). */
+  registerHref?: string;
+}
+
+function shortDate(d: Date | string | null | undefined): string | null {
+  if (!d) return null;
+  const iso = d instanceof Date ? d.toISOString() : String(d);
+  return iso.length >= 10 ? iso.slice(0, 10) : iso;
+}
+
+function subtitle(...parts: Array<string | null | undefined>): string | undefined {
+  const clean = parts.map((p) => (p ?? '').trim()).filter(Boolean);
+  return clean.length ? clean.join(' · ') : undefined;
+}
+
+function clipMemo(memo: string | null | undefined): string | null {
+  const m = (memo ?? '').trim().replace(/\s+/g, ' ');
+  if (!m) return null;
+  return m.length > 60 ? `${m.slice(0, 59)}…` : m;
 }
 
 const DOC_KIND_LABEL: Record<NonNullable<SearchHits['docs']>[number]['kind'], string> = {
@@ -58,12 +79,14 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
       label: `Invoice #${i.ref || i.num}`,
       href: `/invoices?focus=${i.id}`,
       id: i.id,
+      description: subtitle(shortDate(i.date), i.party, i.total ? formatCurrency(i.total) : null, clipMemo(i.memo)),
     })),
     ...(hits.bill ?? []).map((b) => ({
       type: 'Bill',
       label: b.num ? `Bill ${b.num}` : 'Bill (no number)',
       href: `/bills?focus=${b.id}`,
       id: b.id,
+      description: subtitle(shortDate(b.date), b.party, b.total ? formatCurrency(b.total) : null, clipMemo(b.memo)),
     })),
     ...(hits.pay ?? []).map((p) => ({
       type: 'Payment',
@@ -72,6 +95,7 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
         : `Payment — ${formatCurrency(p.amount)}`,
       href: `/payments?focus=${p.id}`,
       id: p.id,
+      description: subtitle(shortDate(p.date), p.party, clipMemo(p.memo)),
     })),
     ...(hits.emp ?? []).map((e) => ({
       type: 'Employee',
@@ -83,32 +107,79 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
       type: 'Account',
       label: `${a.code} · ${a.name}`,
       href: `/accounts?focus=${a.id}`,
+      registerHref: `/registers/${a.id}`,
       id: a.id,
+      description: a.type ? `${a.type.charAt(0).toUpperCase()}${a.type.slice(1)}` : undefined,
     })),
     ...(hits.je ?? []).map((j) => ({
       type: 'Journal Entry',
       label: `JE #${j.entryNumber} — ${j.description}`,
       href: `/journal?focus=${j.id}`,
       id: j.id,
+      description: subtitle(shortDate(j.date), j.reference ? `Ref ${j.reference}` : null),
+    })),
+    ...(hits.exp ?? []).map((e) => ({
+      type: 'Expense',
+      label: e.reference
+        ? `Check/Expense #${e.reference}${e.payee ? ` — ${e.payee}` : ''} — ${formatCurrency(e.total)}`
+        : e.payee
+          ? `Expense — ${e.payee} — ${formatCurrency(e.total)}`
+          : `Expense — ${formatCurrency(e.total)}`,
+      href: `/expenses?focus=${e.id}`,
+      id: e.id,
+      description: subtitle(shortDate(e.date), clipMemo(e.memo)),
+    })),
+    ...(hits.dep ?? []).map((d) => ({
+      type: 'Deposit',
+      label: `Deposit — ${formatCurrency(d.total)}`,
+      href: `/deposits?focus=${d.id}`,
+      id: d.id,
+      description: subtitle(shortDate(d.date), clipMemo(d.memo)),
+    })),
+    ...(hits.trf ?? []).map((t) => ({
+      type: 'Transfer',
+      label: `Transfer — ${formatCurrency(t.amount)}`,
+      href: `/transfers?open=${t.id}`,
+      id: t.id,
+      description: subtitle(shortDate(t.date), clipMemo(t.memo)),
+    })),
+    ...(hits.bp ?? []).map((b) => ({
+      type: 'Bill Payment',
+      label: b.reference
+        ? `Bill Payment #${b.reference} — ${formatCurrency(b.amount)}`
+        : `Bill Payment — ${formatCurrency(b.amount)}`,
+      href: `/pay-bills?open=${b.id}`,
+      id: b.id,
+      description: subtitle(shortDate(b.date), b.party),
+    })),
+    ...(hits.vc ?? []).map((v) => ({
+      type: 'Vendor Credit',
+      label: v.ref ? `Vendor Credit #${v.ref} — ${formatCurrency(v.total)}` : `Vendor Credit — ${formatCurrency(v.total)}`,
+      href: `/vendor-credits?focus=${v.id}`,
+      id: v.id,
+      description: subtitle(shortDate(v.date), v.party, clipMemo(v.memo)),
     })),
     ...(hits.docs ?? []).map((d) => ({
       type: DOC_KIND_LABEL[d.kind],
       label: `${DOC_KIND_LABEL[d.kind]} #${d.num}`,
       href: `${DOC_KIND_HREF[d.kind]}?focus=${d.id}`,
       id: d.id,
+      description: subtitle(shortDate(d.date), d.total ? formatCurrency(d.total) : null),
     })),
-    // Exact-amount hits (duplicates of number matches are removed below).
+    // Exact-amount hits (duplicates of number/text matches are removed below).
     ...(hits.amtInv ?? []).map((i) => ({
       type: 'Invoice',
       label: `Invoice #${i.ref || i.num} — ${formatCurrency(i.total)}`,
       href: `/invoices?focus=${i.id}`,
       id: i.id,
+      description: subtitle(shortDate(i.date), i.party),
     })),
     ...(hits.amtBill ?? []).map((b) => ({
       type: 'Bill',
       label: b.num ? `Bill ${b.num} — ${formatCurrency(b.total)}` : `Bill — ${formatCurrency(b.total)}`,
       href: `/bills?focus=${b.id}`,
       id: b.id,
+      description: subtitle(shortDate(b.date), b.party),
     })),
     ...(hits.amtExp ?? []).map((e) => ({
       type: 'Expense',
@@ -117,10 +188,11 @@ export function buildResults(hits: Partial<SearchHits>): SearchResultItem[] {
         : `Expense — ${formatCurrency(e.total)}`,
       href: `/expenses?focus=${e.id}`,
       id: e.id,
+      description: subtitle(shortDate(e.date), e.reference ? `#${e.reference}` : null, clipMemo(e.memo)),
     })),
   ];
 
-  // A record can match by both number and amount — keep the first occurrence per type+id.
+  // A record can match by both number/text and amount — keep the first occurrence per type+id.
   const seen = new Set<string>();
   return results.filter((r) => {
     const key = `${r.type}:${r.id}`;

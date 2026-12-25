@@ -45,6 +45,17 @@ import { reportActivity, reportFeatureOff } from '@/lib/reports/catalog';
 import { canUseActivity } from '@/lib/permissions/pageAccess';
 import { usePreferences } from '@/lib/usePreferences';
 import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
+import { readOpenWindows, windowLabelFor } from './WindowList';
+import { withBackHref } from '@/lib/returnNav';
+
+/** Client-side check for amount queries ("123.45", "$1,234.50", "-45.20", "(45.20)"). */
+function parseClientAmount(q: string): string | null {
+  let cleaned = q.trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('(') && cleaned.endsWith(')')) cleaned = cleaned.slice(1, -1).trim();
+  cleaned = cleaned.replace(/^[-−]/, '').trim().replace(/^\$/, '').trim().replace(/,/g, '');
+  return /^\d+(\.\d{1,2})?$/.test(cleaned) ? cleaned : null;
+}
 
 /** The Report Center's cards, searched by name with the catalog (one list, made once). */
 const REPORT_CARDS = REPORT_CENTER_SECTIONS.flatMap((s) => s.cards);
@@ -60,6 +71,7 @@ interface SearchResult {
   label: string;
   href: string;
   description?: string;
+  registerHref?: string;
 }
 
 interface ChooseOption {
@@ -137,12 +149,15 @@ export default function CommandPalette({
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [records, setRecords] = useState<SearchResult[]>([]);
+  const [recordsLoading, setRecordsLoading] = useState(false);
   const [active, setActive] = useState(0);
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   /** Rows replacing the search results while a command's answer/choices are shown. */
   const [panelRows, setPanelRows] = useState<Row[] | null>(null);
+  const [openWindows, setOpenWindows] = useState<ReturnType<typeof readOpenWindows>>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const perms: PermissionMap = permissions;
   // A catalog report of a feature switched off (inventory, payroll, sales tax) is not offered,
@@ -196,29 +211,38 @@ export default function CommandPalette({
 
   useEffect(() => {
     if (open) {
+      setOpenWindows(readOpenWindows());
       const t = setTimeout(() => inputRef.current?.focus(), 30);
       return () => clearTimeout(t);
     }
     setQ('');
     setRecords([]);
+    setRecordsLoading(false);
     setBusy(false);
     reset();
     restoreFocus.current?.focus?.();
   }, [open, reset]);
 
-  // Records (customers, vendors, items, invoices/bills by number…), permission-filtered by the API.
+  // Records (customers, vendors, items, invoices/bills/checks/deposits/transfers/JEs…),
+  // permission-filtered by the API. Allows 1-digit queries like "5" or "#5".
   useEffect(() => {
-    if (!open || !q.trim() || q.trim().length < 2) {
+    const trimmed = q.trim();
+    const numericSingle = /^#?\d+$/.test(trimmed);
+    if (!open || !trimmed || (!numericSingle && trimmed.length < 2)) {
       setRecords([]);
+      setRecordsLoading(false);
       return;
     }
     let cancelled = false;
+    setRecordsLoading(true);
     const t = setTimeout(async () => {
       try {
-        const r = await api.get<{ results: SearchResult[] }>(`/api/search?q=${encodeURIComponent(q.trim())}`);
+        const r = await api.get<{ results: SearchResult[] }>(`/api/search?q=${encodeURIComponent(trimmed)}`);
         if (!cancelled) setRecords(r.results);
       } catch {
         if (!cancelled) setRecords([]);
+      } finally {
+        if (!cancelled) setRecordsLoading(false);
       }
     }, 180);
     return () => {
@@ -236,6 +260,18 @@ export default function CommandPalette({
       navigateGuarded(href, (h) => router.push(h));
     },
     [router],
+  );
+
+  /** Jump to a specific record or register while preserving `?back=` back to the current view. */
+  const goRecord = useCallback(
+    (href: string) => {
+      const current = typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '';
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+      const targetPath = basePath(href);
+      const dest = current && targetPath !== currentPath ? withBackHref(href, current) : href;
+      go(dest);
+    },
+    [go],
   );
 
   /** A page this window does not show: an "Agent requests" with no agent, or a page in hiddenPaths. */
@@ -459,6 +495,24 @@ export default function CommandPalette({
       );
     }
     const allowedHref = (href: string) => canOpenHref(href, perms) && !isHidden(href);
+    // When opened empty, surface Open Windows and Favorites first for effortless jumping.
+    if (!text) {
+      const otherWindows = openWindows.filter((w) => w.path !== pathname).slice(-5).reverse();
+      for (const w of otherWindows) {
+        if (!allowedHref(w.href)) continue;
+        add(
+          { id: `win-${w.path}`, group: 'Open Windows', label: w.label, description: w.path, badge: 'Window', run: () => go(w.href) },
+          `win:${w.path}`,
+        );
+      }
+      for (const fav of prefs.my.favorites.slice(0, 6)) {
+        if (!allowedHref(fav)) continue;
+        add(
+          { id: `fav-${fav}`, group: 'Favorites', label: windowLabelFor(fav) ?? fav, badge: 'Favorite', run: () => go(fav) },
+          `fav:${fav}`,
+        );
+      }
+    }
     const reports = text ? findReports(text) : [];
     const addReport = (r: ReportSearchResult) =>
       add({ id: `report-${r.href}`, group: 'Reports', label: r.label, description: r.description, run: () => go(r.href) }, basePath(r.href));
@@ -483,12 +537,50 @@ export default function CommandPalette({
         add({ id: `page-${p.href}`, group: 'Pages', label: p.label, description: p.description, run: () => go(p.href) }, basePath(p.href));
       }
       if (!reportsFirst) reports.forEach(addReport);
-      records.forEach((r, i) =>
+      const canRegisters = allowedHref('/registers');
+      records.forEach((r, i) => {
+        if (r.type === 'Account' && r.registerHref && canRegisters) {
+          add(
+            {
+              id: `rec-reg-${i}`,
+              group: 'Records',
+              label: `${r.label} — Open Register`,
+              description: r.description ? `${r.description} · Account register` : 'Open account register',
+              badge: 'Register',
+              run: () => goRecord(r.registerHref!),
+            },
+            `rec:reg:${r.registerHref}`,
+          );
+        }
         add(
-          { id: `rec-${i}`, group: 'Records', label: r.label, description: r.description, badge: r.type, run: () => go(r.href) },
+          { id: `rec-${i}`, group: 'Records', label: r.label, description: r.description, badge: r.type, run: () => goRecord(r.href) },
           `rec:${r.type}:${r.href}:${r.label}`,
-        ),
-      );
+        );
+      });
+      if (allowedHref('/find')) {
+        const amt = parseClientAmount(text);
+        const isNum = /^#?\d[\d-]*$/.test(text);
+        const findParams = new URLSearchParams();
+        if (amt !== null) {
+          findParams.set('amountMin', amt);
+          findParams.set('amountMax', amt);
+        } else if (isNum) {
+          findParams.set('number', text.replace(/^#/, ''));
+        } else {
+          findParams.set('memo', text);
+        }
+        add(
+          {
+            id: 'find-all',
+            group: 'Search',
+            label: `Search all transactions in Find for “${text}”`,
+            description: amt !== null ? `Filter Find Transactions by amount $${amt}` : isNum ? 'Filter Find Transactions by reference/doc #' : 'Filter Find Transactions by memo/text',
+            badge: 'Find',
+            run: () => go(`/find?${findParams.toString()}`),
+          },
+          'find-all',
+        );
+      }
       if (!parsed) {
         add(
           {
@@ -510,6 +602,12 @@ export default function CommandPalette({
     if (active > rows.length - 1) setActive(Math.max(0, rows.length - 1));
   }, [rows.length, active]);
 
+  // Keep the keyboard-selected row visible inside the scrollable results pane.
+  useEffect(() => {
+    if (!open) return;
+    resultsRef.current?.querySelector<HTMLElement>(`#cb-opt-${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [active, open, rows.length]);
+
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -529,7 +627,14 @@ export default function CommandPalette({
       rows[active]?.run();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      close();
+      e.stopPropagation();
+      // Two-step Escape: step back from an answer/choices panel to the search input first.
+      if (panel) {
+        reset();
+        inputRef.current?.focus();
+      } else {
+        close();
+      }
     } else if (e.key === 'Tab') {
       // Keep focus inside the dialog: the input is the only tab stop (rows use activedescendant).
       e.preventDefault();
@@ -561,7 +666,13 @@ export default function CommandPalette({
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.preventDefault();
-            close();
+            e.stopPropagation();
+            if (panel) {
+              reset();
+              inputRef.current?.focus();
+            } else {
+              close();
+            }
           }
         }}
       >
@@ -578,7 +689,7 @@ export default function CommandPalette({
             aria-expanded={rows.length > 0}
             aria-controls="cb-results"
             aria-activedescendant={activeId}
-            aria-busy={busy}
+            aria-busy={busy || recordsLoading}
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
@@ -586,14 +697,14 @@ export default function CommandPalette({
               if (panel) reset();
             }}
             onKeyDown={onKeyDown}
-            placeholder="Try “invoice Acme 3 hours consulting” or “what did we spend on fuel in Q3”"
+            placeholder="Search reports, registers, #1042, $250, payees, or type a command…"
             className="w-full py-4 text-navy outline-none text-base bg-transparent"
             autoComplete="off"
             spellCheck={false}
           />
-          {busy && (
+          {(busy || recordsLoading) && (
             <span className="shrink-0 text-xs text-navy/50" role="status">
-              Working…
+              {busy ? 'Working…' : 'Searching…'}
             </span>
           )}
         </div>
@@ -634,7 +745,7 @@ export default function CommandPalette({
           </div>
         )}
 
-        <div id="cb-results" role="listbox" aria-label="Results" className="max-h-[50vh] overflow-y-auto py-2">
+        <div ref={resultsRef} id="cb-results" role="listbox" aria-label="Results" className="max-h-[50vh] overflow-y-auto py-2">
           {rows.length === 0 && !panel && (
             <div className="px-5 py-6 text-center text-navy/50 text-sm">
               {q ? 'No matches.' : 'Type to search pages, records and actions — or tell it what to do.'}
@@ -690,19 +801,24 @@ export default function CommandPalette({
   );
 }
 
-/** Header / sidebar button that opens the command bar (same as Ctrl+K). */
+/** Header / sidebar button that opens the command bar (same as Ctrl+K / ⌘K). */
 export function CommandBarButton({ className = '' }: { className?: string }) {
+  const [isMac, setIsMac] = useState(false);
+  useEffect(() => {
+    setIsMac(typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent));
+  }, []);
+  const hint = isMac ? '⌘K' : 'Ctrl K';
   return (
     <button
       type="button"
       onClick={() => openCommandBar()}
-      aria-keyshortcuts="Control+K"
-      title="Search, jump to a page, or type what you want to do (Ctrl+K)"
-      className={`flex items-center gap-2 rounded-full bg-white border border-slate-200 px-3 py-1 text-sm text-navy/60 shadow-sm hover:border-electric/50 hover:text-electric transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50 ${className}`}
+      aria-keyshortcuts="Control+K Meta+K"
+      title={`Search reports, registers, transactions, or type a command (${hint})`}
+      className={`flex h-8 items-center gap-2 rounded-full bg-white border border-slate-200 px-3 text-[13px] text-navy/60 shadow-sm hover:border-electric/50 hover:text-electric transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50 ${className}`}
     >
-      <Search className="h-4 w-4" aria-hidden="true" />
-      <span className="hidden sm:inline">Search or type a command</span>
-      <kbd className="hidden md:inline rounded border border-slate-200 bg-slate-50 px-1.5 text-[10px] font-semibold text-navy/50">Ctrl K</kbd>
+      <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="hidden sm:inline truncate">Search or type a command</span>
+      <kbd className="hidden md:inline shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 text-[10px] font-semibold text-navy/50">{hint}</kbd>
     </button>
   );
 }

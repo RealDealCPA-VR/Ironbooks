@@ -10,7 +10,6 @@ import {
   PowerOff,
   Download,
   FileText,
-  Search,
 } from 'lucide-react';
 import {
   AmountInput,
@@ -19,6 +18,7 @@ import {
   ConfirmDialog,
   EmptyState,
   Input,
+  SearchInput,
   Select,
   Label,
   Badge,
@@ -42,6 +42,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Help } from '@/components/Help';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
+import LoadFailed from '@/components/LoadFailed';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -190,6 +191,7 @@ function ItemsPageContent() {
   const [items, setItems] = useState<Item[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -228,6 +230,7 @@ function ItemsPageContent() {
 
   async function fetchItems() {
     setLoading(true);
+    setLoadError(null);
     try {
       const [data, acctList] = await Promise.all([
         api.get<{ items: Item[] }>(includeInactive ? '/api/items?includeInactive=true' : '/api/items'),
@@ -236,7 +239,9 @@ function ItemsPageContent() {
       setItems(data.items);
       setAccounts(acctList);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Failed to load items.', 'danger');
+      const msg = err instanceof ApiError ? err.message : 'Failed to load items.';
+      setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -512,18 +517,14 @@ function ItemsPageContent() {
       />
 
       {!loading && items.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
-            <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-            <Input
-              id="items-search"
-              aria-label="Search items"
-              className="pl-9 bg-white"
-              placeholder="Search items by name, SKU, barcode, description…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+        <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            id="items-search"
+            aria-label="Search items"
+            placeholder="Search items by name, SKU, barcode, description…"
+            value={search}
+            onChange={setSearch}
+          />
           <Select
             aria-label="Filter by item type"
             value={typeFilter}
@@ -550,6 +551,8 @@ function ItemsPageContent() {
           <div className="flex items-center justify-center py-20 text-navy/40">
             <Spinner className="h-6 w-6" />
           </div>
+        ) : loadError && items.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={() => void fetchItems()} retrying={loading} />
         ) : items.length === 0 ? (
           <EmptyState
             icon={Package}

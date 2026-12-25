@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
-import { FileText, Printer, Download, Layers, FolderArchive } from 'lucide-react';
+import { Suspense, useEffect, useState, useCallback, useRef } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { ChevronRight, FileText, Printer, Download, Layers, FolderArchive } from 'lucide-react';
 import {
   Button,
   Card,
@@ -18,7 +20,10 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
-import { formatCurrency } from '@/lib/money';
+import { withBackHref } from '@/lib/returnNav';
+import { stdReportHref } from '@/lib/reports/catalog';
+import { useReportNumbers } from '@/app/reports/_components/NumberFormatPanel';
+import { recordRecentReport, useReportWindowTitle } from '@/app/reports/_components/useReportViewState';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -128,22 +133,53 @@ function isCharge(line: { type: string; amount: string }): boolean {
   );
 }
 
+/** Direct QuickZoom link for an open-item statement line (with `?back=` to this statement). */
+function openItemLineHref(line: OpenItemLine, backHref: string): string | null {
+  const id = line.docId ?? line.invoiceId;
+  if (!id) return null;
+  if (line.type === 'credit_memo') return withBackHref(`/credit-memos?open=${encodeURIComponent(id)}`, backHref);
+  if (line.type === 'payment') return withBackHref(`/payments?open=${encodeURIComponent(id)}`, backHref);
+  if (line.type === 'general_journal') return withBackHref(`/journal?open=${encodeURIComponent(id)}`, backHref);
+  return withBackHref(`/invoices?open=${encodeURIComponent(id)}`, backHref);
+}
+
 export default function CustomerStatementsPage() {
+  return (
+    <Suspense fallback={null}>
+      <CustomerStatementsView />
+    </Suspense>
+  );
+}
+
+function CustomerStatementsView() {
+  const router = useRouter();
+  const pathname = usePathname() || '/reports/statements';
+  const search = useSearchParams();
+  const nums = useReportNumbers();
   const today = todayISO();
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customersLoading, setCustomersLoading] = useState(true);
 
-  const [format, setFormat] = useState<StatementFormat>('balance_forward');
-  const [selectedCustomerId, setSelectedCustomerId] = useState('');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
-  const [asOfDate, setAsOfDate] = useState(today);
+  const [format, setFormat] = useState<StatementFormat>(() => (search?.get('format') === 'open_item' ? 'open_item' : 'balance_forward'));
+  const [selectedCustomerId, setSelectedCustomerId] = useState(() => search?.get('customerId') ?? '');
+  const [fromDate, setFromDate] = useState(() => search?.get('from') ?? '');
+  const [toDate, setToDate] = useState(() => search?.get('to') ?? '');
+  const [asOfDate, setAsOfDate] = useState(() => search?.get('asOf') || today);
 
   const [statement, setStatement] = useState<CustomerStatement | null>(null);
   const [openItem, setOpenItem] = useState<OpenItemStatement | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const searchKey = search?.toString() ?? '';
+  const currentHref = `${pathname}${searchKey ? `?${searchKey}` : ''}`;
+
+  const activeCustomerName = statement?.customer.displayName ?? openItem?.customer.displayName ?? null;
+  useReportWindowTitle(activeCustomerName ? `Statement — ${activeCustomerName}` : 'Customer Statements');
+  useEffect(() => {
+    recordRecentReport({ key: 'statements', title: 'Customer Statements', href: '/reports/statements' });
+  }, []);
 
   // Load customer list for the picker
   useEffect(() => {
@@ -157,37 +193,79 @@ export default function CustomerStatementsPage() {
       .finally(() => setCustomersLoading(false));
   }, []);
 
-  const loadStatement = useCallback(async () => {
-    if (!selectedCustomerId) {
-      toast('Please select a customer.', 'danger');
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    setStatement(null);
-    setOpenItem(null);
-    try {
-      if (format === 'open_item') {
-        const params = new URLSearchParams({ customerId: selectedCustomerId, asOf: asOfDate });
-        const data = await api.get<OpenItemStatement>(
-          `/api/export/statements/open-item?${params}`,
-        );
-        setOpenItem(data);
-      } else {
-        const params = new URLSearchParams({ customerId: selectedCustomerId });
-        if (fromDate) params.set('from', fromDate);
-        if (toDate) params.set('to', toDate);
-        const data = await api.get<CustomerStatement>(`/api/reports/customer-statement?${params}`);
-        setStatement(data);
+  const loadStatement = useCallback(
+    async (overrides?: { customerId?: string; format?: StatementFormat; from?: string; to?: string; asOf?: string; syncUrl?: boolean }) => {
+      const cid = overrides?.customerId ?? selectedCustomerId;
+      const fmt = overrides?.format ?? format;
+      const f = overrides?.from ?? fromDate;
+      const t = overrides?.to ?? toDate;
+      const ao = overrides?.asOf ?? asOfDate;
+      if (!cid) {
+        toast('Please select a customer.', 'danger');
+        return;
       }
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Failed to load statement.';
-      setError(msg);
-      toast(msg, 'danger');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedCustomerId, fromDate, toDate, asOfDate, format]);
+      if (overrides?.syncUrl !== false) {
+        const u = new URLSearchParams({ customerId: cid, format: fmt });
+        if (fmt === 'open_item') u.set('asOf', ao);
+        else {
+          if (f) u.set('from', f);
+          if (t) u.set('to', t);
+        }
+        router.replace(`${pathname}?${u.toString()}`, { scroll: false });
+      }
+      setLoading(true);
+      setError(null);
+      setStatement(null);
+      setOpenItem(null);
+      const isInitialDeepLink = overrides?.syncUrl === false;
+      try {
+        if (fmt === 'open_item') {
+          const params = new URLSearchParams({ customerId: cid, asOf: ao });
+          const res = await api
+            .get<OpenItemStatement>(`/api/export/statements/open-item?${params}`)
+            .then((data) => ({ ok: true as const, data }))
+            .catch((err: unknown) => ({
+              ok: false as const,
+              message: err instanceof ApiError ? err.message : 'Failed to load statement.',
+            }));
+          if (res.ok) setOpenItem(res.data);
+          else {
+            setError(res.message);
+            if (!isInitialDeepLink) toast(res.message, 'danger');
+          }
+        } else {
+          const params = new URLSearchParams({ customerId: cid });
+          if (f) params.set('from', f);
+          if (t) params.set('to', t);
+          const res = await api
+            .get<CustomerStatement>(`/api/reports/customer-statement?${params}`)
+            .then((data) => ({ ok: true as const, data }))
+            .catch((err: unknown) => ({
+              ok: false as const,
+              message: err instanceof ApiError ? err.message : 'Failed to load statement.',
+            }));
+          if (res.ok) setStatement(res.data);
+          else {
+            setError(res.message);
+            if (!isInitialDeepLink) toast(res.message, 'danger');
+          }
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [selectedCustomerId, fromDate, toDate, asOfDate, format, pathname, router],
+  );
+
+  // Deep-link / Back support: if URL already carries ?customerId=, load automatically on open.
+  const booted = useRef(false);
+  useEffect(() => {
+    if (booted.current) return;
+    booted.current = true;
+    const cid = search?.get('customerId');
+    if (cid) void loadStatement({ customerId: cid, syncUrl: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function openPdf() {
     if (format === 'open_item') {
@@ -233,38 +311,57 @@ export default function CustomerStatementsPage() {
   const balanceDue = statement?.closingBalance ?? openItem?.totalDue ?? '0';
 
   return (
-    <main className="min-h-screen bg-offwhite p-8 font-sans">
+    <main className={`min-h-screen bg-offwhite p-8 ${nums.tableClass}`}>
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <span>Receivables / Payables</span>
+      </nav>
       <PageHeader
         title="Customer Statement"
         icon={FileText}
         action={
-          hasResult && (
-            <div className="flex items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={openPdf}>
-                <Download className="h-4 w-4" />
-                PDF
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => window.print()}>
-                <Printer className="h-4 w-4" />
-                Print
-              </Button>
-            </div>
-          )
+          <div className="flex items-center gap-2 print-hidden">
+            {nums.button}
+            {hasResult && (
+              <>
+                <Button variant="secondary" size="sm" onClick={openPdf}>
+                  <Download className="h-4 w-4" />
+                  PDF
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => window.print()}>
+                  <Printer className="h-4 w-4" />
+                  Print
+                </Button>
+              </>
+            )}
+          </div>
         }
       />
+      {nums.panel}
 
       {/* ---- Filter bar ---- */}
-      <Card className="p-4 mb-6 print:hidden">
-        <div className="flex flex-wrap items-end gap-4">
+      <Card className="p-4 mb-6 print:hidden" data-filter-form="">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void loadStatement();
+          }}
+          className="flex flex-wrap items-end gap-4"
+        >
           <div>
             <Label htmlFor="format">Format</Label>
             <Select
               id="format"
               value={format}
               onChange={(e) => {
-                setFormat(e.target.value as StatementFormat);
+                const nextFmt = e.target.value as StatementFormat;
+                setFormat(nextFmt);
                 setStatement(null);
                 setOpenItem(null);
+                if (selectedCustomerId) void loadStatement({ format: nextFmt });
               }}
             >
               <option value="balance_forward">Balance Forward</option>
@@ -277,7 +374,11 @@ export default function CustomerStatementsPage() {
             <Select
               id="customer"
               value={selectedCustomerId}
-              onChange={(e) => setSelectedCustomerId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedCustomerId(nextId);
+                if (nextId) void loadStatement({ customerId: nextId });
+              }}
               disabled={customersLoading}
             >
               <option value="">
@@ -324,10 +425,10 @@ export default function CustomerStatementsPage() {
             </div>
           )}
 
-          <Button onClick={loadStatement} disabled={loading || !selectedCustomerId}>
+          <Button type="submit" disabled={loading || !selectedCustomerId}>
             {loading ? 'Loading…' : 'View Statement'}
           </Button>
-        </div>
+        </form>
 
         {/* ---- Batch generation ---- */}
         <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
@@ -378,7 +479,7 @@ export default function CustomerStatementsPage() {
         <Card>
           <div className="flex flex-col items-center justify-center py-16 gap-4">
             <p className="text-red-600 text-sm">{error}</p>
-            <Button variant="secondary" size="sm" onClick={loadStatement}>
+            <Button variant="secondary" size="sm" onClick={() => void loadStatement()}>
               Retry
             </Button>
           </div>
@@ -389,18 +490,38 @@ export default function CustomerStatementsPage() {
       {hasResult && !loading && activeCustomer && (
         <div className="mb-4 flex items-start justify-between">
           <div>
-            <h2 className="text-xl font-bold text-navy">{activeCustomer.displayName}</h2>
+            <h2 className="text-xl font-bold text-navy">
+              <Link
+                href={withBackHref(`/customers?focus=${encodeURIComponent(activeCustomer.id)}`, currentHref)}
+                className="hover:text-electric hover:underline"
+              >
+                {activeCustomer.displayName}
+              </Link>
+            </h2>
             {activeCustomer.companyName && (
               <p className="text-sm text-navy/60">{activeCustomer.companyName}</p>
             )}
             {activeCustomer.email && (
               <p className="text-sm text-navy/60">{activeCustomer.email}</p>
             )}
+            <Link
+              href={withBackHref(
+                stdReportHref('customer-balance-detail', {
+                  customerId: activeCustomer.id,
+                  from: format === 'balance_forward' && fromDate ? fromDate : undefined,
+                  to: format === 'balance_forward' ? (toDate || undefined) : asOfDate,
+                }),
+                currentHref,
+              )}
+              className="mt-1 inline-block text-xs font-medium text-electric hover:underline print-hidden"
+            >
+              Open full transaction detail →
+            </Link>
           </div>
           <div className="text-right text-sm text-navy/60">
             {headerLabel && <p>{headerLabel}</p>}
             <p className="mt-1 text-base font-semibold text-navy">
-              Balance Due: <span className="tabular-nums">{formatCurrency(balanceDue)}</span>
+              Balance Due: <span className="tabular-nums">{nums.money(balanceDue)}</span>
             </p>
           </div>
         </div>
@@ -427,7 +548,7 @@ export default function CustomerStatementsPage() {
                     Opening balance — {fmtDate(statement.from)}
                   </Td>
                   <Td className="text-right tabular-nums font-semibold">
-                    {formatCurrency(statement.openingBalance)}
+                    {nums.money(statement.openingBalance)}
                   </Td>
                 </tr>
               )}
@@ -439,44 +560,57 @@ export default function CustomerStatementsPage() {
                   </Td>
                 </tr>
               ) : (
-                statement.lines.map((line, idx) => (
-                  <Tr key={idx}>
-                    <Td className="tabular-nums">{fmtDate(line.date)}</Td>
-                    <Td>
-                      {line.type === 'invoice' ? (
-                        <Badge tone="info">Invoice</Badge>
-                      ) : line.type === 'statement_charge' ? (
-                        <Badge tone="info">Statement Charge</Badge>
-                      ) : line.type === 'bounced_check' ? (
-                        <Badge tone="danger">Returned Check</Badge>
-                      ) : line.type === 'discount' ? (
-                        <Badge tone="neutral">Discount</Badge>
-                      ) : line.type === 'credit_memo' ? (
-                        <Badge tone="neutral">Credit Memo</Badge>
-                      ) : line.type === 'general_journal' ? (
-                        <Badge tone="neutral">General Journal</Badge>
-                      ) : line.type === 'refund' ? (
-                        <Badge tone="warning">Refund</Badge>
-                      ) : line.type === 'exchange_adjustment' ? (
-                        <Badge tone="neutral">Exchange Rate Adjustment</Badge>
-                      ) : (
-                        <Badge tone="success">Payment</Badge>
-                      )}
-                    </Td>
-                    <Td className="text-navy/70">
-                      {line.type === 'invoice' && line.ref ? `#${line.ref}` : (line.ref ?? '—')}
-                    </Td>
-                    <Td className="text-right tabular-nums">
-                      {isCharge(line) ? formatCurrency(line.amount) : ''}
-                    </Td>
-                    <Td className="text-right tabular-nums text-emerald">
-                      {!isCharge(line) ? formatCurrency(line.amount.replace(/^-/, '')) : ''}
-                    </Td>
-                    <Td className="text-right tabular-nums font-semibold">
-                      {formatCurrency(line.runningBalance)}
-                    </Td>
-                  </Tr>
-                ))
+                statement.lines.map((line, idx) => {
+                  const detailHref = withBackHref(
+                    stdReportHref('transaction-list-by-customer', {
+                      customerId: statement.customer.id,
+                      from: line.date,
+                      to: line.date,
+                      number: line.ref ?? undefined,
+                    }),
+                    currentHref,
+                  );
+                  return (
+                    <Tr key={idx}>
+                      <Td className="tabular-nums">{fmtDate(line.date)}</Td>
+                      <Td>
+                        {line.type === 'invoice' ? (
+                          <Badge tone="info">Invoice</Badge>
+                        ) : line.type === 'statement_charge' ? (
+                          <Badge tone="info">Statement Charge</Badge>
+                        ) : line.type === 'bounced_check' ? (
+                          <Badge tone="danger">Returned Check</Badge>
+                        ) : line.type === 'discount' ? (
+                          <Badge tone="neutral">Discount</Badge>
+                        ) : line.type === 'credit_memo' ? (
+                          <Badge tone="neutral">Credit Memo</Badge>
+                        ) : line.type === 'general_journal' ? (
+                          <Badge tone="neutral">General Journal</Badge>
+                        ) : line.type === 'refund' ? (
+                          <Badge tone="warning">Refund</Badge>
+                        ) : line.type === 'exchange_adjustment' ? (
+                          <Badge tone="neutral">Exchange Rate Adjustment</Badge>
+                        ) : (
+                          <Badge tone="success">Payment</Badge>
+                        )}
+                      </Td>
+                      <Td className="text-navy/70">
+                        <Link href={detailHref} className="text-electric hover:underline" title="QuickZoom: view transaction">
+                          {line.type === 'invoice' && line.ref ? `#${line.ref}` : (line.ref ?? 'View')}
+                        </Link>
+                      </Td>
+                      <Td className="text-right tabular-nums">
+                        {isCharge(line) ? nums.money(line.amount) : ''}
+                      </Td>
+                      <Td className="text-right tabular-nums text-emerald">
+                        {!isCharge(line) ? nums.money(line.amount.replace(/^-/, '')) : ''}
+                      </Td>
+                      <Td className="text-right tabular-nums font-semibold">
+                        {nums.money(line.runningBalance)}
+                      </Td>
+                    </Tr>
+                  );
+                })
               )}
             </tbody>
             <tfoot>
@@ -485,7 +619,7 @@ export default function CustomerStatementsPage() {
                   Closing Balance
                 </td>
                 <td className="py-3 px-4 text-right tabular-nums">
-                  {formatCurrency(statement.closingBalance)}
+                  {nums.money(statement.closingBalance)}
                 </td>
               </tr>
             </tfoot>
@@ -517,27 +651,39 @@ export default function CustomerStatementsPage() {
                     </Td>
                   </tr>
                 ) : (
-                  openItem.lines.map((line) => (
-                    <Tr key={line.docId ?? line.invoiceId}>
-                      <Td className="tabular-nums">{fmtDate(line.date)}</Td>
-                      <Td className="text-navy/70">{line.label ?? `#${line.refNumber || line.invoiceNumber}`}</Td>
-                      <Td className="tabular-nums text-navy/70">{fmtDate(line.dueDate)}</Td>
-                      <Td className="text-right tabular-nums">{formatCurrency(line.total)}</Td>
-                      <Td className="text-right tabular-nums text-emerald">
-                        {formatCurrency(line.amountPaid)}
-                      </Td>
-                      <Td className="text-right">
-                        {line.daysPastDue > 0 ? (
-                          <Badge tone="danger">{line.daysPastDue} days</Badge>
-                        ) : (
-                          <Badge tone="success">Current</Badge>
-                        )}
-                      </Td>
-                      <Td className="text-right tabular-nums font-semibold">
-                        {formatCurrency(line.balanceDue)}
-                      </Td>
-                    </Tr>
-                  ))
+                  openItem.lines.map((line) => {
+                    const href = openItemLineHref(line, currentHref);
+                    const docLabel = line.label ?? `#${line.refNumber || line.invoiceNumber}`;
+                    return (
+                      <Tr key={line.docId ?? line.invoiceId}>
+                        <Td className="tabular-nums">{fmtDate(line.date)}</Td>
+                        <Td className="text-navy/70">
+                          {href ? (
+                            <Link href={href} className="font-medium text-electric hover:underline" title="QuickZoom: open document">
+                              {docLabel}
+                            </Link>
+                          ) : (
+                            docLabel
+                          )}
+                        </Td>
+                        <Td className="tabular-nums text-navy/70">{fmtDate(line.dueDate)}</Td>
+                        <Td className="text-right tabular-nums">{nums.money(line.total)}</Td>
+                        <Td className="text-right tabular-nums text-emerald">
+                          {nums.money(line.amountPaid)}
+                        </Td>
+                        <Td className="text-right">
+                          {line.daysPastDue > 0 ? (
+                            <Badge tone="danger">{line.daysPastDue} days</Badge>
+                          ) : (
+                            <Badge tone="success">Current</Badge>
+                          )}
+                        </Td>
+                        <Td className="text-right tabular-nums font-semibold">
+                          {nums.money(line.balanceDue)}
+                        </Td>
+                      </Tr>
+                    );
+                  })
                 )}
               </tbody>
               <tfoot>
@@ -546,7 +692,7 @@ export default function CustomerStatementsPage() {
                     Total Due
                   </td>
                   <td className="py-3 px-4 text-right tabular-nums">
-                    {formatCurrency(openItem.totalDue)}
+                    {nums.money(openItem.totalDue)}
                   </td>
                 </tr>
               </tfoot>
@@ -573,7 +719,7 @@ export default function CustomerStatementsPage() {
                     i === 0 ? 'text-navy' : parseFloat(amount) > 0 ? 'text-red-600' : 'text-navy/40'
                   }`}
                 >
-                  {formatCurrency(amount)}
+                  {nums.money(amount)}
                 </p>
               </Card>
             ))}

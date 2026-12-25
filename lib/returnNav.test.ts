@@ -9,11 +9,14 @@ import {
 import { sourceRefLink } from '@/components/EntryDetailModal';
 
 describe('returnNav helpers', () => {
-  it('builds a register return URL preserving dates and highlighted entry', () => {
+  it('builds a register return URL preserving dates, search, sortBy, and highlighted entry', () => {
     expect(registerReturnHref('acct-1')).toBe('/registers/acct-1');
     expect(
       registerReturnHref('acct-1', { from: '2026-01-01', to: '2026-03-31', entryId: 'je-9' }),
     ).toBe('/registers/acct-1?from=2026-01-01&to=2026-03-31&entry=je-9');
+    expect(
+      registerReturnHref('acct-1', { search: 'Acme', sortBy: 'amount', entryId: 'je-9' }),
+    ).toBe('/registers/acct-1?entry=je-9&search=Acme&sortBy=amount');
   });
 
   it('appends a safe ?back= param without clobbering existing params or accepting unsafe URLs', () => {
@@ -28,13 +31,20 @@ describe('returnNav helpers', () => {
     expect(withBackHref('/expenses?focus=123', '//evil.example')).toBe('/expenses?focus=123');
   });
 
-  it('produces plain-language labels for register and other caller screens', () => {
+  it('produces plain-language labels for register, exact reports, and other caller screens', () => {
     expect(returnLabelFor('/registers/acct-1?entry=je-9')).toBe('Back to Register');
     expect(saveAndReturnLabelFor('/registers/acct-1?entry=je-9')).toBe('Save & Back to Register');
     expect(returnLabelFor('/reconcile')).toBe('Back to Reconcile');
     expect(saveAndReturnLabelFor('/reconcile')).toBe('Save & Back to Reconcile');
     expect(returnLabelFor('/bank-review?tab=matched')).toBe('Back to Bank Review');
-    expect(returnLabelFor('/reports/std/profit-loss')).toBe('Back to Report');
+    expect(returnLabelFor('/reports/std/profit-loss')).toBe('Back to Profit & Loss Standard');
+    expect(returnLabelFor('/reports/profit-loss?from=2026-01-01')).toBe('Back to Profit & Loss');
+    expect(returnLabelFor('/reports/drilldown?report=profit-loss&accountId=1')).toBe('Back to Profit & Loss Standard Drilldown');
+    expect(returnLabelFor('/find?q=1042')).toBe('Back to Find');
+    expect(returnLabelFor('/audit-trail')).toBe('Back to Audit Trail');
+    expect(returnLabelFor('/transaction-log')).toBe('Back to Transaction Log');
+    expect(returnLabelFor('/accounts')).toBe('Back to Chart of Accounts');
+    expect(returnLabelFor('/accountant/reclassify')).toBe('Back to Reclassify Transactions');
     expect(returnLabelFor('/unknown-page')).toBe('Back');
     expect(saveAndReturnLabelFor('/unknown-page')).toBe('Save & Return');
   });

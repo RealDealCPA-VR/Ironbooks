@@ -17,8 +17,9 @@ import * as React from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { api, setUndoTracker } from '@/lib/client';
 import { afterFailedUndo, createUndoTracker, onUndoArmed, type ArmedUndo } from '@/lib/undoClient';
-import { isEditableTarget } from '@/lib/shortcuts';
-import { toastError } from '@/components/ui';
+import { isEditableTarget, PAGE_REFRESH_EVENT } from '@/lib/shortcuts';
+import { closeRisk, refreshNow } from '@/components/LeaveGuard';
+import { toast, toastError } from '@/components/ui';
 
 interface Shown extends ArmedUndo {
   /** Local deadline (the server's expiresAt mapped onto this clock). */
@@ -72,11 +73,24 @@ export default function UndoToast() {
     try {
       const res = await api.post<UndoResponse>(`/api/undo/${u.token}`, undefined, { noUndo: true });
       setShown((prev) => prev.filter((p) => p.token !== u.token));
-      setDone({ message: res.message, copy: Boolean(res.copy) });
       try {
         window.localStorage.setItem(DATA_CHANGED_KEY, String(Date.now()));
       } catch {
         /* storage blocked: open reports just won't auto-refresh */
+      }
+      // Only trigger an in-place PageRefresh when one is actually mounted — NEVER fall back to
+      // window.location.reload() automatically (which reloads standalone screens / tests and wipes
+      // the undo confirmation message).
+      let refreshedInPlace = false;
+      if (!res.copy && !closeRisk()) {
+        const ev = new Event(PAGE_REFRESH_EVENT, { cancelable: true });
+        window.dispatchEvent(ev);
+        refreshedInPlace = ev.defaultPrevented;
+      }
+      if (refreshedInPlace) {
+        toast(res.message, 'success');
+      } else {
+        setDone({ message: res.message, copy: Boolean(res.copy) });
       }
     } catch (err) {
       // The token is still usable after most failures (e.g. the closing-date password prompt
@@ -112,7 +126,8 @@ export default function UndoToast() {
 
   return (
     <div
-      className="fixed bottom-4 left-4 z-[100] flex flex-col gap-2 w-96 max-w-[calc(100vw-2rem)] print-hidden"
+      data-shell-chrome=""
+      className="fixed bottom-4 left-4 z-[100] flex flex-col gap-2 w-96 max-w-[calc(100vw-2rem)] print:hidden"
       aria-live="polite"
     >
       {shown.map((u) => {
@@ -131,7 +146,7 @@ export default function UndoToast() {
               onClick={() => void undo(u)}
               disabled={u.busy}
               aria-label={`Undo: ${u.message} (${secs} seconds left)`}
-              className="inline-flex items-center gap-1.5 rounded-md bg-white/15 px-2.5 py-1 font-semibold hover:bg-white/25 disabled:opacity-60 outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[rgb(255_255_255/0.18)] px-2.5 py-1 font-semibold hover:bg-[rgb(255_255_255/0.28)] disabled:opacity-60 outline-none focus-visible:ring-2 focus-visible:ring-white/70"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               {u.busy ? 'Undoing…' : 'Undo'}
@@ -163,10 +178,13 @@ export default function UndoToast() {
           </div>
           <button
             type="button"
-            onClick={() => window.location.reload()}
-            className="mt-2 rounded-md bg-white/20 px-2.5 py-1 font-semibold hover:bg-white/30 outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+            onClick={() => {
+              setDone(null);
+              refreshNow();
+            }}
+            className="mt-2 rounded-md bg-[rgb(255_255_255/0.18)] px-2.5 py-1 font-semibold hover:bg-[rgb(255_255_255/0.28)] outline-none focus-visible:ring-2 focus-visible:ring-white/70"
           >
-            Reload page to see the change
+            Refresh view
           </button>
         </div>
       )}

@@ -107,25 +107,25 @@ export type LinkedRootKind =
   | 'sales_receipt'
   | 'item_receipt';
 
-/** kind -> list page (matches EntryDetailModal SOURCE_ROUTES). */
-const ROUTES: Record<LinkedKind, string> = {
-  invoice: '/invoices',
-  estimate: '/estimates',
-  sales_order: '/sales-orders',
-  payment: '/payments',
-  credit_memo: '/credit-memos',
-  cogs: '/transactions',
-  deposit: '/deposits',
-  bill: '/bills',
-  purchase_order: '/purchase-orders',
-  item_receipt: '/bills',
-  bill_payment: '/pay-bills',
-  vendor_credit: '/vendor-credits',
-  expense: '/expenses',
-  sales_receipt: '/sales-receipts',
-  paycheck: '/pay-stubs',
-  pay_run: '/pay-stubs',
-  journal_entry: '/transactions',
+/** kind -> deep-link route builder (opens the exact document instead of a bare list page). */
+const ROUTE_BUILDERS: Record<LinkedKind, (id: string) => string> = {
+  invoice: (id) => `/invoices?open=${id}`,
+  estimate: (id) => `/estimates?open=${id}`,
+  sales_order: (id) => `/sales-orders?open=${id}`,
+  payment: (id) => `/payments?open=${id}`,
+  credit_memo: (id) => `/credit-memos?open=${id}`,
+  cogs: (id) => `/journal?focus=${id}`,
+  deposit: (id) => `/deposits?open=${id}`,
+  bill: (id) => `/bills?open=${id}`,
+  purchase_order: (id) => `/purchase-orders?open=${id}`,
+  item_receipt: (id) => `/item-receipts?open=${id}`,
+  bill_payment: (id) => `/pay-bills?open=${id}`,
+  vendor_credit: (id) => `/vendor-credits?focus=${id}`,
+  expense: (id) => `/expenses?focus=${id}`,
+  sales_receipt: (id) => `/sales-receipts?open=${id}`,
+  paycheck: (id) => `/pay-stubs?open=${id}`,
+  pay_run: () => '/pay-stubs',
+  journal_entry: (id) => `/journal?open=${id}`,
 };
 
 function node(
@@ -142,7 +142,7 @@ function node(
     label,
     date: date instanceof Date ? date.toISOString() : new Date(date).toISOString(),
     amount: toAmountString(Money.round2(amount)),
-    route: ROUTES[kind],
+    route: ROUTE_BUILDERS[kind](id),
     ...(children && children.length > 0 ? { children } : {}),
   };
 }

@@ -35,6 +35,17 @@ export function cleanCommand(input: string): string {
     .trim();
 }
 
+/** Recognize direct account-register jumps: "register checking", "use register 1000", "checking register". */
+function parseRegisterNavigate(s: string): CommandIntent | null {
+  const m =
+    re(String.raw`^(?:use\s+)?registers?\s+(?:for\s+)?(?:the\s+|my\s+|our\s+)?(.+)$`).exec(s) ??
+    re(String.raw`^(.+?)\s+register$`).exec(s);
+  if (!m) return null;
+  const acct = tidy(m[1]);
+  if (!acct || /^(?:use|check|account|the|my|our|list|page|all)$/i.test(acct)) return null;
+  return { kind: 'navigate', target: `register ${acct}` };
+}
+
 export function parseCommand(input: string, today: Date = new Date(), opts: DateRangeOptions = {}): CommandIntent | null {
   const raw = cleanCommand(input);
   if (!raw || raw.length > 500) return null;
@@ -42,10 +53,14 @@ export function parseCommand(input: string, today: Date = new Date(), opts: Date
   const action = parseAction(raw);
   if (action) return action;
 
-  // "go to …" / "open …": a report or question phrased as navigation still runs as one.
+  // "go to …" / "open …": a report, question, or register jump phrased as navigation still runs as one.
   const nav = re(String.raw`^(?:please\s+)?(?:go\s+to|goto|open(?:\s+up)?|take\s+me\s+to|navigate\s+to|jump\s+to|switch\s+to|bring\s+up)\s+(?:the\s+|my\s+|our\s+)?(.+)$`).exec(raw);
   if (nav) {
-    const inner = parseQuestion(nav[1], today, opts) ?? parseReport(nav[1], today, opts) ?? parseReport(raw, today, opts);
+    const inner =
+      parseQuestion(nav[1], today, opts) ??
+      parseReport(nav[1], today, opts) ??
+      parseReport(raw, today, opts) ??
+      parseRegisterNavigate(nav[1]);
     return inner ?? { kind: 'navigate', target: tidy(nav[1]) };
   }
 
@@ -55,6 +70,9 @@ export function parseCommand(input: string, today: Date = new Date(), opts: Date
   if (r) return r;
   const c = parseCreate(raw, today);
   if (c) return c;
+
+  const reg = parseRegisterNavigate(raw);
+  if (reg) return reg;
 
   const show = re(String.raw`^(?:show|see|view|display|find)\s+(?:me\s+)?(?:the\s+|my\s+|our\s+)?(.+)$`).exec(raw);
   if (show) return { kind: 'navigate', target: tidy(show[1]) };

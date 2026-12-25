@@ -599,11 +599,12 @@ function AccountsPageContent() {
         />
 
         {!loading && totalAccounts > 0 && (
-          <Card className="p-4 mb-5 flex flex-wrap items-center gap-3">
+          <Card data-filter-form="" className="p-4 mb-5 flex flex-wrap items-center gap-3">
             <div className="relative flex-1 min-w-[220px]">
               <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
               <Input
                 id="coa-search"
+                type="search"
                 aria-label="Search accounts"
                 className="pl-9"
                 placeholder="Search by account name, number, or type…"

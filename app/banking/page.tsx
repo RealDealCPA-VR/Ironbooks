@@ -30,8 +30,16 @@ import { StatementReview, type StatementExtract, type ReviewedStatement } from '
 import { usePreferences } from '@/lib/usePreferences';
 import { openBankFileWithDialog, readBankFileText, type OpenFileBridge } from '@/lib/bankFileClient';
 import { qbAccountTypeLabel } from '@/lib/accountTypes';
-import { BankRuleDialog, draftFromRule, type ClassRow, type Rule as BankRule } from '@/components/BankRuleEditor';
+import {
+  BankRuleDialog,
+  draftFromRule,
+  emptyDraft,
+  type ClassRow,
+  type Draft,
+  type Rule as BankRule,
+} from '@/components/BankRuleEditor';
 import { ImportHistoryModal } from '@/components/ImportHistory';
+import LoadFailed from '@/components/LoadFailed';
 import { WEB_CONNECT_DROP_KEY } from '@/components/ReceiptDropZone';
 
 // ---------------------------------------------------------------------------
@@ -381,154 +389,6 @@ function EditBankAccountModal({
 }
 
 // ---------------------------------------------------------------------------
-// Add Rule Modal
-// ---------------------------------------------------------------------------
-
-function AddRuleModal({
-  open,
-  onClose,
-  onAdded,
-  allAccounts,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onAdded: () => void;
-  allAccounts: Account[];
-}) {
-  const [name, setName] = useState('');
-  const [matchField, setMatchField] = useState<'description' | 'payee' | 'amount'>('description');
-  const [matchOperator, setMatchOperator] = useState<'contains' | 'equals' | 'starts_with'>(
-    'contains',
-  );
-  const [matchValue, setMatchValue] = useState('');
-  const [setAccountId, setSetAccountId] = useState('');
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (open) {
-      setName('');
-      setMatchField('description');
-      setMatchOperator('contains');
-      setMatchValue('');
-      setSetAccountId('');
-    }
-  }, [open]);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!name.trim() || !matchValue.trim() || !setAccountId) {
-      toast('Name, match value, and account are required.', 'danger');
-      return;
-    }
-    setSaving(true);
-    try {
-      await api.post('/api/rules', {
-        name: name.trim(),
-        matchField,
-        matchOperator,
-        matchValue: matchValue.trim(),
-        setAccountId,
-      });
-      toast('Categorization rule created.', 'success');
-      onAdded();
-      onClose();
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Failed to create rule.', 'danger');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Add Categorization Rule"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose} disabled={saving}>
-            Cancel
-          </Button>
-          <Button onClick={handleSubmit} loading={saving}>
-            Add Rule
-          </Button>
-        </>
-      }
-    >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <Label htmlFor="rule-name">Rule Name</Label>
-          <Input
-            id="rule-name"
-            autoFocus
-            placeholder="e.g. Amazon purchases"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-          />
-        </div>
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <Label htmlFor="rule-field">Match Field</Label>
-            <Select
-              id="rule-field"
-              value={matchField}
-              onChange={(e) =>
-                setMatchField(e.target.value as 'description' | 'payee' | 'amount')
-              }
-            >
-              <option value="description">Description</option>
-              <option value="payee">Payee</option>
-              <option value="amount">Amount</option>
-            </Select>
-          </div>
-          <div>
-            <Label htmlFor="rule-operator">Operator</Label>
-            <Select
-              id="rule-operator"
-              value={matchOperator}
-              onChange={(e) =>
-                setMatchOperator(e.target.value as 'contains' | 'equals' | 'starts_with')
-              }
-            >
-              <option value="contains">Contains</option>
-              <option value="equals">Equals</option>
-              <option value="starts_with">Starts with</option>
-            </Select>
-          </div>
-        </div>
-        <div>
-          <Label htmlFor="rule-value">Match Value</Label>
-          <Input
-            id="rule-value"
-            placeholder="e.g. amazon"
-            value={matchValue}
-            onChange={(e) => setMatchValue(e.target.value)}
-            required
-          />
-        </div>
-        <div>
-          <Label htmlFor="rule-account">Assign to Account</Label>
-          <Select
-            id="rule-account"
-            value={setAccountId}
-            onChange={(e) => setSetAccountId(e.target.value)}
-            required
-          >
-            <option value="">Select account…</option>
-            {allAccounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.code} — {a.name}
-              </option>
-            ))}
-          </Select>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // CSV column picker — a free-text Input until a preview detects the headers,
 // then a Select over the detected column names (current value kept selectable).
 // ---------------------------------------------------------------------------
@@ -674,18 +534,19 @@ export default function BankingPage() {
   const [rules, setRules] = useState<Rule[]>([]);
   const [currencyList, setCurrencyList] = useState<CurrencyRow[]>([]);
 
-  // Loading
+  // Loading & error
   const [loadingBankAccounts, setLoadingBankAccounts] = useState(true);
   const [loadingRules, setLoadingRules] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [unreviewedCounts, setUnreviewedCounts] = useState<Record<string, number>>({});
 
   // Modals
   const [showAddBankAccount, setShowAddBankAccount] = useState(false);
   const [editingBankAccount, setEditingBankAccount] = useState<BankAccount | null>(null);
   const [unlinkingBankAccount, setUnlinkingBankAccount] = useState<BankAccount | null>(null);
   const [unlinking, setUnlinking] = useState(false);
-  const [showAddRule, setShowAddRule] = useState(false);
-  // A rule of the card opened in the full rule editor (the one Bank Rules uses), or asked about.
-  const [editingRule, setEditingRule] = useState<Rule | null>(null);
+  // New or existing rule open in the full rule editor (shared with Bank Rules).
+  const [ruleDraft, setRuleDraft] = useState<Draft | null>(null);
   const [deletingRule, setDeletingRule] = useState<Rule | null>(null);
   const [deletingRuleBusy, setDeletingRuleBusy] = useState(false);
   /** Classes for the rule editor (read when it first opens; a role without the class list gets none). */
@@ -842,13 +703,19 @@ export default function BankingPage() {
     }
   }
 
+  const runCsvPreviewRef = useRef(runCsvPreview);
+  runCsvPreviewRef.current = runCsvPreview;
+
   // Fetch helpers
   const fetchBankAccounts = useCallback(async () => {
     setLoadingBankAccounts(true);
+    setLoadError(null);
     try {
       const data = await api.get<BankAccount[]>('/api/bank-accounts');
       setBankAccounts(data);
-    } catch {
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Failed to load bank accounts.';
+      setLoadError(msg);
       toast('Failed to load bank accounts.', 'danger');
     } finally {
       setLoadingBankAccounts(false);
@@ -877,15 +744,20 @@ export default function BankingPage() {
     }
   }, []);
 
-  useEffect(() => {
-    fetchBankAccounts();
-    fetchRules();
-    fetchAccounts();
+  const loadData = useCallback(() => {
+    setLoadError(null);
+    void fetchBankAccounts();
+    void fetchRules();
+    void fetchAccounts();
     api
       .get<CurrencyRow[]>('/api/currencies')
       .then(setCurrencyList)
       .catch(() => setCurrencyList([]));
   }, [fetchBankAccounts, fetchRules, fetchAccounts]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   /** Unlink a bank account added by mistake; the server refuses one with lines, reconciliations or rules. */
   async function unlinkBankAccount() {
@@ -906,14 +778,23 @@ export default function BankingPage() {
     }
   }
 
-  function openRuleEditor(r: Rule) {
+  function ensureClassesLoaded() {
     if (classList === null) {
       api
         .get<ClassRow[]>('/api/classes')
         .then((rows) => setClassList(Array.isArray(rows) ? rows : []))
         .catch(() => setClassList([]));
     }
-    setEditingRule(r);
+  }
+
+  function openRuleEditor(r: Rule) {
+    ensureClassesLoaded();
+    setRuleDraft(draftFromRule(r));
+  }
+
+  function openNewRuleEditor() {
+    ensureClassesLoaded();
+    setRuleDraft(emptyDraft());
   }
 
   /** Delete as Bank Rules does (DELETE /api/bank-rules/[id]: switched off, kept for the audit trail). */
@@ -950,23 +831,57 @@ export default function BankingPage() {
     await fetchAccounts();
   }
 
-  // Imported lines not yet added to the books (the review queue) for the selected account: the
-  // "Review & categorize" button shows whenever there are some, not only right after an import.
-  const [pendingReview, setPendingReview] = useState(0);
+  // Best-effort unreviewed counts per bank account (powers quick "Review (N)" row links and the
+  // import-card "Review & categorize" banner).
   useEffect(() => {
-    if (!importBankAccountId) {
-      setPendingReview(0);
+    if (bankAccounts.length === 0) {
+      setUnreviewedCounts({});
       return;
     }
     let live = true;
+    Promise.all(
+      bankAccounts.map(async (ba) => {
+        try {
+          const rows = await api.get<unknown[]>(
+            `/api/bank-transactions?bankAccountId=${encodeURIComponent(ba.id)}&filter=unreviewed`,
+          );
+          return [ba.id, Array.isArray(rows) ? rows.length : 0] as const;
+        } catch {
+          return [ba.id, 0] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (!live) return;
+      setUnreviewedCounts(Object.fromEntries(entries));
+    });
+    return () => {
+      live = false;
+    };
+  }, [bankAccounts, importSummary]);
+
+  // Refresh the currently selected import account's unreviewed count whenever another account is
+  // picked or an import finishes.
+  useEffect(() => {
+    if (!importBankAccountId) return;
+    let live = true;
     api
-      .get<unknown[]>(`/api/bank-transactions?bankAccountId=${encodeURIComponent(importBankAccountId)}&filter=unreviewed`)
-      .then((rows) => live && setPendingReview(Array.isArray(rows) ? rows.length : 0))
-      .catch(() => live && setPendingReview(0));
+      .get<unknown[]>(
+        `/api/bank-transactions?bankAccountId=${encodeURIComponent(importBankAccountId)}&filter=unreviewed`,
+      )
+      .then((rows) => {
+        if (!live) return;
+        setUnreviewedCounts((prev) => ({
+          ...prev,
+          [importBankAccountId]: Array.isArray(rows) ? rows.length : 0,
+        }));
+      })
+      .catch(() => {});
     return () => {
       live = false;
     };
   }, [importBankAccountId, importSummary]);
+
+  const pendingReview = importBankAccountId ? (unreviewedCounts[importBankAccountId] ?? 0) : 0;
 
   // Auto-select first bank account for import when list loads
   useEffect(() => {
@@ -1059,6 +974,12 @@ export default function BankingPage() {
     autoMatchOnNextPreview.current = true;
     setImportSummary(null);
     toast(`Loaded: ${filename}`, 'info');
+    // Auto-preview CSV files so detected column headers populate the dropdowns immediately.
+    if (inferred === 'csv') {
+      setTimeout(() => {
+        void runCsvPreviewRef.current(content);
+      }, 0);
+    }
   }, []);
 
   // Electron file picker (browser <input type=file> fallback below)
@@ -1182,14 +1103,13 @@ export default function BankingPage() {
       {/* ------------------------------------------------------------------ */}
       {/* Card 1: Bank Accounts                                               */}
       {/* ------------------------------------------------------------------ */}
-      <Card className="p-6 mb-8">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold text-navy">Bank Accounts</h2>
-          <Button size="sm" onClick={() => setShowAddBankAccount(true)}>
-            <Plus className="h-4 w-4" />
-            Add Bank Account
-          </Button>
+      {loadError && !loadingBankAccounts && bankAccounts.length === 0 ? (
+        <div className="mb-8">
+          <LoadFailed message={loadError} onRetry={loadData} retrying={loadingBankAccounts} />
         </div>
+      ) : (
+      <Card className="p-6 mb-8">
+        <h2 className="text-lg font-bold text-navy mb-4">Bank Accounts</h2>
 
         {loadingBankAccounts ? (
           <div className="py-10 flex justify-center">
@@ -1232,6 +1152,7 @@ export default function BankingPage() {
                   gl?.type === 'liability' ||
                   gl?.subtype === 'credit_card';
                 const acctCurrency = ba.currency ?? gl?.currency ?? undefined;
+                const unreviewed = unreviewedCounts[ba.id] ?? 0;
                 return (
                 <Tr key={ba.id}>
                   <Td className="font-medium">{ba.bankName}</Td>
@@ -1308,8 +1229,22 @@ export default function BankingPage() {
                       </Select>
                     </Td>
                   )}
-                  <Td>
-                    <span className="flex gap-3">
+                  <Td className="whitespace-nowrap">
+                    <span className="inline-flex items-center gap-3">
+                      <Link
+                        href={`/bank-review?bankAccountId=${encodeURIComponent(ba.id)}`}
+                        className="text-sm font-medium text-electric hover:underline"
+                        aria-label={`Review transactions for ${ba.bankName}`}
+                      >
+                        {unreviewed > 0 ? `Review (${unreviewed})` : 'Review'}
+                      </Link>
+                      <Link
+                        href={`/reconcile?account=${encodeURIComponent(ba.id)}`}
+                        className="text-sm text-electric hover:underline"
+                        aria-label={`Reconcile ${ba.bankName}`}
+                      >
+                        Reconcile
+                      </Link>
                       <button
                         type="button"
                         className="text-sm text-electric hover:underline"
@@ -1335,6 +1270,7 @@ export default function BankingPage() {
           </Table>
         )}
       </Card>
+      )}
 
       {/* ------------------------------------------------------------------ */}
       {/* Card 2: Import Transactions                                          */}
@@ -1935,7 +1871,7 @@ export default function BankingPage() {
             <Link href="/bank-rules" className="text-sm text-electric hover:underline">
               Manage all in Bank Rules
             </Link>
-            <Button size="sm" onClick={() => setShowAddRule(true)}>
+            <Button size="sm" onClick={openNewRuleEditor}>
               <Plus className="h-4 w-4" />
               Add Rule
             </Button>
@@ -1952,7 +1888,7 @@ export default function BankingPage() {
             title="No rules yet"
             message="Rules auto-categorize imported transactions."
             action={
-              <Button onClick={() => setShowAddRule(true)}>
+              <Button onClick={openNewRuleEditor}>
                 <Plus className="h-4 w-4" /> Add Rule
               </Button>
             }
@@ -2062,23 +1998,17 @@ export default function BankingPage() {
         onConfirm={() => void unlinkBankAccount()}
         onClose={() => setUnlinkingBankAccount(null)}
       />
-      <AddRuleModal
-        open={showAddRule}
-        onClose={() => setShowAddRule(false)}
-        onAdded={fetchRules}
-        allAccounts={allAccounts}
-      />
-      {editingRule && (
+      {ruleDraft && (
         <BankRuleDialog
-          initial={draftFromRule(editingRule)}
+          initial={ruleDraft}
           accounts={allAccounts.filter((a) => a.isActive !== false)}
           classList={(classList ?? []).filter((c) => c.isActive !== false)}
           bankAccounts={bankAccounts}
           onSaved={() => {
-            setEditingRule(null);
+            setRuleDraft(null);
             void fetchRules();
           }}
-          onClose={() => setEditingRule(null)}
+          onClose={() => setRuleDraft(null)}
         />
       )}
       <ConfirmDialog

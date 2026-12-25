@@ -65,7 +65,7 @@ export default function ReportSummaryBar({
 
   if (!data && !error) {
     return (
-      <div className="mb-4 h-12 animate-pulse rounded-xl bg-white/70 print-hidden" role="status" aria-label="Working out the summary">
+      <div className="mb-4 min-h-[3.75rem] animate-pulse rounded-xl border border-slate-200/60 bg-white/70 print-hidden" role="status" aria-label="Working out the summary">
         <span className="sr-only">Working out the summary…</span>
       </div>
     );

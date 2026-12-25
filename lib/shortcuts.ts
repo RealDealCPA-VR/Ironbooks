@@ -626,16 +626,48 @@ export function isFormField(target: EventTarget | null): boolean {
 export const UNSAVED_WORK_ATTR = 'data-unsaved-work';
 
 /**
- * Leaving the page now could drop typed work: a form dialog (with fields) is open, a page says
- * it holds unsaved answers (data-unsaved-work), or the cursor is in a field on the page (not a
- * search box). `root` is the document (a stand-in in tests).
+ * Selector for read-only filter toolbars / search forms and non-data-entry dialogs that should
+ * never trigger LeaveGuard ("Leave this form?").
  */
-export function mightLoseWork(target: EventTarget | null, root: Pick<ParentNode, 'querySelectorAll'> = document): boolean {
+export const FILTER_IGNORE_SELECTOR = '[data-filter-form], [data-no-leave-guard]';
+
+/** True when `target` is inside a read-only filter bar or explicitly opted out of LeaveGuard. */
+export function isFilterField(target: EventTarget | null): boolean {
+  const el = target as Element | null;
+  return Boolean(el && typeof el.closest === 'function' && el.closest(FILTER_IGNORE_SELECTOR));
+}
+
+export interface MightLoseWorkOptions {
+  /** Check whether a modal dialog actually has unsaved edits (e.g. `formWasChanged`). */
+  isDialogDirty?: (dialog: HTMLElement) => boolean;
+  /** Check whether a page field actually has unsaved edits. */
+  isFieldDirty?: (field: HTMLElement) => boolean;
+}
+
+/**
+ * Leaving the page now could drop typed work: an edited form dialog is open, a page says
+ * it holds unsaved answers (data-unsaved-work), or an edited non-filter field on the page holds
+ * changes. `root` is the document (a stand-in in tests).
+ */
+export function mightLoseWork(
+  target: EventTarget | null,
+  root: Pick<ParentNode, 'querySelectorAll'> = document,
+  opts?: MightLoseWorkOptions,
+): boolean {
   const dialogs = Array.from(root.querySelectorAll<HTMLElement>('[role="dialog"][data-modal]'));
-  if (dialogs.some((d) => d.querySelector('input:not([type="hidden"]), select, textarea'))) return true;
+  const hasDirtyDialog = dialogs.some((d) => {
+    const isRealElement = typeof Element !== 'undefined' && d instanceof Element;
+    if (typeof d.closest === 'function' && d.closest(FILTER_IGNORE_SELECTOR)) return false;
+    if (isRealElement && d.querySelector('[data-no-leave-guard]')) return false;
+    if (opts?.isDialogDirty) return opts.isDialogDirty(d);
+    return Boolean(d.querySelector('input:not([type="hidden"]), select, textarea'));
+  });
+  if (hasDirtyDialog) return true;
   if (root.querySelectorAll(`[${UNSAVED_WORK_ATTR}]`).length > 0) return true;
   const el = target as HTMLElement | null;
-  return isFormField(el) && !!el?.closest?.('main') && (el as HTMLInputElement).type !== 'search';
+  if (!isFormField(el) || !el?.closest?.('main') || (el as HTMLInputElement).type === 'search') return false;
+  if (isFilterField(el)) return false;
+  return opts?.isFieldDirty ? opts.isFieldDirty(el) : true;
 }
 
 /**
@@ -649,11 +681,12 @@ export function leaveRisk(
   active: Element | null,
   remembered: Element | null,
   root: Pick<ParentNode, 'querySelectorAll'> = document,
+  opts?: MightLoseWorkOptions,
 ): boolean {
-  if (mightLoseWork(active, root)) return true;
+  if (mightLoseWork(active, root, opts)) return true;
   const onPage = !!active?.closest?.('main, [role="dialog"]') && !active?.closest?.('[data-shell-chrome]');
   if (onPage || !remembered) return false;
-  return (remembered as Element & { isConnected?: boolean }).isConnected !== false && mightLoseWork(remembered, root);
+  return (remembered as Element & { isConnected?: boolean }).isConnected !== false && mightLoseWork(remembered, root, opts);
 }
 
 /**

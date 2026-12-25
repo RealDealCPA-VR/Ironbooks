@@ -164,13 +164,21 @@ export function ItemQuickAddModal({
           <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button onClick={save} loading={saving}>
+          <Button type="submit" form="item-quick-add-form" loading={saving}>
             Add item
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <form
+        id="item-quick-add-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void save();
+        }}
+        className="flex flex-col gap-4"
+      >
         <p className="text-sm text-navy/60">
           {firstItem
             ? 'Items are the products and services you sell. Add one here and it fills in this line; it stays on your Item List for next time.'
@@ -265,7 +273,8 @@ export function ItemQuickAddModal({
         <p className="text-xs text-navy/50">
           Stock you count, bundles and discounts are set up on the Item List (Lists &gt; Item List).
         </p>
-      </div>
+        <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true" />
+      </form>
     </Modal>
     </div>,
     document.body,

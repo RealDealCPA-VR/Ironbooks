@@ -157,6 +157,7 @@ import {
 } from './expenseReports';
 import { setReorderPoint } from './inventory';
 import { deactivateAccount, getAccount, updateAccount } from './accounts';
+import { undoReclassifyBatchInTx } from './accountant/reclassify';
 import { qbAccountTypeOf } from '@/lib/accountTypes';
 import { formatCurrency, Money } from '@/lib/money';
 import { discountPercentOf } from '@/lib/invoiceLineMath';
@@ -1839,6 +1840,31 @@ export async function performUndo(ctx: ServiceContext, token: string): Promise<U
       'CONFLICT',
       'Too late to undo: Undo is available for 30 seconds after a change. Open the record to change it back by hand.',
     );
+  }
+  if (tok.entityType === 'reclassify_batch' && tok.entityId) {
+    const batchId = tok.entityId;
+    assertRoutePermission(ctx, '/api/accountant/reclassify/undo', 'POST');
+    await assertAccountantCopyAllowsPath(ctx.db, ctx.companyId, '/api/accountant/reclassify/undo');
+    const outcome = await inTransaction(ctx, async (tx) => {
+      const [claimed] = await tx.db
+        .update(undoActions)
+        .set({ status: 'undone', undoneAt: new Date() })
+        .where(and(eq(undoActions.id, tok.id), eq(undoActions.status, 'armed')))
+        .returning();
+      if (!claimed) throw new ServiceError('CONFLICT', 'This change was already undone.');
+      const res = await undoReclassifyBatchInTx(tx, batchId);
+      const out: UndoOutcome = { message: res.message };
+      await tx.db.update(undoActions).set({ result: out as never }).where(eq(undoActions.id, tok.id));
+      await writeAudit(tx, {
+        action: 'update',
+        entityType: 'undo',
+        entityId: tok.id,
+        oldValues: { kind: 'update', entityType: 'reclassify_batch', entityId: batchId, label: tok.label },
+        newValues: { undone: true, ...out },
+      });
+      return out;
+    });
+    return { token: tok.id, entityType: 'reclassify_batch', entityId: batchId, kind: 'update', ...outcome };
   }
   const a = Object.values(ADAPTERS).find((x) => x.entity === tok.entityType);
   if (!a || !tok.entityId) throw new ServiceError('CONFLICT', 'This change can’t be undone.');

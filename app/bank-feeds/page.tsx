@@ -9,10 +9,12 @@
  * Review bank transactions, where suggested accounts (rules, your history, the learned model and
  * optional local AI) are confirmed before anything posts.
  */
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { BookOpen, FileUp, ListChecks, Rss, Table2 } from 'lucide-react';
-import { Card, PageHeader } from '@/components/ui';
+import { Badge, Card, PageHeader } from '@/components/ui';
 import { Help } from '@/components/Help';
+import { api } from '@/lib/client';
 
 const PATHS = [
   {
@@ -46,6 +48,36 @@ const PATHS = [
 ];
 
 export default function BankFeedsPage() {
+  const [unreviewedCount, setUnreviewedCount] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const accounts = await api.get<Array<{ id: string }>>('/api/bank-accounts');
+        if (!live || !Array.isArray(accounts) || accounts.length === 0) return;
+        const counts = await Promise.all(
+          accounts.map(async (ba) => {
+            try {
+              const rows = await api.get<unknown[]>(
+                `/api/bank-transactions?bankAccountId=${encodeURIComponent(ba.id)}&filter=unreviewed`,
+              );
+              return Array.isArray(rows) ? rows.length : 0;
+            } catch {
+              return 0;
+            }
+          }),
+        );
+        if (live) setUnreviewedCount(counts.reduce((sum, n) => sum + n, 0));
+      } catch {
+        // Best-effort: omit badge if accounts/counts fail to load.
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, []);
+
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <PageHeader title="Bank Feeds / Import" icon={Rss} />
@@ -59,9 +91,14 @@ export default function BankFeedsPage() {
           const Icon = p.icon;
           return (
             <Card key={p.href} className="p-6 flex flex-col">
-              <div className="flex items-center gap-3 mb-2">
+              <div className="flex flex-wrap items-center gap-2 mb-2">
                 <Icon className="h-5 w-5 text-electric" />
                 <h2 className="text-lg font-bold text-navy">{p.title}</h2>
+                {p.href === '/bank-review' && unreviewedCount > 0 && (
+                  <Badge tone="warning" className="ml-auto">
+                    {unreviewedCount} {unreviewedCount === 1 ? 'transaction' : 'transactions'} waiting for review
+                  </Badge>
+                )}
               </div>
               <p className="text-sm text-navy/70 flex-1">{p.body}</p>
               <div className="mt-4">

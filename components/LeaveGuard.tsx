@@ -28,10 +28,12 @@ import * as React from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ConfirmDialog, formWasChanged, trackFormChanges } from '@/components/ui';
 import {
+  FILTER_IGNORE_SELECTOR,
   NAVIGATE_REQUEST_EVENT,
   PAGE_REFRESH_EVENT,
   REFRESH_REQUEST_EVENT,
   type NavigateRequest,
+  isFilterField,
   isFormField,
   isReloadKey,
   leaveRisk,
@@ -77,11 +79,19 @@ const onPage = (el: Element | null) => !!el?.closest?.('main, [role="dialog"]') 
 /** The forms on a page (not in a dialog) whose changes leaving would lose. */
 export const PAGE_FORMS = 'main form, main [data-shortcut-scope], main [data-register-entry]';
 
-/** After a save: the page's forms count as unchanged again (the next edit notes them afresh). */
+/** After a save: the page's forms and loose fields count as unchanged again. */
 export function resetPageFormChanges(root: ParentNode = document) {
   root.querySelectorAll<HTMLElement>(PAGE_FORMS).forEach((f) => {
     if (!f.closest('[role="dialog"]') && formWasChanged(f)) trackFormChanges(f).reset();
   });
+  for (const ref of looseFields) {
+    const el = ref.deref();
+    if (!el || !el.isConnected) {
+      looseFields.delete(ref);
+      continue;
+    }
+    looseFieldStart.set(el, fieldState(el));
+  }
 }
 
 /** Loose page fields (outside any tracked form) and how they were when the cursor first came in. */
@@ -92,23 +102,39 @@ const fieldState = (el: Element) => {
   return f.type === 'checkbox' || f.type === 'radio' ? String(f.checked) : String(f.value ?? '');
 };
 function noteLooseField(el: Element) {
-  if (looseFieldStart.has(el) || (el as HTMLInputElement).type === 'search') return;
+  if (looseFieldStart.has(el) || (el as HTMLInputElement).type === 'search' || isFilterField(el)) return;
   looseFieldStart.set(el, fieldState(el));
   looseFields.add(new WeakRef(el));
 }
 
+function isLooseFieldDirty(el: Element): boolean {
+  if (isFilterField(el)) return false;
+  const form = el.closest(PAGE_FORMS) as HTMLElement | null;
+  if (form && !form.closest('[role="dialog"]')) {
+    if (form.matches(FILTER_IGNORE_SELECTOR) || form.closest(FILTER_IGNORE_SELECTOR)) return false;
+    return formWasChanged(form);
+  }
+  return looseFieldStart.has(el) && looseFieldStart.get(el) !== fieldState(el);
+}
+
 /**
- * Closing the window would lose a change (Alt+F4 / File > Exit): judged from changes, not from
- * where the cursor is — an unchanged form closes without a question, as Esc closes it.
+ * Closing or leaving the window would lose a change: judged from actual edits, not from mere
+ * focus — unchanged forms and read-only filter bars close/navigate without prompting.
  */
 export function closeRisk(root: ParentNode = document): boolean {
   if (root.querySelector(`[${UNSAVED_WORK_ATTR}]`)) return true;
   const dialogs = Array.from(root.querySelectorAll<HTMLElement>('[role="dialog"][data-modal]'));
-  if (dialogs.some((d) => formWasChanged(d))) return true;
+  if (
+    dialogs.some(
+      (d) => !d.closest(FILTER_IGNORE_SELECTOR) && !d.querySelector('[data-no-leave-guard]') && formWasChanged(d),
+    )
+  ) {
+    return true;
+  }
   if (pageFormChanged(root)) return true;
   for (const ref of looseFields) {
     const el = ref.deref();
-    if (!el || !el.isConnected) {
+    if (!el || !el.isConnected || isFilterField(el)) {
       looseFields.delete(ref);
       continue;
     }
@@ -117,10 +143,14 @@ export function closeRisk(root: ParentNode = document): boolean {
   return false;
 }
 
-/** A form on the page has been changed. */
+/** A non-filter form on the page has been changed. */
 export function pageFormChanged(root: ParentNode = document): boolean {
   return Array.from(root.querySelectorAll<HTMLElement>(PAGE_FORMS)).some(
-    (f) => !f.closest('[role="dialog"]') && formWasChanged(f),
+    (f) =>
+      !f.closest('[role="dialog"]') &&
+      !f.matches(FILTER_IGNORE_SELECTOR) &&
+      !f.closest(FILTER_IGNORE_SELECTOR) &&
+      formWasChanged(f),
   );
 }
 
@@ -135,17 +165,37 @@ export default function LeaveGuard() {
 
   React.useEffect(() => {
     remembered.current = null;
+    for (const ref of looseFields) {
+      const el = ref.deref();
+      if (!el || !el.isConnected) looseFields.delete(ref);
+    }
   }, [pathname]);
 
   React.useEffect(() => {
-    function onFocusIn(e: FocusEvent) {
-      const el = e.target as Element | null;
+    function trackElement(el: Element | null) {
       if (!el || !onPage(el)) return; // the command bar, the menus: keep what was there
+      if (isFilterField(el)) {
+        remembered.current = null;
+        return;
+      }
       remembered.current = isFormField(el) ? el : null;
       // Start noticing changes to the page form this field belongs to.
       const form = isFormField(el) ? (el.closest(PAGE_FORMS) as HTMLElement | null) : null;
-      if (form && !form.closest('[role="dialog"]')) trackFormChanges(form);
-      else if (isFormField(el) && !el.closest('[role="dialog"]')) noteLooseField(el);
+      if (form && !form.closest('[role="dialog"]') && !form.matches(FILTER_IGNORE_SELECTOR) && !form.closest(FILTER_IGNORE_SELECTOR)) {
+        trackFormChanges(form);
+      } else if (isFormField(el) && !el.closest('[role="dialog"]')) {
+        noteLooseField(el);
+      }
+    }
+    function onFocusIn(e: FocusEvent) {
+      trackElement(e.target as Element | null);
+    }
+    function onPointerDown(e: PointerEvent) {
+      const target = e.target as Element | null;
+      if (!target || !onPage(target)) return;
+      // Record checkbox / radio / select baselines BEFORE a mouse click toggles them.
+      const field = target.closest('input, select, textarea') ?? (target.closest('label') as HTMLLabelElement | null)?.control ?? null;
+      if (field && isFormField(field)) trackElement(field);
     }
     function onFocusOut(e: FocusEvent) {
       // Clicking the page's background leaves no field active (the window losing focus to a
@@ -157,14 +207,24 @@ export default function LeaveGuard() {
       }
     }
     document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('focusout', onFocusOut, true);
     return () => {
       document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('focusout', onFocusOut, true);
     };
   }, []);
 
-  const atRisk = React.useCallback(() => leaveRisk(document.activeElement, remembered.current) || pageFormChanged(), []);
+  const atRisk = React.useCallback(
+    () =>
+      closeRisk() ||
+      leaveRisk(document.activeElement, remembered.current, document, {
+        isDialogDirty: (d) => formWasChanged(d),
+        isFieldDirty: isLooseFieldDirty,
+      }),
+    [],
+  );
 
   React.useEffect(() => {
     const closing = () => closeRisk();

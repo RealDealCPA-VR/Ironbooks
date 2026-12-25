@@ -50,10 +50,15 @@ export function filterShortcutRows(rows: QbShortcut[], q: string): QbShortcut[] 
   });
 }
 
-function Keys({ keys }: { keys: string }) {
+function formatKeysForPlatform(keys: string, isMac: boolean): string {
+  if (!isMac) return keys;
+  return keys.replace(/\bCtrl\+/g, '⌘');
+}
+
+function Keys({ keys, isMac = false }: { keys: string; isMac?: boolean }) {
   return (
     <kbd className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-navy shadow-[0_1px_0_rgb(var(--slate-200))] whitespace-nowrap">
-      {keys}
+      {formatKeysForPlatform(keys, isMac)}
     </kbd>
   );
 }
@@ -63,12 +68,18 @@ export default function ShortcutsHelp() {
   const [tab, setTab] = React.useState<HelpTab | null>(null);
   const [query, setQuery] = React.useState('');
   const [desktop, setDesktop] = React.useState(false);
+  const [isMac, setIsMac] = React.useState(false);
   // The help asked for by openHelpWindow's `page`, for this opening only; otherwise the address's.
   const [helpPath, setHelpPath] = React.useState<string | null>(null);
   const page = pageHelpFor(helpPath ?? pathname);
   const tabIds = { page: React.useId(), shortcuts: React.useId() };
 
-  React.useEffect(() => setDesktop(isDesktop()), []);
+  React.useEffect(() => {
+    setDesktop(isDesktop());
+    if (typeof navigator !== 'undefined') {
+      setIsMac(/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent));
+    }
+  }, []);
 
   React.useEffect(() => {
     function onOpen(e: Event) {
@@ -129,7 +140,8 @@ export default function ShortcutsHelp() {
   }
 
   return (
-    <Modal open={tab !== null} onClose={() => setTab(null)} title="Help" size="lg">
+    <Modal open={tab !== null} onClose={() => setTab(null)} title="Help" size="lg" confirmChanges={false}>
+      <div data-no-leave-guard="">
       <div role="tablist" aria-label="Help" className="mb-4 flex gap-1 border-b border-slate-200">
         {tabs.map((t) => (
           <button
@@ -201,7 +213,7 @@ export default function ShortcutsHelp() {
                     <div key={`${s.keys}-${s.ironbooks}`} className="flex items-start justify-between gap-3 py-1.5" data-shortcut-row={s.keys}>
                       <dd className="text-sm text-navy/70">{s.ironbooks}</dd>
                       <dt className="shrink-0">
-                        <Keys keys={s.keys} />
+                        <Keys keys={s.keys} isMac={isMac} />
                       </dt>
                     </div>
                   ))}
@@ -218,7 +230,7 @@ export default function ShortcutsHelp() {
                 {different.map((s) => (
                   <div key={`${s.keys}-${s.qb}`} className="py-1.5" data-shortcut-na={s.keys}>
                     <dt className="flex items-center gap-2">
-                      <Keys keys={s.keys} />
+                      <Keys keys={s.keys} isMac={isMac} />
                       <span className="text-navy/60">QuickBooks: {s.qb}</span>
                     </dt>
                     <dd className="mt-0.5 text-navy/70">{s.ironbooks}</dd>
@@ -233,6 +245,7 @@ export default function ShortcutsHelp() {
           </p>
         </div>
       )}
+      </div>
     </Modal>
   );
 }

@@ -28,7 +28,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { CornerDownRight, ExternalLink, History } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { CornerDownRight, ExternalLink, History, Lock } from 'lucide-react';
 import { Badge, Button, Modal, Table, Th, Td, Tr, toast, toastError } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
@@ -82,11 +83,16 @@ const PAGE_ROUTES: Record<string, { href: string; label: string }> = {
  * editable source document form (preserving the record UUID). When `entryId` is given
  * and the prefix requires a postedEntryId lookup (such as `customer:` received payments,
  * `vendor:` bill payments, or `manual` journal entries), routes through `/reports/open`.
+ *
+ * When `opts.directOnly` is true (used by Account Register double-click), only entries that
+ * open a real editable document form return a link — generic list pages and system/adjustment
+ * entries return null so the caller opens `EntryDetailModal` in-place.
  */
 export function sourceRefLink(
   sourceRef: string | null | undefined,
   entryId?: string | null,
   back?: string | null,
+  opts?: { directOnly?: boolean },
 ): { href: string; label: string } | null {
   if (!sourceRef || sourceRef === 'manual') {
     if (entryId && UUID_RE.test(entryId)) {
@@ -98,6 +104,7 @@ export function sourceRefLink(
   const id = rawId && UUID_RE.test(rawId) ? rawId : null;
   const direct = DIRECT_ROUTES[prefix];
   if (direct) {
+    if (!id && opts?.directOnly) return null;
     return {
       href: withBackHref(id ? `${direct.path}?${direct.param}=${id}` : direct.path, back),
       label: direct.label,
@@ -111,6 +118,7 @@ export function sourceRefLink(
       label: prefix === 'customer' ? 'Payment Received' : 'Bill Payment',
     };
   }
+  if (opts?.directOnly) return null;
   const page = PAGE_ROUTES[prefix];
   if (page) return { href: withBackHref(page.href, back), label: page.label };
   if (entryId && UUID_RE.test(entryId)) {
@@ -135,6 +143,16 @@ interface EntryLine {
   className: string | null;
   /** QB "Name" column: customer / vendor / employee / other (null when blank). */
   entityType?: string | null;
+  entityName?: string | null;
+}
+
+interface EntryReconciled {
+  isReconciled: true;
+  reconciliationId: string;
+  statementDate: string;
+  glAccountName?: string;
+  reconciledAmount?: string;
+  reconciledLines?: Array<{ lineId: string; accountId: string; accountName: string }>;
 }
 
 interface EntryDetail {
@@ -147,6 +165,7 @@ interface EntryDetail {
   sourceRef: string | null;
   createdAt: string;
   voidedAt: string | null;
+  reconciled?: EntryReconciled | null;
   lines: EntryLine[];
 }
 
@@ -199,10 +218,22 @@ export interface EntryDetailModalProps {
   focus?: 'journal' | 'history';
   /** Return URL carried onto "Open <source>" links (e.g. the register the user came from). */
   back?: string | null;
+  /** Optional callback invoked when the user mutates the entry in-place (e.g. Unapply). */
+  onMutated?: () => void;
 }
 
 /** One row in the History tree: indented label link + date + amount. */
-function HistoryRow({ node, depth }: { node: LinkedTransaction; depth: number }) {
+function HistoryRow({
+  node,
+  depth,
+  back,
+  onNavigate,
+}: {
+  node: LinkedTransaction;
+  depth: number;
+  back?: string | null;
+  onNavigate: () => void;
+}) {
   return (
     <>
       <div
@@ -211,7 +242,8 @@ function HistoryRow({ node, depth }: { node: LinkedTransaction; depth: number })
       >
         {depth > 0 && <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-navy/30" />}
         <Link
-          href={node.route}
+          href={withBackHref(node.route, back)}
+          onClick={onNavigate}
           className="text-electric font-medium hover:underline truncate"
           title={node.label}
         >
@@ -221,13 +253,20 @@ function HistoryRow({ node, depth }: { node: LinkedTransaction; depth: number })
         <span className="ml-auto tabular-nums text-navy/70">{formatCurrency(node.amount)}</span>
       </div>
       {(node.children ?? []).map((c) => (
-        <HistoryRow key={`${c.kind}:${c.id}`} node={c} depth={depth + 1} />
+        <HistoryRow key={`${c.kind}:${c.id}`} node={c} depth={depth + 1} back={back} onNavigate={onNavigate} />
       ))}
     </>
   );
 }
 
-export default function EntryDetailModal({ entryId, onClose, focus = 'journal', back }: EntryDetailModalProps) {
+export default function EntryDetailModal({
+  entryId,
+  onClose,
+  focus = 'journal',
+  back,
+  onMutated,
+}: EntryDetailModalProps) {
+  const router = useRouter();
   const [entry, setEntry] = useState<EntryDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -276,6 +315,7 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
       await api.post(APPLICATION_ROUTES[a.side], { action: 'unapply', applicationId: a.id });
       toast(`${formatCurrency(a.amount)} unapplied from ${a.label}.`, 'success');
       setApplications(await loadApplications(entry));
+      onMutated?.();
     } catch (err) {
       toastError(err, 'Could not unapply it.');
     } finally {
@@ -342,12 +382,30 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
   const totalDebit = (entry?.lines ?? []).reduce((acc, l) => acc + Number(l.debit ?? 0), 0);
   const totalCredit = (entry?.lines ?? []).reduce((acc, l) => acc + Number(l.credit ?? 0), 0);
   const source = sourceRefLink(entry?.sourceRef, entry?.id, back);
+  const reconciledLineIds = new Set((entry?.reconciled?.reconciledLines ?? []).map((r) => r.lineId));
+  const showNameColumn = (entry?.lines ?? []).some((l) => Boolean(l.entityName || l.entityType));
+
+  // Quick keyboard open: pressing Enter inside the read-only detail modal jumps to the source form.
+  useEffect(() => {
+    if (!entryId || !source) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'Enter' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && ['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName)) return;
+      e.preventDefault();
+      onClose();
+      router.push(source!.href);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [entryId, source, onClose, router]);
 
   return (
     <Modal
       open={!!entryId}
       onClose={onClose}
       size="lg"
+      confirmChanges={false}
       showReturnLink={false}
       title={entry ? `Journal Entry #${entry.entryNumber}` : 'Journal Entry'}
       footer={
@@ -355,7 +413,7 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
           <div>
             {source && (
               <Link href={source.href} onClick={onClose}>
-                <Button variant="secondary">
+                <Button variant="secondary" title={`Open ${source.label} (Enter)`}>
                   <ExternalLink className="h-3.5 w-3.5" />
                   Open {source.label}
                 </Button>
@@ -384,10 +442,16 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
             </div>
             <div>
               <div className="text-xs font-semibold text-navy/50 uppercase tracking-wide">Status</div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge tone={statusTone(entry.status)}>
                   {entry.status === 'void' ? 'Voided' : entry.status.charAt(0).toUpperCase() + entry.status.slice(1)}
                 </Badge>
+                {entry.reconciled?.isReconciled && (
+                  <Badge tone="warning" className="inline-flex items-center gap-1">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    Reconciled {formatDate(entry.reconciled.statementDate)}
+                  </Badge>
+                )}
                 {entry.voidedAt && (
                   <span className="text-xs text-navy/40">on {formatDate(entry.voidedAt)}</span>
                 )}
@@ -402,6 +466,7 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
               {source ? (
                 <Link
                   href={source.href}
+                  onClick={onClose}
                   className="inline-flex items-center gap-1 text-electric font-medium hover:underline"
                 >
                   {source.label}
@@ -424,6 +489,7 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
             <thead>
               <tr>
                 <Th>Account</Th>
+                {showNameColumn && <Th>Name</Th>}
                 <Th>Memo</Th>
                 <Th>Class</Th>
                 <Th numeric>Debit</Th>
@@ -436,7 +502,18 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
                   <Td className="text-sm">
                     <span className="font-mono text-xs text-navy/50 mr-1.5">{l.accountCode}</span>
                     {l.accountName}
+                    {reconciledLineIds.has(l.id) && (
+                      <span
+                        className="ml-1.5 inline-flex items-center text-[11px] font-semibold text-amber-700"
+                        title="Cleared in a completed bank reconciliation"
+                      >
+                        ✔
+                      </span>
+                    )}
                   </Td>
+                  {showNameColumn && (
+                    <Td className="text-sm text-navy/70">{l.entityName ?? l.entityType ?? ''}</Td>
+                  )}
                   <Td className="text-sm text-navy/60">{l.memo ?? ''}</Td>
                   <Td className="text-sm text-navy/60">{l.className ?? ''}</Td>
                   <Td numeric className="text-sm">
@@ -450,7 +527,7 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
             </tbody>
             <tfoot>
               <tr className="border-t-2 border-navy/20">
-                <td className="py-2 px-4 font-bold text-navy text-sm" colSpan={3}>
+                <td className="py-2 px-4 font-bold text-navy text-sm" colSpan={showNameColumn ? 4 : 3}>
                   Totals
                 </td>
                 <td className="py-2 px-4 text-right tabular-nums font-bold text-navy text-sm">
@@ -518,7 +595,7 @@ export default function EntryDetailModal({ entryId, onClose, focus = 'journal', 
             )}
             {history && !historyLoading && !historyError && (
               <div className="rounded-lg border border-navy/10 px-3 py-1">
-                <HistoryRow node={history} depth={0} />
+                <HistoryRow node={history} depth={0} back={back} onNavigate={onClose} />
                 {(history.children ?? []).length === 0 && (
                   <div className="py-1.5 text-sm text-navy/40">
                     No linked transactions.

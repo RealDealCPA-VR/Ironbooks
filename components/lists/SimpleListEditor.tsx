@@ -15,6 +15,7 @@ import {
   Input,
   Label,
   Modal,
+  SearchInput,
   Select,
   Spinner,
   Table,
@@ -24,6 +25,7 @@ import {
   toast,
   toastError,
 } from '@/components/ui';
+import LoadFailed from '@/components/LoadFailed';
 import { api } from '@/lib/client';
 import type { FieldSpec, ListSpec } from '@/lib/lists/listSpecs';
 
@@ -126,7 +128,9 @@ function FieldInput({
 export function SimpleListEditor({ spec }: { spec: ListSpec }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showInactive, setShowInactive] = useState(false);
+  const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Entry | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<Record<string, unknown>>(() => emptyForm(spec));
@@ -136,10 +140,12 @@ export function SimpleListEditor({ spec }: { spec: ListSpec }) {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await api.get<Record<string, Entry[]>>(`${spec.endpoint}${spec.supportsInactiveQuery ? `?includeInactive=true` : ''}`);
       setEntries((data[spec.responseKey] ?? []) as Entry[]);
     } catch (err) {
+      setLoadError(err instanceof Error ? err.message : `Could not load ${spec.label}.`);
       toastError(err, `Could not load ${spec.label}.`);
     } finally {
       setLoading(false);
@@ -149,10 +155,19 @@ export function SimpleListEditor({ spec }: { spec: ListSpec }) {
   useEffect(() => {
     setEntries([]);
     setShowInactive(false);
+    setSearch('');
     void load();
   }, [load]);
 
-  const visible = useMemo(() => entries.filter((e) => showInactive || e.isActive), [entries, showInactive]);
+  const activeFiltered = useMemo(() => entries.filter((e) => showInactive || e.isActive), [entries, showInactive]);
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return activeFiltered;
+    return activeFiltered.filter((e) =>
+      spec.columns.some((c) => String(e[c.key] ?? '').toLowerCase().includes(q)) ||
+      String(e[spec.nameField] ?? '').toLowerCase().includes(q),
+    );
+  }, [activeFiltered, search, spec]);
   const parentOptions = useMemo(
     () => entries.filter((e) => e.isActive && e.id !== editing?.id).map((e) => ({ value: e.id, label: String(e[spec.nameField]) })),
     [entries, editing, spec.nameField],
@@ -233,12 +248,37 @@ export function SimpleListEditor({ spec }: { spec: ListSpec }) {
         </div>
       </div>
 
+      {!loading && !loadError && entries.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            aria-label={`Search ${spec.label}`}
+            placeholder={`Search ${spec.label.toLowerCase()}…`}
+            value={search}
+            onChange={setSearch}
+          />
+          {search && (
+            <span className="text-xs text-navy/50">
+              Showing {visible.length} of {activeFiltered.length}
+            </span>
+          )}
+        </div>
+      )}
+
       {loading ? (
         <div className="flex items-center gap-2 py-8 text-sm text-navy/50">
           <Spinner className="h-4 w-4" /> Loading…
         </div>
-      ) : visible.length === 0 ? (
+      ) : loadError ? (
+        <LoadFailed message={loadError} onRetry={() => void load()} />
+      ) : activeFiltered.length === 0 ? (
         <EmptyState title={`No ${spec.label.toLowerCase()} yet`} message={spec.emptyHint} action={<Button onClick={openAdd}>Add the first one</Button>} />
+      ) : visible.length === 0 ? (
+        <div className="py-10 text-center text-sm text-navy/50">
+          No {spec.label.toLowerCase()} match &ldquo;{search}&rdquo;.{' '}
+          <button type="button" className="font-semibold text-electric hover:underline" onClick={() => setSearch('')}>
+            Clear search
+          </button>
+        </div>
       ) : (
         <Table>
           <thead>
@@ -283,13 +323,20 @@ export function SimpleListEditor({ spec }: { spec: ListSpec }) {
             <Button variant="secondary" onClick={() => setFormOpen(false)}>
               Cancel
             </Button>
-            <Button loading={saving} onClick={save}>
+            <Button type="submit" form="simple-list-modal-form" loading={saving}>
               Save
             </Button>
           </>
         }
       >
-        <div className="flex flex-col gap-4">
+        <form
+          id="simple-list-modal-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+          className="flex flex-col gap-4"
+        >
           {spec.fields
             .filter((f) => !f.showIf || f.showIf(form))
             .map((f) => (
@@ -302,7 +349,8 @@ export function SimpleListEditor({ spec }: { spec: ListSpec }) {
               />
             ))}
           {spec.preview && <p className="rounded-lg bg-electric/5 px-3 py-2 text-sm text-navy/70">{spec.preview(form)}</p>}
-        </div>
+          <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true" />
+        </form>
       </Modal>
 
       <ConfirmDialog

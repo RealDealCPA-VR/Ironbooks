@@ -29,6 +29,10 @@ const RESULT_AREA: Record<string, AccessRef> = {
   Employee: 'payroll.employees',
   'Journal Entry': 'accounting.journal_entries',
   Expense: 'banking.write_checks',
+  Deposit: 'banking.deposits',
+  Transfer: 'accounting.transfers',
+  'Bill Payment': 'vendors.pay_bills',
+  'Vendor Credit': 'vendors.vendor_credits',
   // Numbered sales / purchase forms found by their typed number (results.ts DOC_KIND_LABEL).
   // Without these every one of them was dropped, for everyone.
   Estimate: 'customers.estimates',
@@ -43,7 +47,7 @@ export async function GET(req: NextRequest) {
   if (q.length < 1) return NextResponse.json({ results: [] });
   try {
     const ctx = await getServerContext();
-    const hits = await runGlobalSearch(ctx.db, ctx.companyId, q);
+    const hits = await runGlobalSearch(ctx.db, ctx.companyId, q, ctx);
     // Only show hits from areas the caller's roles can view.
     const results = buildResults(hits).filter((r) => {
       const area = RESULT_AREA[r.type];

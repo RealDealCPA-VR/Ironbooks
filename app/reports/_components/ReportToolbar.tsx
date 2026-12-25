@@ -36,12 +36,14 @@ import {
   FileText,
   Mail,
   Printer,
+  RotateCcw,
   Settings2,
 } from 'lucide-react';
 import { Button, Input, Label, Modal, Select, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { useMe } from '@/lib/usePermissions';
 import { downloadCsv, type CsvCell } from './shared';
+import { RESET_COLUMN_WIDTHS_EVENT } from './ReportColumnSizer';
 import { exportNotes, withNoteRows } from '@/lib/reports/exportNotes';
 import { mayCopyReportInBrowser, mayExportReport } from '@/lib/reports/exportRight';
 
@@ -99,10 +101,13 @@ export default function ReportToolbar({
   basisNav,
   columnPicker,
   onToggleColumn,
+  onShowAllColumns,
   className,
   reportKey,
+  csvLabel = 'CSV',
   header,
   onHeaderChange,
+  suppressHeaderBanner,
 }: {
   /** Null while the report is still loading — buttons disable themselves. */
   table: ExportTable | null;
@@ -111,24 +116,30 @@ export default function ReportToolbar({
   basis?: { value: 'accrual' | 'cash'; onChange: (value: 'accrual' | 'cash') => void };
   /**
    * Serializable variant of `basis` for server-rendered pages: navigates to the
-   * accrual/cash sibling report instead of invoking a callback.
+   * accrual/cash sibling report instead of invoking a callback, preserving active URL params.
    */
   basisNav?: { value: 'accrual' | 'cash'; accrualHref: string; cashHref: string };
   /** Column show/hide picker entries (controlled by the page). */
   columnPicker?: ColumnToggle[];
   onToggleColumn?: (key: string) => void;
+  /** Restore all hidden columns in one click. */
+  onShowAllColumns?: () => void;
   className?: string;
   /**
    * The report's key in lib/reports/catalog.ts, when the page knows it: Excel, PDF and Email then
    * need the Print right of that report. Without it, the page's path decides.
    */
   reportKey?: string;
+  /** Optional label for the CSV export button (defaults to "CSV"). */
+  csvLabel?: string;
   /**
    * The custom header, when the page keeps it (the standard report viewer memorizes it with the
    * report). Without these two the toolbar keeps it for this run only.
    */
   header?: ReportHeader;
   onHeaderChange?: (header: ReportHeader) => void;
+  /** When the host page already renders customTitle/customSubtitle inside PageHeader (avoids double title on screen/print). */
+  suppressHeaderBanner?: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -142,6 +153,42 @@ export default function ReportToolbar({
     if (header && onHeaderChange) onHeaderChange(next);
     else setOwnHeader(next);
   };
+
+  // Escape closes whichever inline toolbar popover (Columns / Customize) is open before WindowList sees it.
+  useEffect(() => {
+    if (!showColumns && !showCustomize) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setShowColumns(false);
+      setShowCustomize(false);
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [showColumns, showCustomize]);
+
+  /** Preserve active query parameters (dates, filters, classId…) when switching via basisNav. */
+  const navigateBasis = (targetHref: string) => {
+    if (typeof window === 'undefined') {
+      router.push(targetHref);
+      return;
+    }
+    try {
+      const current = new URLSearchParams(window.location.search);
+      current.delete('basis');
+      const target = new URL(targetHref, 'http://ironbooks.local');
+      for (const [k, v] of current.entries()) {
+        if (!target.searchParams.has(k)) target.searchParams.set(k, v);
+      }
+      router.push(`${target.pathname}${target.search}${target.hash}`);
+    } catch {
+      router.push(targetHref);
+    }
+  };
+
+  const hiddenCount = columnPicker ? columnPicker.filter((c) => !c.visible).length : 0;
+  const hasCustomHeader = Boolean(customTitle.trim() || customSubtitle.trim());
 
   const off = disabled || !table;
   const effTitle = (t: ExportTable) => customTitle.trim() || t.title;
@@ -224,8 +271,8 @@ export default function ReportToolbar({
 
   return (
     <>
-      {/* Custom header is NOT print-hidden — it shows on screen and on paper. */}
-      {(customTitle.trim() || customSubtitle.trim()) && (
+      {/* Custom header is NOT print-hidden — it shows on screen and on paper (unless the host page already renders it in PageHeader). */}
+      {!suppressHeaderBanner && (customTitle.trim() || customSubtitle.trim()) && (
         <div className="mb-3">
           {customTitle.trim() && (
             <div className="text-lg font-bold text-navy">{customTitle.trim()}</div>
@@ -236,7 +283,7 @@ export default function ReportToolbar({
         </div>
       )}
 
-      <div className={`print-hidden mb-4 ${className ?? ''}`}>
+      <div className={`print-hidden mb-4 ${className ?? ''}`} data-filter-form="">
         <div className="flex items-center gap-2 flex-wrap">
           {basisNav && (
             <div className="flex rounded-lg border border-slate-200 overflow-hidden mr-1" role="group" aria-label="Report basis">
@@ -246,7 +293,7 @@ export default function ReportToolbar({
                   type="button"
                   onClick={() =>
                     b !== basisNav.value &&
-                    router.push(b === 'accrual' ? basisNav.accrualHref : basisNav.cashHref)
+                    navigateBasis(b === 'accrual' ? basisNav.accrualHref : basisNav.cashHref)
                   }
                   className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
                     basisNav.value === b
@@ -280,7 +327,7 @@ export default function ReportToolbar({
 
           <Button variant="secondary" size="sm" disabled={copyOff} title={lockedTitle(mayCopy)} onClick={exportCsv}>
             <FileDown className="h-4 w-4" />
-            CSV
+            {csvLabel}
           </Button>
           <Button
             variant="secondary"
@@ -322,6 +369,7 @@ export default function ReportToolbar({
             <Button
               variant="secondary"
               size="sm"
+              aria-expanded={showColumns}
               onClick={() => {
                 setShowColumns((v) => !v);
                 setShowCustomize(false);
@@ -329,11 +377,17 @@ export default function ReportToolbar({
             >
               <Columns3 className="h-4 w-4" />
               Columns
+              {hiddenCount > 0 && (
+                <span className="ml-0.5 rounded-full bg-electric/15 px-1.5 py-0.2 text-[11px] font-semibold text-electric tabular-nums">
+                  {hiddenCount} hidden
+                </span>
+              )}
             </Button>
           )}
           <Button
             variant="secondary"
             size="sm"
+            aria-expanded={showCustomize}
             onClick={() => {
               setShowCustomize((v) => !v);
               setShowColumns(false);
@@ -341,22 +395,46 @@ export default function ReportToolbar({
           >
             <Settings2 className="h-4 w-4" />
             Customize
+            {hasCustomHeader && (
+              <span aria-hidden="true" className="ml-0.5 inline-block h-2 w-2 rounded-full bg-electric" />
+            )}
           </Button>
         </div>
 
         {showColumns && columnPicker && (
-          <div className="mt-2 rounded-xl border border-slate-200 bg-white p-3 flex flex-wrap gap-x-5 gap-y-2 max-w-2xl shadow-sm">
-            {columnPicker.map((col) => (
-              <label key={col.key} className="flex items-center gap-1.5 text-sm text-navy cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={col.visible}
-                  onChange={() => onToggleColumn?.(col.key)}
-                  className="accent-electric"
-                />
-                {col.label}
-              </label>
-            ))}
+          <div className="mt-2 rounded-xl border border-slate-200 bg-white p-3 max-w-2xl shadow-sm space-y-2.5">
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              {columnPicker.map((col) => (
+                <label key={col.key} className="flex items-center gap-1.5 text-sm text-navy cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={col.visible}
+                    onChange={() => onToggleColumn?.(col.key)}
+                    className="accent-electric"
+                  />
+                  {col.label}
+                </label>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-2 text-xs">
+              {hiddenCount > 0 && onShowAllColumns && (
+                <button type="button" onClick={onShowAllColumns} className="font-medium text-electric hover:underline">
+                  Show all columns
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(new Event(RESET_COLUMN_WIDTHS_EVENT));
+                  toast('Column widths reset to automatic.', 'info');
+                }}
+                className="inline-flex items-center gap-1 font-medium text-navy/65 hover:text-electric"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Reset column widths
+              </button>
+              <span className="text-navy/40 ml-auto">Tip: drag a column edge to resize, or double-click it to reset.</span>
+            </div>
           </div>
         )}
 

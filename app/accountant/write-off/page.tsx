@@ -1,12 +1,14 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FileX } from 'lucide-react';
 import {
-  Badge, Button, Card, ConfirmDialog, EmptyState, Input, Label, PageHeader, Select, Table, Td, Th, Tr, toast, toastError,
+  Badge, Button, Card, ConfirmDialog, EmptyState, Input, Label, PageHeader, Table, Td, Th, Tr, toast, toastError,
 } from '@/components/ui';
+import { AccountSelect } from '@/components/AccountSelect';
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
+import { useRangeSelection } from '@/lib/useRangeSelection';
 import { type AccountOpt, BackToCenter, accountLabel, money, today, useList } from '../_shared';
 
 interface Candidate {
@@ -23,12 +25,20 @@ interface Candidate {
 }
 
 export default function WriteOffPage() {
-  const accounts = useList<AccountOpt>('/api/accounts');
-  const expenseAccounts = accounts.filter((a) => a.type === 'expense' && a.isActive !== false);
+  const fetchedAccounts = useList<AccountOpt>('/api/accounts');
+  const [addedAccounts, setAddedAccounts] = useState<AccountOpt[]>([]);
+  const accounts = useMemo(() => [...fetchedAccounts, ...addedAccounts], [fetchedAccounts, addedAccounts]);
+  const expenseAccounts = useMemo(() => accounts.filter((a) => a.type === 'expense' && a.isActive !== false), [accounts]);
+  const expenseChoices = useMemo(
+    () => expenseAccounts.map((a) => ({ id: a.id, label: accountLabel(a), terms: [a.code, a.name].filter(Boolean) })),
+    [expenseAccounts],
+  );
   const [minDays, setMinDays] = useState('90');
   const [maxBalance, setMaxBalance] = useState('');
   const [rows, setRows] = useState<Candidate[] | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const orderedIds = useMemo(() => (rows ?? []).map((r) => r.invoiceId), [rows]);
+  const disabledIds = useMemo(() => new Set((rows ?? []).filter((r) => r.foreignCurrency).map((r) => r.invoiceId)), [rows]);
+  const selection = useRangeSelection(orderedIds, { disabledIds });
   const [date, setDate] = useState(today());
   const [badDebt, setBadDebt] = useState('');
   const [memo, setMemo] = useState('');
@@ -49,7 +59,7 @@ export default function WriteOffPage() {
       const qs = new URLSearchParams({ minDaysPastDue: minDays || '0', ...(maxBalance ? { maxBalance } : {}) });
       const res = await api.get<{ invoices: Candidate[] }>(`/api/accountant/write-off?${qs}`);
       setRows(res.invoices);
-      setSelected(new Set());
+      selection.clear();
     } catch (err) {
       toastError(err, 'Could not load open invoices.');
     } finally {
@@ -62,14 +72,14 @@ export default function WriteOffPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const chosen = (rows ?? []).filter((r) => selected.has(r.invoiceId));
+  const chosen = (rows ?? []).filter((r) => selection.has(r.invoiceId));
   const total = chosen.reduce((s, r) => s + Math.round(Number(r.balanceDue) * 100), 0) / 100;
 
   async function writeOff() {
     setSaving(true);
     try {
       const res = await api.post<{ total: string; results: unknown[] }>('/api/accountant/write-off', {
-        invoiceIds: [...selected],
+        invoiceIds: [...selection.selected],
         date,
         badDebtAccountId: badDebt,
         memo: memo || null,
@@ -92,7 +102,7 @@ export default function WriteOffPage() {
         When a customer will never pay, write the open balance <Help term="ar" /> off to a bad debt expense account. Each
         write-off is recorded as a credit memo applied to the invoice, so the customer balance, A/R and your reports all agree.
       </p>
-      <Card className="mb-6 p-4">
+      <Card className="mb-6 p-4" data-filter-form="">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <Label htmlFor="wo-days">At least this many days past due</Label>
@@ -112,6 +122,7 @@ export default function WriteOffPage() {
             <EmptyState icon={FileX} title="Nothing to write off" message="No open invoices match these filters." />
           ) : (
             <>
+              <p className="mb-2 text-xs text-navy/50">Tip: Shift+Click checkboxes to select a range of invoices.</p>
               <Table>
                 <thead>
                   <tr>
@@ -119,10 +130,8 @@ export default function WriteOffPage() {
                       <input
                         type="checkbox"
                         aria-label="Select all"
-                        checked={selected.size === rows.filter((r) => !r.foreignCurrency).length && selected.size > 0}
-                        onChange={(e) =>
-                          setSelected(e.target.checked ? new Set(rows.filter((r) => !r.foreignCurrency).map((r) => r.invoiceId)) : new Set())
-                        }
+                        checked={selection.allSelected}
+                        onChange={selection.toggleAll}
                       />
                     </Th>
                     <Th>Invoice</Th>
@@ -134,20 +143,15 @@ export default function WriteOffPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => (
+                  {rows.map((r, idx) => (
                     <Tr key={r.invoiceId}>
                       <Td>
                         <input
                           type="checkbox"
                           aria-label={`Select invoice ${r.number}`}
                           disabled={r.foreignCurrency}
-                          checked={selected.has(r.invoiceId)}
-                          onChange={() => {
-                            const n = new Set(selected);
-                            if (n.has(r.invoiceId)) n.delete(r.invoiceId);
-                            else n.add(r.invoiceId);
-                            setSelected(n);
-                          }}
+                          checked={selection.has(r.invoiceId)}
+                          onChange={(e) => selection.toggle(idx, r.invoiceId, (e.nativeEvent as MouseEvent).shiftKey)}
                         />
                       </Td>
                       <Td>
@@ -167,21 +171,26 @@ export default function WriteOffPage() {
                   <Label htmlFor="wo-date">Write-off date</Label>
                   <Input id="wo-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
                 </div>
-                <div className="min-w-[240px]">
+                <div className="min-w-[260px]">
                   <Label htmlFor="wo-acct">Bad debt account</Label>
-                  <Select id="wo-acct" value={badDebt} onChange={(e) => setBadDebt(e.target.value)}>
-                    <option value="">Choose an expense account…</option>
-                    {expenseAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>{accountLabel(a)}</option>
-                    ))}
-                  </Select>
+                  <AccountSelect
+                    id="wo-acct"
+                    aria-label="Bad debt account"
+                    placeholder="Search expense account…"
+                    value={badDebt}
+                    onChange={setBadDebt}
+                    choices={expenseChoices}
+                    accounts={accounts}
+                    newAccountType="expense"
+                    onAccountCreated={(a) => setAddedAccounts((prev) => [...prev, a as unknown as AccountOpt])}
+                  />
                 </div>
                 <div className="min-w-[240px]">
                   <Label htmlFor="wo-memo">Memo (optional)</Label>
                   <Input id="wo-memo" value={memo} onChange={(e) => setMemo(e.target.value)} />
                 </div>
-                <Button variant="danger" disabled={selected.size === 0 || !badDebt} onClick={() => setConfirm(true)}>
-                  Write off {selected.size > 0 ? money(total) : ''}
+                <Button variant="danger" disabled={selection.selected.size === 0 || !badDebt} onClick={() => setConfirm(true)}>
+                  Write off {selection.selected.size > 0 ? money(total) : ''}
                 </Button>
               </div>
             </>
@@ -192,7 +201,7 @@ export default function WriteOffPage() {
         open={confirm}
         tone="danger"
         title="Write off these invoices?"
-        message={`${selected.size} invoice(s), ${money(total)} in total, will be cleared to bad debt on ${date}. You can void the credit memos later if a customer pays after all.`}
+        message={`${selection.selected.size} invoice(s), ${money(total)} in total, will be cleared to bad debt on ${date}. You can void the credit memos later if a customer pays after all.`}
         confirmLabel="Write off"
         loading={saving}
         onConfirm={writeOff}

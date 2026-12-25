@@ -42,6 +42,7 @@ import { useRouter } from 'next/navigation';
 import { Bot } from 'lucide-react';
 import type { AgentRequestCount } from '@/lib/agent/contract';
 import { showAgentRequestNotice } from '@/lib/desktop/agentNotice';
+import { railClasses } from '@/lib/navRail';
 import { navigateGuarded } from '@/lib/shortcuts';
 import { cn } from '@/lib/utils';
 
@@ -381,7 +382,7 @@ export function useAgentRequestCount(enabled = true): AgentRequestCount | null {
 // ---------------------------------------------------------------------------
 
 /** Count bubble on the left menu's "Agent requests" entry. Shows nothing while zero or unknown. */
-export default function AgentRequestsBadge() {
+export default function AgentRequestsBadge({ rail = false }: { rail?: boolean } = {}) {
   const pending = useAgentRequestCount()?.pending ?? 0;
   if (!pending) return null;
   const shown = pending > 99 ? '99+' : String(pending);
@@ -390,7 +391,8 @@ export default function AgentRequestsBadge() {
     <>
       {/* Wide sidebar: a pill after the label. */}
       <span
-        className="ml-auto hidden lg:inline-flex min-w-[1.5rem] justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums"
+        data-rail-hide=""
+        className={railClasses('ml-auto hidden lg:inline-flex min-w-[1.5rem] justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums', rail)}
         aria-label={label}
         title={label}
         data-agent-requests-badge="menu"
@@ -398,8 +400,8 @@ export default function AgentRequestsBadge() {
         {shown}
       </span>
       {/* Icon-only sidebar: a dot on the icon. */}
-      <span className="lg:hidden absolute right-1.5 top-1 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white" aria-hidden="true" />
-      <span className="sr-only lg:hidden">{label}</span>
+      <span data-rail-dot="" className={railClasses('lg:hidden absolute right-1.5 top-1 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-chrome', rail)} aria-hidden="true" />
+      <span data-rail-dot="" className={railClasses('sr-only lg:hidden', rail)}>{label}</span>
     </>
   );
 }

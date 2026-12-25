@@ -138,7 +138,8 @@ export function SaveAndNewButton({ disabled }: { disabled?: boolean }) {
         const self = e.currentTarget as HTMLElement;
         const dialog = openDialog();
         const scope = dialog ?? (self.closest('form, [data-shortcut-scope]') as HTMLElement | null) ?? document.body;
-        const save = find(scope, 'save');
+        // Prefer explicit Save & Close so Save & Back (data-shortcut="save-return") is never chosen.
+        const save = find(scope, 'save-close') ?? find(scope, 'save');
         if (save && save !== self) saveThenNew(save, dialog);
       }}
     >

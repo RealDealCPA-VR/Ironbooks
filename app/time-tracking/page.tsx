@@ -1,11 +1,13 @@
 'use client';
 
-import { Suspense, useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useMemo, useState, useCallback } from 'react';
+import Link from 'next/link';
 import { Timer, Plus } from 'lucide-react';
 import {
   Button,
   Card,
   Input,
+  SearchInput,
   Select,
   Label,
   Badge,
@@ -20,6 +22,7 @@ import {
   Spinner,
   toast,
 } from '@/components/ui';
+import LoadFailed from '@/components/LoadFailed';
 import { api, ApiError } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
 import { formatCurrency, Money } from '@/lib/money';
@@ -222,6 +225,8 @@ function TimeTrackingPageContent() {
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [otherNames, setOtherNames] = useState<OtherName[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   const [showLog, setShowLog] = useState(false);
   /** The entry the form is editing (null: Log Time makes a new one). */
   const [editing, setEditing] = useState<TimeEntry | null>(null);
@@ -281,6 +286,7 @@ function TimeTrackingPageContent() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const params = new URLSearchParams();
       if (filterBillable !== 'all') params.set('billable', filterBillable === 'yes' ? 'true' : 'false');
@@ -299,7 +305,9 @@ function TimeTrackingPageContent() {
         .then(setEmployees)
         .catch(() => setEmployees([]));
     } catch (e) {
-      toast(e instanceof ApiError ? e.message : 'Failed to load time entries', 'danger');
+      const msg = e instanceof ApiError ? e.message : 'Failed to load time entries';
+      setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -450,6 +458,28 @@ function TimeTrackingPageContent() {
   ];
 
   const unbilled = unbilledByCustomer(entries, customers);
+  const visibleEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((e) => {
+      const who = (
+        e.employeeId ? empMap.get(e.employeeId)
+        : e.vendorId ? vendorMap.get(e.vendorId)
+        : e.otherNameId ? otherMap.get(e.otherNameId)
+        : ''
+      ) ?? '';
+      const job = e.jobId ? jobMap.get(e.jobId) : undefined;
+      const cust = e.customerId ? custMap.get(e.customerId) : undefined;
+      const custJob = job ? (cust ? `${cust}:${job.name}` : job.name) : (cust ?? '');
+      return (
+        who.toLowerCase().includes(q) ||
+        custJob.toLowerCase().includes(q) ||
+        descriptionText(e).toLowerCase().includes(q) ||
+        (e.date ?? '').toLowerCase().includes(q)
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries, search, customers, employees, vendors, otherNames, jobs]);
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -499,7 +529,18 @@ function TimeTrackingPageContent() {
       )}
 
       {/* Filters */}
-      <Card className="mb-4 p-4 flex gap-4 items-end">
+      <Card className="mb-4 p-4 flex flex-wrap gap-4 items-end" data-filter-form="">
+        <div className="flex-1 min-w-[200px] max-w-md">
+          <Label htmlFor="time-search">Search</Label>
+          <SearchInput
+            id="time-search"
+            aria-label="Search time entries"
+            placeholder="Filter by name, customer:job, or description…"
+            value={search}
+            onChange={setSearch}
+            containerClassName="max-w-none"
+          />
+        </div>
         <div>
           <Label>Billable</Label>
           <Select
@@ -524,6 +565,11 @@ function TimeTrackingPageContent() {
             <option value="yes">Already invoiced</option>
           </Select>
         </div>
+        {search && (
+          <span className="text-xs text-navy/50 pb-2">
+            Showing {visibleEntries.length} of {entries.length}
+          </span>
+        )}
       </Card>
 
       {/* Time Entries Table */}
@@ -532,6 +578,8 @@ function TimeTrackingPageContent() {
           <div className="flex items-center gap-2 text-navy/50 text-sm p-4">
             <Spinner className="h-4 w-4" /> Loading...
           </div>
+        ) : loadError && entries.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={() => void load()} retrying={loading} />
         ) : entries.length === 0 ? (
           <EmptyState
             icon={Timer}
@@ -544,6 +592,17 @@ function TimeTrackingPageContent() {
               </Button>
             }
           />
+        ) : visibleEntries.length === 0 ? (
+          <div className="py-10 text-center text-sm text-navy/50">
+            No time entries match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => setSearch('')}
+            >
+              Reset
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -561,7 +620,7 @@ function TimeTrackingPageContent() {
               </tr>
             </thead>
             <tbody>
-              {entries.map((e) => (
+              {visibleEntries.map((e) => (
                 <Tr key={e.id} data-time-entry={e.id} className={e.id === focusedId ? 'bg-electric/10' : undefined}>
                   <Td>{e.date ? formatDate(e.date) : '—'}</Td>
                   <Td>{nameLabel(e)}</Td>
@@ -590,7 +649,13 @@ function TimeTrackingPageContent() {
                   </Td>
                   <Td>
                     {e.invoicedInvoiceId ? (
-                      <Badge tone="success">Invoiced</Badge>
+                      <Link
+                        href={`/invoices?focus=${e.invoicedInvoiceId}`}
+                        className="inline-flex items-center hover:opacity-80 transition-opacity"
+                        title="Open the linked invoice"
+                      >
+                        <Badge tone="success" className="underline decoration-emerald/50 underline-offset-2">Invoiced</Badge>
+                      </Link>
                     ) : (
                       <Badge tone="warning">Unbilled</Badge>
                     )}

@@ -1,6 +1,7 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState, useCallback } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { NameField } from '@/components/NameField';
 import { ItemQuickAddModal, NEW_ITEM_OPTION, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import { RotateCcw, Plus, PlusCircle, MinusCircle, Pencil } from 'lucide-react';
@@ -82,6 +83,8 @@ import {
   withShownTaxable,
 } from '@/lib/salesFormListsClient';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 import { isCustomerRefundSourceAccount } from '@/lib/accountTypes';
 
 // ---------------------------------------------------------------------------
@@ -271,9 +274,26 @@ interface NewMemoModalProps {
   items: Item[];
   taxRates: TaxRate[];
   onCreated: () => void;
+  /** Deep-link prefill from Customer Center (`?new=1&customerId=<id>`). */
+  prefillCustomerId?: string | null;
 }
 
-function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, items, onItemAdded, taxRates, onCreated, nav = null }: NewMemoModalProps) {
+function NewMemoModal({
+  open,
+  editing,
+  onClose,
+  customers,
+  onCustomerAdded,
+  items,
+  onItemAdded,
+  taxRates,
+  onCreated,
+  nav = null,
+  prefillCustomerId = null,
+}: NewMemoModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   // Class list and jobs for the Class and Customer:Job fields.
   const [classes, setClasses] = useState<ClassRow[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -331,6 +351,13 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
   const customerMessages = useCustomerMessages(open);
   const taxCodes = useSalesTaxCodes(open);
   const customerTax = customerTaxStatus(custDefaults);
+
+  useEffect(() => {
+    if (open && !editing && prefillCustomerId) {
+      setCustomerId(prefillCustomerId);
+      setHeaderJobId('');
+    }
+  }, [open, editing, prefillCustomerId]);
 
   useEffect(() => {
     if (open && editing) {
@@ -611,6 +638,10 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
       }
       onCreated();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to create credit memo.';
       toast(msg, 'danger');
@@ -657,9 +688,24 @@ function NewMemoModal({ open, editing, onClose, customers, onCustomerAdded, item
           />
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
           <SaveAndNewButton disabled={saving} />
-          <Button onClick={handleSubmit} loading={saving}>
+          <Button
+            data-shortcut="save-close"
+            onClick={() => {
+              returnAfterSaveRef.current = false;
+              void handleSubmit();
+            }}
+            loading={saving}
+          >
             Save &amp; Close
           </Button>
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => {
+              returnAfterSaveRef.current = true;
+              void handleSubmit();
+            }}
+            loading={saving}
+          />
         </>
       }
     >
@@ -1198,11 +1244,17 @@ function CreditMemosPageContent() {
   // QuickZoom from a report line (/reports/open → ?open=<id>): open that credit memo.
   useOpenParam((id) => void openEdit({ id } as CreditMemo), !loading);
 
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
+  const [prefillCustomerId, setPrefillCustomerId] = useState<string | null>(null);
+
   async function openEdit(m: CreditMemo) {
+    setLoadingEditId(m.id);
     try {
       setEditTarget(await api.get<CreditMemoDetail>(`/api/credit-memos/${m.id}`));
     } catch (err: unknown) {
       toast(err instanceof Error ? err.message : 'Could not open the credit memo.', 'danger');
+    } finally {
+      setLoadingEditId(null);
     }
   }
   const [voiding, setVoiding] = useState(false);
@@ -1243,10 +1295,11 @@ function CreditMemosPageContent() {
     fetchData();
   }, [fetchData]);
 
-  // Keyboard shortcuts / Quick Actions land here with ?new=1; drill-downs (Inventory Center, the
-  // Client Data Review, the transaction log) with ?focus=<id> — open that credit memo.
-  useNewParam(() => {
+  // Keyboard shortcuts / Quick Actions / Customer Center land here with ?new=1[&customerId=<id>];
+  // drill-downs (Inventory Center, Client Data Review, transaction log) with ?focus=<id>.
+  useNewParam((params) => {
     setEditTarget(null);
+    setPrefillCustomerId(params.get('customerId'));
     setShowNew(true);
   });
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -1318,7 +1371,15 @@ function CreditMemosPageContent() {
             </thead>
             <tbody>
               {memos.map((m) => (
-                <Tr key={m.id} className={m.id === focusedId ? 'bg-electric/10' : undefined}>
+                <Tr
+                  key={m.id}
+                  data-source-ref={`credit_memo:${m.id}`}
+                  data-row-open={m.status !== 'void' ? '' : undefined}
+                  onDoubleClick={() => {
+                    if (m.status !== 'void') void openEdit(m);
+                  }}
+                  className={`${m.status !== 'void' ? 'cursor-pointer' : ''}${m.id === focusedId ? ' bg-electric/10' : ''}`.trim() || undefined}
+                >
                   <Td className="font-semibold text-navy">#{docNo(m.refNumber, m.memoNumber)}</Td>
                   <Td>{customerMap[m.customerId] ?? '—'}</Td>
                   <Td className="text-navy/70">{formatDate(m.date)}</Td>
@@ -1340,6 +1401,7 @@ function CreditMemosPageContent() {
                           size="sm"
                           title="Edit credit memo"
                           aria-label="Edit credit memo"
+                          loading={loadingEditId === m.id}
                           onClick={() => openEdit(m)}
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -1412,9 +1474,11 @@ function CreditMemosPageContent() {
         }
         open={showNew || !!editTarget}
         editing={editTarget}
+        prefillCustomerId={editTarget ? null : prefillCustomerId}
         onClose={() => {
           setShowNew(false);
           setEditTarget(null);
+          setPrefillCustomerId(null);
         }}
         customers={customers}
         onCustomerAdded={(c) => setCustomers((prev) => [...prev, c])}

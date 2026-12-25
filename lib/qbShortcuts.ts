@@ -97,6 +97,7 @@ export const QB_SHORTCUTS: QbShortcut[] = [
   { keys: 'Alt+F / E / V / L / A', qb: 'File, Edit, View, Lists and Favorites menus', group: 'navigate', sources: ['axpert'], status: 'done', desktopOnly: true, ironbooks: 'Opens that menu (Favorites: Alt+A, outside a form — in a form Alt+A is Save & Close)' },
   { keys: 'Alt+C / U / O / Y', qb: 'Company, Customers, Vendors and Employees menus', group: 'navigate', sources: ['axpert'], status: 'done', desktopOnly: true, ironbooks: 'Opens that menu; Enter then opens its first item (Home, Customer Center, Vendor Center, Employee Center)' },
   { keys: 'Alt+B / R / W / H', qb: 'Banking, Reports, Window and Help menus', group: 'navigate', sources: ['axpert'], status: 'done', desktopOnly: true, ironbooks: 'Opens that menu' },
+  { keys: 'Alt+N', qb: 'Accountant menu', group: 'navigate', sources: ['ironbooks'], status: 'done', desktopOnly: true, ironbooks: 'Opens the Accountant menu (outside a form — in a form Alt+N goes to the next form)' },
   { keys: 'Ctrl+F1', qb: 'Hide / show the cue cards', group: 'navigate', sources: ['fmd'], status: 'na', ironbooks: 'Ironbooks has no cue cards or icon bar to hide: every page has its "What is this page?" help instead' },
 
   // ---- Data fields on forms ----
@@ -179,6 +180,7 @@ export const QB_SHORTCUTS: QbShortcut[] = [
 
   // ---- Ironbooks keys with no QuickBooks equivalent ----
   { keys: 'Ctrl+K', qb: '—', group: 'navigate', sources: ['ironbooks'], status: 'done', ironbooks: 'Command bar: search, or type what you want to do ("invoice Acme 250")' },
+  { keys: 'Ctrl+\\', qb: '—', group: 'navigate', sources: ['ironbooks'], status: 'done', ironbooks: 'Collapse or expand the left navigation sidebar' },
   { keys: '?', qb: '—', group: 'navigate', sources: ['ironbooks'], status: 'done', ironbooks: 'This list of keyboard shortcuts' },
   { keys: 'Ctrl+S', qb: '—', group: 'forms', sources: ['ironbooks'], status: 'done', ironbooks: 'Save the open form' },
   { keys: 'Alt+underlined letter', qb: '—', group: 'forms', sources: ['ironbooks'], status: 'done', ironbooks: 'Presses that button' },

@@ -3,7 +3,7 @@
 // the line, with its text ready to be shortened; a line a rule covers opens that rule; saving
 // refreshes the suggestions on the lines still waiting.
 import * as React from 'react';
-import { domTest, mount, typeText, equal, check, until, runDomTests, $, $$, button, click, focus, settle, stubFetch, fetchLog, reply, textOf, type FetchCall } from './kit';
+import { domTest, mount, press, typeText, equal, check, until, runDomTests, $, $$, button, click, focus, settle, stubFetch, fetchLog, reply, textOf, type FetchCall } from './kit';
 import { Toaster } from '@/components/ui';
 import BankReviewPage from '@/app/bank-review/page';
 
@@ -110,7 +110,9 @@ domTest('Create rule opens a new rule filled in from the line; the shortened tex
   await typeText('AMAZON');
   equal(value('#rule-value'), 'AMAZON', 'the shortened text');
   equal(value('#rule-name'), 'AMAZON', 'the name, still the same as the text, is shortened with it');
-  await choose($<HTMLSelectElement>('#rule-account'), 'a-office', 'the account');
+  await focus($('#rule-account'), 'the account');
+  await typeText('6300');
+  await press('Tab');
   const loads = suggestionLoads();
   await click(button('Save rule', dialog()!), 'Save rule');
 
@@ -128,7 +130,7 @@ domTest('the account picked on the row and money in carry into the new rule', as
   await click(rowButton('STAPLES', 'Create rule'), 'Create rule on the Staples line');
   await until(dialog, 'the rule editor');
   equal(value('#rule-value'), 'STAPLES', 'the text');
-  equal(value('#rule-account'), 'a-office', 'the account the row is filled in with');
+  check(value('#rule-account')?.includes('Office Supplies'), 'the account the row is filled in with');
   await click(button('Cancel', dialog()!), 'Cancel');
   await until(() => (!dialog() ? true : null), 'the editor to close');
 
@@ -161,7 +163,7 @@ domTest('Edit rule opens the rule that fills the line in and saves it as an edit
   check(textOf(dialog()).includes('Edit bank rule'), 'an edit, not a new rule');
   equal(value('#rule-name'), 'Shell', 'the rule name');
   equal(value('#rule-value'), 'SHELL OIL', "the rule's text");
-  equal(value('#rule-account'), 'a-fuel', "the rule's account");
+  check(value('#rule-account')?.includes('Fuel'), "the rule's account");
 
   await click(button('Add condition', dialog()!), 'Add condition');
   await until(() => $('#rule-value-2'), 'the second condition');

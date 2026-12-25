@@ -24,10 +24,15 @@ import {
 
 const STYLE_ID = 'report-column-widths';
 
-/** The resize arrow on a heading's edge, and no text selection while dragging. */
+/** Dispatched by ReportToolbar ("Reset column widths") to clear remembered widths for this page. */
+export const RESET_COLUMN_WIDTHS_EVENT = 'ironbooks:reset-report-columns';
+
+/** The resize arrow on a heading's edge, subtle edge highlight on hover, and no text selection while dragging. */
 const CURSOR_CSS = [
   'html[data-col-resize], html[data-col-resize] *{cursor:col-resize !important}',
   'html[data-col-resize="drag"] *{user-select:none !important}',
+  'main table thead th{position:relative}',
+  'main table thead th:hover{box-shadow:inset -2px 0 0 rgba(59,130,246,0.28)}',
   '',
 ].join('\n');
 
@@ -160,11 +165,22 @@ export function ReportColumnSizer() {
       e.preventDefault();
       e.stopPropagation();
     }
+    function onResetAll() {
+      const rest: ColumnWidths = {};
+      const prefix = `${pathname}#`;
+      for (const [k, v] of Object.entries(widthsRef.current)) {
+        if (!k.startsWith(prefix)) rest[k] = v;
+      }
+      widthsRef.current = rest;
+      saveWidths(rest);
+      apply();
+    }
     document.addEventListener('mousemove', onMove, true);
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('mouseup', onUp, true);
     document.addEventListener('click', onClick, true);
     document.addEventListener('dblclick', onDoubleClick, true);
+    window.addEventListener(RESET_COLUMN_WIDTHS_EVENT, onResetAll);
     return () => {
       observer.disconnect();
       if (frame) cancelAnimationFrame(frame);
@@ -173,6 +189,7 @@ export function ReportColumnSizer() {
       document.removeEventListener('mouseup', onUp, true);
       document.removeEventListener('click', onClick, true);
       document.removeEventListener('dblclick', onDoubleClick, true);
+      window.removeEventListener(RESET_COLUMN_WIDTHS_EVENT, onResetAll);
       delete root.dataset.colResize;
       document.getElementById(STYLE_ID)?.remove();
     };

@@ -48,7 +48,7 @@ import {
 } from '@/lib/db/schema';
 import { Money, toAmountString, type MoneyInput } from '@/lib/money';
 import { localDateISO } from '@/lib/dates';
-import type { CellValue, StdColumn, StdRow } from '@/lib/reports/types';
+import type { CellValue, ReclassifyRowMeta, StdColumn, StdRow } from '@/lib/reports/types';
 import type { ReportParams, TxnTypeKey } from '@/lib/validation/reports';
 import type { ServiceContext } from './_base';
 import { validation } from './_base';
@@ -2216,6 +2216,8 @@ export interface DetailLayoutOptions {
    * between Income and Cost of Goods Sold).
    */
   sectionOrder?: SectionKey[];
+  /** Optional line-level reclassification metadata builder (GL & Transaction Detail). */
+  reclassifyFor?: (line: GlLine) => ReclassifyRowMeta | undefined;
 }
 
 /**
@@ -2353,6 +2355,7 @@ export function layoutDetail(
       gDebit = gDebit.plus(l.debit);
       gCredit = gCredit.plus(l.credit);
       gAmount = gAmount.plus(amt);
+      const reclassify = o.reclassifyFor?.(l);
       rows.push({
         id: `${prefix}:l:${l.lineId}`,
         parentId: showHeaders ? headerId : null,
@@ -2360,6 +2363,7 @@ export function layoutDetail(
         kind: 'data',
         cells: lineCells(l, amt, o.running ? bal : null),
         entryId: l.entryId,
+        ...(reclassify ? { reclassify } : {}),
       });
     }
     tDebit = tDebit.plus(gDebit);

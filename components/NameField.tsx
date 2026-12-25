@@ -39,7 +39,13 @@ export const NameField = React.forwardRef<HTMLInputElement, NameFieldProps>(func
 
   return (
     <>
-      <TypeaheadSelect {...rest} ref={inputRef} onChange={onChange} onUnknown={(text) => setAsking(text)} />
+      <TypeaheadSelect
+        {...rest}
+        ref={inputRef}
+        onChange={onChange}
+        addLabel={nameType === 'other' ? 'name' : nameType}
+        onUnknown={(text) => setAsking(text)}
+      />
       <NewNameModal
         open={asking !== null}
         name={asking ?? ''}

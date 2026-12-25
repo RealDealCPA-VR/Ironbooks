@@ -11,7 +11,7 @@
  */
 import * as React from 'react';
 import { Download, FileUp, Inbox, Paperclip, Trash2 } from 'lucide-react';
-import { Button, Select, Spinner, toast } from '@/components/ui';
+import { Button, ConfirmDialog, Select, Spinner, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { cn } from '@/lib/utils';
 
@@ -94,6 +94,8 @@ export default function AttachmentPanel({
   const [dragOver, setDragOver] = React.useState(false);
   const [inbox, setInbox] = React.useState<AttachmentInfo[] | null>(null);
   const [inboxPick, setInboxPick] = React.useState('');
+  const [pendingRemove, setPendingRemove] = React.useState<AttachmentInfo | null>(null);
+  const [removing, setRemoving] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const load = React.useCallback(async () => {
@@ -127,13 +129,17 @@ export default function AttachmentPanel({
     }
   }
 
-  async function remove(a: AttachmentInfo) {
-    if (!window.confirm(`Remove ${a.filename}? The file is deleted from the company file.`)) return;
+  async function confirmRemove() {
+    if (!pendingRemove) return;
+    setRemoving(true);
     try {
-      await api.del(`/api/attachments/${a.id}`);
-      setItems((prev) => prev.filter((x) => x.id !== a.id));
+      await api.del(`/api/attachments/${pendingRemove.id}`);
+      setItems((prev) => prev.filter((x) => x.id !== pendingRemove.id));
+      setPendingRemove(null);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not remove the file', 'danger');
+    } finally {
+      setRemoving(false);
     }
   }
 
@@ -260,7 +266,7 @@ export default function AttachmentPanel({
                 </a>
                 <button
                   type="button"
-                  onClick={() => void remove(a)}
+                  onClick={() => setPendingRemove(a)}
                   className="rounded p-1 text-red-400 hover:bg-red-50 hover:text-red-600"
                   title="Remove"
                 >
@@ -271,6 +277,20 @@ export default function AttachmentPanel({
           ))}
         </ul>
       )}
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title="Remove attachment?"
+        message={
+          pendingRemove
+            ? `Remove ${pendingRemove.filename}? The file is deleted from the company file.`
+            : undefined
+        }
+        confirmLabel="Remove"
+        tone="danger"
+        loading={removing}
+        onConfirm={() => void confirmRemove()}
+        onClose={() => setPendingRemove(null)}
+      />
     </div>
   );
 }

@@ -59,6 +59,7 @@ export const AccountSelect = React.forwardRef<HTMLInputElement, AccountSelectPro
         ref={ref}
         choices={allChoices}
         onChange={onChange}
+        addLabel="account"
         onUnknown={(text) => setNewName(text)}
       />
       {newName !== null &&

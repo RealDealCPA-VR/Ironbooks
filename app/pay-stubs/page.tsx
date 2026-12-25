@@ -13,6 +13,7 @@ import {
   Badge,
   ConfirmDialog,
   EmptyState,
+  Modal,
   Spinner,
   PageHeader,
   toast,
@@ -82,6 +83,7 @@ export default function PayStubsPage() {
   const [loading, setLoading] = useState(true);
   const [pendingVoid, setPendingVoid] = useState<Paycheck | null>(null);
   const [voidingId, setVoidingId] = useState<string | null>(null);
+  const [liabilityNotice, setLiabilityNotice] = useState<string | null>(null);
   // QuickZoom from a payroll report (?open=<paycheck id>): that paycheck's row, highlighted.
   const [openedId, setOpenedId] = useState<string | null>(null);
 
@@ -130,8 +132,8 @@ export default function PayStubsPage() {
       toast('Paycheck voided', 'success');
       setPendingVoid(null);
       await fetchData();
-      // Its taxes may already have been paid: said in a box, a toast is gone in four seconds.
-      if (voided?.liabilityNotice) window.alert(voided.liabilityNotice);
+      // Its taxes may already have been paid: shown in a dialog so it isn't missed like a transient toast.
+      if (voided?.liabilityNotice) setLiabilityNotice(voided.liabilityNotice);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Failed to void paycheck', 'danger');
     } finally {
@@ -331,6 +333,21 @@ export default function PayStubsPage() {
         onConfirm={handleVoid}
         onClose={() => setPendingVoid(null)}
       />
+
+      <Modal
+        open={!!liabilityNotice}
+        onClose={() => setLiabilityNotice(null)}
+        title="Payroll Liabilities Notice"
+        confirmChanges={false}
+        showReturnLink={false}
+        footer={
+          <Button autoFocus onClick={() => setLiabilityNotice(null)}>
+            OK
+          </Button>
+        }
+      >
+        <p className="text-sm text-navy/70 whitespace-pre-line">{liabilityNotice}</p>
+      </Modal>
     </main>
   );
 }

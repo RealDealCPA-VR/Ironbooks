@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { FileCheck, Plus, ArrowRight, Printer, PackageCheck, Pencil, CheckSquare } from 'lucide-react';
 import Link from 'next/link';
 import {
@@ -9,6 +9,7 @@ import {
   ConfirmDialog,
   EmptyState,
   Input,
+  SearchInput,
   Select,
   Label,
   Badge,
@@ -68,6 +69,8 @@ import {
 } from '@/lib/salesFormListsClient';
 import { usePreferences } from '@/lib/usePreferences';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import NameField from '@/components/NameField';
+import LoadFailed from '@/components/LoadFailed';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -169,10 +172,13 @@ interface NewOrderModalProps {
   open: boolean;
   /** wave2 sales (C1): the order being edited (null = new). */
   editing?: SalesOrderDetail | null;
+  /** Customer prefilled when launched from Customer Center (?new=1&customerId=...). */
+  initialCustomerId?: string;
   /** QB's Previous / Next / Revert / Journal toolbar (components/TransactionNav.tsx). */
   nav?: React.ReactNode;
   onClose: () => void;
   customers: Customer[];
+  onCustomerAdded: (customer: Customer) => void;
   items: PricedLineItem[];
   /** Quick Add put a new item on the Item List. */
   onItemAdded: (item: PricedLineItem) => void;
@@ -184,7 +190,7 @@ interface NewOrderModalProps {
 
 type EditableLine = PricedLineValue & { id?: string; invoiced?: number };
 
-function NewOrderModal({ open, editing, onClose, customers, items, onItemAdded, taxRates, onCreated, nav = null, footerExtra = null }: NewOrderModalProps) {
+function NewOrderModal({ open, editing, initialCustomerId = '', onClose, customers, onCustomerAdded, items, onItemAdded, taxRates, onCreated, nav = null, footerExtra = null }: NewOrderModalProps) {
   const [customerId, setCustomerId] = useState('');
   const [taxRateId, setTaxRateId] = useState('');
   const docNumber = useDocNumber('sales_order', open, editing ? docNo(editing.refNumber, editing.orderNumber) : null);
@@ -246,7 +252,7 @@ function NewOrderModal({ open, editing, onClose, customers, items, onItemAdded, 
         })),
       );
     } else {
-      setCustomerId('');
+      setCustomerId(initialCustomerId);
       // My Preferences > General "Default date": today, or the last order date entered this session.
       setDate(smart.defaultDate());
       setMemo('');
@@ -256,7 +262,7 @@ function NewOrderModal({ open, editing, onClose, customers, items, onItemAdded, 
       setLines([emptyPricedLine()]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editing]);
+  }, [open, editing, initialCustomerId]);
 
   // QB "Recall the last transaction for a name" (My Preferences > General): a NEW order for this
   // customer starts from their last one — items, rates, tax item and memo. Typed lines are kept.
@@ -407,17 +413,19 @@ function NewOrderModal({ open, editing, onClose, customers, items, onItemAdded, 
         {/* Customer */}
         <div>
           <Label htmlFor="so-customer">Customer *</Label>
-          <Select
+          <NameField
             id="so-customer"
+            nameType="customer"
             value={customerId}
-            onChange={(e) => setCustomerId(e.target.value)}
+            choices={customers.map((c) => ({ id: c.id, label: c.displayName }))}
+            placeholder="Select a customer…"
             autoFocus
-          >
-            <option value="">Select a customer…</option>
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>{c.displayName}</option>
-            ))}
-          </Select>
+            onChange={setCustomerId}
+            onAdded={(created) => {
+              onCustomerAdded({ id: created.id, displayName: created.label });
+              return created.id;
+            }}
+          />
           {recallText && <p className="mt-1 text-xs text-electric" role="status">{recallText}</p>}
         </div>
 
@@ -729,7 +737,11 @@ function SalesOrdersPageContent() {
   const [items, setItems] = useState<PricedLineItem[]>([]);
   const [taxRates, setTaxRates] = useState<TaxRate[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [showNew, setShowNew] = useState(false);
+  const [initialCustomerId, setInitialCustomerId] = useState('');
 
   // Invoice (convert) state
   const [invoiceTarget, setInvoiceTarget] = useState<SalesOrder | null>(null);
@@ -802,6 +814,7 @@ function SalesOrdersPageContent() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [orderList, custList] = await Promise.all([
         api.get<SalesOrder[]>('/api/sales-orders'),
@@ -824,6 +837,7 @@ function SalesOrdersPageContent() {
         });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to load sales orders.';
+      setLoadError(msg);
       toast(msg, 'danger');
     } finally {
       setLoading(false);
@@ -834,10 +848,12 @@ function SalesOrdersPageContent() {
     fetchData();
   }, [fetchData]);
 
-  // Quick Actions / Ctrl shortcuts land here with ?new=1; drill-downs (Inventory Center, the
-  // transaction log) with ?focus=<id> — open that order.
-  useNewParam(() => {
+  // Quick Actions / Ctrl shortcuts land here with ?new=1 (&customerId=... from Customer Center);
+  // drill-downs (Inventory Center, the transaction log) with ?focus=<id> — open that order.
+  useNewParam((params?: URLSearchParams) => {
+    const cid = params?.get('customerId') ?? (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('customerId') : null);
     setEditTarget(null);
+    setInitialCustomerId(cid ?? '');
     setShowNew(true);
   });
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -845,6 +861,22 @@ function SalesOrdersPageContent() {
     setFocusedId(id);
     void openEdit({ id } as SalesOrder);
   });
+
+  const visibleOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (statusFilter && o.status !== statusFilter) return false;
+      if (!q) return true;
+      const num = docNo(o.refNumber, o.orderNumber).toLowerCase();
+      const cust = (customerMap[o.customerId] ?? '').toLowerCase();
+      return (
+        num.includes(q) ||
+        cust.includes(q) ||
+        (o.memo ?? '').toLowerCase().includes(q) ||
+        (o.poNumber ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [orders, search, statusFilter, customerMap]);
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -858,29 +890,74 @@ function SalesOrdersPageContent() {
                 <PackageCheck className="h-4 w-4" /> Fulfillment Worksheet
               </Button>
             </Link>
-            <Button onClick={() => setShowNew(true)}>
+            <Button onClick={() => { setInitialCustomerId(''); setShowNew(true); }}>
               <Plus className="h-4 w-4" /> New Sales Order
             </Button>
           </div>
         }
       />
 
+      {!loading && orders.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            id="sales-orders-search"
+            aria-label="Search sales orders"
+            placeholder="Search by order #, customer, PO #, or memo…"
+            value={search}
+            onChange={setSearch}
+          />
+          <Select
+            aria-label="Filter sales orders by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="w-48 bg-white"
+          >
+            <option value="">All statuses ({orders.length})</option>
+            <option value="open">Open</option>
+            <option value="partial">Partial</option>
+            <option value="closed">Closed</option>
+            <option value="void">Void</option>
+          </Select>
+          {(search || statusFilter) && (
+            <span className="text-xs text-navy/50">
+              Showing {visibleOrders.length} of {orders.length}
+            </span>
+          )}
+        </div>
+      )}
+
       <Card className="p-0 overflow-hidden">
         {loading ? (
           <div className="flex items-center justify-center py-20 text-navy/40">
             <Spinner className="h-6 w-6" />
           </div>
+        ) : loadError && orders.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={() => void fetchData()} retrying={loading} />
         ) : orders.length === 0 ? (
           <EmptyState
             icon={FileCheck}
             title="No sales orders yet"
             message="Create your first sales order to get started."
             action={
-              <Button onClick={() => setShowNew(true)}>
+              <Button onClick={() => { setInitialCustomerId(''); setShowNew(true); }}>
                 <Plus className="h-4 w-4" /> New Sales Order
               </Button>
             }
           />
+        ) : visibleOrders.length === 0 ? (
+          <div className="py-12 text-center text-sm text-navy/50">
+            No sales orders match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setStatusFilter('');
+              }}
+            >
+              Reset
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -894,7 +971,7 @@ function SalesOrdersPageContent() {
               </Tr>
             </thead>
             <tbody>
-              {orders.map((order) => (
+              {visibleOrders.map((order) => (
                 <Tr key={order.id} className={order.id === focusedId ? 'bg-electric/10' : undefined}>
                   <Td className="font-semibold text-navy">#{docNo(order.refNumber, order.orderNumber)}</Td>
                   <Td>{customerMap[order.customerId] ?? '—'}</Td>
@@ -937,19 +1014,28 @@ function SalesOrdersPageContent() {
                       )}
                       {(order.status === 'open' || order.status === 'partial') && closeButton(order, true)}
                       {order.convertedInvoiceId && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() =>
-                            window.open(
-                              `/api/invoices/${order.convertedInvoiceId}/packing-slip`,
-                              '_blank',
-                            )
-                          }
-                          title="Print packing slip (no prices) for the linked invoice"
-                        >
-                          <Printer className="h-3.5 w-3.5" /> Packing Slip
-                        </Button>
+                        <>
+                          <Link
+                            href={`/invoices?focus=${order.convertedInvoiceId}`}
+                            className="px-2 py-1 text-xs font-semibold text-electric hover:underline"
+                            title="Open the linked invoice"
+                          >
+                            View Invoice
+                          </Link>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() =>
+                              window.open(
+                                `/api/invoices/${order.convertedInvoiceId}/packing-slip`,
+                                '_blank',
+                              )
+                            }
+                            title="Print packing slip (no prices) for the linked invoice"
+                          >
+                            <Printer className="h-3.5 w-3.5" /> Packing Slip
+                          </Button>
+                        </>
                       )}
                       {!orderLocked(order) && (
                         <VoidDeleteButtons
@@ -1014,11 +1100,14 @@ function SalesOrdersPageContent() {
         }
         open={showNew || !!editTarget}
         editing={editTarget}
+        initialCustomerId={initialCustomerId}
         onClose={() => {
           setShowNew(false);
           setEditTarget(null);
+          setInitialCustomerId('');
         }}
         customers={customers}
+        onCustomerAdded={(c) => setCustomers((prev) => (prev.some((x) => x.id === c.id) ? prev : [...prev, c]))}
         items={items}
         onItemAdded={(it) => setItems((prev) => (prev.some((x) => x.id === it.id) ? prev : [...prev, it]))}
         taxRates={taxRates}

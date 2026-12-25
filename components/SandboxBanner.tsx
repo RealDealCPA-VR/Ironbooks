@@ -14,6 +14,7 @@ import { fetchSandboxBanner, type SandboxBannerStatus } from '@/lib/sandboxClien
 export default function SandboxBanner() {
   const pathname = usePathname();
   const [status, setStatus] = React.useState<SandboxBannerStatus | null>(null);
+  const bannerRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
     let alive = true;
@@ -32,10 +33,29 @@ export default function SandboxBanner() {
     else delete root.dataset.sandbox;
   }, [status]);
 
+  // Publish exact height to `--banner-h` so the sticky sidebar stays below the banner.
+  React.useEffect(() => {
+    const root = document.documentElement;
+    if (!status?.active || !bannerRef.current) {
+      root.style.setProperty('--banner-h', '0px');
+      return;
+    }
+    const el = bannerRef.current;
+    const sync = () => root.style.setProperty('--banner-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    sync();
+    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+    obs?.observe(el);
+    return () => {
+      obs?.disconnect();
+      root.style.setProperty('--banner-h', '0px');
+    };
+  }, [status?.active]);
+
   if (!status?.active) return null;
   const training = status.kind === 'training';
   return (
     <div
+      ref={bannerRef}
       role="status"
       aria-live="polite"
       className="sticky top-[var(--titlebar-h)] z-[60] w-full border-b-2 border-orange-700 text-black shadow-md print:static print:shadow-none"

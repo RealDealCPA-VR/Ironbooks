@@ -17,12 +17,14 @@
 import type Decimal from 'decimal.js';
 import { pickRetainedEarnings } from './retainedEarnings';
 import { Money, toAmountString } from '@/lib/money';
-import type { CellValue, StdColumn, StdReport, StdRow } from '@/lib/reports/types';
+import type { CellValue, ReclassifyRowMeta, StdColumn, StdReport, StdRow } from '@/lib/reports/types';
 import type { ReportParams } from '@/lib/validation/reports';
 import type { ServiceContext } from './_base';
 import { notFound, validation } from './_base';
-import { classes, journalEntries } from '@/lib/db/schema';
-import { and, eq, gte, lte } from 'drizzle-orm';
+import { classes, journalEntries, reconciliationItems, reconciliations } from '@/lib/db/schema';
+import { and, eq, gte, inArray, lte } from 'drizzle-orm';
+import { controlAccountIds } from './accountant/reclassify';
+import { preflightLineEligibility } from './accountant/reclassifySync';
 import { LedgerIntegrityError, assertBalanceSheetBalanced, assertTrialBalanceBalanced } from './ledgerAssert';
 import { balanceSheet, fiscalYearStartFor, trialBalance, type BalanceSheet } from './reports';
 import { cashBasisBalanceSheet } from './balanceSheetCashBasis';
@@ -1001,6 +1003,104 @@ function detailNotes(truncated: boolean): string[] {
 }
 
 /**
+ * Build line-level reclassification eligibility metadata for GL and Transaction Detail rows.
+ * On cash basis (or synthetic `cash:...` adjustment lines), lines are marked non-reclassifiable
+ * with a clear prompt to switch to Accrual basis.
+ */
+async function buildDetailReclassifyFor(
+  ctx: ServiceContext,
+  lines: Awaited<ReturnType<typeof fetchGlLines>>['lines'],
+  basis: 'accrual' | 'cash',
+): Promise<(l: (typeof lines)[number]) => ReclassifyRowMeta> {
+  if (basis === 'cash') {
+    return (l) => ({
+      lineId: l.lineId,
+      accountId: l.accountId,
+      accountLabel: l.account.code ? `${l.account.code} · ${l.account.fullName}` : l.account.fullName,
+      classId: l.classId,
+      canAccount: false,
+      canClass: false,
+      debit: l.debit.isZero() ? null : toAmountString(l.debit),
+      credit: l.credit.isZero() ? null : toAmountString(l.credit),
+      blockReason: 'Switch to Accrual basis to reclassify',
+      classBlockReason: 'Switch to Accrual basis to reclassify',
+    });
+  }
+
+  const realLines = lines.filter((l) => !l.lineId.startsWith('cash:'));
+  const control = await controlAccountIds(ctx);
+  // Distinguish completed reconciliations from in-progress cleared lines.
+  const clearedIds = realLines.filter((l) => l.cleared).map((l) => l.lineId);
+  const reconciledIds = new Set<string>();
+  for (let i = 0; i < clearedIds.length; i += 500) {
+    const rows = await ctx.db
+      .select({ lineId: reconciliationItems.journalEntryLineId })
+      .from(reconciliationItems)
+      .innerJoin(reconciliations, eq(reconciliationItems.reconciliationId, reconciliations.id))
+      .where(
+        and(
+          inArray(reconciliationItems.journalEntryLineId, clearedIds.slice(i, i + 500)),
+          eq(reconciliationItems.isCleared, true),
+          eq(reconciliations.status, 'completed'),
+        ),
+      );
+    for (const r of rows) reconciledIds.add(r.lineId);
+  }
+
+  const { eligibility } = await preflightLineEligibility(
+    ctx,
+    realLines.map((l) => ({
+      lineId: l.lineId,
+      entryId: l.entryId,
+      accountId: l.accountId,
+      date: l.date,
+      sourceRef: l.sourceRef,
+      memo: l.memo,
+      debit: l.debit.isZero() ? null : toAmountString(l.debit),
+      credit: l.credit.isZero() ? null : toAmountString(l.credit),
+      cleared: reconciledIds.has(l.lineId) ? 'reconciled' : l.cleared ? 'cleared' : null,
+    })),
+    control,
+  );
+
+  return (l) => {
+    const accountLabel = l.account.code ? `${l.account.code} · ${l.account.fullName}` : l.account.fullName;
+    const debit = l.debit.isZero() ? null : toAmountString(l.debit);
+    const credit = l.credit.isZero() ? null : toAmountString(l.credit);
+    if (l.lineId.startsWith('cash:')) {
+      return {
+        lineId: l.lineId,
+        accountId: l.accountId,
+        accountLabel,
+        classId: l.classId,
+        canAccount: false,
+        canClass: false,
+        debit,
+        credit,
+        blockReason: 'Switch to Accrual basis to reclassify',
+        classBlockReason: 'Switch to Accrual basis to reclassify',
+      };
+    }
+    const el = eligibility.get(l.lineId);
+    return {
+      lineId: l.lineId,
+      accountId: l.accountId,
+      accountLabel,
+      classId: l.classId,
+      canAccount: el?.canAccount ?? false,
+      canClass: el?.canClass ?? false,
+      isControl: el?.isControl ?? false,
+      isReconciled: el?.isReconciled ?? false,
+      isClosingDateLocked: el?.isClosingDateLocked ?? false,
+      debit,
+      credit,
+      blockReason: el?.blockReason ?? null,
+      classBlockReason: el?.classBlockReason ?? null,
+    };
+  };
+}
+
+/**
  * Transaction Detail by Account — QuickZoom target of every summary row and the fully
  * filterable custom detail report (account, name, type, amount, cleared, class, memo, number,
  * sort-by and total-by).
@@ -1020,6 +1120,7 @@ export async function transactionDetailByAccount(ctx: ServiceContext, p: ReportP
     : f.accountIds?.map((id) => meta.get(id)).filter((a): a is AccountMeta => !!a);
   if (picked?.length && picked.every((a) => isPLSection(a.section))) f.excludeClose = true;
   const { lines, truncated } = await fetchGlLines(ctx, meta, f);
+  const reclassifyFor = await buildDetailReclassifyFor(ctx, lines, f.basis === 'cash' ? 'cash' : 'accrual');
   const groupBy: GroupKey = (p.subtotalBy as GroupKey) ?? 'account';
   const laid = layoutDetail(lines, {
     columns: detailColumns(DEFAULT_DETAIL_KEYS),
@@ -1030,6 +1131,7 @@ export async function transactionDetailByAccount(ctx: ServiceContext, p: ReportP
     running: groupBy === 'account',
     idPrefix: 'tda',
     hrefForGroup: groupBy === 'account' ? (k) => (k ? `/registers/${k}` : undefined) : undefined,
+    reclassifyFor,
   });
   const acct = p.accountId ? meta.get(p.accountId) : undefined;
   return {
@@ -1189,6 +1291,7 @@ export async function generalLedgerReport(ctx: ServiceContext, p: ReportParams):
       if (!v.isZero()) opening.set(r.accountId, (opening.get(r.accountId) ?? Money.zero()).plus(v));
     }
   }
+  const reclassifyFor = await buildDetailReclassifyFor(ctx, lines, f.basis === 'cash' ? 'cash' : 'accrual');
   const laid = layoutDetail(lines, {
     columns: detailColumns(DEFAULT_DETAIL_KEYS),
     groupBy: 'account',
@@ -1200,6 +1303,7 @@ export async function generalLedgerReport(ctx: ServiceContext, p: ReportParams):
     openingOnlyGroups: [...opening.keys()].map((id) => ({ key: id, label: meta.get(id)!.fullName })),
     idPrefix: 'gl',
     hrefForGroup: (k) => (k ? `/registers/${k}` : undefined),
+    reclassifyFor,
   });
   // A grand total across assets, liabilities, income and expenses means nothing — drop it.
   laid.rows.pop();

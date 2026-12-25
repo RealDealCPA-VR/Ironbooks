@@ -160,21 +160,31 @@ export function useListRow(row: HTMLElement, go: (href: string) => void): boolea
 export default function KeyboardCommands() {
   const router = useRouter();
   const pathname = usePathname();
-  const [entry, setEntry] = React.useState<{ id: string; focus: 'journal' | 'history' } | null>(null);
+  const [entry, setEntry] = React.useState<{ id: string; focus: 'journal' | 'history'; back: string | null } | null>(null);
+
+  const currentBack = React.useCallback((): string | null => {
+    if (typeof window === 'undefined') return pathname || null;
+    return `${window.location.pathname}${window.location.search}`;
+  }, [pathname]);
 
   // The journal window belongs to the page it was opened from.
   React.useEffect(() => setEntry(null), [pathname]);
 
-  // The toolbar's Journal button (components/TransactionNav.tsx).
+  // The toolbar's Journal / History button (components/TransactionNav.tsx).
   React.useEffect(() => {
     function onShow(e: Event) {
-      const detail = (e as CustomEvent<{ sourceRef?: string; focus?: 'journal' | 'history' }>).detail;
+      const detail = (e as CustomEvent<{ sourceRef?: string | null; entryId?: string; focus?: 'journal' | 'history' }>).detail;
+      if (detail?.entryId) {
+        setEntry({ id: detail.entryId, focus: detail.focus ?? 'journal', back: currentBack() });
+        return;
+      }
       if (!detail?.sourceRef) return;
-      void entryForSource(detail.sourceRef).then((id) => id && setEntry({ id, focus: detail.focus ?? 'journal' }));
+      const back = currentBack();
+      void entryForSource(detail.sourceRef).then((id) => id && setEntry({ id, focus: detail.focus ?? 'journal', back }));
     }
     window.addEventListener(SHOW_JOURNAL_EVENT, onShow);
     return () => window.removeEventListener(SHOW_JOURNAL_EVENT, onShow);
-  }, []);
+  }, [currentBack]);
 
   React.useEffect(() => {
     const go = (href: string) => navigateGuarded(href, (h) => router.push(h));
@@ -224,17 +234,18 @@ export default function KeyboardCommands() {
         }
         case 'journal':
         case 'history': {
+          const back = currentBack();
           const id = journalEntryOf(target, dialog);
           if (id) {
             e.preventDefault();
-            setEntry({ id, focus: command });
+            setEntry({ id, focus: command, back });
             return;
           }
           // An open saved document: look up the entry it posted.
           const ref = sourceRefOf(target, dialog);
           if (!ref) return; // nothing to show: Ctrl+Y stays Redo in a text field
           e.preventDefault();
-          void entryForSource(ref).then((found) => found && setEntry({ id: found, focus: command }));
+          void entryForSource(ref).then((found) => found && setEntry({ id: found, focus: command, back }));
           return;
         }
         case 'quick-report': {
@@ -311,7 +322,14 @@ export default function KeyboardCommands() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [router]);
+  }, [router, currentBack]);
 
-  return <EntryDetailModal entryId={entry?.id ?? null} focus={entry?.focus} onClose={() => setEntry(null)} />;
+  return (
+    <EntryDetailModal
+      entryId={entry?.id ?? null}
+      focus={entry?.focus}
+      back={entry?.back ?? undefined}
+      onClose={() => setEntry(null)}
+    />
+  );
 }

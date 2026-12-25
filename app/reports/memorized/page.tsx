@@ -9,11 +9,13 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Bookmark, FileSpreadsheet, FolderPlus, Pencil, Play, Trash2 } from 'lucide-react';
+import { Bookmark, ChevronRight, FileSpreadsheet, FolderPlus, Pencil, Play, Search, Trash2, X } from 'lucide-react';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Input, Label, Modal, PageHeader, Select, Spinner, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { CATALOG_BY_KEY } from '@/lib/reports/catalog';
+import { withBackHref } from '@/lib/returnNav';
 import { memorizedReportHref } from '../_components/memorizedHref';
+import { useReportWindowTitle } from '../_components/useReportViewState';
 
 interface MemorizedRow {
   id: string;
@@ -34,8 +36,8 @@ interface Processed {
   error?: string;
 }
 
-/** Standard reports open with their saved settings; Report Builder reports open in the builder. */
-const reportHref = (r: MemorizedRow): string => memorizedReportHref(r);
+/** Standard reports open with their saved settings and return back to Memorized Reports. */
+const reportHref = (r: MemorizedRow): string => withBackHref(memorizedReportHref(r), '/reports/memorized');
 
 export default function MemorizedReportsPage() {
   const [reports, setReports] = useState<MemorizedRow[]>([]);
@@ -45,8 +47,11 @@ export default function MemorizedReportsPage() {
   const [rename, setRename] = useState<{ kind: 'report' | 'group'; id: string; name: string; groupId?: string | null } | null>(null);
   const [confirm, setConfirm] = useState<{ kind: 'report' | 'group'; id: string; name: string } | null>(null);
   const [newGroup, setNewGroup] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [processing, setProcessing] = useState(false);
   const [results, setResults] = useState<Processed[] | null>(null);
+
+  useReportWindowTitle('Memorized Reports');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -65,10 +70,22 @@ export default function MemorizedReportsPage() {
   }, [load]);
 
   const grouped = useMemo(() => {
-    const out: { group: Group | null; rows: MemorizedRow[] }[] = groups.map((g) => ({ group: g, rows: reports.filter((r) => r.groupId === g.id) }));
-    out.push({ group: null, rows: reports.filter((r) => !r.groupId || !groups.some((g) => g.id === r.groupId)) });
-    return out;
-  }, [reports, groups]);
+    const q = searchQuery.trim().toLowerCase();
+    const matchesReport = (r: MemorizedRow, groupName: string) => {
+      if (!q) return true;
+      const typeTitle = CATALOG_BY_KEY[r.reportType]?.title ?? (r.reportType === 'custom' ? 'Report Builder' : r.reportType);
+      return `${r.name} ${typeTitle} ${groupName}`.toLowerCase().includes(q);
+    };
+    const out: { group: Group | null; rows: MemorizedRow[] }[] = groups.map((g) => ({
+      group: g,
+      rows: reports.filter((r) => r.groupId === g.id && matchesReport(r, g.name)),
+    }));
+    out.push({
+      group: null,
+      rows: reports.filter((r) => (!r.groupId || !groups.some((g) => g.id === r.groupId)) && matchesReport(r, '')),
+    });
+    return q ? out.filter((entry) => entry.rows.length > 0) : out;
+  }, [reports, groups, searchQuery]);
 
   const addGroup = async () => {
     if (!newGroup.trim()) return;
@@ -138,21 +155,62 @@ export default function MemorizedReportsPage() {
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <span>Report tools</span>
+      </nav>
       <PageHeader title="Memorized Reports" icon={Bookmark} />
       <p className="text-sm text-navy/60 -mt-4 mb-6">
         Save any report with its settings using the <strong>Memorize</strong> button on the report. Put related reports in a group
         (for example “Month-end”) to run and export them together.
       </p>
 
-      <Card className="p-4 mb-6 flex items-end gap-3 flex-wrap">
-        <div>
-          <Label htmlFor="mg-new">New group</Label>
-          <Input id="mg-new" value={newGroup} onChange={(e) => setNewGroup(e.target.value)} placeholder="e.g. Month-end" />
-        </div>
-        <Button variant="secondary" size="sm" onClick={addGroup} disabled={!newGroup.trim()}>
-          <FolderPlus className="h-4 w-4" />
-          Add group
-        </Button>
+      <Card className="p-4 mb-6 flex items-end gap-3 flex-wrap" data-filter-form="">
+        <form
+          className="flex items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void addGroup();
+          }}
+        >
+          <div>
+            <Label htmlFor="mg-new">New group</Label>
+            <Input id="mg-new" value={newGroup} onChange={(e) => setNewGroup(e.target.value)} placeholder="e.g. Month-end" />
+          </div>
+          <Button type="submit" variant="secondary" size="sm" disabled={!newGroup.trim()}>
+            <FolderPlus className="h-4 w-4" />
+            Add group
+          </Button>
+        </form>
+        {reports.length > 0 && (
+          <div className="relative min-w-[13rem]">
+            <Label htmlFor="mg-search">Filter</Label>
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-navy/40 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+              <Input
+                id="mg-search"
+                type="search"
+                className="pl-8 pr-7"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search memorized reports…"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-navy/40 hover:text-navy"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div className="grow" />
         <Button variant="secondary" size="sm" disabled={selected.size === 0 || processing} onClick={() => processRun({ ids: [...selected] }, false)}>
           <Play className="h-4 w-4" />
@@ -174,6 +232,20 @@ export default function MemorizedReportsPage() {
       )}
       {!loading && reports.length === 0 && groups.length === 0 && (
         <EmptyState icon={Bookmark} title="No memorized reports yet" message="Open any report, set it up the way you like, and click Memorize." />
+      )}
+      {!loading && searchQuery.trim() && grouped.length === 0 && (
+        <Card className="p-0">
+          <EmptyState
+            icon={Search}
+            title="No matching memorized reports"
+            message={`No saved reports match “${searchQuery.trim()}”.`}
+            action={
+              <Button variant="secondary" size="sm" onClick={() => setSearchQuery('')}>
+                Clear search
+              </Button>
+            }
+          />
+        </Card>
       )}
 
       {!loading &&
@@ -297,18 +369,21 @@ export default function MemorizedReportsPage() {
 
       <Modal open={!!results} onClose={() => setResults(null)} title="Processed reports" size="lg">
         <ul className="space-y-2">
-          {results?.map((r) => (
-            <li key={r.id} className="flex items-center gap-2 text-sm">
-              {r.error ? <Badge tone="danger">Failed</Badge> : <Badge tone="success">Ready</Badge>}
-              <span className="font-medium text-navy">{r.name}</span>
-              <span className="text-navy/50">{r.error ?? `${r.report?.rows.length ?? 0} rows`}</span>
-              {!r.error && (
-                <Link className="text-electric hover:underline ml-auto" href={reportHref(reports.find((x) => x.id === r.id)!)}>
-                  Open
-                </Link>
-              )}
-            </li>
-          ))}
+          {results?.map((r) => {
+            const match = reports.find((x) => x.id === r.id);
+            return (
+              <li key={r.id} className="flex items-center gap-2 text-sm">
+                {r.error ? <Badge tone="danger">Failed</Badge> : <Badge tone="success">Ready</Badge>}
+                <span className="font-medium text-navy">{r.name}</span>
+                <span className="text-navy/50">{r.error ?? `${r.report?.rows.length ?? 0} rows`}</span>
+                {!r.error && match && (
+                  <Link className="text-electric hover:underline ml-auto" href={reportHref(match)}>
+                    Open
+                  </Link>
+                )}
+              </li>
+            );
+          })}
         </ul>
       </Modal>
     </main>

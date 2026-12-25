@@ -595,6 +595,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // wave2 accountant: Accountant Center tools.
   '/api/accountant/center': r('accounting', 'GET'),
   '/api/accountant/reclassify': r('accounting', 'GET POST:modify'),
+  '/api/accountant/reclassify/undo': r('accounting', 'POST:modify'),
+  '/api/accountant/reclassify/history': r('accounting', 'GET'),
   '/api/accountant/write-off': r('customers', 'GET POST'),
   '/api/accountant/batch-enter': r('accounting', 'POST'),
   '/api/accountant/batch-enter/lookups': r('accounting', 'GET:create'), // team keyboard: grid matching (same right as the POST)

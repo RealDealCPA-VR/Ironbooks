@@ -15,9 +15,11 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlaskConical, Plus, Trash2 } from 'lucide-react';
 import { Badge, Button, Input, Label, Modal, Select, Table, Td, Th, Tr, toast } from '@/components/ui';
+import { AccountSelect } from '@/components/AccountSelect';
+import type { TypeaheadChoice } from '@/lib/typeahead';
 import { api, ApiError } from '@/lib/client';
 import { usePreferences } from '@/lib/usePreferences';
 import { formatCurrency } from '@/lib/money';
@@ -215,6 +217,7 @@ function RuleEditor({
   draft,
   setDraft,
   accounts,
+  onAccountCreated,
   classList,
   bankAccounts,
   saving,
@@ -228,6 +231,7 @@ function RuleEditor({
   draft: Draft;
   setDraft: (d: Draft) => void;
   accounts: Account[];
+  onAccountCreated: (a: Account) => void;
   classList: ClassRow[];
   bankAccounts: BankAccount[];
   saving: boolean;
@@ -248,16 +252,16 @@ function RuleEditor({
   const setCondition = (i: number, patch: Partial<Condition>) =>
     set('conditions', draft.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)));
 
-  const accountOptions = (
-    <>
-      <option value="">Choose an account…</option>
-      {accounts.map((a) => (
-        <option key={a.id} value={a.id}>
-          {a.code} — {a.name}
-        </option>
-      ))}
-    </>
+  const accountChoices: TypeaheadChoice[] = useMemo(
+    () =>
+      accounts.map((a) => ({
+        id: a.id,
+        label: a.code ? `${a.code} — ${a.name}` : a.name,
+        terms: [a.code, a.name].filter(Boolean),
+      })),
+    [accounts],
   );
+  const newAccountType = draft.direction === 'in' ? 'income' : 'expense';
 
   return (
     <Modal
@@ -441,9 +445,16 @@ function RuleEditor({
               <Label htmlFor="rule-account" required>
                 Put it in account
               </Label>
-              <Select id="rule-account" value={draft.setAccountId} onChange={(e) => set('setAccountId', e.target.value)}>
-                {accountOptions}
-              </Select>
+              <AccountSelect
+                id="rule-account"
+                placeholder="Choose an account…"
+                value={draft.setAccountId}
+                onChange={(id) => set('setAccountId', id)}
+                choices={accountChoices}
+                accounts={accounts}
+                newAccountType={newAccountType}
+                onAccountCreated={(a) => onAccountCreated(a as unknown as Account)}
+              />
             </div>
           ) : (
             <div className="space-y-2" role="group" aria-label="Split lines">
@@ -451,9 +462,16 @@ function RuleEditor({
                 <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_110px_auto] items-end">
                   <div>
                     <Label htmlFor={`split-acct-${i}`}>Account {i + 1}</Label>
-                    <Select id={`split-acct-${i}`} value={s.accountId} onChange={(e) => setSplit(i, { accountId: e.target.value })}>
-                      {accountOptions}
-                    </Select>
+                    <AccountSelect
+                      id={`split-acct-${i}`}
+                      placeholder="Choose an account…"
+                      value={s.accountId}
+                      onChange={(id) => setSplit(i, { accountId: id })}
+                      choices={accountChoices}
+                      accounts={accounts}
+                      newAccountType={newAccountType}
+                      onAccountCreated={(a) => onAccountCreated(a as unknown as Account)}
+                    />
                   </div>
                   {classOn || s.classId ? (
                     <div>
@@ -682,11 +700,18 @@ export function BankRuleDialog({
     }
   }
 
+  const [addedAccounts, setAddedAccounts] = useState<Account[]>([]);
+  const allAccounts = useMemo(() => {
+    const extra = addedAccounts.filter((a) => !accounts.some((x) => x.id === a.id));
+    return extra.length ? [...accounts, ...extra] : accounts;
+  }, [accounts, addedAccounts]);
+
   return (
     <RuleEditor
       draft={draft}
       setDraft={setDraft}
-      accounts={accounts}
+      accounts={allAccounts}
+      onAccountCreated={(a) => setAddedAccounts((prev) => [...prev, a])}
       classList={classList}
       bankAccounts={bankAccounts}
       saving={saving}

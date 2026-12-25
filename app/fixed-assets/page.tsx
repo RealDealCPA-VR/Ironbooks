@@ -18,9 +18,11 @@ import {
   Modal,
   PageHeader,
   EmptyState,
+  SearchInput,
   Spinner,
   toast,
 } from '@/components/ui';
+import LoadFailed from '@/components/LoadFailed';
 import { api, ApiError } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
 import { formatCurrency, Money } from '@/lib/money';
@@ -901,6 +903,7 @@ export default function FixedAssetsPage() {
   const [assets, setAssets] = useState<FixedAsset[]>([]);
   const [accounts, setAccounts] = useState<GLAccountOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
   const [depAsset, setDepAsset] = useState<FixedAsset | null>(null);
@@ -909,17 +912,22 @@ export default function FixedAssetsPage() {
   const [editAsset, setEditAsset] = useState<FixedAsset | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<FixedAsset | null>(null);
   const [working, setWorking] = useState(false);
-  const [includeInactive, setIncludeInactive] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
+  const includeInactive = statusFilter !== 'active';
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await api.get<FixedAsset[]>(
         includeInactive ? '/api/fixed-assets?includeInactive=true' : '/api/fixed-assets',
       );
       setAssets(data);
-    } catch {
-      toast('Failed to load fixed assets', 'danger');
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Failed to load fixed assets.';
+      setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -973,6 +981,18 @@ export default function FixedAssetsPage() {
   );
   const totalNBV = totalCost.minus(totalAccumulated);
 
+  const filteredAssets = assets.filter((a) => {
+    if (statusFilter === 'active' && a.isActive === false) return false;
+    if (statusFilter === 'inactive' && a.isActive !== false) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      a.name.toLowerCase().includes(q) ||
+      formatDate(a.placedInService).toLowerCase().includes(q) ||
+      String(a.cost).includes(q)
+    );
+  });
+
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans space-y-6">
       <PageHeader
@@ -980,11 +1000,11 @@ export default function FixedAssetsPage() {
         icon={Boxes}
         action={
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 text-sm text-navy/60 cursor-pointer select-none">
+            <label className="flex items-center gap-2 text-sm text-navy/60 cursor-pointer select-none" data-filter-form="">
               <input
                 type="checkbox"
                 checked={includeInactive}
-                onChange={(e) => setIncludeInactive(e.target.checked)}
+                onChange={(e) => setStatusFilter(e.target.checked ? 'all' : 'active')}
                 className="rounded border-slate-300 text-electric focus:ring-electric/40"
               />
               Show inactive
@@ -1013,13 +1033,53 @@ export default function FixedAssetsPage() {
         </Card>
       </div>
 
+      {/* Filter toolbar */}
+      {!loadError && (
+        <div className="flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            id="fixed-assets-search"
+            aria-label="Search fixed assets"
+            placeholder="Search assets by name, date, or cost…"
+            value={search}
+            onChange={setSearch}
+          />
+          <div className="inline-flex items-center gap-1" role="group" aria-label="Filter assets by status">
+            {(
+              [
+                ['active', 'Active'],
+                ['inactive', 'Inactive'],
+                ['all', 'All'],
+              ] as const
+            ).map(([val, label]) => (
+              <Button
+                key={val}
+                type="button"
+                size="sm"
+                variant={statusFilter === val ? 'primary' : 'secondary'}
+                onClick={() => setStatusFilter(val)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          {(search.trim() || statusFilter !== 'active') && !loading && (
+            <span className="text-xs text-navy/50">
+              Showing {filteredAssets.length} of {assets.length}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Assets table */}
+      {loadError && !loading && assets.length === 0 ? (
+        <LoadFailed message={loadError} onRetry={load} retrying={loading} />
+      ) : (
       <Card className="p-0 overflow-hidden">
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-navy/50 text-sm">
             <Spinner className="h-4 w-4" /> Loading...
           </div>
-        ) : assets.length === 0 ? (
+        ) : assets.length === 0 && statusFilter === 'active' && !search.trim() ? (
           <EmptyState
             icon={Boxes}
             title="No fixed assets yet"
@@ -1031,6 +1091,20 @@ export default function FixedAssetsPage() {
               </Button>
             }
           />
+        ) : filteredAssets.length === 0 ? (
+          <div className="py-12 text-center text-sm text-navy/50">
+            No fixed assets match your filter.{' '}
+            <button
+              type="button"
+              className="font-medium text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setStatusFilter('active');
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -1045,7 +1119,7 @@ export default function FixedAssetsPage() {
               </tr>
             </thead>
             <tbody>
-              {assets.map((asset) => {
+              {filteredAssets.map((asset) => {
                 const nbv = netBookValue(asset);
                 const fullyDep = Money.gte(
                   asset.accumulatedDepreciation,
@@ -1150,6 +1224,7 @@ export default function FixedAssetsPage() {
           </Table>
         )}
       </Card>
+      )}
 
       {/* Modals */}
       <AddAssetModal

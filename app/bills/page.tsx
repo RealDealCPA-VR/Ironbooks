@@ -1,9 +1,10 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { createLatestGate } from '@/lib/latestRequest';
 import Link from 'next/link';
-import { Banknote, Pencil, Plus, Receipt, Trash2 } from 'lucide-react';
+import { Banknote, Eye, Pencil, Plus, Receipt, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -76,6 +77,8 @@ import { matchTermsChoice } from '@/lib/documents/parse';
 // cmdbar: forms accept a prefill from the Ctrl+K command bar.
 import { usePrefill } from '@/lib/commands/usePrefill';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -286,6 +289,9 @@ export default function BillsPage() {
 }
 
 function BillsPageContent() {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const [bills, setBills] = useState<Bill[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const vendorChoices = useMemo(() => vendors.map((v) => ({ id: v.id, label: v.displayName })), [vendors]);
@@ -306,6 +312,9 @@ function BillsPageContent() {
   const fixer = useErrorFixes<BillBody>();
   const [showErrors, setShowErrors] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  /** Status/paid metadata of the currently open bill so paid/partial/void bills open cleanly read-only. */
+  const [editingMeta, setEditingMeta] = useState<Pick<Bill, 'status' | 'amountPaid' | 'amountCredited'> | null>(null);
+  const isReadOnly = Boolean(editingId && editingMeta && !isEditable(editingMeta as Bill));
   /** Bumped each time a bill (or a blank form) is loaded: the toolbar re-reads the form then. */
   const [loadCount, setLoadCount] = useState(0);
   const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
@@ -431,6 +440,7 @@ function BillsPageContent() {
     fixer.clear();
     setShowErrors(false);
     setEditingId(null);
+    setEditingMeta(null);
     setVendorId('');
     vendorRef.current = '';
     setBillNumber('');
@@ -594,6 +604,11 @@ function BillsPageContent() {
       const detail = await api.get<Bill & { lines: BillDetailLine[] }>(`/api/bills/${bill.id}`);
       if (!isLatest()) return;
       setEditingId(bill.id);
+      setEditingMeta({
+        status: detail.status,
+        amountPaid: detail.amountPaid ?? '0',
+        amountCredited: detail.amountCredited ?? '0',
+      });
       setVendorId(detail.vendorId);
       vendorRef.current = detail.vendorId;
       setBillNumber(detail.billNumber ?? '');
@@ -794,6 +809,10 @@ function BillsPageContent() {
       fixer.clear();
       setModalOpen(false);
       await fetchBills();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -963,7 +982,13 @@ function BillsPageContent() {
             </thead>
             <tbody>
               {bills.map((bill) => (
-                <Tr key={bill.id} data-source-ref={`bill:${bill.id}`}>
+                <Tr
+                  key={bill.id}
+                  data-source-ref={`bill:${bill.id}`}
+                  data-row-open=""
+                  className="cursor-pointer"
+                  onDoubleClick={() => void openEditModal(bill)}
+                >
                   <Td className="font-mono text-sm">{bill.billNumber ?? <span className="text-navy/30 italic">—</span>}</Td>
                   <Td className="font-medium">{vendorName(bill.vendorId)}</Td>
                   <Td>{bill.date ? formatDate(bill.date, 'MMM d, yyyy') : '—'}</Td>
@@ -979,7 +1004,7 @@ function BillsPageContent() {
                     <Badge tone={statusTone(bill.status)}>{statusLabel(bill.status)}</Badge>
                   </Td>
                   <Td className="text-right">
-                    {isEditable(bill) && (
+                    {isEditable(bill) ? (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -990,6 +1015,18 @@ function BillsPageContent() {
                       >
                         <Pencil className="h-4 w-4" />
                         Edit
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={loadingEditId === bill.id}
+                        loading={loadingEditId === bill.id}
+                        onClick={() => openEditModal(bill)}
+                        title="View bill details and attachments (read-only)"
+                      >
+                        <Eye className="h-4 w-4" />
+                        View
                       </Button>
                     )}
                     {bill.status !== 'void' && (
@@ -1012,13 +1049,19 @@ function BillsPageContent() {
         )}
       </Card>
 
-      {/* New / Edit Bill Modal */}
+      {/* New / Edit / View Bill Modal */}
       <Modal
         open={modalOpen}
         onClose={closeModal}
-        title={editingId ? 'Edit Bill' : 'New Bill'}
+        title={isReadOnly ? 'View Bill' : editingId ? 'Edit Bill' : 'New Bill'}
         size="lg"
+        confirmChanges={!isReadOnly}
         footer={
+          isReadOnly ? (
+            <Button variant="secondary" onClick={closeModal}>
+              Close
+            </Button>
+          ) : (
           <>
             <MemorizeButton
               docType="bill"
@@ -1037,10 +1080,26 @@ function BillsPageContent() {
               Cancel
             </Button>
             <SaveAndNewButton disabled={submitting} />
-            <Button onClick={handleSubmit} loading={submitting}>
+            <Button
+              data-shortcut="save-close"
+              onClick={() => {
+                returnAfterSaveRef.current = false;
+                void handleSubmit();
+              }}
+              loading={submitting}
+            >
               Save &amp; Close
             </Button>
+            <SaveAndReturnButton
+              target={returnTarget}
+              onClick={() => {
+                returnAfterSaveRef.current = true;
+                void handleSubmit();
+              }}
+              loading={submitting}
+            />
           </>
+          )
         }
       >
         <div className="space-y-4" data-qb-tab-order="">
@@ -1048,16 +1107,32 @@ function BillsPageContent() {
             sourceRef={editingId ? `bill:${editingId}` : null}
             onPrevious={navPrev ? () => void openEditModal(navPrev) : null}
             onNext={navNext ? () => void openEditModal(navNext) : null}
-            onRevert={() => (editingBill ? void openEditModal(editingBill) : openModal())}
+            onRevert={() => (editingId ? void openEditModal({ id: editingId } as Bill) : openModal())}
             loadKey={`${loadCount}:${editingId ?? 'new'}`}
           />
           {fixer.panel}
-          {editingId && (
+          {isReadOnly && editingMeta ? (
+            <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950">
+              {editingMeta.status === 'void' ? (
+                <span>This bill has been voided and is read-only. Press <strong>Ctrl+H</strong> (or click Journal above) for transaction history.</span>
+              ) : (
+                <span>
+                  This bill is read-only because{' '}
+                  {Number(editingMeta.amountPaid) > 0 && `${formatCurrency(editingMeta.amountPaid)} has been paid`}
+                  {Number(editingMeta.amountPaid) > 0 && Number(editingMeta.amountCredited) > 0 ? ' and ' : ''}
+                  {Number(editingMeta.amountCredited) > 0 && `${formatCurrency(editingMeta.amountCredited)} in vendor credits is applied`}
+                  . To edit this bill, unapply credits or void the payment in{' '}
+                  <Link href="/pay-bills" className="font-semibold underline">Pay Bills</Link>{' '}
+                  first (or press <strong>Ctrl+H</strong> to jump straight to the linked payment).
+                </span>
+              )}
+            </div>
+          ) : editingId ? (
             <p className="text-xs text-navy/50 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
               Saving re-posts the bill&apos;s journal entry on the new date and re-receives any
               inventory item lines. Editing is only possible while no payments or credits are applied.
             </p>
-          )}
+          ) : null}
           {!editingId && (
             <DocumentDropZone kind="bill" file={docFile} onFileChange={setDocFile} onRead={applyDocument} disabled={submitting} />
           )}

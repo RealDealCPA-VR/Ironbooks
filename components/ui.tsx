@@ -6,7 +6,9 @@
  * '@/components/ui'.
  */
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
+import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useReturnTarget } from '@/lib/useReturnTarget';
 import {
@@ -270,6 +272,45 @@ export const Select = React.forwardRef<
   );
 });
 
+/**
+ * SearchInput: standard filter/search field with icon, type="search" (so LeaveGuard treats it as
+ * a filter, never an unsaved form edit), and a 1-click clear button when non-empty.
+ */
+export const SearchInput = React.forwardRef<
+  HTMLInputElement,
+  Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'onChange'> & {
+    value: string;
+    onChange: (value: string) => void;
+    containerClassName?: string;
+  }
+>(function SearchInput({ value, onChange, className, containerClassName, placeholder = 'Search…', ...props }, ref) {
+  return (
+    <div className={cn('relative flex-1 min-w-[200px] max-w-md', containerClassName)} data-filter-form="">
+      <Search className="pointer-events-none h-4 w-4 text-navy/35 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+      <Input
+        ref={ref}
+        type="search"
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        className={cn('pl-9 bg-white', value ? 'pr-8' : undefined, className)}
+        {...props}
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          aria-label="Clear search"
+          title="Clear search"
+          className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-navy/40 hover:bg-navy/5 hover:text-navy outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+});
+
 export function Label({
   className,
   required,
@@ -376,6 +417,52 @@ export function Th({
       )}
       {...props}
     />
+  );
+}
+
+/** Sortable table header cell with aria-sort and subtle sort indicator. */
+export function SortableTh({
+  label,
+  active,
+  direction,
+  onSort,
+  numeric,
+  className,
+}: {
+  label: string;
+  active: boolean;
+  direction: 'asc' | 'desc';
+  onSort: () => void;
+  numeric?: boolean;
+  className?: string;
+}) {
+  return (
+    <Th
+      numeric={numeric}
+      aria-sort={active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+      className={className}
+    >
+      <button
+        type="button"
+        onClick={onSort}
+        className={cn(
+          'inline-flex items-center gap-1 hover:text-navy transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/40 rounded',
+          numeric && 'flex-row-reverse',
+          active && 'text-navy',
+        )}
+      >
+        <span>{label}</span>
+        {active ? (
+          direction === 'asc' ? (
+            <ArrowUp className="h-3 w-3 shrink-0 text-electric" aria-hidden="true" />
+          ) : (
+            <ArrowDown className="h-3 w-3 shrink-0 text-electric" aria-hidden="true" />
+          )
+        ) : (
+          <ArrowUpDown className="h-3 w-3 shrink-0 opacity-35" aria-hidden="true" />
+        )}
+      </button>
+    </Th>
   );
 }
 export function Td({
@@ -796,12 +883,21 @@ export function Modal({
     };
   }, [open, attemptClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
   const canShowReturnLink = showReturnLink && modalDepth === 0 && !isNested && Boolean(returnTarget);
-  return (
+  return createPortal(
     <ModalDepthContext.Provider value={modalDepth + 1}>
-    <div className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/30 backdrop-blur-[2px] animate-in fade-in duration-150" onClick={attemptClose} />
+    <div
+      className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-50 flex items-center justify-center p-4"
+      // Stop submit events from bubbling through the React tree into any outer <form> when a
+      // quick-add / nested modal is mounted inside a transaction form.
+      onSubmit={(e) => e.stopPropagation()}
+    >
+      <div
+        data-modal-backdrop=""
+        className="absolute inset-0 bg-black/30 backdrop-blur-[2px] animate-in fade-in duration-150"
+        onClick={attemptClose}
+      />
       <div
         ref={dialogRef}
         role="dialog"
@@ -874,7 +970,8 @@ export function Modal({
         />
       )}
     </div>
-    </ModalDepthContext.Provider>
+    </ModalDepthContext.Provider>,
+    document.body,
   );
 }
 

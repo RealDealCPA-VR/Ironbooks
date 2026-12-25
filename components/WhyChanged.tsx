@@ -138,6 +138,7 @@ export default function WhyChanged({
   storageKey,
   label = 'Why did this change?',
   compact = false,
+  backHref,
   className,
 }: {
   /** What the number is, e.g. "Total Assets" or "Checking balance". */
@@ -148,6 +149,8 @@ export default function WhyChanged({
   label?: string;
   /** Icon-only button (table rows). */
   compact?: boolean;
+  /** Return URL carried onto "Open <source>" and EntryDetailModal links. Defaults to current URL. */
+  backHref?: string | null;
   className?: string;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -158,6 +161,12 @@ export default function WhyChanged({
   const [zoom, setZoom] = React.useState<string | null>(null);
   const lastSeen = React.useRef<Date | null>(null);
   const allowed = useCanExplain();
+  const effectiveBack =
+    backHref !== undefined
+      ? backHref
+      : typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}`
+        : null;
 
   // Remember when this number was viewed; the previous visit becomes the default "since".
   React.useEffect(() => {
@@ -244,12 +253,13 @@ export default function WhyChanged({
         {!compact && label}
       </button>
 
-      <Modal open={open && !zoom} onClose={() => setOpen(false)} title={`Why did ${title} change?`} size="xl">
+      <Modal open={open && !zoom} onClose={() => setOpen(false)} title={`Why did ${title} change?`} size="xl" confirmChanges={false}>
         <p className="text-sm text-navy/70 mb-4">
           Every transaction that was added, changed, voided or deleted since the time you pick, and how much each one
           moved this number. Only {windowText} count, because only they are in this number.
         </p>
         <form
+          data-filter-form=""
           className="flex flex-wrap items-end gap-2 mb-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -343,7 +353,7 @@ export default function WhyChanged({
                 </thead>
                 <tbody>
                   {result.changes.map((c) => {
-                    const link = sourceRefLink(c.sourceRef, c.entryId);
+                    const link = sourceRefLink(c.sourceRef, c.entryId, effectiveBack);
                     const k = KIND_LABEL[c.kind];
                     return (
                       <Tr key={c.key}>
@@ -368,7 +378,7 @@ export default function WhyChanged({
                             {link && (
                               <>
                                 {' · '}
-                                <Link href={link.href} className="text-electric hover:underline">
+                                <Link href={link.href} onClick={() => setOpen(false)} className="text-electric hover:underline">
                                   Open {link.label}
                                 </Link>
                               </>
@@ -397,7 +407,7 @@ export default function WhyChanged({
           </>
         )}
       </Modal>
-      {zoom && <EntryDetailModal entryId={zoom} onClose={() => setZoom(null)} />}
+      {zoom && <EntryDetailModal entryId={zoom} back={effectiveBack} onClose={() => setZoom(null)} />}
     </>
   );
 }
@@ -428,6 +438,7 @@ export function ReportWhyChanged({
   params,
   basis,
   range,
+  backHref,
 }: {
   reportKey: string;
   /** The parameters of the last completed run. */
@@ -435,6 +446,8 @@ export function ReportWhyChanged({
   basis?: 'accrual' | 'cash';
   /** The dates that run covered (StdReport.range). */
   range?: StdReport['range'];
+  /** Report URL to carry onto drilled transactions as `?back=`. */
+  backHref?: string | null;
 }) {
   const lines = REPORT_LINES[reportKey];
   if (!lines || basis === 'cash' || params.basis === 'cash' || params.classId) return null;
@@ -449,6 +462,7 @@ export function ReportWhyChanged({
           label={l.title}
           query={{ preset: l.preset, from, to, fiscalYearToDate }}
           storageKey={`report:${reportKey}:${l.preset}`}
+          backHref={backHref}
         />
       ))}
     </div>

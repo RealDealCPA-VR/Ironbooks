@@ -105,17 +105,30 @@ export function BackupIndicator({ rail = false }: { rail?: boolean } = {}) {
       )}
     >
       <span className={railClasses('hidden lg:inline truncate', rail)}>{text}</span>
-      <Icon aria-hidden="true" className={cn('h-4 w-4 shrink-0', warn ? 'text-amber-600' : 'text-emerald-600')} />
+      <Icon aria-hidden="true" className={cn('h-4 w-4 shrink-0', warn ? 'text-amber-600' : 'text-emerald')} />
     </Link>
   );
 }
 
-function readDismissed(): string | null {
+const DISMISS_COOKIE = 'ib-backup-dismiss';
+
+function readCookie(name: string): string | null {
   try {
-    return window.localStorage.getItem(BANNER_DISMISS_KEY);
+    const m = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
+    return m ? decodeURIComponent(m[1]) : null;
   } catch {
     return null;
   }
+}
+
+function readDismissed(): string | null {
+  try {
+    const local = window.localStorage.getItem(BANNER_DISMISS_KEY);
+    if (local) return local;
+  } catch {
+    /* ignore */
+  }
+  return readCookie(DISMISS_COOKIE);
 }
 
 export function BackupWarningBanner() {
@@ -133,6 +146,11 @@ export function BackupWarningBanner() {
       window.localStorage.setItem(BANNER_DISMISS_KEY, until);
     } catch {
       /* private window: dismissed for this page view only */
+    }
+    try {
+      document.cookie = `${DISMISS_COOKIE}=${encodeURIComponent(until)}; path=/; max-age=${Math.ceil(BANNER_DISMISS_MS / 1000)}; SameSite=Lax`;
+    } catch {
+      /* ignore */
     }
   }
 

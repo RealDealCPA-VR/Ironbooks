@@ -129,6 +129,23 @@ describe('mightLoseWork', () => {
     expect(mightLoseWork(null, docWith([], true))).toBe(true);
     expect(mightLoseWork(el('BUTTON', { inMain: true }), docWith([], true))).toBe(true);
   });
+
+  it('ignores fields inside [data-filter-form] / [data-no-leave-guard] and honors dirty predicates', () => {
+    const filterEl = {
+      tagName: 'INPUT',
+      type: 'date',
+      isContentEditable: false,
+      isConnected: true,
+      closest: (sel: string) => (sel.includes('data-filter-form') || sel.includes('main') ? {} : null),
+    } as unknown as Element;
+    expect(mightLoseWork(filterEl, docWith([]))).toBe(false);
+    expect(leaveRisk(el('BUTTON', { inMain: false }), filterEl, docWith([]))).toBe(false);
+    // Clean dialog / clean field via dirty predicates: no risk.
+    expect(mightLoseWork(null, docWith([{ hasField: true }]), { isDialogDirty: () => false })).toBe(false);
+    expect(mightLoseWork(null, docWith([{ hasField: true }]), { isDialogDirty: () => true })).toBe(true);
+    expect(mightLoseWork(el('INPUT', { inMain: true }), docWith([]), { isFieldDirty: () => false })).toBe(false);
+    expect(mightLoseWork(el('INPUT', { inMain: true }), docWith([]), { isFieldDirty: () => true })).toBe(true);
+  });
 });
 
 describe('leaveRisk: the command bar and the title-bar menus judge by the field the cursor was in', () => {

@@ -17,8 +17,34 @@ export interface OpenWindow {
 /** QuickBooks keeps a long list; this many is plenty and keeps the list readable. */
 export const MAX_OPEN_WINDOWS = 15;
 
+/**
+ * Window event dispatched by pages (e.g. Account Registers, Reports, Drilldown) to set a
+ * specific window title in both `document.title` and the Open Windows list.
+ * Detail: `{ label: string }`.
+ */
+export const WINDOW_TITLE_EVENT = 'ironbooks:window-title';
+
+/**
+ * Publish a specific title for the current window (e.g. `"Register — Business Checking"` or
+ * `"General Ledger"`). Updates `document.title` immediately (preserving any company suffix) and
+ * notifies `WindowList` and `TitleSync`.
+ */
+export function setWindowTitle(label: string): void {
+  const clean = label.trim();
+  if (!clean || typeof window === 'undefined') return;
+  try {
+    const parts = document.title.split(' — ');
+    // Preserve trailing company name when document.title is "Ironbooks — <Page> — <Company>".
+    const company = parts.length >= 3 ? parts[parts.length - 1] : null;
+    document.title = ['Ironbooks', clean, company].filter(Boolean).join(' — ');
+    window.dispatchEvent(new CustomEvent(WINDOW_TITLE_EVENT, { detail: { label: clean } }));
+  } catch {
+    /* ignore in non-DOM test environments */
+  }
+}
+
 /** Query keys that open a blank form or a one-off view: reopening a window must not repeat them. */
-const ONE_SHOT_PARAMS = ['new', 'prefill', 'mem'];
+export const ONE_SHOT_PARAMS = ['new', 'prefill', 'mem'] as const;
 
 /** The href a window reopens at: `href` without the one-shot query keys. */
 export function reopenHref(href: string): string {

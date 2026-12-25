@@ -148,7 +148,7 @@ export default function TransactionsPage() {
         )}
       </Card>
 
-      <EntryDetailModal entryId={selectedId} onClose={() => setSelectedId(null)} />
+      <EntryDetailModal entryId={selectedId} back="/transactions" onClose={() => setSelectedId(null)} />
     </main>
   );
 }

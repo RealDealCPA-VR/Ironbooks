@@ -83,6 +83,7 @@
   }
   :root {
     --titlebar-h: 0px;
+    --banner-h: 0px;
   }
 
   /* Accents: light values here, brighter dark-mode values below. */
@@ -384,13 +385,25 @@ tr[data-list-active] > th {
   }
 }
 
-/* The desktop title bar is window chrome, not part of a printed page. */
+/* Collapsed sidebar rail: show dot badges on icons instead of wide-sidebar pills. */
+[data-nav-rail='collapsed'] [data-rail-hide] {
+  display: none !important;
+}
+[data-nav-rail='collapsed'] [data-rail-dot] {
+  display: block !important;
+}
+
+/* The desktop title bar and shell chrome are not part of a printed page. */
 @media print {
+  :root {
+    --banner-h: 0px;
+  }
   html[data-desktop] {
     --titlebar-h: 0px;
   }
-  html[data-desktop] .ib-titlebar {
-    display: none;
+  html[data-desktop] .ib-titlebar,
+  [data-shell-chrome] {
+    display: none !important;
   }
 }
 

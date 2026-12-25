@@ -25,7 +25,7 @@ import RecurringPage from '@/app/recurring/page';
 import CurrenciesPage from '@/app/currencies/page';
 import SandboxPage from '@/app/sandbox/page';
 import { Toaster } from '@/components/ui';
-import { $, $$, button, check, click, domTest, equal, mount, runDomTests, settle, stubFetch, textOf, until, type FetchCall } from './kit';
+import { $, $$, button, check, click, domTest, equal, focus, mount, press, runDomTests, settle, stubFetch, textOf, typeText, until, type FetchCall } from './kit';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const PREFS = { company: { multiCurrencyEnabled: true, classTrackingEnabled: true }, my: {} };
@@ -696,8 +696,12 @@ domTest('Write Off Invoices: the open balances picked go to the bad debt account
   check(calls.some((c) => c.method === 'GET' && c.path.includes('minDaysPastDue=90')), 'at least 90 days past due by default');
   const foreign = $('input[aria-label="Select invoice 1003"]') as HTMLInputElement;
   check(foreign && foreign.disabled, 'a foreign-currency invoice cannot be picked');
-  await until(() => ($('#wo-acct') as HTMLSelectElement).value === BAD_DEBT, 'the bad debt account is picked for you');
-  check(!Array.from(($('#wo-acct') as HTMLSelectElement).options, (o) => o.value).includes(id(35)), 'only expense accounts are offered');
+  await until(() => ($('#wo-acct') as HTMLInputElement | null)?.value.includes('Bad Debt Expense'), 'the bad debt account is picked for you');
+  await focus($('#wo-acct'), 'Bad debt account');
+  await settle();
+  const woOptionsText = textOf($('[role="listbox"]'));
+  check(!woOptionsText.includes('Accounts Receivable'), 'only expense accounts are offered');
+  await press('Escape');
   await click($('input[aria-label="Select all"]'), 'Select all');
   check(!foreign.checked, 'Select all leaves the foreign-currency invoice out');
   await click(await until(() => button('Write off $200.75'), 'the total of the two picked'), 'Write off $200.75');
@@ -721,25 +725,43 @@ domTest('Reclassify: moves the lines picked to another account and class; a cont
   const REPAIRS = id(41);
   const AR = id(42);
   const EAST = id(43);
+  const acctSummaries = [
+    { id: SUPPLIES, code: '6100', name: 'Office Supplies', type: 'expense', isActive: true, isControl: false, isUncategorized: false, balance: '125.00', periodDebit: '125.00', periodCredit: '0.00', periodNet: '125.00', lineCount: 2, unclassifiedCount: 2 },
+    { id: REPAIRS, code: '6300', name: 'Repairs', type: 'expense', isActive: true, isControl: false, isUncategorized: false, balance: '0.00', periodDebit: '0.00', periodCredit: '0.00', periodNet: '0.00', lineCount: 0, unclassifiedCount: 0 },
+    { id: AR, code: '1200', name: 'Accounts Receivable', type: 'asset', subtype: 'accounts_receivable', isActive: true, isControl: true, isUncategorized: false, balance: '50.00', periodDebit: '50.00', periodCredit: '0.00', periodNet: '50.00', lineCount: 1, unclassifiedCount: 1 },
+  ];
   const calls = stubFetch({
     'GET /api/preferences': PREFS,
-    'GET /api/accounts': [
-      { id: SUPPLIES, code: '6100', name: 'Office Supplies', type: 'expense', isActive: true },
-      { id: REPAIRS, code: '6300', name: 'Repairs', type: 'expense', isActive: true },
-      { id: AR, code: '1200', name: 'Accounts Receivable', type: 'asset', subtype: 'accounts_receivable', isActive: true },
-    ],
-    'GET /api/classes': [{ id: EAST, name: 'East' }],
-    'GET /api/accountant/reclassify': (c: FetchCall) =>
-      c.path.includes(`accountId=${AR}`)
-        ? { lines: [{ lineId: 'ar1', entryId: 'e9', entryNumber: 19, date: '2026-10-02', description: 'Invoice 1001', sourceType: 'Invoice', memo: null, debit: '50.00', credit: null, className: null }], isControlAccount: true }
-        : {
-            lines: [
-              { lineId: 'l1', entryId: 'e1', entryNumber: 11, date: '2026-10-05', description: 'Printer repair', sourceType: 'Check / Expense', memo: null, debit: '95.00', credit: null, className: null },
-              { lineId: 'l2', entryId: 'e2', entryNumber: 12, date: '2026-10-09', description: 'Paper', sourceType: 'Bill', memo: null, debit: '30.00', credit: null, className: null },
-            ],
-            isControlAccount: false,
-          },
-    'POST /api/accountant/reclassify': { linesChanged: 1, entriesChanged: 1, documentsUpdated: 1 },
+    'GET /api/accounts': acctSummaries,
+    'GET /api/classes': [{ id: EAST, name: 'East', isActive: true }],
+    'GET /api/accountant/reclassify/history': { batches: [] },
+    'GET /api/accountant/reclassify': (c: FetchCall) => {
+      if (c.path.includes('view=accounts')) {
+        return { accounts: acctSummaries, controlAccountIds: [AR], totalNonControlLines: 2, totalUnclassifiedLines: 2 };
+      }
+      if (c.path.includes(`accountId=${AR}`)) {
+        return {
+          lines: [
+            { lineId: 'ar1', entryId: 'e9', entryNumber: 19, date: '2026-10-02', description: 'Invoice 1001', sourceType: 'Invoice', docNum: '1001', name: 'Acme', split: '4000 · Sales', memo: null, accountId: AR, accountCode: '1200', accountName: 'Accounts Receivable', debit: '50.00', credit: null, classId: null, className: null, cleared: null, isControl: true, isReconciled: false, isClosedFiscalPeriod: false, isClosingDateLocked: false, isItemLine: false, canReclassifyAccount: false, canReclassifyClass: true, blockReason: 'Control account', classBlockReason: null },
+          ],
+          isControlAccount: true,
+          truncated: false,
+          controlAccountIds: [AR],
+          closingDate: null,
+        };
+      }
+      return {
+        lines: [
+          { lineId: 'l1', entryId: 'e1', entryNumber: 11, date: '2026-10-05', description: 'Printer repair', sourceType: 'Check / Expense', docNum: '#11', name: 'Printer repair', split: '1000 · Checking', memo: null, accountId: SUPPLIES, accountCode: '6100', accountName: 'Office Supplies', debit: '95.00', credit: null, classId: null, className: null, cleared: null, isControl: false, isReconciled: false, isClosedFiscalPeriod: false, isClosingDateLocked: false, isItemLine: false, canReclassifyAccount: true, canReclassifyClass: true, blockReason: null, classBlockReason: null },
+          { lineId: 'l2', entryId: 'e2', entryNumber: 12, date: '2026-10-09', description: 'Paper', sourceType: 'Bill', docNum: '#12', name: 'Paper', split: '2000 · A/P', memo: null, accountId: SUPPLIES, accountCode: '6100', accountName: 'Office Supplies', debit: '30.00', credit: null, classId: null, className: null, cleared: null, isControl: false, isReconciled: false, isClosedFiscalPeriod: false, isClosingDateLocked: false, isItemLine: false, canReclassifyAccount: true, canReclassifyClass: true, blockReason: null, classBlockReason: null },
+        ],
+        isControlAccount: false,
+        truncated: false,
+        controlAccountIds: [AR],
+        closingDate: null,
+      };
+    },
+    'POST /api/accountant/reclassify': { batchId: id(99), linesChanged: 1, entriesChanged: 1, documentsUpdated: 1, skipped: [], impact: { debit: '95.00', credit: '0.00', net: '95.00' } },
   });
   await mount(
     <>
@@ -747,33 +769,40 @@ domTest('Reclassify: moves the lines picked to another account and class; a cont
       <ReclassifyPage />
     </>,
   );
-  await until(() => ($('#rc-acct') as HTMLSelectElement | null)?.options.length === 4, 'the accounts');
+  await until(() => ($('#rc-acct') as HTMLSelectElement | null)?.options.length === 5, 'the accounts');
   await setValue($('#rc-acct'), SUPPLIES, 'Account to look in');
   await setValue($('#rc-from'), '2026-10-01', 'From');
   await setValue($('#rc-to'), '2026-10-31', 'To');
   await click(button('Show transactions'), 'Show transactions');
   await until(() => textOf().includes('Printer repair'), 'the lines posted to Office Supplies');
-  const shown = calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/accountant/reclassify?')).at(-1)!;
+  const shown = calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/accountant/reclassify?') && !c.path.includes('view=accounts')).at(-1)!;
   check(shown.path.includes(`accountId=${SUPPLIES}`) && shown.path.includes('from=2026-10-01') && shown.path.includes('to=2026-10-31'), `account and dates sent (got ${shown.path})`);
-  check(!Array.from(($('#rc-new') as HTMLSelectElement).options, (o) => o.value).includes(SUPPLIES), 'the account itself is not offered as the new one');
-  const apply = () => button(/^Reclassify/);
-  await click($('input[aria-label="Select entry 11"]'), 'Select entry 11');
+
+  await click($('input[aria-label^="Select entry 11"]'), 'Select entry 11');
+  const apply = () => button(/^Reclassify \d+ line/);
+  await until(() => Boolean(apply()), 'the reclassify bar');
   check(apply()?.disabled, 'nothing to apply until a new account or class is chosen');
-  await setValue($('#rc-new'), REPAIRS, 'Change account to');
+
+  await focus($('#rc-new'), 'Change account to');
+  await settle();
+  check(!textOf($('[role="listbox"]')).includes('Office Supplies'), 'the account itself is not offered as the new one');
+  await typeText('6300');
+  await press('Tab');
   await setValue($('#rc-class'), EAST, 'Change class to');
-  await click(button('Reclassify 1 line(s)'), 'Reclassify 1 line(s)');
-  const confirm = await until(() => dialogWith('Reclassify the selected lines?'), 'the confirmation');
-  check(textOf(confirm).includes('1 line(s) will be moved to 6300 · Repairs and their class changed'), 'it says where they go');
-  await click(button('Reclassify', confirm), 'Reclassify');
-  await until(() => textOf().includes('Reclassified 1 line(s) in 1 transaction(s) and updated 1 original form(s) to match.'), 'the result');
-  equal(JSON.stringify(bodyOf(posts(calls, '/api/accountant/reclassify')[0])), JSON.stringify({ lineIds: ['l1'], newAccountId: REPAIRS, newClassId: EAST }), 'what was sent');
+  await click(button('Reclassify 1 line'), 'Reclassify 1 line');
+  const confirm = await until(() => dialogWith('Confirm reclassification'), 'the confirmation');
+  check(textOf(confirm).includes('6300 · Repairs'), 'it says where they go');
+  await click(button('Reclassify 1 line', confirm), 'Reclassify 1 line');
+  await until(() => textOf().includes('Reclassified 1 line(s) in 1 transaction(s) and updated 1 source form(s)'), 'the result');
+  equal(JSON.stringify(bodyOf(posts(calls, '/api/accountant/reclassify')[0])), JSON.stringify({ lineIds: ['l1'], mode: 'skip_ineligible', newAccountId: REPAIRS, newClassId: EAST }), 'what was sent');
 
   await setValue($('#rc-acct'), AR, 'Account to look in');
   await click(button('Show transactions'), 'Show transactions');
   await until(() => textOf().includes("its lines can’t be reclassified here"), 'the control account warning');
-  await click($('input[aria-label="Select entry 19"]'), 'Select entry 19');
-  await setValue($('#rc-new'), REPAIRS, 'Change account to');
-  check(apply()?.disabled, 'a control account’s lines cannot be reclassified');
+  await click($('input[aria-label^="Select entry 19"]'), 'Select entry 19');
+  await until(() => textOf().includes('Control accounts cannot move accounts'), 'control account picker is locked');
+  check(!$('#rc-new'), 'no target account picker for a control account');
+  check(apply()?.disabled, 'a control account’s lines cannot change account without picking a class');
   equal(posts(calls, '/api/accountant/reclassify').length, 1, 'nothing more was sent');
 });
 

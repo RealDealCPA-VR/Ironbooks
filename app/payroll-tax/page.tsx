@@ -8,7 +8,7 @@
  * state allowances. State unemployment / disability rates are set on Payroll setup.
  * Results are for estimation purposes only; verify before filing.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Calculator } from 'lucide-react';
 import {
   Button,
@@ -157,10 +157,37 @@ export default function PayrollTaxPage() {
   const [frequencyIndex, setFrequencyIndex] = useState(1); // biweekly default
   const [filingStatus, setFilingStatus] = useState<'single' | 'married' | 'head_of_household'>('single');
   const [taxYear, setTaxYear] = useState(defaultTaxYear);
-  const [selectedState, setSelectedState] = useState('TX'); // default no-tax state
+  const [defaultState, setDefaultState] = useState('TX');
+  const [selectedState, setSelectedState] = useState('TX'); // default until company state loads
+  const userTouchedState = useRef(false);
   const [result, setResult] = useState<WithholdingResult | null>(null);
   const [stateResult, setStateResult] = useState<StateTaxResult | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // Default to the company's address state when set (client-only so SSR/initial render stay stable).
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<{ settings?: { state?: string | null } | null }>('/api/company')
+      .then((company) => {
+        if (cancelled) return;
+        const raw = company?.settings?.state?.trim().toUpperCase();
+        if (!raw) return;
+        const matched = STATE_OPTIONS.find(
+          (s) => s.code === raw || s.name.toUpperCase() === raw,
+        );
+        if (matched) {
+          setDefaultState(matched.code);
+          if (!userTouchedState.current) setSelectedState(matched.code);
+        }
+      })
+      .catch(() => {
+        /* Non-critical: fall back to TX when company settings are unavailable */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const selectedFrequency = PAY_FREQUENCIES[frequencyIndex];
 
@@ -203,7 +230,9 @@ export default function PayrollTaxPage() {
     setGrossPerPeriod('');
     setFrequencyIndex(1);
     setFilingStatus('single');
-    setSelectedState('TX');
+    setTaxYear(defaultTaxYear);
+    userTouchedState.current = false;
+    setSelectedState(defaultState);
     setResult(null);
     setStateResult(null);
   }
@@ -230,95 +259,106 @@ export default function PayrollTaxPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Input card */}
-        <Card className="p-6 space-y-5">
-          <h2 className="font-bold text-navy text-lg">Withholding Inputs</h2>
+        <Card className="p-6">
+          <form
+            className="space-y-5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCalculate();
+            }}
+          >
+            <h2 className="font-bold text-navy text-lg">Withholding Inputs</h2>
 
-          {/* Gross per period */}
-          <div>
-            <Label htmlFor="pt-gross">Gross Pay per Period ($)</Label>
-            <Input
-              id="pt-gross"
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="e.g. 2500.00"
-              value={grossPerPeriod}
-              onChange={(e) => setGrossPerPeriod(e.target.value)}
-            />
-            {annualGross !== null && (
-              <p className="mt-1 text-xs text-navy/50">
-                Annualized: {formatCurrency(annualGross)}
-              </p>
-            )}
-          </div>
+            {/* Gross per period */}
+            <div>
+              <Label htmlFor="pt-gross">Gross Pay per Period ($)</Label>
+              <Input
+                id="pt-gross"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="e.g. 2500.00"
+                value={grossPerPeriod}
+                onChange={(e) => setGrossPerPeriod(e.target.value)}
+              />
+              {annualGross !== null && (
+                <p className="mt-1 text-xs text-navy/50">
+                  Annualized: {formatCurrency(annualGross)}
+                </p>
+              )}
+            </div>
 
-          {/* Pay frequency */}
-          <div>
-            <Label htmlFor="pt-freq">Pay Frequency</Label>
-            <Select
-              id="pt-freq"
-              value={frequencyIndex}
-              onChange={(e) => setFrequencyIndex(Number(e.target.value))}
-            >
-              {PAY_FREQUENCIES.map((f, i) => (
-                <option key={f.periodsPerYear} value={i}>
-                  {f.label}
-                </option>
-              ))}
-            </Select>
-          </div>
+            {/* Pay frequency */}
+            <div>
+              <Label htmlFor="pt-freq">Pay Frequency</Label>
+              <Select
+                id="pt-freq"
+                value={frequencyIndex}
+                onChange={(e) => setFrequencyIndex(Number(e.target.value))}
+              >
+                {PAY_FREQUENCIES.map((f, i) => (
+                  <option key={f.periodsPerYear} value={i}>
+                    {f.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
 
-          {/* Filing status */}
-          <div>
-            <Label htmlFor="pt-filing">Filing Status</Label>
-            <Select
-              id="pt-filing"
-              value={filingStatus}
-              onChange={(e) => setFilingStatus(e.target.value as 'single' | 'married' | 'head_of_household')}
-            >
-              <option value="single">Single</option>
-              <option value="married">Married Filing Jointly</option>
-              <option value="head_of_household">Head of Household</option>
-            </Select>
-          </div>
+            {/* Filing status */}
+            <div>
+              <Label htmlFor="pt-filing">Filing Status</Label>
+              <Select
+                id="pt-filing"
+                value={filingStatus}
+                onChange={(e) => setFilingStatus(e.target.value as 'single' | 'married' | 'head_of_household')}
+              >
+                <option value="single">Single</option>
+                <option value="married">Married Filing Jointly</option>
+                <option value="head_of_household">Head of Household</option>
+              </Select>
+            </div>
 
-          {/* Tax year (federal tables are kept per year) */}
-          <div>
-            <Label htmlFor="pt-year">Tax year</Label>
-            <Select id="pt-year" value={taxYear} onChange={(e) => setTaxYear(e.target.value)}>
-              {TAX_YEARS.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </Select>
-          </div>
+            {/* Tax year (federal tables are kept per year) */}
+            <div>
+              <Label htmlFor="pt-year">Tax year</Label>
+              <Select id="pt-year" value={taxYear} onChange={(e) => setTaxYear(e.target.value)}>
+                {TAX_YEARS.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </Select>
+            </div>
 
-          {/* State */}
-          <div>
-            <Label htmlFor="pt-state">State</Label>
-            <Select
-              id="pt-state"
-              value={selectedState}
-              onChange={(e) => setSelectedState(e.target.value)}
-            >
-              {STATE_OPTIONS.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.name} ({s.code})
-                </option>
-              ))}
-            </Select>
-          </div>
+            {/* State */}
+            <div>
+              <Label htmlFor="pt-state">State</Label>
+              <Select
+                id="pt-state"
+                value={selectedState}
+                onChange={(e) => {
+                  userTouchedState.current = true;
+                  setSelectedState(e.target.value);
+                }}
+              >
+                {STATE_OPTIONS.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name} ({s.code})
+                  </option>
+                ))}
+              </Select>
+            </div>
 
-          {/* Actions */}
-          <div className="flex gap-3 pt-1">
-            <Button onClick={handleCalculate} disabled={!grossPerPeriod} loading={loading}>
-              Calculate
-            </Button>
-            <Button variant="secondary" onClick={handleReset} disabled={loading}>
-              Reset
-            </Button>
-          </div>
+            {/* Actions */}
+            <div className="flex gap-3 pt-1">
+              <Button type="submit" disabled={!grossPerPeriod} loading={loading}>
+                Calculate
+              </Button>
+              <Button type="button" variant="secondary" onClick={handleReset} disabled={loading}>
+                Reset
+              </Button>
+            </div>
+          </form>
         </Card>
 
         {/* Results card */}

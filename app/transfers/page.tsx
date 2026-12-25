@@ -1,9 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
-import Link from 'next/link';
+import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, ArrowLeftRight, BookOpen, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -24,10 +23,15 @@ import {
   toast, toastError,
 } from '@/components/ui';
 import { api } from '@/lib/client';
-import { saveWithReconciledCheck } from '@/lib/purchasesClient';
 import { useOpenParam } from '@/lib/useOpenParam';
+import { useFocusId, useNewParam } from '@/lib/useFocusParam';
 import { registerReturnHref } from '@/lib/returnNav';
 import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
+import { ReconciledLockBanner } from '@/components/ReconciledLockBanner';
+import { SaveAndNewButton } from '@/components/FormShortcuts';
+import { TransactionNav, useAdjacentTransactions, useDiscardGuard } from '@/components/TransactionNav';
+import AttachmentPanel from '@/components/AttachmentPanel';
 // wave2 prefs: Memorize (Ctrl+M)
 import MemorizeButton from '@/components/MemorizeButton';
 import { formatCurrency } from '@/lib/money';
@@ -90,12 +94,16 @@ interface NewTransferModalProps {
   onCreated: () => void;
   /** When set, the modal edits this saved transfer (PATCH) instead of creating one. */
   editing?: Transfer | null;
+  /** QB Previous / Next / Revert / Journal toolbar. */
+  nav?: React.ReactNode;
 }
 
-function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, editing }: NewTransferModalProps) {
+function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, editing, nav = null }: NewTransferModalProps) {
   const router = useRouter();
   const returnTarget = useReturnTarget();
   const returnAfterSaveRef = useRef(false);
+  const discard = useDiscardGuard();
+  const modalScope = () => document.querySelector<HTMLElement>('[role="dialog"][data-modal]');
   // Balance-sheet accounts only, never A/R, A/P, Undeposited Funds or Inventory (transferAccounts).
   const accounts = transferAccounts(allAccounts, [editing?.fromAccountId, editing?.toAccountId]);
   const [fromAccountId, setFromAccountId] = useState('');
@@ -164,11 +172,9 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
         ...((crossCurrency || sameForeign) && homeAmount.trim() ? { homeAmount: homeAmount.trim() } : {}),
       };
       if (editing) {
-        // A reconciled transfer: QB's "has been reconciled … Change it anyway?" first.
-        const saved = await saveWithReconciledCheck((allowReconciledEdit) =>
-          api.patch(`/api/transfers/${editing.id}`, allowReconciledEdit ? { ...body, allowReconciledEdit } : body),
-        );
-        if (saved === null) return;
+        // Date, amount, and reconciled accounts are already locked in the UI; memo & unreconciled
+        // side edits save directly without a redundant confirm box.
+        await api.patch(`/api/transfers/${editing.id}`, body);
         toast('Transfer updated.', 'success');
       } else {
         await api.post('/api/transfers', body);
@@ -210,50 +216,40 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
               variant="ghost"
               type="button"
               data-nav-ignore
-              onClick={() => {
-                onClose();
-                router.push(registerReturnHref(fromAccountId));
-              }}
+              onClick={() =>
+                discard.askFirst(modalScope(), () => {
+                  onClose();
+                  router.push(registerReturnHref(fromAccountId));
+                })
+              }
               title="Open the From account's register"
             >
               <BookOpen className="h-4 w-4" aria-hidden="true" /> View Register
             </Button>
           )}
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={() => void handleSubmit(false)} loading={saving}>
+          <SaveAndNewButton disabled={saving} />
+          <Button data-shortcut="save-close" onClick={() => void handleSubmit(false)} loading={saving}>
             {editing ? 'Save Changes' : 'Record Transfer'}
           </Button>
-          {returnTarget && (
-            <Button
-              type="button"
-              variant="secondary"
-              data-nav-ignore
-              onClick={() => void handleSubmit(true)}
-              loading={saving}
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {returnTarget.saveLabel}
-            </Button>
-          )}
+          <SaveAndReturnButton target={returnTarget} onClick={() => void handleSubmit(true)} loading={saving} />
         </>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-4" data-qb-tab-order="">
+        {nav}
         {isReconciled && editing?.reconciled && (
-          <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-            <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
-            <div>
-              <p className="font-semibold">
-                Reconciled transfer — statement date {formatDate(editing.reconciled.statementDate)}
-              </p>
-              <p className="mt-0.5 text-amber-900/90">
-                Date, amount, and reconciled account(s) are locked until you{' '}
-                <Link href="/reconcile" className="font-semibold underline">
-                  Undo Reconciliation
-                </Link>
-                . You can still edit the memo{!fromLocked || !toLocked ? ' or change the unreconciled account' : ''}.
-              </p>
-            </div>
-          </div>
+          <ReconciledLockBanner
+            kindLabel="Reconciled transfer"
+            info={editing.reconciled}
+            lockedFields="Date, amount, and reconciled account(s)"
+            allowedGuidance={
+              <>
+                You can still edit the memo
+                {!fromLocked || !toLocked ? ' or change the unreconciled account' : ''}.
+              </>
+            }
+          />
         )}
         {/* Date */}
         <div>
@@ -353,7 +349,9 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
             onChange={(e) => setMemo(e.target.value)}
           />
         </div>
+        <AttachmentPanel className="mt-4" entityType="transfer" entityId={editing?.id} />
       </div>
+      {discard.dialog}
     </Modal>
   );
 }
@@ -362,16 +360,22 @@ function NewTransferModal({ open, onClose, accounts: allAccounts, onCreated, edi
 // Main page
 // ---------------------------------------------------------------------------
 
-export default function TransfersPage() {
+function TransfersPageContent() {
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
   const [editing, setEditing] = useState<Transfer | null>(null);
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
+  const [formKey, setFormKey] = useState(0);
   const [pendingVoid, setPendingVoid] = useState<Transfer | null>(null);
   const [voiding, setVoiding] = useState(false);
 
+  const activeTransfers = transfers.filter((t) => !t.voidedAt);
+  const nav = useAdjacentTransactions(activeTransfers, editing?.id ?? null, (t) => t.date);
+
   async function openEditById(id: string) {
+    setLoadingEditId(id);
     try {
       const tr = await api.get<Transfer>(`/api/transfers/${id}`);
       if (tr.voidedAt) {
@@ -382,12 +386,23 @@ export default function TransfersPage() {
       setShowNew(true);
     } catch (err: unknown) {
       toastError(err, 'Failed to load the transfer.');
+    } finally {
+      setLoadingEditId(null);
     }
   }
 
-  // QuickZoom from a report line (/reports/open → ?open=<id>): open that transfer (a voided one
-  // cannot be edited, so it is only pointed out).
+  async function goTo(tr: Transfer) {
+    await openEditById(tr.id);
+    setFormKey((k) => k + 1);
+  }
+
+  // QuickZoom / deep-links: ?open=<id>, ?focus=<id>, ?new=1
   useOpenParam((id) => void openEditById(id), !loading);
+  useFocusId(true, (id) => void openEditById(id));
+  useNewParam(() => {
+    setEditing(null);
+    setShowNew(true);
+  });
 
   async function handleVoid(tr: Transfer) {
     setVoiding(true);
@@ -470,7 +485,16 @@ export default function TransfersPage() {
             </thead>
             <tbody>
               {transfers.map((tr) => (
-                <Tr key={tr.id} data-journal-entry={tr.postedEntryId ?? undefined}>
+                <Tr
+                  key={tr.id}
+                  data-journal-entry={tr.postedEntryId ?? undefined}
+                  data-source-ref={`transfer:${tr.id}`}
+                  data-row-open={!tr.voidedAt ? '' : undefined}
+                  className={!tr.voidedAt ? 'cursor-pointer' : undefined}
+                  onDoubleClick={() => {
+                    if (!tr.voidedAt) void openEditById(tr.id);
+                  }}
+                >
                   <Td className="text-navy/70">{formatDate(tr.date)}</Td>
                   <Td className="text-navy/80">
                     {accountMap[tr.fromAccountId] ?? tr.fromAccountId}
@@ -495,6 +519,7 @@ export default function TransfersPage() {
                         <Button
                           variant="ghost"
                           size="sm"
+                          loading={loadingEditId === tr.id}
                           onClick={() => void openEditById(tr.id)}
                         >
                           <Pencil className="h-4 w-4" /> Edit
@@ -538,7 +563,18 @@ export default function TransfersPage() {
       )}
 
       <NewTransferModal
+        key={formKey}
         open={showNew}
+        nav={
+          <TransactionNav
+            sourceRef={editing ? `transfer:${editing.id}` : null}
+            journalEntryId={editing?.postedEntryId ?? null}
+            onPrevious={nav.prev ? () => void goTo(nav.prev!) : null}
+            onNext={nav.next ? () => void goTo(nav.next!) : null}
+            onRevert={() => setFormKey((k) => k + 1)}
+            loadKey={`${formKey}:${editing?.id ?? 'new'}`}
+          />
+        }
         onClose={() => { setShowNew(false); setEditing(null); }}
         accounts={accounts}
         onCreated={fetchData}
@@ -556,5 +592,13 @@ export default function TransfersPage() {
         onClose={() => setPendingVoid(null)}
       />
     </main>
+  );
+}
+
+export default function TransfersPage() {
+  return (
+    <Suspense fallback={null}>
+      <TransfersPageContent />
+    </Suspense>
   );
 }

@@ -31,6 +31,8 @@ export const SHOW_JOURNAL_EVENT = 'ib:show-journal';
 export interface TransactionNavProps {
   /** "invoice:<id>" of the saved transaction in the form; null on a new one. */
   sourceRef: string | null;
+  /** Direct journal entry UUID (for manual journal entries / transfers with no sourceRef lookup). */
+  journalEntryId?: string | null;
   /** Open the previous / next saved transaction; null when there is none. */
   onPrevious: (() => void) | null;
   onNext: (() => void) | null;
@@ -70,7 +72,7 @@ export function useDiscardGuard(): { askFirst: (scope: HTMLElement | null, fn: (
   return { askFirst, dialog };
 }
 
-export function TransactionNav({ sourceRef, onPrevious, onNext, onRevert, loadKey }: TransactionNavProps) {
+export function TransactionNav({ sourceRef, journalEntryId, onPrevious, onNext, onRevert, loadKey }: TransactionNavProps) {
   const ref = React.useRef<HTMLDivElement>(null);
   const [pending, setPending] = React.useState<(() => void) | null>(null);
 
@@ -92,9 +94,15 @@ export function TransactionNav({ sourceRef, onPrevious, onNext, onRevert, loadKe
     else fn();
   };
 
-  const editing = Boolean(sourceRef);
+  const editing = Boolean(sourceRef || journalEntryId);
   return (
-    <div ref={ref} data-source-ref={sourceRef ?? undefined} data-nav-ignore className="flex flex-wrap items-center gap-1">
+    <div
+      ref={ref}
+      data-source-ref={sourceRef ?? undefined}
+      data-journal-entry={journalEntryId ?? undefined}
+      data-nav-ignore
+      className="flex flex-wrap items-center gap-1"
+    >
       <Button
         type="button"
         size="sm"
@@ -136,10 +144,28 @@ export function TransactionNav({ sourceRef, onPrevious, onNext, onRevert, loadKe
           size="sm"
           variant="ghost"
           aria-keyshortcuts="Control+Y"
-          onClick={() => window.dispatchEvent(new CustomEvent(SHOW_JOURNAL_EVENT, { detail: { sourceRef, focus: 'journal' } }))}
-          title="Transaction Journal: the journal entry this transaction posted (Ctrl+Y)"
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent(SHOW_JOURNAL_EVENT, {
+                detail: { sourceRef, entryId: journalEntryId ?? undefined, focus: 'journal' },
+              }),
+            )
+          }
+          title={
+            journalEntryId && !sourceRef
+              ? 'Transaction History & Journal details (Ctrl+Y / Ctrl+H)'
+              : 'Transaction Journal: the journal entry this transaction posted (Ctrl+Y)'
+          }
         >
-          <BookOpen className="h-4 w-4" aria-hidden /> Journal
+          {journalEntryId && !sourceRef ? (
+            <>
+              <BookOpen className="h-4 w-4" aria-hidden /> History
+            </>
+          ) : (
+            <>
+              <BookOpen className="h-4 w-4" aria-hidden /> Journal
+            </>
+          )}
         </Button>
       )}
       <ConfirmDialog

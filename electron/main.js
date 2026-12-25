@@ -2238,12 +2238,29 @@ function legacyBackupIntervalEnv() {
   return Number.isFinite(hours) ? String(hours) : '';
 }
 
+/** Preferred loopback port for the main company server so localhost origin (localStorage) persists across restarts. */
+const PREFERRED_SERVER_PORT = Number(process.env.IRONBOOKS_PORT) || 47831;
+
 function findFreePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.unref();
     srv.on('error', reject);
     srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/** Try binding `preferred` on 127.0.0.1 first; if busy, fall back transparently to an ephemeral free port. */
+function findPreferredOrFreePort(preferred) {
+  if (!Number.isInteger(preferred) || preferred < 1024 || preferred > 65535) return findFreePort();
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once('error', () => findFreePort().then(resolve, reject));
+    srv.listen(preferred, '127.0.0.1', () => {
       const { port } = srv.address();
       srv.close(() => resolve(port));
     });
@@ -2414,7 +2431,9 @@ const SERVER_START_ATTEMPTS = 3;
  */
 async function startVerifiedServer(label, spawnOne, discard = (child) => stopChild(child)) {
   for (let attempt = 1; ; attempt++) {
-    const port = await findFreePort();
+    const port = attempt === 1 && label === 'server'
+      ? await findPreferredOrFreePort(PREFERRED_SERVER_PORT)
+      : await findFreePort();
     const child = spawnOne(port);
     await waitForServer(port);
     // A first answer can be slow on a busy computer; only a wrong (or no) answer counts.

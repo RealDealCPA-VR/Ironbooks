@@ -288,17 +288,23 @@ export function listedReports(canView: (activity: ActivityKey) => boolean, off: 
 }
 
 /**
- * Families of reports that used to share one page (payroll, inventory, sites, banking, audit,
- * sales tax, sales by rep): each report links to the others in its family.
+ * Families of related reports: each report offers one-click sibling tabs to the others in its
+ * family while preserving compatible date range, basis and class filters.
  */
 export const REPORT_FAMILIES: string[][] = [
+  ['profit-loss', 'profit-loss-detail', 'profit-loss-by-month', 'profit-loss-prev-year', 'profit-loss-percent', 'profit-loss-ytd', 'pl-by-class', 'profit-loss-by-job'],
+  ['balance-sheet', 'balance-sheet-summary', 'balance-sheet-detail', 'balance-sheet-prev-year', 'balance-sheet-by-period'],
+  ['trial-balance', 'general-ledger', 'transaction-detail-by-account', 'journal', 'transaction-list-by-date'],
+  ['ar-aging-summary', 'ar-aging-detail', 'open-invoices', 'collections-report', 'customer-balance-summary', 'customer-balance-detail'],
+  ['sales-by-customer-summary', 'sales-by-customer-detail', 'sales-by-item-summary', 'sales-by-item-detail', 'sales-by-rep-summary', 'sales-by-rep-detail'],
+  ['ap-aging-summary', 'ap-aging-detail', 'unpaid-bills-detail', 'bills-applied-payments', 'vendor-balance-summary', 'vendor-balance-detail', 'expenses-by-vendor-summary', 'expenses-by-vendor-detail'],
+  ['purchases-by-vendor-summary', 'purchases-by-item-summary', 'purchases-by-item-detail', 'open-purchase-orders'],
   ['payroll-summary', 'employee-earnings-summary', 'payroll-detail', 'payroll-item-detail', 'payroll-liability-balances', 'employee-contact-list'],
   ['inventory-valuation-summary', 'inventory-valuation-detail', 'inventory-stock-status-by-item', 'inventory-stock-status-by-vendor', 'physical-inventory-worksheet'],
   ['quantity-on-hand-by-site', 'inventory-stock-status-by-site', 'inventory-reorder-by-site', 'serial-lot-in-stock', 'transactions-by-serial-lot'],
   ['check-detail', 'deposit-detail', 'missing-checks'],
   ['voided-deleted-summary', 'voided-deleted-detail', 'closing-date-exceptions', 'agent-activity'],
   ['sales-tax-liability', 'sales-tax-revenue-summary'],
-  ['sales-by-rep-summary', 'sales-by-rep-detail'],
   ['cash-flow-forecast', 'statement-of-cash-flows'],
 ];
 
@@ -317,7 +323,57 @@ export const REPORT_ACTIONS: Record<string, { href: string; label: string }[]> =
   ],
   'physical-inventory-worksheet': [{ href: '/inventory-ops', label: 'Adjust quantity on hand' }],
   'missing-checks': [{ href: '/print-checks', label: 'Print checks' }],
+  'general-ledger': [{ href: '/accountant/reclassify', label: 'Reclassify in Accountant Tool' }],
+  'transaction-detail-by-account': [{ href: '/accountant/reclassify', label: 'Reclassify in Accountant Tool' }],
+  'profit-loss-detail': [{ href: '/accountant/reclassify', label: 'Reclassify in Accountant Tool' }],
+  'balance-sheet-detail': [{ href: '/accountant/reclassify', label: 'Reclassify in Accountant Tool' }],
 };
+
+const AS_OF_DATE_MACROS = new Set([
+  'today', 'yesterday', 'last_week', 'this_month', 'last_month', 'this_quarter', 'last_quarter',
+  'this_year', 'last_year', 'this_fiscal_year', 'last_fiscal_year',
+]);
+
+/**
+ * Carry compatible active options (dates, from/to/asOf, basis, classId, accountId, customerId,
+ * vendorId, itemId, employeeId) when jumping from one report to another so users never have to
+ * re-enter their period or basis when switching between sibling reports.
+ */
+export function carryCompatibleParams(
+  targetKey: string,
+  current: Record<string, string | undefined | null>,
+): Record<string, string> {
+  const target = CATALOG_BY_KEY[targetKey];
+  if (!target) return {};
+  const has = (c: ReportControl) => target.controls.includes(c);
+  const out: Record<string, string> = {};
+  const wantsRange = has('range') || has('optionalRange');
+  const wantsAsOf = has('asOf');
+
+  if (current.dates) {
+    if (wantsRange || (wantsAsOf && AS_OF_DATE_MACROS.has(current.dates))) {
+      out.dates = current.dates;
+    }
+  } else {
+    if (wantsRange) {
+      if (current.from) out.from = current.from;
+      if (current.to) out.to = current.to;
+      else if (current.asOf) out.to = current.asOf;
+    }
+    if (wantsAsOf) {
+      const asOf = current.asOf || current.to;
+      if (asOf) out.asOf = asOf;
+    }
+  }
+  if (target.basis && current.basis) out.basis = current.basis;
+  if (has('class') && current.classId) out.classId = current.classId;
+  if (has('account') && current.accountId) out.accountId = current.accountId;
+  if (has('customer') && current.customerId) out.customerId = current.customerId;
+  if (has('vendor') && current.vendorId) out.vendorId = current.vendorId;
+  if (has('item') && current.itemId) out.itemId = current.itemId;
+  if (has('employee') && current.employeeId) out.employeeId = current.employeeId;
+  return out;
+}
 
 /** Href of a standard report with optional parameters. */
 export function stdReportHref(key: string, params: Record<string, string | undefined | null> = {}): string {

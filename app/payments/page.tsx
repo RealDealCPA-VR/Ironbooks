@@ -89,6 +89,9 @@ import {
 import { CreditsDialog } from './CreditsDialog';
 import { parseReceivePaymentLink, prefillFromLink } from './deepLink';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
+import { withBackHref } from '@/lib/returnNav';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -311,6 +314,9 @@ function ReceivePaymentModal({
   paymentMethods = [],
   nav = null,
 }: ReceivePaymentModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const prefs = usePreferences();
   // Preferences > Payments: once the user edits one side by hand, stop recalculating it.
   const [amountTouched, setAmountTouched] = useState(false);
@@ -825,6 +831,10 @@ function ReceivePaymentModal({
       fixer.clear();
       onSaved();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } finally {
       setSaving(false);
     }
@@ -993,9 +1003,24 @@ function ReceivePaymentModal({
             Cancel
           </Button>
           <SaveAndNewButton disabled={saving} />
-          <Button onClick={handleSubmit} loading={saving}>
+          <Button
+            data-shortcut="save-close"
+            onClick={() => {
+              returnAfterSaveRef.current = false;
+              void handleSubmit();
+            }}
+            loading={saving}
+          >
             Save &amp; Close
           </Button>
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => {
+              returnAfterSaveRef.current = true;
+              void handleSubmit();
+            }}
+            loading={saving}
+          />
         </>
       }
     >
@@ -1988,6 +2013,7 @@ function PaymentsPageContent() {
   const [voidTarget, setVoidTarget] = useState<Payment | null>(null);
   const [voiding, setVoiding] = useState(false);
   const [editTarget, setEditTarget] = useState<PaymentDetail | null>(null);
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
   const [bounceTarget, setBounceTarget] = useState<Payment | null>(null);
 
   /** Remounts the form: Revert / Clear, and moving to another payment (Previous / Next). */
@@ -2010,6 +2036,7 @@ function PaymentsPageContent() {
   /** True when this payment is the one now open (false: it failed, or a newer request won). */
   async function openEdit(p: Payment): Promise<boolean> {
     const isLatest = openGate.current.begin();
+    setLoadingEditId(p.id);
     try {
       const detail = await api.get<PaymentDetail>(`/api/payments/${p.id}`);
       if (!isLatest()) return false;
@@ -2018,6 +2045,8 @@ function PaymentsPageContent() {
     } catch (err: unknown) {
       if (isLatest()) toastError(err, 'Could not open the payment.');
       return false;
+    } finally {
+      if (isLatest()) setLoadingEditId(null);
     }
   }
 
@@ -2104,7 +2133,7 @@ function PaymentsPageContent() {
     setPrefillCustomerId(link.customerId);
     setPrefillInvoiceId(link.invoiceId);
     setModalOpen(true);
-    router.replace(pathname, { scroll: false });
+    router.replace(withBackHref(pathname, searchParams.get('back')), { scroll: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkKey]);
   // B7: the Payment Method list (names on the list, the picker on the form).
@@ -2144,7 +2173,7 @@ function PaymentsPageContent() {
       />
 
       {/* Filters */}
-      <div className="mb-3 grid grid-cols-1 gap-3 md:grid-cols-4">
+      <div data-filter-form="" className="mb-3 grid grid-cols-1 gap-3 md:grid-cols-4">
         <div>
           <Label htmlFor="pf-search">Find</Label>
           <Input
@@ -2214,7 +2243,15 @@ function PaymentsPageContent() {
             </thead>
             <tbody>
               {payments.map((p) => (
-                <Tr key={p.id} data-source-ref={`payment:${p.id}`} className={p.voidedAt ? 'opacity-50' : undefined}>
+                <Tr
+                  key={p.id}
+                  data-source-ref={`payment:${p.id}`}
+                  data-row-open={!p.voidedAt && !p.bouncedAt ? '' : undefined}
+                  onDoubleClick={() => {
+                    if (!p.voidedAt && !p.bouncedAt) void openEdit(p);
+                  }}
+                  className={p.voidedAt ? 'opacity-50' : !p.bouncedAt ? 'cursor-pointer' : undefined}
+                >
                   <Td className="whitespace-nowrap text-navy/70">{formatDate(p.date)}</Td>
                   <Td className="font-medium text-navy">{nameOf(p)}</Td>
                   <Td>
@@ -2252,7 +2289,13 @@ function PaymentsPageContent() {
                   <Td className="text-right">
                     {!p.voidedAt && !p.bouncedAt && (
                       <span className="inline-flex items-center gap-1">
-                        <Button variant="ghost" size="sm" onClick={() => openEdit(p)} title="Edit this payment">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={loadingEditId === p.id}
+                          onClick={() => openEdit(p)}
+                          title="Edit this payment"
+                        >
                           Edit
                         </Button>
                         {/* QB offers Record Bounced Check only for a check that reached the bank. */}

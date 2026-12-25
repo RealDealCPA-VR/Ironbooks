@@ -24,14 +24,23 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 function rank(o: TypeaheadOption, q: string): number {
   const label = norm(o.label ?? o.value);
   const value = norm(o.value);
-  if (label === q || value === q) return 6;
-  if (label.startsWith(q) || value.startsWith(q)) return 5;
-  if (label.split(/[\s·:\-–/()]+/).some((w) => w.startsWith(q))) return 4;
-  if (label.includes(q) || value.includes(q)) return 3;
+  if (label === q || value === q) return 7;
+  if (label.startsWith(q) || value.startsWith(q)) return 6;
+  if (label.split(/[\s·:\-–—/()]+/).some((w) => w.startsWith(q))) return 5;
+  if (label.includes(q) || value.includes(q)) return 4;
   const terms = (o.terms ?? []).map(norm);
-  if (terms.some((t) => t === q)) return 5;
-  if (terms.some((t) => t.startsWith(q))) return 2;
-  if (terms.some((t) => t.includes(q))) return 1;
+  if (terms.some((t) => t === q)) return 6;
+  if (terms.some((t) => t.startsWith(q))) return 3;
+  if (terms.some((t) => t.includes(q))) return 2;
+  // Multi-word search ("office sup" finds "6200 – Office & Admin Supplies"): every word must appear
+  // in the label, value or terms, in any order.
+  const words = q.split(' ').filter(Boolean);
+  if (words.length >= 2) {
+    const hay = [label, value, ...terms].filter(Boolean).join(' ');
+    const hayWords = hay.split(/[\s·:\-–—/()&]+/).filter(Boolean);
+    if (words.every((w) => hayWords.some((hw) => hw.startsWith(w)))) return 2;
+    if (words.every((w) => hay.includes(w))) return 1;
+  }
   return 0;
 }
 
@@ -45,6 +54,17 @@ export function filterTypeahead(options: TypeaheadOption[], query: string, max =
     .sort((a, b) => b.r - a.r || a.i - b.i)
     .slice(0, max)
     .map((x) => x.o);
+}
+
+/** Total number of options matching the query (used to show "Showing N of M — type to filter"). */
+export function countTypeaheadMatches(options: TypeaheadOption[], query: string): number {
+  const q = norm(query);
+  if (!q) return options.length;
+  let n = 0;
+  for (const o of options) {
+    if (rank(o, q) > 0) n++;
+  }
+  return n;
 }
 
 /** Next highlighted index for ArrowDown / ArrowUp / Home / End (wraps around; -1 = none). */

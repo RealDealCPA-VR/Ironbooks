@@ -92,7 +92,12 @@ const CHECKS: Record<string, () => void> = {
   'navigate|Alt+F / E / V / L / A': () => expect(['File', 'Edit', 'View', 'Lists', 'Favorites'].map((m) => MENU_MNEMONICS[m]).join('')).toBe('fevla'),
   'navigate|Alt+C / U / O / Y': () => expect(['Company', 'Customers', 'Vendors', 'Employees'].map((m) => MENU_MNEMONICS[m]).join('')).toBe('cuoy'),
   'navigate|Alt+B / R / W / H': () => expect(['Banking', 'Reports', 'Window', 'Help'].map((m) => MENU_MNEMONICS[m]).join('')).toBe('brwh'),
+  'navigate|Alt+N': () => expect(MENU_MNEMONICS['Accountant']).toBe('n'),
   'navigate|Ctrl+K': () => expect(global(ctrl('k'))).toBe('palette'),
+  'navigate|Ctrl+\\': () => {
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'components/AppShell.tsx'), 'utf8');
+    expect(src).toContain("e.key === '\\\\'");
+  },
   // components/ShortcutsHelp.tsx takes ? itself (outside text fields).
   'navigate|?': dom(SHELL, '? and F1 open the Help window; it lists exactly the keys that work, in Intuit’s groups'),
   'navigate|Alt+Left / Alt+Right': dom(SHELL, 'Window > Back (Alt+Left) and a page link ask first too'),

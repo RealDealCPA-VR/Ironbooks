@@ -11,9 +11,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { ATTENTION_CHANGED_EVENT } from '@/lib/attentionKinds';
+import { railClasses } from '@/lib/navRail';
 import { createThrottledRefresh, type ThrottledRefresh } from '@/lib/throttledRefresh';
 
-export default function AttentionBadge() {
+export default function AttentionBadge({ rail = false }: { rail?: boolean } = {}) {
   const [count, setCount] = useState<number | null>(null);
   const pathname = usePathname();
   const refresher = useRef<ThrottledRefresh | null>(null);
@@ -61,15 +62,16 @@ export default function AttentionBadge() {
     <>
       {/* Wide sidebar: a pill after the label. */}
       <span
-        className="ml-auto hidden lg:inline-flex min-w-[1.5rem] justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums"
+        data-rail-hide=""
+        className={railClasses('ml-auto hidden lg:inline-flex min-w-[1.5rem] justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums', rail)}
         aria-label={label}
         title={label}
       >
         {shown}
       </span>
       {/* Icon-only sidebar: a dot on the icon. */}
-      <span className="lg:hidden absolute right-1.5 top-1 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white" aria-hidden="true" />
-      <span className="sr-only lg:hidden">{label}</span>
+      <span data-rail-dot="" className={railClasses('lg:hidden absolute right-1.5 top-1 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-chrome', rail)} aria-hidden="true" />
+      <span data-rail-dot="" className={railClasses('sr-only lg:hidden', rail)}>{label}</span>
     </>
   );
 }

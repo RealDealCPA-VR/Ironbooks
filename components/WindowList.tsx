@@ -16,11 +16,24 @@
 import * as React from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Button, CLOSE_DIALOG_EVENT, Modal } from '@/components/ui';
-import { paletteDestinations } from '@/lib/nav';
+import { paletteDestinations, SEARCH_ONLY_DESTINATIONS } from '@/lib/nav';
+import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
+import { reportTitleForPath, returnTargetFromSearch } from '@/lib/returnNav';
+import { installLocationChangePatch, LOCATION_CHANGE_EVENT } from '@/lib/useReturnTarget';
 import { globalShortcutFor, isEditableTarget, navigateGuarded } from '@/lib/shortcuts';
 import { openDialog, selectedRow } from '@/lib/keyboardTargets';
-import { type OpenWindow, closeWindow, cycleWindow, parseWindowList, visitWindow } from '@/lib/windowList';
+import {
+  type OpenWindow,
+  WINDOW_TITLE_EVENT,
+  closeWindow,
+  cycleWindow,
+  parseWindowList,
+  setWindowTitle,
+  visitWindow,
+} from '@/lib/windowList';
 import { useTypeAhead } from '@/lib/menuKeys';
+
+export { WINDOW_TITLE_EVENT, setWindowTitle };
 
 const STORAGE_KEY = 'ironbooks.openWindows';
 
@@ -32,10 +45,25 @@ export const OPEN_WINDOWS_CHANGED_EVENT = 'ironbooks:open-windows-changed';
 export const WINDOW_COMMAND_EVENT = 'ironbooks:window-command';
 export type WindowCommand = 'close' | 'next' | 'prev';
 
-/** Best-matching menu label for a path (longest href prefix wins). */
-export function windowLabelFor(pathname: string): string | null {
+const REPORT_CARD_LABELS: ReadonlyMap<string, string> = new Map(
+  REPORT_CENTER_SECTIONS.flatMap((s) => s.cards).map((c) => [c.href.split(/[?#]/)[0], c.name]),
+);
+
+const ALL_DESTINATIONS: ReadonlyArray<{ label: string; href: string }> = [
+  ...paletteDestinations,
+  ...SEARCH_ONLY_DESTINATIONS.map((d) => ({ label: d.label, href: d.path })),
+];
+
+/** Best-matching human label for a path + optional query string (reports, catalog, cards, menus). */
+export function windowLabelFor(pathname: string, search = ''): string | null {
+  if (pathname === '/reports' || pathname.startsWith('/reports/')) {
+    const exactReport = reportTitleForPath(pathname, search);
+    if (exactReport) return exactReport;
+    const card = REPORT_CARD_LABELS.get(pathname);
+    if (card) return card;
+  }
   let best: { label: string; href: string } | null = null;
-  for (const d of paletteDestinations) {
+  for (const d of ALL_DESTINATIONS) {
     const href = d.href.split('?')[0];
     if (pathname === href || pathname.startsWith(href + '/')) {
       if (!best || href.length > best.href.length) best = { label: d.label, href };
@@ -51,16 +79,19 @@ export function readOpenWindows(): OpenWindow[] {
     return [];
   }
 }
-function readList(): OpenWindow[] {
-  return readOpenWindows();
-}
-function writeList(list: OpenWindow[]) {
+export function writeOpenWindows(list: OpenWindow[]) {
   try {
     window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(list));
     window.dispatchEvent(new Event(OPEN_WINDOWS_CHANGED_EVENT));
   } catch {
     /* storage unavailable: the list lives for this page only */
   }
+}
+function readList(): OpenWindow[] {
+  return readOpenWindows();
+}
+function writeList(list: OpenWindow[]) {
+  writeOpenWindows(list);
 }
 
 /**
@@ -79,19 +110,45 @@ export default function WindowList() {
   const [active, setActive] = React.useState(0);
   const listRef = React.useRef<OpenWindow[]>([]);
   listRef.current = list;
+  const customTitleRef = React.useRef<{ path: string; label: string } | null>(null);
   const typeAhead = useTypeAhead();
 
-  // Note each page as it opens (its title settles a moment after the page draws).
+  const recordCurrentWindow = React.useCallback((overrideLabel?: string) => {
+    const locPath = window.location.pathname;
+    const locSearch = window.location.search;
+    const href = `${locPath}${locSearch}`;
+    if (overrideLabel) {
+      customTitleRef.current = { path: locPath, label: overrideLabel };
+    } else if (customTitleRef.current && customTitleRef.current.path !== locPath) {
+      customTitleRef.current = null;
+    }
+    const custom = customTitleRef.current?.path === locPath ? customTitleRef.current.label : null;
+    const docTitle = document.title.replace(/^Ironbooks( — )?/, '').split(' — ')[0];
+    const label = custom ?? windowLabelFor(locPath, locSearch) ?? (docTitle || locPath);
+    const next = visitWindow(readList(), href, label);
+    writeList(next);
+    setList(next);
+  }, []);
+
+  // Note each page as it opens and keep its href/label synced when search params or custom titles change.
   React.useEffect(() => {
-    const t = window.setTimeout(() => {
-      const href = `${window.location.pathname}${window.location.search}`;
-      const title = document.title.replace(/^Ironbooks( — )?/, '').split(' — ')[0];
-      const next = visitWindow(readList(), href, windowLabelFor(window.location.pathname) ?? title ?? pathname);
-      writeList(next);
-      setList(next);
-    }, 50);
-    return () => window.clearTimeout(t);
-  }, [pathname]);
+    installLocationChangePatch();
+    const t = window.setTimeout(() => recordCurrentWindow(), 50);
+    const onLocation = () => recordCurrentWindow();
+    const onTitle = (e: Event) => {
+      const label = (e as CustomEvent<{ label?: string }>).detail?.label?.trim();
+      if (label) recordCurrentWindow(label);
+    };
+    window.addEventListener('popstate', onLocation);
+    window.addEventListener(LOCATION_CHANGE_EVENT, onLocation);
+    window.addEventListener(WINDOW_TITLE_EVENT, onTitle);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('popstate', onLocation);
+      window.removeEventListener(LOCATION_CHANGE_EVENT, onLocation);
+      window.removeEventListener(WINDOW_TITLE_EVENT, onTitle);
+    };
+  }, [pathname, recordCurrentWindow]);
 
   const go = React.useCallback((href: string) => navigateGuarded(href, (h) => router.push(h)), [router]);
 
@@ -132,11 +189,26 @@ export default function WindowList() {
         else run(cmd);
         return;
       }
-      // QuickBooks: Esc closes the active window. Only from the page itself — never from a field,
-      // a dialog, a selected row or an open list, which all have their own Esc.
-      if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !openDialog() && !popupOpen()) {
-        const onBody = !target || target === document.body || target === document.documentElement || target.tagName === 'MAIN';
-        if (onBody && window.location.pathname !== '/dashboard') {
+      // QuickBooks: Esc exits QuickZoom (`?back=`) or closes the active window from any non-editable
+      // element once dialogs, popups and page-level Esc handlers have passed on it.
+      if (
+        e.key === 'Escape' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !openDialog() &&
+        !popupOpen() &&
+        !isEditableTarget(target) &&
+        !target?.closest?.('[data-esc-ignore], [data-window-titlebar]')
+      ) {
+        const ret = returnTargetFromSearch(window.location.search, window.location.pathname);
+        if (ret) {
+          e.preventDefault();
+          go(ret.href);
+          return;
+        }
+        if (window.location.pathname !== '/dashboard') {
           e.preventDefault();
           run('close');
         }
@@ -163,19 +235,19 @@ export default function WindowList() {
   }, [run, go]);
 
   function closeFromList(w: OpenWindow) {
-    const rest = readList().filter((x) => x.path !== w.path);
+    const { list: rest, show } = closeWindow(readList(), w.path);
     writeList(rest);
     setList(rest);
     setActive((a) => Math.min(a, Math.max(0, rest.length - 1)));
     if (w.path === window.location.pathname) {
       setShowList(false);
-      go(rest[rest.length - 1]?.href ?? '/dashboard');
+      go(show);
     }
   }
 
   return (
-    <Modal open={showList} onClose={() => setShowList(false)} title="Open Window List">
-      <p className="mb-3 text-xs text-navy/55">
+    <Modal open={showList} onClose={() => setShowList(false)} title="Open Window List" confirmChanges={false}>
+      <p className="mb-3 text-xs text-navy/55" data-no-leave-guard="">
         The windows you opened this session. Enter switches to one, Delete closes it. Ctrl+Tab and Ctrl+F6 move to the next one
         from anywhere.
       </p>

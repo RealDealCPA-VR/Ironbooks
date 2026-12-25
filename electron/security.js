@@ -23,9 +23,10 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, session, shell, dialog, BrowserWindow } = require('electron');
+const { app, session, shell, dialog, BrowserWindow, nativeTheme } = require('electron');
 const { configureSpellChecker } = require('./spelling');
 const { downloadAllowed } = require('./saveTypes');
+const { WINDOW_COLORS } = require('./windowTheme');
 
 const INTERNAL_PROTOCOLS = new Set(['data:', 'blob:', 'devtools:', 'chrome-extension:', 'chrome:', 'about:']);
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
@@ -176,12 +177,15 @@ function install(opts) {
     contents.setWindowOpenHandler(({ url }) => {
       const action = windowOpenAction(url, appOrigin());
       if (action === 'allow') {
-        // Same-origin pop-ups (PDF preview, printable forms): allowed, without the preload bridge.
-        // They share the window's session, so its cookies (sign-in, launch pass) go along.
+        // Same-origin pop-ups (PDF preview, printable forms, report windows): allowed, without the
+        // preload bridge. They share the window's session, so its cookies (sign-in, launch pass) go
+        // along, and inherit the current light/dark background to prevent a white flash.
+        const dark = Boolean(nativeTheme && nativeTheme.shouldUseDarkColors);
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
-            webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+            backgroundColor: WINDOW_COLORS[dark ? 'dark' : 'light'].background,
+            webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true },
           },
         };
       }

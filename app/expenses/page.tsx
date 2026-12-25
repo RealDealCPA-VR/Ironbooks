@@ -58,6 +58,7 @@ import { useFocusId, useNewParam } from '@/lib/useFocusParam';
 import { useOpenParam } from '@/lib/useOpenParam';
 import { registerReturnHref } from '@/lib/returnNav';
 import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 import { type PurchaseVendor, vendorPrefillAccountIds } from '@/lib/purchasesClient';
 import { useErrorFixes } from '@/components/ErrorFixPanel';
 import { FieldError, fieldA11y, focusFirstError } from '@/components/FieldError';
@@ -297,6 +298,12 @@ function ExpensesPageContent() {
   const router = useRouter();
   const returnTarget = useReturnTarget();
   const returnAfterSaveRef = useRef(false);
+  // Avoid duplicating AppShell's ReturnBackBar when mounted inside the shell; keep the in-card
+  // Back button when rendered standalone (e.g. unit/DOM tests without AppShell).
+  const [hasShellReturnBar, setHasShellReturnBar] = useState(false);
+  useEffect(() => {
+    setHasShellReturnBar(Boolean(document.querySelector('[data-return-bar]')));
+  }, [returnTarget]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   /** Bumped each time a transaction (or a blank form) is loaded: the toolbar re-reads the form then. */
   const [loadCount, setLoadCount] = useState(0);
@@ -965,7 +972,7 @@ function ExpensesPageContent() {
           sourceRef={editingId ? `expense:${editingId}` : null}
           onPrevious={navPrev ? () => void startEdit(navPrev) : null}
           onNext={navNext ? () => void startEdit(navNext) : null}
-          onRevert={() => (editingExpense ? void startEdit(editingExpense) : resetForm())}
+          onRevert={() => (editingId ? void startEditById(editingId) : resetForm())}
           loadKey={`${loadCount}:${editingId ?? 'new'}`}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -973,12 +980,17 @@ function ExpensesPageContent() {
             <h2 className="text-lg font-bold text-navy">
               {editingId ? 'Edit Transaction' : 'New Transaction'}
               {editingId && (
-                <button type="button" onClick={() => discard.askFirst(formScope(), resetForm)} className="ml-3 text-xs font-semibold text-electric hover:underline">
+                <button
+                  type="button"
+                  data-shortcut="cancel"
+                  onClick={() => discard.askFirst(formScope(), resetForm)}
+                  className="ml-3 text-xs font-semibold text-electric hover:underline"
+                >
                   Cancel edit
                 </button>
               )}
             </h2>
-            {returnTarget ? (
+            {returnTarget && !hasShellReturnBar ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -989,7 +1001,7 @@ function ExpensesPageContent() {
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {returnTarget.label}
               </Button>
-            ) : paymentAccountId ? (
+            ) : !returnTarget && paymentAccountId ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -1410,6 +1422,7 @@ function ExpensesPageContent() {
             }}
           />
           <Button
+            data-shortcut="save-close"
             onClick={() => void handleSubmit(false)}
             loading={submitting}
             disabled={reconciledAmountMismatch}
@@ -1421,23 +1434,17 @@ function ExpensesPageContent() {
           >
             {editingId ? 'Save Changes' : `Save ${ENTRY_LABEL[entryType]}`}
           </Button>
-          {returnTarget && (
-            <Button
-              type="button"
-              variant="secondary"
-              data-nav-ignore
-              onClick={() => void handleSubmit(true)}
-              loading={submitting}
-              disabled={reconciledAmountMismatch}
-              title={
-                reconciledAmountMismatch && reconciled
-                  ? `Split lines must total the reconciled amount (${formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)}).`
-                  : undefined
-              }
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {returnTarget.saveLabel}
-            </Button>
-          )}
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => void handleSubmit(true)}
+            loading={submitting}
+            disabled={reconciledAmountMismatch}
+            title={
+              reconciledAmountMismatch && reconciled
+                ? `Split lines must total the reconciled amount (${formatCurrency(reconciled.reconciledAmount, docCurrency || undefined)}).`
+                : undefined
+            }
+          />
         </div>
       </Card>
 
@@ -1471,7 +1478,15 @@ function ExpensesPageContent() {
             </thead>
             <tbody>
               {expenses.map((e) => (
-                <Tr key={e.id} data-source-ref={`expense:${e.id}`}>
+                <Tr
+                  key={e.id}
+                  data-source-ref={`expense:${e.id}`}
+                  data-row-open={!e.voidedAt ? '' : undefined}
+                  className={!e.voidedAt ? 'cursor-pointer' : undefined}
+                  onDoubleClick={() => {
+                    if (!e.voidedAt) discard.askFirst(formScope(), () => void startEdit(e));
+                  }}
+                >
                   <Td>{e.date ? formatDate(e.date, 'MMM d, yyyy') : '—'}</Td>
                   <Td className="font-mono text-sm">
                     {e.reference ?? (

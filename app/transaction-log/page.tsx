@@ -33,6 +33,7 @@ import {
 import { api, ApiError } from '@/lib/client';
 import { localDayEndIso, localDayStartIso } from '@/lib/dates';
 import { canDoActivity, useMe } from '@/lib/usePermissions';
+import { entityDrillHref } from '@/lib/entityDrillHref';
 import ReportToolbar, { type ExportTable } from '@/app/reports/_components/ReportToolbar';
 
 interface LogRecord {
@@ -97,41 +98,6 @@ const ACTION_TONE: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'n
   delete: 'danger',
 };
 
-/** Where "Open" goes for each record type (pages that accept ?focus= highlight the record). */
-const DRILL: Record<string, (id: string) => string> = {
-  journal_entry: (id) => `/journal?focus=${id}`,
-  invoice: (id) => `/invoices?focus=${id}`,
-  customer: (id) => `/customers?focus=${id}`,
-  vendor: (id) => `/vendors?focus=${id}`,
-  item: (id) => `/items?focus=${id}`,
-  payment_received: (id) => `/payments?focus=${id}`,
-  expense: (id) => `/expenses?focus=${id}`,
-  deposit: (id) => `/deposits?focus=${id}`,
-  bill: () => '/bills',
-  bill_payment: () => '/pay-bills',
-  account: () => '/accounts',
-  employee: () => '/employees',
-  estimate: () => '/estimates',
-  sales_receipt: () => '/sales-receipts',
-  sales_order: () => '/sales-orders',
-  purchase_order: () => '/purchase-orders',
-  credit_memo: () => '/credit-memos',
-  vendor_credit: () => '/vendor-credits',
-  transfer: () => '/transfers',
-  item_receipt: () => '/item-receipts',
-  time_entry: () => '/time-tracking',
-  mileage_log: () => '/mileage',
-  fixed_asset: () => '/fixed-assets',
-  job: () => '/jobs',
-  class: () => '/tracking',
-  location: () => '/tracking',
-  recurring_template: () => '/recurring',
-  reconciliation: () => '/reconcile',
-  fiscal_period: () => '/fiscal-periods',
-  user_company: () => '/settings',
-  company_settings: () => '/settings',
-};
-
 function typeLabel(t: string): string {
   const special: Record<string, string> = {
     journal_entry: 'Journal entry',
@@ -152,7 +118,7 @@ function fmtTs(ts: string): string {
 
 function LogRow({ rec }: { rec: LogRecord }) {
   const [open, setOpen] = useState(false);
-  const href = rec.entityId && DRILL[rec.entityType] ? DRILL[rec.entityType](rec.entityId) : null;
+  const href = entityDrillHref(rec.entityType, rec.entityId, '/transaction-log');
   return (
     <>
       <Tr className="cursor-pointer" onClick={() => setOpen((v) => !v)}>
@@ -391,7 +357,7 @@ export default function TransactionLogPage() {
       </Card>
 
       {/* Filters */}
-      <Card className="mb-4 p-4">
+      <Card data-filter-form="" className="mb-4 p-4">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <Label htmlFor="tl-from">From</Label>
@@ -435,7 +401,7 @@ export default function TransactionLogPage() {
           </div>
           <div className="min-w-[220px] flex-1">
             <Label htmlFor="tl-q">Search</Label>
-            <Input id="tl-q" placeholder="Invoice 1001, Acme, rent…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <Input id="tl-q" type="search" placeholder="Invoice 1001, Acme, rent…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           {filtersActive && (
             <Button

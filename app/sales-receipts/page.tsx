@@ -1,6 +1,7 @@
 'use client';
 
 import { Fragment, Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { Receipt, Plus, Trash2, PlusCircle, MinusCircle, Pencil } from 'lucide-react';
 import { ItemQuickAddModal, NEW_ITEM_OPTION, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
 import {
@@ -101,6 +102,13 @@ import {
   withShownTaxable,
 } from '@/lib/salesFormListsClient';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
+import {
+  ReconciledAllocationBadge,
+  ReconciledLockBanner,
+  reconciledAllocationDelta,
+} from '@/components/ReconciledLockBanner';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -282,6 +290,9 @@ function NewReceiptModal({
   prefill = null,
   nav = null,
 }: NewReceiptModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   // QB lists bank, Undeposited Funds and other current assets in "Deposit to" — never A/R.
   const depositAccounts = accounts.filter((a) => isDepositTargetAccount(a));
   const undepositedFunds = depositAccounts.find((a) => isUndepositedFunds(a)) ?? depositAccounts.find((a) => a.code === '1050');
@@ -675,13 +686,18 @@ function NewReceiptModal({
       const body = { ...receiptPayload(validLines), refNumber: docNumber.payload };
       const saved = await dupConfirm.run((allowDuplicateNumber) =>
         editing
-          ? saveWithReconciledCheck((allowReconciledEdit) =>
-              api.patch<SalesReceipt>(`/api/sales-receipts/${editing.id}`, {
+          ? editing.reconciled?.isReconciled
+            ? api.patch<SalesReceipt>(`/api/sales-receipts/${editing.id}`, {
                 ...body,
                 allowDuplicateNumber,
-                ...(allowReconciledEdit ? { allowReconciledEdit } : {}),
-              }),
-            )
+              })
+            : saveWithReconciledCheck((allowReconciledEdit) =>
+                api.patch<SalesReceipt>(`/api/sales-receipts/${editing.id}`, {
+                  ...body,
+                  allowDuplicateNumber,
+                  ...(allowReconciledEdit ? { allowReconciledEdit } : {}),
+                }),
+              )
           : api.post<SalesReceipt>('/api/sales-receipts', { ...body, allowDuplicateNumber }),
       );
       if (saved === undefined || saved === null) return;
@@ -693,12 +709,22 @@ function NewReceiptModal({
       }
       onCreated();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } catch (err: unknown) {
       toastError(err, 'Failed to create sales receipt.');
     } finally {
       setSaving(false);
     }
   }
+
+  const isReconciled = Boolean(editing?.reconciled?.isReconciled);
+  const reconciledDelta = isReconciled
+    ? reconciledAllocationDelta(editing?.reconciled?.reconciledAmount, total)
+    : null;
+  const reconciledMismatch = Boolean(reconciledDelta?.mismatch);
 
   return (
     <Modal
@@ -734,10 +760,37 @@ function NewReceiptModal({
             }}
           />
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <SaveAndNewButton disabled={saving} />
-          <Button onClick={handleSubmit} loading={saving}>
+          <SaveAndNewButton disabled={saving || reconciledMismatch} />
+          <Button
+            data-shortcut="save-close"
+            onClick={() => {
+              returnAfterSaveRef.current = false;
+              void handleSubmit();
+            }}
+            loading={saving}
+            disabled={reconciledMismatch}
+            title={
+              reconciledMismatch && editing?.reconciled
+                ? `Total must match the reconciled amount (${formatCurrency(editing.reconciled.reconciledAmount)}).`
+                : undefined
+            }
+          >
             Save &amp; Close
           </Button>
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => {
+              returnAfterSaveRef.current = true;
+              void handleSubmit();
+            }}
+            loading={saving}
+            disabled={reconciledMismatch}
+            title={
+              reconciledMismatch && editing?.reconciled
+                ? `Total must match the reconciled amount (${formatCurrency(editing.reconciled.reconciledAmount)}).`
+                : undefined
+            }
+          />
         </>
       }
     >
@@ -749,16 +802,17 @@ function NewReceiptModal({
       <div className="space-y-4" data-qb-tab-order="">
         {nav}
         {editing?.reconciled?.isReconciled ? (
-          <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2.5 text-xs text-amber-950">
-            <p className="font-semibold">
-              Reconciled sales receipt — statement date {formatDate(editing.reconciled.statementDate)} (
-              {editing.reconciled.glAccountName}, {formatCurrency(editing.reconciled.reconciledAmount)})
-            </p>
-            <p className="mt-0.5 text-amber-900/90">
-              Sale date, deposit account, and total amount are locked until you undo the reconciliation. You can
-              recategorize items/lines as long as the total stays {formatCurrency(editing.reconciled.reconciledAmount)}.
-            </p>
-          </div>
+          <ReconciledLockBanner
+            kindLabel="Reconciled sales receipt"
+            info={editing.reconciled}
+            lockedFields="Sale date, deposit account, and total amount"
+            allowedGuidance={
+              <>
+                You can recategorize items/lines as long as the total stays{' '}
+                <strong>{formatCurrency(editing.reconciled.reconciledAmount)}</strong>.
+              </>
+            }
+          />
         ) : editing ? (
           <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
             Saving changes re-posts this sale (and puts back / takes out any stock) so your books stay
@@ -1031,6 +1085,14 @@ function NewReceiptModal({
               {formatCurrency(total.toFixed(2))}
             </span>
           </div>
+          {isReconciled && editing?.reconciled && (
+            <div className="pt-1 flex justify-end">
+              <ReconciledAllocationBadge
+                reconciledAmount={editing.reconciled.reconciledAmount}
+                currentTotal={total}
+              />
+            </div>
+          )}
         </div>
       </div>
       <AttachmentPanel className="mt-4" entityType="sales_receipt" entityId={editing?.id} />
@@ -1072,6 +1134,7 @@ function SalesReceiptsPageContent() {
   // Void state
   const [voidTarget, setVoidTarget] = useState<SalesReceipt | null>(null);
   const [editTarget, setEditTarget] = useState<SalesReceiptDetail | null>(null);
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
   /** Remounts the form: Revert / Clear, and moving to another receipt (Previous / Next). */
   const [formKey, setFormKey] = useState(0);
 
@@ -1079,10 +1142,13 @@ function SalesReceiptsPageContent() {
   useOpenParam((id) => void openEdit({ id } as SalesReceipt), !loading);
 
   async function openEdit(r: SalesReceipt) {
+    setLoadingEditId(r.id);
     try {
       setEditTarget(await api.get<SalesReceiptDetail>(`/api/sales-receipts/${r.id}`));
     } catch (err: unknown) {
       toastError(err, 'Could not open the sales receipt.');
+    } finally {
+      setLoadingEditId(null);
     }
   }
   const [voiding, setVoiding] = useState(false);
@@ -1195,7 +1261,16 @@ function SalesReceiptsPageContent() {
             </thead>
             <tbody>
               {receipts.map((r) => (
-                <Tr key={r.id} id={`sales-receipt-row-${r.id}`} className={r.id === focusedId ? 'bg-electric/10' : undefined}>
+                <Tr
+                  key={r.id}
+                  id={`sales-receipt-row-${r.id}`}
+                  data-source-ref={`salesreceipt:${r.id}`}
+                  data-row-open={r.status !== 'void' ? '' : undefined}
+                  onDoubleClick={() => {
+                    if (r.status !== 'void') void openEdit(r);
+                  }}
+                  className={`${r.status !== 'void' ? 'cursor-pointer' : ''}${r.id === focusedId ? ' bg-electric/10' : ''}`.trim() || undefined}
+                >
                   <Td className="font-semibold text-navy">#{docNo(r.refNumber, r.receiptNumber)}</Td>
                   <Td>{r.customerName ?? 'Walk-in'}</Td>
                   <Td className="text-navy/70">{formatDate(r.date)}</Td>
@@ -1215,6 +1290,7 @@ function SalesReceiptsPageContent() {
                         size="sm"
                         title="Edit sales receipt"
                         aria-label="Edit sales receipt"
+                        loading={loadingEditId === r.id}
                         onClick={() => openEdit(r)}
                       >
                         <Pencil className="h-3.5 w-3.5" />

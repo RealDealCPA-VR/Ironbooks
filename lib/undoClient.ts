@@ -161,7 +161,23 @@ export function createUndoTracker(fetcher?: FetchLike): UndoTracker {
       const token = out && typeof out.token === 'string' ? out.token : null;
       return token ? { write, token } : null;
     },
-    after(_info: WriteInfo, data: unknown, prepared: unknown): void {
+    after(info: WriteInfo, data: unknown, prepared: unknown): void {
+      // Mass GL reclassification arms its own batch undo token on the server and returns `undo`
+      // directly (without adding to UNDO_RESOURCES, which documents single-record form undo).
+      if (info.method === 'POST' && info.path === '/api/accountant/reclassify' && data && typeof data === 'object') {
+        const u = (data as { undo?: Partial<ArmedUndo> }).undo;
+        if (u && typeof u.token === 'string' && typeof u.expiresAt === 'string') {
+          announceUndo({
+            token: u.token,
+            label: String(u.label ?? 'Reclassification'),
+            kind: 'update',
+            expiresAt: u.expiresAt,
+            message: String(u.message ?? 'Transactions reclassified.'),
+            resource: 'journal-entries',
+          });
+          return;
+        }
+      }
       const p = prepared as Prepared | null;
       if (!p) return;
       const id = p.write.kind === 'create' ? createdIdOf(data) : p.write.id;

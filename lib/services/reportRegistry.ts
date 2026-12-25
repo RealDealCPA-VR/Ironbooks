@@ -132,7 +132,7 @@ export const REPORT_RUNNERS: Record<string, Runner> = {
   'pl-by-class': profitAndLossByClassReport,
   'profit-loss-by-job': profitAndLossByJobReport,
   'balance-sheet-prev-year': async (c, p) => {
-    const r = await balanceSheetReport(c, { ...p, compare: p.compare && p.compare !== 'none' ? p.compare : 'prev_year' });
+    const r = await balanceSheetReport(c, { ...p, compare: p.compare ?? 'prev_year' });
     return { ...r, key: 'balance-sheet-prev-year', title: 'Balance Sheet Prev Year Comparison' };
   },
   'statement-of-cash-flows': statementOfCashFlows,
@@ -153,7 +153,7 @@ export const REPORT_RUNNERS: Record<string, Runner> = {
   'balance-sheet-summary': (c, p) => balanceSheetReport(c, p, { summary: true }),
   'balance-sheet-detail': balanceSheetDetail,
   'balance-sheet-by-period': async (c, p) => {
-    const r = await balanceSheetReport(c, { ...p, columns: p.columns && p.columns !== 'total' ? p.columns : 'month' });
+    const r = await balanceSheetReport(c, { ...p, columns: p.columns ?? 'month' });
     return { ...r, key: 'balance-sheet-by-period', title: 'Balance Sheet by Period' };
   },
   'trial-balance': trialBalanceReport,

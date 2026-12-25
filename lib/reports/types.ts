@@ -38,6 +38,33 @@ export type StdRowKind =
   /** Blank spacer row. */
   | 'spacer';
 
+/** Inline / bulk reclassification metadata attached to GL & Transaction Detail lines. */
+export interface ReclassifyRowMeta {
+  lineId: string;
+  accountId: string;
+  accountLabel?: string;
+  classId: string | null;
+  canAccount: boolean;
+  canClass: boolean;
+  isControl?: boolean;
+  isReconciled?: boolean;
+  isClosingDateLocked?: boolean;
+  debit?: string | null;
+  credit?: string | null;
+  blockReason?: string | null;
+  classBlockReason?: string | null;
+}
+
+/** Non-control reclassifiable line summary attached to transaction-level Find rows. */
+export interface ReclassifyLineSummary {
+  lineId: string;
+  accountId: string;
+  accountName: string;
+  classId: string | null;
+  debit: string | null;
+  credit: string | null;
+}
+
 export interface StdRow {
   /** Stable id (used for collapse state). */
   id: string;
@@ -65,6 +92,10 @@ export interface StdRow {
   hrefs?: Record<string, string>;
   /** Transaction rows: the journal entry to open in the QuickZoom transaction view. */
   entryId?: string | null;
+  /** GL / Transaction Detail rows: inline & bulk reclassification eligibility metadata. */
+  reclassify?: ReclassifyRowMeta;
+  /** Find Transactions rows: non-control reclassifiable lines belonging to this transaction. */
+  reclassifyLines?: ReclassifyLineSummary[];
 }
 
 export interface StdReport {

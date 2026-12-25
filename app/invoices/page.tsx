@@ -1,8 +1,9 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { createLatestGate } from '@/lib/latestRequest';
-import { FileText, Plus, Trash2, PlusCircle, MinusCircle, Download, Mail, Package, Pencil, Printer, Send } from 'lucide-react';
+import { Eye, FileText, Plus, Trash2, PlusCircle, MinusCircle, Download, Mail, Package, Pencil, Printer, Send } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -35,7 +36,9 @@ import { formatCurrency } from '@/lib/money';
 import { billableCostTotal, invoiceFormTotals, type LiveBillables } from '@/lib/invoiceLineMath';
 import { todayISO } from '@/lib/dates';
 import { formatDate } from '@/lib/format';
-import { useFocusParam, useNewParam } from '@/lib/useFocusParam';
+import { useFocusId, useNewParam } from '@/lib/useFocusParam';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 import {
   BarcodeScanInput,
   InventoryLineFields,
@@ -498,6 +501,10 @@ function InvoiceModal({
   nav = null,
   startJobId = null,
 }: InvoiceModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
+  const isVoidReadOnly = editing?.status === 'void';
   // QuickBooks' Customer:Job: each customer, then its jobs as "Customer:Job" (ids "job:<id>").
   const customerChoices = useMemo(
     () =>
@@ -1306,6 +1313,10 @@ function InvoiceModal({
       fixer.clear();
       onSaved();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } finally {
       setSaving(false);
     }
@@ -1472,10 +1483,14 @@ function InvoiceModal({
       onClose={onClose}
       title={
         editing
-          ? `Edit Invoice #${editing.refNumber || editing.invoiceNumber}${editing.status === 'draft' ? ' (Pending)' : ''}`
+          ? `${isVoidReadOnly ? 'View' : 'Edit'} Invoice #${editing.refNumber || editing.invoiceNumber}${editing.status === 'draft' ? ' (Pending)' : isVoidReadOnly ? ' (Void)' : ''}`
           : 'New Invoice'
       }
+      confirmChanges={!isVoidReadOnly}
       footer={
+        isVoidReadOnly ? (
+          <Button variant="secondary" onClick={onClose}>Close</Button>
+        ) : (
         <>
           {!editing && (
             <label className="mr-auto flex items-center gap-2 text-sm text-navy/70 select-none">
@@ -1512,28 +1527,46 @@ function InvoiceModal({
             title="Save this invoice and open it as a PDF to print and mail"
             onClick={() => {
               printAfterSave.current = true;
+              returnAfterSaveRef.current = false;
               void handleSubmit();
             }}
           >
             <Printer className="h-4 w-4" /> Save &amp; Print
           </Button>
           <Button
+            data-shortcut="save-close"
             onClick={() => {
               printAfterSave.current = false;
+              returnAfterSaveRef.current = false;
               void handleSubmit();
             }}
             loading={saving}
           >
             {saveAsPending && !editing ? 'Save Pending' : 'Save & Close'}
           </Button>
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => {
+              printAfterSave.current = false;
+              returnAfterSaveRef.current = true;
+              void handleSubmit();
+            }}
+            loading={saving}
+          />
         </>
+        )
       }
     >
       <div className="space-y-4" data-qb-tab-order="">
         {nav}
         {!editing && <PrefillNotice note={prefill?.note} />}
         {fixer.panel}
-        {editing && editing.status !== 'draft' && (
+        {isVoidReadOnly && (
+          <div className="rounded-lg bg-slate-100 border border-slate-300 px-3 py-2 text-xs text-navy/75">
+            This invoice has been voided and is read-only. Press <span className="font-semibold">Ctrl+H</span> (or click Journal above) to inspect its transaction history.
+          </div>
+        )}
+        {editing && !isVoidReadOnly && editing.status !== 'draft' && (
           <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
             Saving changes re-posts this invoice (and any cost of goods) so your books stay
             balanced. Payments already received stay applied, so the new amount due can&apos;t be
@@ -2321,13 +2354,14 @@ function InvoicesPageContent() {
     setShowNew(true);
   });
 
-  // Scroll to + highlight the row when arriving via global search (?focus=<id>)
+  // Global search / Audit Trail / Transaction Log (?focus=<id>) opens the invoice directly (and highlights its row).
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  useFocusParam(invoices, loading, (inv) => {
-    setFocusedId(inv.id);
+  useFocusId(true, (id) => {
+    setFocusedId(id);
     document
-      .getElementById(`invoice-row-${inv.id}`)
+      .getElementById(`invoice-row-${id}`)
       ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    void handleEdit({ id } as Invoice);
   });
 
   // QuickZoom from a report line (/reports/open → ?open=<id>): open that invoice.
@@ -2516,7 +2550,9 @@ function InvoicesPageContent() {
                   key={inv.id}
                   id={`invoice-row-${inv.id}`}
                   data-source-ref={`invoice:${inv.id}`}
-                  className={inv.id === focusedId ? 'bg-electric/10' : undefined}
+                  data-row-open=""
+                  onDoubleClick={() => void handleEdit(inv)}
+                  className={`cursor-pointer${inv.id === focusedId ? ' bg-electric/10' : ''}`}
                 >
                   <Td className="font-semibold text-navy">
                     #{inv.refNumber ?? inv.invoiceNumber}
@@ -2582,6 +2618,17 @@ function InvoicesPageContent() {
                           }
                         >
                           <Pencil className="h-3.5 w-3.5" /> Edit
+                        </Button>
+                      )}
+                      {!canEditInvoice(inv.status) && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleEdit(inv)}
+                          loading={loadingEditId === inv.id}
+                          title="View voided invoice (read-only)"
+                        >
+                          <Eye className="h-3.5 w-3.5" /> View
                         </Button>
                       )}
                       {inv.status !== 'void' && inv.status !== 'draft' && (

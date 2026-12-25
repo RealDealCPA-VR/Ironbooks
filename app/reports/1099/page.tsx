@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
-import { Receipt, Download, Printer, Settings2 } from 'lucide-react';
+import { Suspense, useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { ChevronRight, Receipt, Download, Printer, Settings2 } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -22,6 +24,9 @@ import { MoneyProvider, useMoney, useReportNumbers } from '@/app/reports/_compon
 import { csvQuoted, withCsvBom } from '@/lib/csv';
 import { lastCompletedYear } from '@/lib/formPeriods';
 import { canDoActivity, useMe } from '@/lib/usePermissions';
+import { withBackHref } from '@/lib/returnNav';
+import { stdReportHref } from '@/lib/reports/catalog';
+import { recordRecentReport, useReportWindowTitle } from '@/app/reports/_components/useReportViewState';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -280,10 +285,14 @@ function MappingEditor({
 
 function NecTable({
   rows,
+  year,
+  backHref,
   threshold,
   onPrint,
 }: {
   rows: WorksheetRow[];
+  year: number;
+  backHref: string;
   threshold?: string;
   /** Opens one vendor's 1099-NEC PDF; left out when this person may not print 1099s. */
   onPrint?: (vendorId: string) => void;
@@ -322,39 +331,62 @@ function NecTable({
               </Td>
             </tr>
           ) : (
-            visible.map((row) => (
-              <Tr key={row.vendorId}>
-                <Td className="font-semibold text-navy">{row.vendorName}</Td>
-                <Td className="tabular-nums text-navy/70">
-                  {row.taxId ?? <span className="italic text-gold text-xs">Not on file</span>}
-                </Td>
-                <Td numeric className="font-semibold">{money(row.nec1)}</Td>
-                <Td>
-                  {row.necEligible ? (
-                    <Badge tone="success">Required</Badge>
-                  ) : (
-                    <Badge tone="neutral">Under {thresholdLabel(threshold)}</Badge>
-                  )}
-                </Td>
-                {onPrint && (
-                  <Td className="print-hidden">
-                    {/* Only a vendor that gets a 1099-NEC has a form to print (the PDF route
-                        answers from the same worksheet rows). */}
-                    {row.necEligible && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        aria-label={`Print 1099-NEC for ${row.vendorName}`}
-                        onClick={() => onPrint(row.vendorId)}
-                      >
-                        <Printer className="h-4 w-4" />
-                        Print
-                      </Button>
+            visible.map((row) => {
+              const vendorHref = withBackHref(`/vendors?focus=${encodeURIComponent(row.vendorId)}`, backHref);
+              const detailHref = withBackHref(
+                stdReportHref('expenses-by-vendor-detail', {
+                  vendorId: row.vendorId,
+                  from: `${year}-01-01`,
+                  to: `${year}-12-31`,
+                }),
+                backHref,
+              );
+              return (
+                <Tr key={row.vendorId}>
+                  <Td className="font-semibold text-navy">
+                    <Link href={vendorHref} className="text-electric hover:underline" title="Edit vendor profile / Tax ID">
+                      {row.vendorName}
+                    </Link>
+                  </Td>
+                  <Td className="tabular-nums text-navy/70">
+                    {row.taxId ?? (
+                      <Link href={vendorHref} className="italic text-gold text-xs hover:underline" title="Add Tax ID on vendor">
+                        Not on file — add
+                      </Link>
                     )}
                   </Td>
-                )}
-              </Tr>
-            ))
+                  <Td numeric className="font-semibold">
+                    <Link href={detailHref} className="hover:text-electric hover:underline" title="View vendor payments for this year">
+                      {money(row.nec1)}
+                    </Link>
+                  </Td>
+                  <Td>
+                    {row.necEligible ? (
+                      <Badge tone="success">Required</Badge>
+                    ) : (
+                      <Badge tone="neutral">Under {thresholdLabel(threshold)}</Badge>
+                    )}
+                  </Td>
+                  {onPrint && (
+                    <Td className="print-hidden">
+                      {/* Only a vendor that gets a 1099-NEC has a form to print (the PDF route
+                          answers from the same worksheet rows). */}
+                      {row.necEligible && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`Print 1099-NEC for ${row.vendorName}`}
+                          onClick={() => onPrint(row.vendorId)}
+                        >
+                          <Printer className="h-4 w-4" />
+                          Print
+                        </Button>
+                      )}
+                    </Td>
+                  )}
+                </Tr>
+              );
+            })
           )}
         </tbody>
         {visible.length > 0 && (
@@ -374,7 +406,7 @@ function NecTable({
   );
 }
 
-function MiscTable({ rows, threshold }: { rows: WorksheetRow[]; threshold?: string }) {
+function MiscTable({ rows, year, backHref, threshold }: { rows: WorksheetRow[]; year: number; backHref: string; threshold?: string }) {
   const money = useMoney();
   const visible = rows.filter((r) => Number(r.misc1) > 0 || Number(r.misc3) > 0);
   const totalRents = toAmountString(Money.add(...visible.map((r) => r.misc1), 0));
@@ -406,23 +438,50 @@ function MiscTable({ rows, threshold }: { rows: WorksheetRow[]; threshold?: stri
               </Td>
             </tr>
           ) : (
-            visible.map((row) => (
-              <Tr key={row.vendorId}>
-                <Td className="font-semibold text-navy">{row.vendorName}</Td>
-                <Td className="tabular-nums text-navy/70">
-                  {row.taxId ?? <span className="italic text-gold text-xs">Not on file</span>}
-                </Td>
-                <Td numeric className="font-semibold">{money(row.misc1)}</Td>
-                <Td numeric className="font-semibold">{money(row.misc3)}</Td>
-                <Td>
-                  {row.miscEligible ? (
-                    <Badge tone="success">Required</Badge>
-                  ) : (
-                    <Badge tone="neutral">Under {thresholdLabel(threshold)}</Badge>
-                  )}
-                </Td>
-              </Tr>
-            ))
+            visible.map((row) => {
+              const vendorHref = withBackHref(`/vendors?focus=${encodeURIComponent(row.vendorId)}`, backHref);
+              const detailHref = withBackHref(
+                stdReportHref('expenses-by-vendor-detail', {
+                  vendorId: row.vendorId,
+                  from: `${year}-01-01`,
+                  to: `${year}-12-31`,
+                }),
+                backHref,
+              );
+              return (
+                <Tr key={row.vendorId}>
+                  <Td className="font-semibold text-navy">
+                    <Link href={vendorHref} className="text-electric hover:underline" title="Edit vendor profile / Tax ID">
+                      {row.vendorName}
+                    </Link>
+                  </Td>
+                  <Td className="tabular-nums text-navy/70">
+                    {row.taxId ?? (
+                      <Link href={vendorHref} className="italic text-gold text-xs hover:underline" title="Add Tax ID on vendor">
+                        Not on file — add
+                      </Link>
+                    )}
+                  </Td>
+                  <Td numeric className="font-semibold">
+                    <Link href={detailHref} className="hover:text-electric hover:underline">
+                      {money(row.misc1)}
+                    </Link>
+                  </Td>
+                  <Td numeric className="font-semibold">
+                    <Link href={detailHref} className="hover:text-electric hover:underline">
+                      {money(row.misc3)}
+                    </Link>
+                  </Td>
+                  <Td>
+                    {row.miscEligible ? (
+                      <Badge tone="success">Required</Badge>
+                    ) : (
+                      <Badge tone="neutral">Under {thresholdLabel(threshold)}</Badge>
+                    )}
+                  </Td>
+                </Tr>
+              );
+            })
           )}
         </tbody>
         {visible.length > 0 && (
@@ -447,6 +506,17 @@ function MiscTable({ rows, threshold }: { rows: WorksheetRow[]; threshold?: stri
 // ---------------------------------------------------------------------------
 
 export default function Report1099Page() {
+  return (
+    <Suspense fallback={null}>
+      <Report1099View />
+    </Suspense>
+  );
+}
+
+function Report1099View() {
+  const router = useRouter();
+  const pathname = usePathname() || '/reports/1099';
+  const search = useSearchParams();
   // Fonts & Numbers (the same remembered format as the standard reports).
   const nums = useReportNumbers();
   const yearOptions = buildYearOptions();
@@ -455,23 +525,34 @@ export default function Report1099Page() {
   const canPrint = canDoActivity(me, 'reports_purchases.tax_1099', 'print');
 
   // 1099s are prepared for the last finished calendar year (QB: "Last Calendar Year").
-  const [selectedYear, setSelectedYear] = useState(String(lastCompletedYear()));
+  const [selectedYear, setSelectedYear] = useState(() => {
+    const y = search?.get('year');
+    return y && /^\d{4}$/.test(y) ? y : String(lastCompletedYear());
+  });
   const [worksheet, setWorksheet] = useState<Worksheet | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mappingOpen, setMappingOpen] = useState(false);
 
   // Mapping editor data
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [mapping, setMapping] = useState<Tax1099Mapping | null>(null);
   const [mappingBoxes, setMappingBoxes] = useState<MappingBoxMeta[]>([]);
 
-  const loadReport = useCallback(async () => {
+  const backHref = `${pathname}?year=${selectedYear}`;
+  useReportWindowTitle(`1099 Worksheets (${selectedYear})`);
+  useEffect(() => {
+    recordRecentReport({ key: '1099', title: '1099 Summary', href: '/reports/1099' });
+  }, []);
+
+  const loadReport = useCallback(async (yr: string = selectedYear, syncUrl = false) => {
+    if (syncUrl) router.replace(`${pathname}?year=${yr}`, { scroll: false });
     setLoading(true);
     setError(null);
     setWorksheet(null);
     try {
       const data = await api.get<Worksheet>(
-        `/api/reports/1099?year=${selectedYear}&worksheet=1`,
+        `/api/reports/1099?year=${yr}&worksheet=1`,
       );
       setWorksheet(data);
     } catch (err) {
@@ -481,7 +562,7 @@ export default function Report1099Page() {
     } finally {
       setLoading(false);
     }
-  }, [selectedYear]);
+  }, [selectedYear, pathname, router]);
 
   const loadMapping = useCallback(async () => {
     try {
@@ -497,25 +578,32 @@ export default function Report1099Page() {
 
   // Auto-load on mount
   useEffect(() => {
-    loadReport();
-    loadMapping();
+    void loadReport(selectedYear, false);
+    void loadMapping();
     api.get<Account[]>('/api/accounts').then(setAccounts).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function handleMappingSaved() {
     await loadMapping();
-    await loadReport();
+    await loadReport(selectedYear, false);
   }
 
   return (
     <MoneyProvider value={nums.money}>
     <main className={`min-h-screen bg-offwhite p-8 ${nums.tableClass}`}>
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <span>Receivables / Payables</span>
+      </nav>
       <PageHeader
         title="1099 Worksheets (NEC + MISC)"
         icon={Receipt}
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 print-hidden">
             {canPrint && (
               <Button
                 variant="secondary"
@@ -544,14 +632,18 @@ export default function Report1099Page() {
       {nums.panel}
 
       {/* ---- Year picker ---- */}
-      <Card className="p-4 mb-6">
+      <Card className="p-4 mb-6 print-hidden" data-filter-form="">
         <div className="flex flex-wrap items-end gap-4">
           <div>
             <Label htmlFor="year">Calendar Year</Label>
             <Select
               id="year"
               value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
+              onChange={(e) => {
+                const yr = e.target.value;
+                setSelectedYear(yr);
+                void loadReport(yr, true);
+              }}
             >
               {yearOptions.map((y) => (
                 <option key={y} value={String(y)}>
@@ -560,9 +652,21 @@ export default function Report1099Page() {
               ))}
             </Select>
           </div>
-          <Button onClick={loadReport} disabled={loading}>
+          <Button onClick={() => void loadReport(selectedYear, true)} disabled={loading}>
             {loading ? 'Loading…' : 'Run Report'}
           </Button>
+          {mappingBoxes.length > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setMappingOpen((o) => !o)}
+              aria-expanded={mappingOpen}
+            >
+              <Settings2 className="h-4 w-4" />
+              {mappingOpen ? 'Hide account mapping' : 'Account mapping'}
+            </Button>
+          )}
           {worksheet && (
             <Badge tone={worksheet.mapped ? 'info' : 'neutral'}>
               {worksheet.mapped ? 'Account mapping active' : 'No mapping — all to NEC Box 1'}
@@ -572,7 +676,7 @@ export default function Report1099Page() {
 
         <p className="mt-3 text-xs text-navy/50">
           Sums payments to 1099 vendors (bill payments + direct expenses) for the calendar year,
-          split into NEC / MISC boxes by the account mapping below. Credit-card payments are
+          split into NEC / MISC boxes by the account mapping. Credit-card payments are
           excluded — those belong on the card processor&apos;s 1099-K.
         </p>
       </Card>
@@ -602,8 +706,8 @@ export default function Report1099Page() {
         </Card>
       )}
 
-      {/* ---- Mapping editor (settings live on this page) ---- */}
-      {mappingBoxes.length > 0 && (
+      {/* ---- Collapsible mapping editor (kept out of the way of the worksheets until toggled) ---- */}
+      {mappingOpen && mappingBoxes.length > 0 && (
         <MappingEditor
           boxes={mappingBoxes}
           mapping={mapping}
@@ -625,7 +729,7 @@ export default function Report1099Page() {
         <Card>
           <div className="flex flex-col items-center justify-center py-16 gap-4">
             <p className="text-red-600 text-sm">{error}</p>
-            <Button variant="secondary" size="sm" onClick={loadReport}>
+            <Button variant="secondary" size="sm" onClick={() => void loadReport(selectedYear, false)}>
               Retry
             </Button>
           </div>
@@ -636,10 +740,12 @@ export default function Report1099Page() {
         <>
           <NecTable
             rows={worksheet.rows}
+            year={worksheet.year}
+            backHref={backHref}
             threshold={worksheet.threshold}
             onPrint={canPrint ? (vendorId) => open1099NecPdf(worksheet.year, vendorId) : undefined}
           />
-          <MiscTable rows={worksheet.rows} threshold={worksheet.threshold} />
+          <MiscTable rows={worksheet.rows} year={worksheet.year} backHref={backHref} threshold={worksheet.threshold} />
         </>
       )}
     </main>

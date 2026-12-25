@@ -26,12 +26,43 @@ import {
 } from '@/lib/prefBehaviors';
 import { PAGE_FORM_KEYS, formKeyForSave, recallFormDate, rememberFormDate } from '@/lib/smartDefaults';
 import { COMPANY_RENAMED_EVENT, companyRenameFrom } from '@/lib/companyRename';
-import { resetPageFormChanges } from '@/components/LeaveGuard';
+import { refreshNow, resetPageFormChanges } from '@/components/LeaveGuard';
 import { nextTabStop } from '@/lib/keyboardTargets';
 import { useMe } from '@/lib/usePermissions';
 import { isRestorablePath, lastPageKey, startPageTarget, startedKey } from '@/lib/startPage';
 
 const DATA_CHANGED_KEY = 'bka:dataChangedAt';
+const LAST_PAGE_COOKIE = 'ib-last-page';
+
+function readLastPage(lastKey: string): string | null {
+  try {
+    const local = localStorage.getItem(lastKey);
+    if (local) return local;
+  } catch {
+    /* ignore */
+  }
+  try {
+    const m = document.cookie.match(new RegExp(`(?:^|;\\s*)${LAST_PAGE_COOKIE}=([^;]*)`));
+    if (!m) return null;
+    const parsed = JSON.parse(decodeURIComponent(m[1])) as { k?: string; p?: string };
+    return parsed.k === lastKey && typeof parsed.p === 'string' ? parsed.p : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastPage(lastKey: string, here: string) {
+  try {
+    localStorage.setItem(lastKey, here);
+  } catch {
+    /* ignore */
+  }
+  try {
+    document.cookie = `${LAST_PAGE_COOKIE}=${encodeURIComponent(JSON.stringify({ k: lastKey, p: here }))}; path=/; max-age=${60 * 60 * 24 * 180}; SameSite=Lax`;
+  } catch {
+    /* ignore */
+  }
+}
 
 function setNativeValue(el: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
@@ -87,14 +118,14 @@ export default function PreferenceBehaviors() {
       const lastKey = lastPageKey(me.id, me.companyId);
       if (!sessionStorage.getItem(startKey)) {
         sessionStorage.setItem(startKey, '1');
-        const target = startPageTarget(prefs.my.startPage, pathname, localStorage.getItem(lastKey));
+        const target = startPageTarget(prefs.my.startPage, pathname, readLastPage(lastKey));
         if (target) {
           router.replace(target);
           return;
         }
       }
       const here = pathname + window.location.search;
-      if (isRestorablePath(here)) localStorage.setItem(lastKey, here);
+      if (isRestorablePath(here)) writeLastPage(lastKey, here);
     } catch {
       /* storage unavailable: always start at Home */
     }
@@ -230,7 +261,7 @@ export default function PreferenceBehaviors() {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== DATA_CHANGED_KEY || Number(e.newValue) <= loadedAt) return;
       const mode = ref.current.my.reportsRefresh;
-      if (mode === 'auto') window.location.reload();
+      if (mode === 'auto') refreshNow();
       else if (mode === 'prompt') setStale(true);
     };
     window.addEventListener('storage', onStorage);
@@ -241,13 +272,17 @@ export default function PreferenceBehaviors() {
   return (
     <div
       role="status"
+      data-shell-chrome=""
       className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-xl bg-contrast px-4 py-2 text-sm text-white shadow-lg"
     >
       Your data changed since this report was opened.
       <button
         type="button"
-        onClick={() => window.location.reload()}
-        className="rounded-lg bg-white/15 px-3 py-1 font-semibold hover:bg-white/25 outline-none focus-visible:ring-2 focus-visible:ring-white"
+        onClick={() => {
+          setStale(false);
+          refreshNow();
+        }}
+        className="rounded-lg bg-[rgb(255_255_255/0.18)] px-3 py-1 font-semibold hover:bg-[rgb(255_255_255/0.28)] outline-none focus-visible:ring-2 focus-visible:ring-white"
       >
         Refresh report
       </button>

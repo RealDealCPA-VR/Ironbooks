@@ -20,6 +20,7 @@ import {
   Label,
   Modal,
   PageHeader,
+  SearchInput,
   Select,
   Spinner,
   Table,
@@ -99,6 +100,7 @@ interface Note {
 export default function CollectionsCenterPage() {
   const [tab, setTab] = useState<'overdue' | 'almostDue'>('overdue');
   const [days, setDays] = useState('7');
+  const [search, setSearch] = useState('');
   const [data, setData] = useState<Center | null>(null);
   const [loading, setLoading] = useState(true);
   const [noteFor, setNoteFor] = useState<CCustomer | null>(null);
@@ -265,7 +267,16 @@ export default function CollectionsCenterPage() {
     }
   }
 
-  const list = tab === 'overdue' ? (data?.overdue ?? []) : (data?.almostDue ?? []);
+  const rawList = tab === 'overdue' ? (data?.overdue ?? []) : (data?.almostDue ?? []);
+  const q = search.trim().toLowerCase();
+  const list = q
+    ? rawList.filter((c) => {
+        if (c.customerName.toLowerCase().includes(q)) return true;
+        if (c.email && c.email.toLowerCase().includes(q)) return true;
+        if (c.phone && c.phone.toLowerCase().includes(q)) return true;
+        return c.invoices.some((i) => String(i.number).includes(q) || `#${i.number}`.includes(q));
+      })
+    : rawList;
   const total = list.reduce((s, c) => s + Number(c.totalDue), 0);
 
   return (
@@ -279,7 +290,7 @@ export default function CollectionsCenterPage() {
           </Link>
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2" data-filter-form="">
         <Button variant={tab === 'overdue' ? 'primary' : 'secondary'} onClick={() => setTab('overdue')}>
           Overdue ({data?.overdue.length ?? 0})
         </Button>
@@ -296,7 +307,16 @@ export default function CollectionsCenterPage() {
             </Select>
           </label>
         )}
+        <SearchInput
+          id="collections-search"
+          aria-label="Search customers"
+          placeholder="Search customer, email, phone, or invoice #…"
+          value={search}
+          onChange={setSearch}
+          containerClassName="max-w-xs"
+        />
         <span className="ml-auto text-sm text-navy/60">
+          {q ? `Showing ${list.length} of ${rawList.length} · ` : ''}
           Total: <strong className="text-navy">{formatCurrency(total.toFixed(2))}</strong>
         </span>
       </div>
@@ -305,13 +325,24 @@ export default function CollectionsCenterPage() {
         <div className="flex items-center justify-center py-20 text-navy/40">
           <Spinner className="h-6 w-6" />
         </div>
-      ) : list.length === 0 ? (
+      ) : rawList.length === 0 ? (
         <Card>
           <EmptyState
             icon={PhoneCall}
             title={tab === 'overdue' ? 'Nobody is late paying you' : 'Nothing coming due soon'}
             message="Customers show up here when an invoice is past due (or about to be)."
           />
+        </Card>
+      ) : list.length === 0 ? (
+        <Card className="p-10 text-center text-sm text-navy/50">
+          No customers match &ldquo;{search.trim()}&rdquo;.{' '}
+          <button
+            type="button"
+            className="font-medium text-electric hover:underline"
+            onClick={() => setSearch('')}
+          >
+            Clear search
+          </button>
         </Card>
       ) : (
         <div className="space-y-3">

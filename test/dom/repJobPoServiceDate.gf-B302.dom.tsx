@@ -7,7 +7,7 @@ import EstimatesPage from '@/app/estimates/page';
 import CreditMemosPage from '@/app/credit-memos/page';
 import InvoicesPage from '@/app/invoices/page';
 import { Toaster } from '@/components/ui';
-import { $, $$, button, check, click, domTest, equal, mount, press, runDomTests, settle, stubFetch, typeText, unmount, until, type FetchCall } from './kit';
+import { $, $$, button, check, click, domTest, equal, focus, mount, press, runDomTests, settle, stubFetch, typeText, unmount, until, type FetchCall } from './kit';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const ACME = id(1);
@@ -111,7 +111,12 @@ domTest('Estimate: the saved Rep and Project show, only active reps and the cust
 domTest('Estimate: another customer drops the old customer’s job and offers its own', async () => {
   const calls = estimateStubs();
   await openEstimate();
-  await setValue($('#customerId'), OTHER, 'the customer');
+  const customerField = $<HTMLInputElement>('#customerId');
+  check(customerField, 'the customer');
+  await focus(customerField, 'the customer');
+  customerField!.select();
+  await typeText('Other Homes');
+  await press('Tab');
   await until(() => $<HTMLSelectElement>('#est-job')?.value === '', 'the Acme job is cleared');
   equal(JSON.stringify(optionValues('#est-job')), JSON.stringify(['', DECK]), "the other customer's job is offered");
 

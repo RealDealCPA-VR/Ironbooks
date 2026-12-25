@@ -1,6 +1,7 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import Link from 'next/link';
 import { ClipboardList, Plus, ArrowRight, Percent, Pencil } from 'lucide-react';
 import { previewSalesTotals } from '@/lib/salesLineMath';
 import { estimateLineNumbers } from './estimateLines';
@@ -10,6 +11,7 @@ import {
   DateInput,
   EmptyState,
   Input,
+  SearchInput,
   Select,
   Label,
   Badge,
@@ -33,6 +35,8 @@ import { salesRowsFromRecall } from '@/lib/smartDefaults';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/format';
 import { PricedLinesEditor, type PricedLineItem } from '@/components/PricedLinesEditor';
+import NameField from '@/components/NameField';
+import LoadFailed from '@/components/LoadFailed';
 import {
   EMPTY_SHIPPING,
   FormSendButtons,
@@ -227,6 +231,7 @@ function statusLabel(status: string): string {
 function EstimateFormBody({
   form,
   customers,
+  onCustomerAdded,
   taxRates,
   items,
   classes,
@@ -242,6 +247,7 @@ function EstimateFormBody({
 }: {
   form: EstimateForm;
   customers: Customer[];
+  onCustomerAdded: (customer: Customer) => void;
   /** Sales Rep list and Job list, for the Rep and Project pickers. */
   salesReps?: RepChoice[];
   jobs?: JobChoice[];
@@ -288,26 +294,24 @@ function EstimateFormBody({
       <div className="grid grid-cols-2 gap-3">
         <div>
           <Label htmlFor="customerId">Customer *</Label>
-          <Select
+          <NameField
             id="customerId"
+            nameType="customer"
             value={form.customerId}
-            onChange={(e) => {
-              const next = e.target.value;
+            choices={customers.map((c) => ({ id: c.id, label: c.displayName }))}
+            placeholder="Select customer..."
+            autoFocus
+            onChange={(next) => {
               onChange('customerId', next);
               // A job belongs to one customer: another customer's job would be refused on save.
               const job = jobs.find((j) => j.id === form.jobId);
               if (form.jobId && (!job || (job.customerId && job.customerId !== next))) onChange('jobId', '');
             }}
-            required
-            autoFocus
-          >
-            <option value="">Select customer...</option>
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.displayName}
-              </option>
-            ))}
-          </Select>
+            onAdded={(created) => {
+              onCustomerAdded({ id: created.id, displayName: created.label });
+              return created.id;
+            }}
+          />
           {recallText && <p className="mt-1 text-xs text-electric" role="status">{recallText}</p>}
         </div>
         <div>
@@ -460,6 +464,9 @@ function EstimatesPageContent() {
   const [salesReps, setSalesReps] = useState<RepChoice[]>([]);
   const [jobs, setJobs] = useState<JobChoice[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [customerMap, setCustomerMap] = useState<Map<string, string>>(new Map());
 
   // New estimate modal.
@@ -561,11 +568,14 @@ function EstimatesPageContent() {
 
   const fetchEstimates = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await api.get<Estimate[]>('/api/estimates');
       setEstimates(data);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Failed to load estimates', 'danger');
+      const msg = err instanceof ApiError ? err.message : 'Failed to load estimates';
+      setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -664,8 +674,12 @@ function EstimatesPageContent() {
 
   // Drill-downs (the transaction log, the Income Tracker) link here with ?focus=<id>.
   useFocusId(true, (id) => void openEditModal({ id } as Estimate));
-  // Customers > Create Estimates opens a blank estimate, as in QuickBooks.
-  useNewParam(() => openAddModal());
+  // Customers > Create Estimates opens a blank estimate (pre-filling ?customerId= when launched from a Center).
+  useNewParam((params?: URLSearchParams) => {
+    const cid = params?.get('customerId') ?? (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('customerId') : null);
+    openAddModal();
+    if (cid) setAddForm((prev) => ({ ...prev, customerId: cid }));
+  });
 
   /** Edit a saved estimate (allowed until it has been turned into an invoice). */
   async function openEditModal(estimate: Estimate) {
@@ -943,6 +957,22 @@ function EstimatesPageContent() {
   // Render
   // ---------------------------------------------------------------------------
 
+  const visibleEstimates = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return estimates.filter((e) => {
+      if (statusFilter && e.status !== statusFilter) return false;
+      if (!q) return true;
+      const num = docNo(e.refNumber, e.estimateNumber).toLowerCase();
+      const cust = (customerMap.get(e.customerId) ?? '').toLowerCase();
+      return (
+        num.includes(q) ||
+        cust.includes(q) ||
+        (e.memo ?? '').toLowerCase().includes(q) ||
+        e.date.toLowerCase().includes(q)
+      );
+    });
+  }, [estimates, search, statusFilter, customerMap]);
+
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <PageHeader
@@ -956,11 +986,44 @@ function EstimatesPageContent() {
         }
       />
 
+      {!loading && estimates.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            id="estimates-search"
+            aria-label="Search estimates"
+            placeholder="Search by estimate #, customer, or memo…"
+            value={search}
+            onChange={setSearch}
+          />
+          <Select
+            aria-label="Filter estimates by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="w-44 bg-white"
+          >
+            <option value="">All statuses ({estimates.length})</option>
+            <option value="draft">Draft</option>
+            <option value="accepted">Accepted</option>
+            <option value="partial">Partial</option>
+            <option value="rejected">Rejected</option>
+            <option value="closed">Closed</option>
+            <option value="void">Void</option>
+          </Select>
+          {(search || statusFilter) && (
+            <span className="text-xs text-navy/50">
+              Showing {visibleEstimates.length} of {estimates.length}
+            </span>
+          )}
+        </div>
+      )}
+
       <Card>
         {loading ? (
           <div className="flex items-center justify-center py-20 text-navy/40">
             <Spinner className="h-6 w-6" />
           </div>
+        ) : loadError && estimates.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={() => void fetchEstimates()} retrying={loading} />
         ) : estimates.length === 0 ? (
           <EmptyState
             icon={ClipboardList}
@@ -972,6 +1035,20 @@ function EstimatesPageContent() {
               </Button>
             }
           />
+        ) : visibleEstimates.length === 0 ? (
+          <div className="py-12 text-center text-sm text-navy/50">
+            No estimates match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setStatusFilter('');
+              }}
+            >
+              Reset
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -987,7 +1064,7 @@ function EstimatesPageContent() {
               </tr>
             </thead>
             <tbody>
-              {estimates.map((e) => (
+              {visibleEstimates.map((e) => (
                 <Tr key={e.id}>
                   <Td className="font-mono font-semibold text-navy">
                     {docNo(e.refNumber, e.estimateNumber)}
@@ -1079,7 +1156,13 @@ function EstimatesPageContent() {
                         </>
                       )}
                       {e.status === 'closed' && e.convertedInvoiceId && (
-                        <span className="text-xs text-navy/40 italic">Converted</span>
+                        <Link
+                          href={`/invoices?focus=${e.convertedInvoiceId}`}
+                          className="px-2 py-1 text-xs font-semibold text-electric hover:underline"
+                          title="Open the linked invoice"
+                        >
+                          View Invoice
+                        </Link>
                       )}
                       {!estimateLocked(e) && (
                         <VoidDeleteButtons
@@ -1151,6 +1234,10 @@ function EstimatesPageContent() {
         <EstimateFormBody
           form={addForm}
           customers={customers}
+          onCustomerAdded={(c) => {
+            setCustomers((prev) => (prev.some((x) => x.id === c.id) ? prev : [...prev, c]));
+            setCustomerMap((prev) => new Map(prev).set(c.id, c.displayName));
+          }}
           taxRates={taxRates}
           items={items}
           onItemAdded={(it) => setItems((prev) => (prev.some((x) => x.id === it.id) ? prev : [...prev, it]))}

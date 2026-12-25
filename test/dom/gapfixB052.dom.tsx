@@ -11,7 +11,7 @@ import ReconcilePage from '@/app/reconcile/page';
 import ReconciliationReportsPage from '@/app/reports/reconciliation/page';
 import ReconciliationDetailReportPage from '@/app/reports/reconciliation/[id]/page';
 import { Toaster } from '@/components/ui';
-import { $, $$, button, check, click, domTest, equal, mount, runDomTests, settle, stubFetch, textOf, unmount, until, type FetchCall } from './kit';
+import { $, $$, button, check, click, domTest, equal, focus, mount, press, runDomTests, settle, stubFetch, textOf, typeText, unmount, until, type FetchCall } from './kit';
 
 async function setValue(el: HTMLInputElement | HTMLSelectElement | null, value: string, what: string) {
   check(el, `missing ${what}`);
@@ -110,13 +110,16 @@ domTest('F57-03: a foreign-currency card sends the rate typed for its adjustment
     </>,
   );
 
-  // The adjustments card asks for the rate of the account's currency.
+  // Expand Service Charge & Interest Earned (collapsed by default) and fill the foreign-currency adjustment.
+  await click(await until(() => button(/Service charge \/ interest/), 'Service charge / interest toggle'), 'Service charge / interest toggle');
   const rate = await until(() => $<HTMLInputElement>('#recon-adj-rate'), 'the exchange rate field for the adjustments');
   const label = $('label[for="recon-adj-rate"]');
   check(textOf(label).includes('EUR'), `the rate names the account's currency (got "${textOf(label)}")`);
-  await until(() => $(`select[aria-label="Service charge expense account"] option[value="${EXPENSE}"]`), 'the expense accounts');
+  const expInput = await until(() => $<HTMLInputElement>('input[aria-label="Service charge expense account"]'), 'the expense account picker');
   await setValue($<HTMLInputElement>('#recon-service-charge'), '5.00', 'the service charge');
-  await setValue($<HTMLSelectElement>('select[aria-label="Service charge expense account"]'), EXPENSE, 'the expense account');
+  await focus(expInput, 'the expense account');
+  await typeText('6100');
+  await press('Tab');
   await setValue(rate, '1.20', 'the exchange rate');
   await click(button('Post & Clear Adjustments'), 'Post & Clear Adjustments');
   const adj = await until(() => patches(calls).find((b) => b.action === 'adjustments'), 'the adjustments are sent');
@@ -158,10 +161,13 @@ domTest('F57-03: a home-currency account has no rate field and sends no rate', a
       <ReconcilePage />
     </>,
   );
-  await until(() => $(`select[aria-label="Interest earned income account"] option[value="${INCOME}"]`), 'the income accounts');
+  await click(await until(() => button(/Service charge \/ interest/), 'Service charge / interest toggle'), 'Service charge / interest toggle');
+  const incInput = await until(() => $<HTMLInputElement>('input[aria-label="Interest earned income account"]'), 'the income account picker');
   check(!$('#recon-adj-rate'), 'no rate field for a home-currency account');
   await setValue($<HTMLInputElement>('#recon-interest-earned'), '1.25', 'the interest earned');
-  await setValue($<HTMLSelectElement>('select[aria-label="Interest earned income account"]'), INCOME, 'the income account');
+  await focus(incInput, 'the income account');
+  await typeText('4900');
+  await press('Tab');
   await click(button('Post & Clear Adjustments'), 'Post & Clear Adjustments');
   const adj = await until(() => patches(calls).find((b) => b.action === 'adjustments'), 'the adjustments are sent');
   check(!('exchangeRate' in adj), `no rate is sent for a home-currency account (got ${JSON.stringify(adj)})`);

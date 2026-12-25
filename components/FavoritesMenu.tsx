@@ -14,6 +14,9 @@ import { Button, Modal, toast } from '@/components/ui';
 import { api } from '@/lib/client';
 import { canOpenHref, type PermissionMap } from '@/lib/commands/actions';
 import { paletteDestinations } from '@/lib/nav';
+import { canUseActivity } from '@/lib/permissions/pageAccess';
+import { REPORT_CATALOG, reportActivity, reportFeatureOff } from '@/lib/reports/catalog';
+import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
 import { MAX_FAVORITES } from '@/lib/preferences';
 import { refreshPreferences, usePreferences } from '@/lib/usePreferences';
 import { useTypeAhead } from '@/lib/menuKeys';
@@ -75,14 +78,21 @@ export default function FavoritesMenu({
   const available = React.useMemo(() => {
     const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
     const seen = new Set<string>();
-    return paletteDestinations.filter((d) => {
-      const path = d.href.split('?')[0];
+    const reportEntries: { label: string; href: string }[] = [
+      ...REPORT_CENTER_SECTIONS.flatMap((s) => s.cards.map((c) => ({ label: c.name, href: c.href }))),
+      ...REPORT_CATALOG.filter(
+        (e) => !e.hidden && !reportFeatureOff(e, prefs.company) && canUseActivity(permissions, reportActivity(e), 'view'),
+      ).map((e) => ({ label: e.title, href: `/reports/std/${e.key}` })),
+    ];
+    const all: { label: string; href: string }[] = [...paletteDestinations, ...reportEntries];
+    return all.filter((d) => {
+      const path = d.href.split(/[?#]/)[0];
       if (seen.has(path)) return false;
       seen.add(path);
       if (chosen.includes(path) || hiddenPaths?.has(path) || !canOpenHref(path, permissions)) return false;
       return words.every((w) => d.label.toLowerCase().includes(w));
     });
-  }, [filter, chosen, hiddenPaths, permissions]);
+  }, [filter, chosen, hiddenPaths, permissions, prefs.company]);
 
   function add(path: string) {
     setChosen((c) => (c.includes(path) || c.length >= MAX_FAVORITES ? c : [...c, path]));

@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { FileSpreadsheet, Plus, Trash2, Send, CheckCircle, Pencil, XCircle, Ban } from 'lucide-react';
 import {
   AmountInput,
@@ -25,6 +26,10 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
+import { SaveAndNewButton } from '@/components/FormShortcuts';
+import { TransactionNav, useAdjacentTransactions } from '@/components/TransactionNav';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/utils';
 import { isBankAccount } from '@/lib/accountTypes';
@@ -122,6 +127,7 @@ function NewReportModal({
   accounts,
   onCreated,
   editing = null,
+  nav = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -130,7 +136,12 @@ function NewReportModal({
   onCreated: () => void;
   /** A report that was not reimbursed, opened to change it (saved with PATCH). */
   editing?: ExpenseReportDetail | null;
+  /** QB Previous / Next / Revert / Journal toolbar. */
+  nav?: React.ReactNode;
 }) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const [employeeId, setEmployeeId] = useState('');
   const [title, setTitle] = useState('');
   const [lines, setLines] = useState<LineFormState[]>([{ ...EMPTY_LINE }]);
@@ -218,6 +229,10 @@ function NewReportModal({
       }
       reset();
       onCreated();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } catch (err) {
       toast(err instanceof ApiError ? err.message : editing ? 'Failed to save report.' : 'Failed to create report.', 'danger');
     } finally {
@@ -241,13 +256,30 @@ function NewReportModal({
           <Button variant="secondary" onClick={handleClose} disabled={saving}>
             Cancel
           </Button>
-          <Button onClick={handleSave} loading={saving}>
+          <SaveAndNewButton disabled={saving} />
+          <Button
+            data-shortcut="save-close"
+            onClick={() => {
+              returnAfterSaveRef.current = false;
+              void handleSave();
+            }}
+            loading={saving}
+          >
             {editing ? 'Save Changes' : 'Create Report'}
           </Button>
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => {
+              returnAfterSaveRef.current = true;
+              void handleSave();
+            }}
+            loading={saving}
+          />
         </>
       }
     >
       <div className="flex flex-col gap-4">
+        {nav}
         {/* Employee */}
         <div>
           <Label htmlFor="nr-employee">Employee *</Label>
@@ -601,7 +633,15 @@ export default function ExpenseReportsPage() {
 
   // Edit (a report that was not reimbursed), and Delete / Void confirm
   const [editing, setEditing] = useState<ExpenseReportDetail | null>(null);
+  const [formKey, setFormKey] = useState(0);
   const [pendingRemove, setPendingRemove] = useState<ExpenseReport | null>(null);
+  const editableReports = reports.filter((r) => UNPOSTED.has(r.status));
+  const nav = useAdjacentTransactions(editableReports, editing?.id ?? null, (r) => r.createdAt);
+  async function goToReport(r: ExpenseReport) {
+    await openEdit(r);
+    setNewOpen(false);
+    setFormKey((k) => k + 1);
+  }
 
   // ---------------------------------------------------------------------------
   // Data fetching
@@ -789,7 +829,17 @@ export default function ExpenseReportsPage() {
               {reports.map((r) => {
                 const busy = actionId === r.id || detailLoading;
                 return (
-                  <Tr key={r.id}>
+                  <Tr
+                    key={r.id}
+                    data-source-ref={`expense_report:${r.id}`}
+                    data-journal-entry={r.postedEntryId ?? undefined}
+                    data-row-open=""
+                    className="cursor-pointer"
+                    onDoubleClick={() => {
+                      if (UNPOSTED.has(r.status)) void openEdit(r);
+                      else void openDetail(r);
+                    }}
+                  >
                     <Td className="font-semibold text-navy">{employeeName(r.employeeId)}</Td>
                     <Td className="text-navy/70">{r.title ?? '-'}</Td>
                     <Td>
@@ -911,7 +961,17 @@ export default function ExpenseReportsPage() {
 
       {/* New report modal */}
       <NewReportModal
+        key={`new-${formKey}`}
         open={newOpen}
+        nav={
+          <TransactionNav
+            sourceRef={null}
+            onPrevious={nav.prev ? () => void goToReport(nav.prev!) : null}
+            onNext={null}
+            onRevert={() => setFormKey((k) => k + 1)}
+            loadKey={`new:${formKey}`}
+          />
+        }
         onClose={() => setNewOpen(false)}
         employees={employees}
         accounts={accounts}
@@ -940,8 +1000,19 @@ export default function ExpenseReportsPage() {
 
       {/* Edit: the same window as a new report, filled in */}
       <NewReportModal
+        key={formKey}
         open={!!editing}
         editing={editing}
+        nav={
+          <TransactionNav
+            sourceRef={editing ? `expense_report:${editing.id}` : null}
+            journalEntryId={editing?.postedEntryId ?? null}
+            onPrevious={nav.prev ? () => void goToReport(nav.prev!) : null}
+            onNext={nav.next ? () => void goToReport(nav.next!) : null}
+            onRevert={() => setFormKey((k) => k + 1)}
+            loadKey={`${formKey}:${editing?.id ?? 'new'}`}
+          />
+        }
         onClose={() => setEditing(null)}
         employees={employees}
         accounts={accounts}

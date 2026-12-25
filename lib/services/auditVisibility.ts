@@ -131,6 +131,8 @@ export const AUDIT_ENTITY_REFS: Record<string, AccessRef> = {
   client_review_snapshot: 'accounting.accountant_tools',
   client_review_task: 'accounting.accountant_tools',
   list_change_review: 'accounting.accountant_tools',
+  reclassify_batch: 'accounting.accountant_tools',
+  reclassify_batch_undo: 'accounting.accountant_tools',
   working_tb_note: 'accounting.accountant_tools',
   // Company & Preferences
   company: 'company.preferences',

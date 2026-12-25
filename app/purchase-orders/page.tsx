@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useMemo, useState, useCallback } from 'react';
 import Link from 'next/link';
 import {
   ShoppingCart,
@@ -21,6 +21,7 @@ import {
   ConfirmDialog,
   EmptyState,
   Input,
+  SearchInput,
   Select,
   Label,
   Badge,
@@ -56,6 +57,8 @@ import { TransactionNav, useAdjacentTransactions } from '@/components/Transactio
 import { saveWithDuplicateCheck } from '@/lib/purchasesClient';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import NameField from '@/components/NameField';
+import LoadFailed from '@/components/LoadFailed';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -208,18 +211,21 @@ interface NewPoModalProps {
   open: boolean;
   onClose: () => void;
   vendors: Vendor[];
+  onVendorAdded: (vendor: Vendor) => void;
   accounts: Account[];
   items: Item[];
   onCreated: () => void;
   /** When set, edits this saved PO (PATCH) instead of creating one. */
   editId?: string | null;
+  /** Vendor prefilled when launched from Vendor Center (?new=1&vendorId=...). */
+  initialVendorId?: string;
   /** QB's Previous / Next / Revert / Journal toolbar (components/TransactionNav.tsx). */
   nav?: React.ReactNode;
   /** salesar: the saved PO's Void / Delete buttons (Ctrl+D), drawn in the footer. */
   footerExtra?: React.ReactNode;
 }
 
-function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId, nav = null, footerExtra = null }: NewPoModalProps) {
+function NewPoModal({ open, onClose, vendors, onVendorAdded, accounts, items, onCreated, editId, initialVendorId = '', nav = null, footerExtra = null }: NewPoModalProps) {
   const [vendorId, setVendorId] = useState('');
   const [date, setDate] = useState(() => todayISO());
   const [expectedDate, setExpectedDate] = useState('');
@@ -270,7 +276,7 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
   // Reset form when modal opens (or load the saved PO when editing).
   useEffect(() => {
     if (!open) return;
-    setVendorId('');
+    setVendorId(editId ? '' : initialVendorId);
     setDate(todayISO());
     setExpectedDate('');
     setMemo('');
@@ -339,7 +345,7 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editId]);
+  }, [open, editId, initialVendorId]);
 
   function updateLine(idx: number, field: keyof LineRow, value: string) {
     setLines((prev) => {
@@ -522,19 +528,19 @@ function NewPoModal({ open, onClose, vendors, accounts, items, onCreated, editId
         {/* Vendor */}
         <div>
           <Label htmlFor="po-vendor">Vendor *</Label>
-          <Select
+          <NameField
             id="po-vendor"
+            nameType="vendor"
             autoFocus
             value={vendorId}
-            onChange={(e) => setVendorId(e.target.value)}
-          >
-            <option value="">Select a vendor…</option>
-            {vendors.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.displayName}
-              </option>
-            ))}
-          </Select>
+            choices={vendors.map((v) => ({ id: v.id, label: v.displayName }))}
+            placeholder="Select a vendor…"
+            onChange={setVendorId}
+            onAdded={(created) => {
+              onVendorAdded({ id: created.id, displayName: created.label });
+              return created.id;
+            }}
+          />
         </div>
 
         {/* P.O. No. + dates */}
@@ -1094,8 +1100,12 @@ function PurchaseOrdersPageContent() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [showNew, setShowNew] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
+  const [initialVendorId, setInitialVendorId] = useState('');
   /** Remounts the form: Revert / Clear, and moving to another PO (Previous / Next). */
   const [formKey, setFormKey] = useState(0);
   const nav = useAdjacentTransactions(pos, editId, (o) => o.date, (o) => o.poNumber);
@@ -1152,6 +1162,7 @@ function PurchaseOrdersPageContent() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [poList, vendorList, accountList, itemRes] = await Promise.all([
         api.get<PurchaseOrder[]>('/api/purchase-orders'),
@@ -1165,6 +1176,7 @@ function PurchaseOrdersPageContent() {
       setItems(itemRes.items ?? []);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to load purchase orders.';
+      setLoadError(msg);
       toast(msg, 'danger');
     } finally {
       setLoading(false);
@@ -1178,8 +1190,13 @@ function PurchaseOrdersPageContent() {
   // Links such as the Inventory Center's item history (/purchase-orders?focus=<id>): highlight the
   // PO, and open it when it can still be edited.
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  // Vendors > Create Purchase Orders opens a blank PO, as in QuickBooks.
-  useNewParam(() => setShowNew(true));
+  // Vendors > Create Purchase Orders opens a blank PO (pre-filling ?vendorId= from Vendor Center).
+  useNewParam((params?: URLSearchParams) => {
+    const vid = params?.get('vendorId') ?? (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('vendorId') : null);
+    setEditId(null);
+    setInitialVendorId(vid ?? '');
+    setShowNew(true);
+  });
   useFocusParam(pos, loading, (po) => {
     setFocusedId(po.id);
     document.getElementById(`po-row-${po.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1218,34 +1235,90 @@ function PurchaseOrdersPageContent() {
     }
   }
 
+  const visiblePos = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return pos.filter((po) => {
+      if (statusFilter && po.status !== statusFilter) return false;
+      if (!q) return true;
+      const num = docNo(po.refNumber, po.poNumber).toLowerCase();
+      const vendor = (vendorMap[po.vendorId] ?? '').toLowerCase();
+      return num.includes(q) || vendor.includes(q) || (po.memo ?? '').toLowerCase().includes(q);
+    });
+  }, [pos, search, statusFilter, vendorMap]);
+
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <PageHeader
         title="Purchase Orders"
         icon={ShoppingCart}
         action={
-          <Button onClick={() => setShowNew(true)}>
+          <Button onClick={() => { setEditId(null); setInitialVendorId(''); setShowNew(true); }}>
             <Plus className="h-4 w-4" /> New PO
           </Button>
         }
       />
+
+      {!loading && pos.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            id="purchase-orders-search"
+            aria-label="Search purchase orders"
+            placeholder="Search by PO #, vendor, or memo…"
+            value={search}
+            onChange={setSearch}
+          />
+          <Select
+            aria-label="Filter purchase orders by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="w-48 bg-white"
+          >
+            <option value="">All statuses ({pos.length})</option>
+            <option value="open">Open</option>
+            <option value="partial">Partially Billed</option>
+            <option value="closed">Closed</option>
+            <option value="void">Void</option>
+          </Select>
+          {(search || statusFilter) && (
+            <span className="text-xs text-navy/50">
+              Showing {visiblePos.length} of {pos.length}
+            </span>
+          )}
+        </div>
+      )}
 
       <Card className="p-0 overflow-hidden">
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-20 text-navy/40 text-sm">
             <Spinner className="h-4 w-4" /> Loading purchase orders…
           </div>
+        ) : loadError && pos.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={() => void fetchData()} retrying={loading} />
         ) : pos.length === 0 ? (
           <EmptyState
             icon={ShoppingCart}
             title="No purchase orders yet"
             message="Create your first purchase order to start tracking what you've ordered from vendors."
             action={
-              <Button onClick={() => setShowNew(true)}>
+              <Button onClick={() => { setEditId(null); setInitialVendorId(''); setShowNew(true); }}>
                 <Plus className="h-4 w-4" /> New PO
               </Button>
             }
           />
+        ) : visiblePos.length === 0 ? (
+          <div className="py-12 text-center text-sm text-navy/50">
+            No purchase orders match your filter.{' '}
+            <button
+              type="button"
+              className="font-semibold text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setStatusFilter('');
+              }}
+            >
+              Reset
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -1260,7 +1333,7 @@ function PurchaseOrdersPageContent() {
               </Tr>
             </thead>
             <tbody>
-              {pos.map((po) => (
+              {visiblePos.map((po) => (
                 <Tr key={po.id} id={`po-row-${po.id}`} className={po.id === focusedId ? 'bg-electric/10' : undefined}>
                   <Td className="font-semibold text-navy">#{docNo(po.refNumber, po.poNumber)}</Td>
                   <Td>{vendorMap[po.vendorId] ?? '—'}</Td>
@@ -1334,7 +1407,13 @@ function PurchaseOrdersPageContent() {
                         </Button>
                       )}
                       {po.status === 'closed' && po.convertedBillId && (
-                        <span className="text-xs text-navy/30 italic">Bill created</span>
+                        <Link
+                          href={`/bills?focus=${po.convertedBillId}`}
+                          className="px-2 py-1 text-xs font-semibold text-electric hover:underline"
+                          title="Open the linked bill"
+                        >
+                          View Bill
+                        </Link>
                       )}
                       {!poLocked(po) && (
                         <VoidDeleteButtons
@@ -1401,12 +1480,15 @@ function PurchaseOrdersPageContent() {
         onClose={() => {
           setShowNew(false);
           setEditId(null);
+          setInitialVendorId('');
         }}
         vendors={vendors}
+        onVendorAdded={(v) => setVendors((prev) => (prev.some((x) => x.id === v.id) ? prev : [...prev, v]))}
         accounts={accounts}
         items={items}
         onCreated={fetchData}
         editId={editId}
+        initialVendorId={initialVendorId}
         footerExtra={(() => {
           const po = editId ? pos.find((p) => p.id === editId) : null;
           return po && !poLocked(po) ? (

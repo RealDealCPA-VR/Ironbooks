@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ListChecks } from 'lucide-react';
 import { Badge, Button, Card, EmptyState, Input, Label, PageHeader, Select, Table, Td, Th, Tr, toast, toastError } from '@/components/ui';
 import { api } from '@/lib/client';
+import { useRangeSelection } from '@/lib/useRangeSelection';
 import { BackToCenter, monthsAgo } from '../_shared';
 
 interface Change {
@@ -39,7 +40,8 @@ export default function ListChangesPage() {
   const [includeReviewed, setIncludeReviewed] = useState(false);
   const [rows, setRows] = useState<Change[] | null>(null);
   const [unreviewed, setUnreviewed] = useState(0);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const orderedIds = useMemo(() => (rows ?? []).map((r) => r.auditLogId), [rows]);
+  const selection = useRangeSelection(orderedIds);
   const [loading, setLoading] = useState(false);
 
   async function load() {
@@ -49,7 +51,7 @@ export default function ListChangesPage() {
       const res = await api.get<{ rows: Change[]; unreviewed: number }>(`/api/accountant/list-changes?${qs}`);
       setRows(res.rows);
       setUnreviewed(res.unreviewed);
-      setSelected(new Set());
+      selection.clear();
     } catch (err) {
       toastError(err, 'Could not load list changes.');
     } finally {
@@ -79,7 +81,7 @@ export default function ListChangesPage() {
         Everything that was added, changed or deleted in your lists since a date, with who did it and which fields changed.
         Mark changes reviewed once you have checked them.
       </p>
-      <Card className="mb-6 p-4">
+      <Card className="mb-6 p-4" data-filter-form="">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <Label htmlFor="lc-since">Changed since</Label>
@@ -106,6 +108,7 @@ export default function ListChangesPage() {
             <EmptyState icon={ListChecks} title="Nothing to review" message="No list changes match these filters." />
           ) : (
             <>
+              <p className="mb-2 text-xs text-navy/50">Tip: Shift+Click checkboxes to select a range of changes.</p>
               <Table>
                 <thead>
                   <tr>
@@ -113,8 +116,8 @@ export default function ListChangesPage() {
                       <input
                         type="checkbox"
                         aria-label="Select all"
-                        checked={selected.size === rows.length}
-                        onChange={(e) => setSelected(e.target.checked ? new Set(rows.map((r) => r.auditLogId)) : new Set())}
+                        checked={selection.allSelected}
+                        onChange={selection.toggleAll}
                       />
                     </Th>
                     <Th>When</Th>
@@ -126,19 +129,14 @@ export default function ListChangesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => (
+                  {rows.map((r, idx) => (
                     <Tr key={r.auditLogId}>
                       <Td>
                         <input
                           type="checkbox"
                           aria-label={`Select change to ${r.label}`}
-                          checked={selected.has(r.auditLogId)}
-                          onChange={() => {
-                            const n = new Set(selected);
-                            if (n.has(r.auditLogId)) n.delete(r.auditLogId);
-                            else n.add(r.auditLogId);
-                            setSelected(n);
-                          }}
+                          checked={selection.has(r.auditLogId)}
+                          onChange={(e) => selection.toggle(idx, r.auditLogId, (e.nativeEvent as MouseEvent).shiftKey)}
                         />
                       </Td>
                       <Td className="whitespace-nowrap">{r.changedAt.slice(0, 16).replace('T', ' ')}</Td>
@@ -155,8 +153,8 @@ export default function ListChangesPage() {
                 </tbody>
               </Table>
               <div className="mt-4 flex justify-end gap-2">
-                <Button variant="secondary" disabled={selected.size === 0} onClick={() => mark(false, [...selected])}>Mark not reviewed</Button>
-                <Button disabled={selected.size === 0} onClick={() => mark(true, [...selected])}>Mark reviewed</Button>
+                <Button variant="secondary" disabled={selection.selected.size === 0} onClick={() => mark(false, [...selection.selected])}>Mark not reviewed</Button>
+                <Button disabled={selection.selected.size === 0} onClick={() => mark(true, [...selection.selected])}>Mark reviewed</Button>
               </div>
             </>
           )}

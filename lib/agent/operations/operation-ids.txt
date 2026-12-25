@@ -27,6 +27,8 @@ GET /api/accountant/list-changes -> accountant.list-changes
 POST /api/accountant/list-changes -> accountant.list-changes.review
 GET /api/accountant/reclassify -> accountant.reclassify
 POST /api/accountant/reclassify -> accountant.reclassify.apply
+GET /api/accountant/reclassify/history -> accountant.reclassify.history
+POST /api/accountant/reclassify/undo -> accountant.reclassify.undo
 POST /api/accountant/sales-tax/adjustments -> accountant.sales-tax.adjustments
 GET /api/accountant/sales-tax/fix -> accountant.sales-tax.fix
 POST /api/accountant/sales-tax/fix -> accountant.sales-tax.fix.run

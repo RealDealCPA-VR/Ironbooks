@@ -12,7 +12,6 @@ import {
   Mail,
   Download,
   UserCheck,
-  Search,
 } from 'lucide-react';
 import {
   AmountInput,
@@ -22,6 +21,7 @@ import {
   DateInput,
   EmptyState,
   Input,
+  SearchInput,
   Select,
   Label,
   Badge,
@@ -46,6 +46,7 @@ import { useFocusParam } from '@/lib/useFocusParam';
 import { EntityNotes } from '@/components/lists/EntityNotes';
 import Link from 'next/link';
 import CenterDetail, { CENTER_ROW_ATTR, useCenterLayout, useCenterSelection } from '@/components/lists/CenterDetail';
+import LoadFailed from '@/components/LoadFailed';
 import { todayISO } from '@/lib/dates';
 
 // ---------------------------------------------------------------------------
@@ -197,6 +198,7 @@ function VendorsPageContent() {
   const prefs = usePreferences();
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   // "Show inactive": lists vendors made inactive too, each with Make Active.
   const [includeInactive, setIncludeInactive] = useState(false);
   const [accountOptions, setAccountOptions] = useState<AccountOption[]>([]);
@@ -237,6 +239,7 @@ function VendorsPageContent() {
   // ---- Fetch ----
   async function fetchVendors() {
     setLoading(true);
+    setLoadError(null);
     try {
       // Balances come from the A/P ledger (the stored vendors.balance column is not kept up to date).
       const data = await api.get<Vendor[]>(
@@ -245,6 +248,7 @@ function VendorsPageContent() {
       setVendors(data);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to load vendors';
+      setLoadError(message);
       toast(message, 'danger');
     } finally {
       setLoading(false);
@@ -514,18 +518,14 @@ function VendorsPageContent() {
       />
 
       {!loading && vendors.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
-            <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-            <Input
-              id="vendors-search"
-              aria-label="Search vendors"
-              className="pl-9 bg-white"
-              placeholder="Search vendors by name, company, email, phone…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+        <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            id="vendors-search"
+            aria-label="Search vendors"
+            placeholder="Search vendors by name, company, email, phone…"
+            value={search}
+            onChange={setSearch}
+          />
           <Select
             aria-label="Vendor view filter"
             value={vendorView}
@@ -551,6 +551,8 @@ function VendorsPageContent() {
             <Spinner className="h-5 w-5 text-electric" />
             Loading vendors...
           </div>
+        ) : loadError && vendors.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={() => void fetchVendors()} retrying={loading} />
         ) : vendors.length === 0 ? (
           <EmptyState
             icon={Truck}

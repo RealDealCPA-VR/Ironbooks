@@ -244,6 +244,19 @@ export const COMPANY_CLASSES: ClassificationMap = {
       'entry and refuses one dated on or before the closing date.',
     countField: 'lineIds',
   },
+  'GET /api/accountant/reclassify/history': {
+    class: 'read',
+    describe: 'List recent reclassification batches that can be reviewed or undone',
+  },
+  'POST /api/accountant/reclassify/undo': {
+    class: 'bulk',
+    id: 'accountant.reclassify.undo',
+    describe: 'Undo a previous reclassification batch ({batchId})',
+    why:
+      'Reverses one posted reclassification batch in place, restoring both the ledger lines and their source ' +
+      'documents to their prior accounts and classes. Refuses if any line was modified afterwards or falls ' +
+      'in a closed period without the closing-date password.',
+  },
   'GET /api/accountant/write-off': {
     class: 'read',
     describe: 'List invoices that could be written off',

@@ -1,8 +1,12 @@
 'use client';
 
 import { isDepositTargetAccount } from '@/lib/accountTypes';
-import { Suspense, useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { useFocusParam, useNewParam } from '@/lib/useFocusParam';
+import { useOpenParam } from '@/lib/useOpenParam';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 import { RotateCcw, Plus, Trash2, PlusCircle, MinusCircle, CheckCircle, Banknote, Pencil, Printer } from 'lucide-react';
 import {
   AmountInput,
@@ -164,6 +168,8 @@ interface NewCreditModalProps {
   editId?: string | null;
   /** QB's Previous / Next / Revert / Journal toolbar (components/TransactionNav.tsx). */
   nav?: React.ReactNode;
+  /** Deep-link prefill from Vendor Center (`?new=1&vendorId=<id>`). */
+  prefillVendorId?: string | null;
 }
 
 interface Named {
@@ -195,7 +201,10 @@ interface SavedLine {
 }
 
 /** QB Enter Bills (Credit): Expenses and Items tabs, Ref. No., Class and Customer:Job per line. */
-function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, nav = null }: NewCreditModalProps) {
+function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, nav = null, prefillVendorId = null }: NewCreditModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const [vendorId, setVendorId] = useState('');
   const [date, setDate] = useState(() => todayISO());
   const [refNumber, setRefNumber] = useState('');
@@ -471,12 +480,21 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
       }
       onCreated();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } catch (err: unknown) {
       toastError(err, editId ? 'Failed to save changes.' : 'Failed to create vendor credit.');
     } finally {
       setSaving(false);
     }
   }
+
+  // Deep-link prefill from Vendor Center (`?new=1&vendorId=<id>`).
+  useEffect(() => {
+    if (open && !editId && prefillVendorId) setVendorId(prefillVendorId);
+  }, [open, editId, prefillVendorId]);
 
   // Show only expense/asset accounts for credit lines (the accounts that get credited).
   const eligibleAccounts = accounts.filter(
@@ -540,9 +558,26 @@ function NewCreditModal({ open, onClose, vendors, accounts, onCreated, editId, n
             {editId ? 'Cancel edit' : 'Cancel'}
           </Button>
           <SaveAndNewButton disabled={saving || loadingEdit} />
-          <Button onClick={handleSubmit} loading={saving} disabled={loadingEdit}>
+          <Button
+            data-shortcut="save-close"
+            onClick={() => {
+              returnAfterSaveRef.current = false;
+              void handleSubmit();
+            }}
+            loading={saving}
+            disabled={loadingEdit}
+          >
             Save &amp; Close
           </Button>
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => {
+              returnAfterSaveRef.current = true;
+              void handleSubmit();
+            }}
+            loading={saving}
+            disabled={loadingEdit}
+          />
         </>
       }
     >
@@ -1059,6 +1094,7 @@ function VendorCreditsPageContent() {
   const [refundTarget, setRefundTarget] = useState<VendorCredit | null>(null);
   const [voidTarget, setVoidTarget] = useState<VendorCredit | null>(null);
   const [voiding, setVoiding] = useState(false);
+  const [prefillVendorId, setPrefillVendorId] = useState<string | null>(null);
 
   const vendorMap = Object.fromEntries(vendors.map((v) => [v.id, v.displayName]));
 
@@ -1087,13 +1123,23 @@ function VendorCreditsPageContent() {
     fetchData();
   }, [fetchData]);
 
-  // Links such as the Inventory Center's item history (/vendor-credits?focus=<id>) open that
-  // credit, as double-clicking a transaction does in QB. A void one stays in the list.
-  // Vendors > Vendor Credits > New opens a blank credit.
-  useNewParam(() => setShowNew(true));
-  useFocusParam(credits, loading, (c) => {
-    if (c.status !== 'void') goTo(c);
+  // Links such as Inventory Center / Vendor Center / reports (/vendor-credits?focus=<id> or ?open=<id>)
+  // open that credit directly by id; Vendors > Vendor Credits > New (?new=1[&vendorId=<id>]) opens a blank credit.
+  useNewParam((params) => {
+    setEditId(null);
+    setPrefillVendorId(params.get('vendorId'));
+    setShowNew(true);
   });
+  useFocusParam(credits, loading, (c) => {
+    setEditId(c.id);
+    setShowNew(true);
+    setFormKey((k) => k + 1);
+  });
+  useOpenParam((id) => {
+    setEditId(id);
+    setShowNew(true);
+    setFormKey((k) => k + 1);
+  }, !loading);
 
   async function handleVoid() {
     if (!voidTarget) return;
@@ -1159,7 +1205,18 @@ function VendorCreditsPageContent() {
             </thead>
             <tbody>
               {credits.map((c) => (
-                <Tr key={c.id}>
+                <Tr
+                  key={c.id}
+                  data-source-ref={`vendor_credit:${c.id}`}
+                  data-row-open={c.status !== 'void' ? '' : undefined}
+                  className={c.status !== 'void' ? 'cursor-pointer' : undefined}
+                  onDoubleClick={() => {
+                    if (c.status !== 'void') {
+                      setEditId(c.id);
+                      setShowNew(true);
+                    }
+                  }}
+                >
                   <Td className="font-medium text-navy">
                     {vendorMap[c.vendorId] ?? '—'}
                   </Td>
@@ -1273,11 +1330,13 @@ function VendorCreditsPageContent() {
         onClose={() => {
           setShowNew(false);
           setEditId(null);
+          setPrefillVendorId(null);
         }}
         vendors={vendors}
         accounts={accounts}
         onCreated={fetchData}
         editId={editId}
+        prefillVendorId={editId ? null : prefillVendorId}
       />
 
       <ApplyModal

@@ -22,6 +22,7 @@ import { apAging, arAging } from './reportsExtra';
 import { budgetVsActualReport } from './budgets';
 import { salesLines } from './reportsLists';
 import { rangeLabel } from './reportsStandard';
+import { controlAccountIds } from './accountant/reclassify';
 import { loadClassTree, subclassesOf } from './classTree';
 import {
   PL_SECTIONS,
@@ -50,7 +51,7 @@ import {
 
 /** One row per matching transaction; the amount filter applies to the transaction total. */
 export async function findTransactions(ctx: ServiceContext, p: ReportParams): Promise<StdReport> {
-  const meta = await loadAccountMeta(ctx);
+  const [meta, control] = await Promise.all([loadAccountMeta(ctx), controlAccountIds(ctx)]);
   const range: { from?: Date; to?: Date } = { from: parseDay(p.from), to: parseDay(p.to, true) };
   const f = glFilterFromParams(meta, { ...p, amountMin: undefined, amountMax: undefined }, range);
   // Newest first: a capped read keeps the most recent lines (it kept the OLDEST, so on a large
@@ -74,6 +75,16 @@ export async function findTransactions(ctx: ServiceContext, p: ReportParams): Pr
     if (rows.length >= MAX_FIND_ROWS) continue;
     const main = e.find((l) => ['ar', 'ap', 'bank', 'credit_card'].includes(l.account.section)) ?? e[0];
     const memo = e.find((l) => p.memo && l.memo.toLowerCase().includes(p.memo.toLowerCase()))?.memo ?? main.memo;
+    const reclassifyLines = e
+      .filter((l) => !control.has(l.accountId))
+      .map((l) => ({
+        lineId: l.lineId,
+        accountId: l.accountId,
+        accountName: l.account.code ? `${l.account.code} · ${l.account.fullName}` : l.account.fullName,
+        classId: l.classId,
+        debit: l.debit.isZero() ? null : toAmountString(l.debit),
+        credit: l.credit.isZero() ? null : toAmountString(l.credit),
+      }));
     total = total.plus(amount);
     rows.push({
       id: `find:${main.entryId}`,
@@ -89,6 +100,7 @@ export async function findTransactions(ctx: ServiceContext, p: ReportParams): Pr
         amount: toAmountString(amount),
       },
       entryId: main.entryId,
+      ...(reclassifyLines.length > 0 ? { reclassifyLines } : {}),
     });
   }
   const shown = rows.length;

@@ -12,16 +12,18 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, MessageSquare, Pencil, Play, Trash2, Type } from 'lucide-react';
+import { ArrowLeft, ChevronRight, MessageSquare, Pencil, Play, Trash2, Type } from 'lucide-react';
 import { Button, Card, ConfirmDialog, EmptyState, Input, Label, Modal, PageHeader, Spinner, Table, Td, Th, Tr, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { stdReportHref } from '@/lib/reports/catalog';
 import { commentMarks, commentedTable, type ReportComment } from '@/lib/reports/comments';
-import type { StdReport } from '@/lib/reports/types';
+import { collapseReportRows, formattedTableRows, type StdReport } from '@/lib/reports/types';
+import { withBackHref } from '@/lib/returnNav';
 import ReportToolbar, { type ExportTable } from '../_components/ReportToolbar';
 import StdReportTable, { useCollapse } from '../_components/StdReportTable';
 import NumberFormatPanel, { useNumberFormat } from '../_components/NumberFormatPanel';
 import { CommentDialog, CommentList, commentLabel, useCommentEditing } from '../_components/ReportComments';
+import { useReportWindowTitle } from '../_components/useReportViewState';
 
 interface ListRow {
   id: string;
@@ -231,11 +233,40 @@ function CommentedReportView({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false);
   const [formatOpen, setFormatOpen] = useState(false);
   const [format, setFormat] = useNumberFormat();
+  const [leaveHref, setLeaveHref] = useState<string | null>(null);
   const report = detail?.snapshot ?? null;
   const { collapsed, toggle } = useCollapse(report);
   const edit = useCommentEditing(comments, setComments);
   const marks = useMemo(() => commentMarks(comments), [comments]);
   const dirty = !!detail && JSON.stringify(detail.comments) !== JSON.stringify(comments);
+
+  useReportWindowTitle(detail ? `${detail.name} — Commented` : 'Commented Report');
+
+  // Guard browser unload when comment edits are unsaved.
+  useEffect(() => {
+    if (!dirty) return;
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, [dirty]);
+
+  // Escape exits comment mode or closes the Fonts & numbers panel before WindowList acts.
+  useEffect(() => {
+    if (!commenting && !formatOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (formatOpen) setFormatOpen(false);
+      else setCommenting(false);
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [commenting, formatOpen]);
 
   useEffect(() => {
     let live = true;
@@ -255,9 +286,26 @@ function CommentedReportView({ id }: { id: string }) {
 
   const table: ExportTable | null = useMemo(() => {
     if (!detail) return null;
-    const t = commentedTable(detail.snapshot, comments);
-    return { filename: detail.name, title: detail.name, subtitle: [detail.snapshot.title, detail.snapshot.subtitle].filter(Boolean).join(' — '), columns: t.columns, rows: t.rows, notes: detail.snapshot.notes };
-  }, [detail, comments]);
+    const shown = collapseReportRows(detail.snapshot, collapsed);
+    const t = commentedTable(shown, comments);
+    const pdfRows = formattedTableRows(shown, format);
+    // Keep comment footer rows in PDF too (commentedTable appends them after report rows).
+    const extraRows = t.rows.slice(pdfRows.length);
+    return {
+      filename: detail.name,
+      title: detail.name,
+      subtitle: [detail.snapshot.title, detail.snapshot.subtitle].filter(Boolean).join(' — '),
+      columns: t.columns,
+      rows: t.rows,
+      pdfRows: [...pdfRows, ...extraRows],
+      notes: detail.snapshot.notes,
+    };
+  }, [detail, comments, collapsed, format]);
+
+  const navigateAway = (href: string) => {
+    if (dirty) setLeaveHref(href);
+    else router.push(href);
+  };
 
   const saveComments = async () => {
     if (!detail) return;
@@ -299,17 +347,39 @@ function CommentedReportView({ id }: { id: string }) {
     );
   }
 
+  const currentHref = `/reports/commented?id=${encodeURIComponent(detail.id)}`;
+  const rerunHref = withBackHref(stdReportHref(detail.reportType, detail.params), currentHref);
+
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <button type="button" onClick={() => navigateAway('/reports/commented')} className="font-medium text-electric hover:underline">
+          Commented Reports
+        </button>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <span className="font-semibold text-navy truncate">{detail.name}</span>
+      </nav>
       <PageHeader title={detail.name} icon={MessageSquare} action={<span className="text-sm text-navy/60">{[report.title, report.subtitle].filter(Boolean).join(' · ')}</span>} />
       <div className="-mt-4 mb-4 flex flex-wrap items-center gap-3 text-sm print-hidden">
-        <Link href="/reports/commented" className="inline-flex items-center gap-1 text-electric hover:underline">
+        <button
+          type="button"
+          onClick={() => navigateAway('/reports/commented')}
+          className="inline-flex items-center gap-1 text-electric hover:underline"
+        >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Commented Reports
-        </Link>
+        </button>
         <span className="text-navy/50">Saved {fmtWhen(detail.createdAt)} — the numbers are as they were then.</span>
-        <Link href={stdReportHref(detail.reportType, detail.params)} className="inline-flex items-center gap-1 text-electric hover:underline">
+        <button
+          type="button"
+          onClick={() => navigateAway(rerunHref)}
+          className="inline-flex items-center gap-1 text-electric hover:underline"
+        >
           <Play className="h-3.5 w-3.5" aria-hidden="true" /> Run this report again
-        </Link>
+        </button>
       </div>
 
       {/* Its files and emails need the Print right of the report it is a picture of. */}
@@ -350,7 +420,7 @@ function CommentedReportView({ id }: { id: string }) {
       </Card>
 
       <Card className="p-0 overflow-hidden">
-        <StdReportTable report={report} format={format} collapsed={collapsed} onToggle={toggle} marks={marks} onComment={commenting ? edit.startAdd : undefined} />
+        <StdReportTable report={report} format={format} collapsed={collapsed} onToggle={toggle} backHref={currentHref} marks={marks} onComment={commenting ? edit.startAdd : undefined} />
       </Card>
       <CommentList report={report} comments={comments} onEdit={edit.startEdit} onDelete={edit.remove} />
       {report.notes?.map((n) => (
@@ -402,6 +472,19 @@ function CommentedReportView({ id }: { id: string }) {
           } catch (err) {
             toast(err instanceof ApiError ? err.message : 'Could not delete it.', 'danger');
           }
+        }}
+      />
+      <ConfirmDialog
+        open={leaveHref !== null}
+        title="Discard unsaved comments?"
+        message="You have unsaved comment changes on this report. Leave without saving?"
+        confirmLabel="Leave without saving"
+        tone="danger"
+        onClose={() => setLeaveHref(null)}
+        onConfirm={() => {
+          const dest = leaveHref;
+          setLeaveHref(null);
+          if (dest) router.push(dest);
         }}
       />
     </main>

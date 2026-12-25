@@ -24,6 +24,8 @@ export const ROUTE_LOADERS: Record<string, () => Promise<object>> = {
   '/api/accountant/closing-date-exceptions': () => import('@/app/api/accountant/closing-date-exceptions/route'),
   '/api/accountant/list-changes': () => import('@/app/api/accountant/list-changes/route'),
   '/api/accountant/reclassify': () => import('@/app/api/accountant/reclassify/route'),
+  '/api/accountant/reclassify/history': () => import('@/app/api/accountant/reclassify/history/route'),
+  '/api/accountant/reclassify/undo': () => import('@/app/api/accountant/reclassify/undo/route'),
   '/api/accountant/sales-tax/adjustments': () => import('@/app/api/accountant/sales-tax/adjustments/route'),
   '/api/accountant/sales-tax/fix': () => import('@/app/api/accountant/sales-tax/fix/route'),
   '/api/accountant/sales-tax/liability': () => import('@/app/api/accountant/sales-tax/liability/route'),

@@ -51,6 +51,31 @@ function normalize(s: string): string {
 
 const STOP = new Set(['a', 'an', 'the', 'my', 'of', 'for', 'report', 'reports']);
 
+/** Common accounting abbreviations users type in Report Center and Ctrl+K. */
+const REPORT_ALIASES: Readonly<Record<string, string>> = {
+  gl: 'general ledger',
+  pl: 'profit and loss',
+  pnl: 'profit and loss',
+  bs: 'balance sheet',
+  tb: 'trial balance',
+  ar: 'a r',
+  ap: 'a p',
+  cf: 'cash flow',
+  td: 'transaction detail',
+  je: 'journal',
+  aje: 'adjusting journal',
+};
+
+/** Expand known accounting shorthand tokens ("pl monthly" -> "profit and loss monthly"). */
+function expandAliases(normalized: string): string {
+  // Handle "p and l" (normalized from "P&L") -> "profit and loss"
+  const replaced = normalized.replace(/\bp and l\b/g, 'profit and loss');
+  return replaced
+    .split(' ')
+    .map((w) => REPORT_ALIASES[w] ?? w)
+    .join(' ');
+}
+
 function stem(w: string): string {
   return w.length > 3 ? w.replace(/(ies)$/, 'y').replace(/(es|s)$/, '') : w;
 }
@@ -61,7 +86,7 @@ function stem(w: string): string {
  * key: "ar aging"), 0 not at all. Descriptions are not searched: "balance" would find half the
  * catalog.
  */
-function score(q: string, qWords: string[], name: string, key?: string): number {
+function scoreOne(q: string, qWords: string[], name: string, key?: string): number {
   const n = normalize(name);
   if (n === q) return 100;
   if (n.startsWith(q)) return 90;
@@ -70,6 +95,19 @@ function score(q: string, qWords: string[], name: string, key?: string): number 
   if (!meaningful.length) return 0;
   const hay = [...n.split(' '), ...(key ? normalize(key).split(' ') : [])].map(stem);
   return meaningful.every((w) => hay.some((h) => h.startsWith(stem(w)))) ? 60 : 0;
+}
+
+function score(q: string, qWords: string[], expandedQ: string, expandedWords: string[], name: string, key?: string): number {
+  const direct = scoreOne(q, qWords, name, key);
+  if (expandedQ === q) return direct;
+  // Also expand "P&L" in card names so "profit and loss by month" matches "P&L — By Month".
+  const expandedName = expandAliases(normalize(name));
+  const viaAlias = Math.max(
+    scoreOne(expandedQ, expandedWords, name, key),
+    expandedName !== normalize(name) ? scoreOne(expandedQ, expandedWords, expandedName, key) : 0,
+  );
+  // Keep alias-only matches slightly below literal exact matches (95 vs 100) so literal exact wins.
+  return Math.max(direct, viaAlias === 100 ? 95 : viaAlias);
 }
 
 /** The catalog report a /reports/std/<key> address opens, if any. */
@@ -84,6 +122,8 @@ export function searchReports(query: string, opts: ReportSearchOptions = {}): Re
   // One letter names nothing yet (every report starting with "p").
   if (q.length < 2) return [];
   const qWords = q.split(' ');
+  const expandedQ = expandAliases(q);
+  const expandedWords = expandedQ.split(' ');
   const limit = opts.limit ?? 6;
   const allowedEntry = (e: CatalogEntry) => !e.hidden && (opts.canView?.(e) ?? true) && !(opts.off?.(e) ?? false);
   const allowed = (href: string) => {
@@ -97,7 +137,7 @@ export function searchReports(query: string, opts: ReportSearchOptions = {}): Re
     ...REPORT_CATALOG.map((e) => ({ label: e.title, href: `/reports/std/${e.key}`, description: e.description, key: e.key })),
   ];
   const ranked = candidates
-    .map((c, order) => ({ c, order, s: score(q, qWords, c.label, c.key) }))
+    .map((c, order) => ({ c, order, s: score(q, qWords, expandedQ, expandedWords, c.label, c.key) }))
     .filter((r) => r.s > 0 && allowed(r.c.href))
     .sort((a, b) => b.s - a.s || a.order - b.order);
 

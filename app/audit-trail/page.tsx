@@ -23,6 +23,7 @@ import { api, ApiError } from '@/lib/client';
 import { formatDate } from '@/lib/utils';
 import { localDayEndIso, localDayStartIso } from '@/lib/dates';
 import { AUDIT_ENTITY_TYPE_OPTIONS, auditEntityLabel } from '@/lib/auditEntityTypes';
+import { entityDrillHref } from '@/lib/entityDrillHref';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -110,8 +111,7 @@ const LABEL_SOURCES: Record<
   invoice: {
     url: '/api/invoices',
     rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
-    label: (r) => `Invoice #${str(r.invoiceNumber)}`,
-    href: (id) => `/invoices?focus=${id}`,
+    label: (r) => `Invoice #${str(r.refNumber || r.invoiceNumber)}`,
   },
   bill: {
     url: '/api/bills',
@@ -122,13 +122,11 @@ const LABEL_SOURCES: Record<
     url: '/api/customers',
     rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
     label: (r) => str(r.displayName),
-    href: (id) => `/customers?focus=${id}`,
   },
   vendor: {
     url: '/api/vendors',
     rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
     label: (r) => str(r.displayName) || str(r.name),
-    href: (id) => `/vendors?focus=${id}`,
   },
   employee: {
     url: '/api/employees',
@@ -140,8 +138,6 @@ const LABEL_SOURCES: Record<
     rows: (d) => ((d as { entries?: AnyRow[] })?.entries ?? []),
     label: (r) => `JE #${str(r.entryNumber)}`,
   },
-  // Keyed by the kinds the services write. A payment has no number of its own: it is named by its
-  // customer and its check / reference number, as the Receive Payments list shows it.
   payment_received: {
     url: '/api/payments?limit=500',
     rows: (d) => ((d as { payments?: AnyRow[] })?.payments ?? []),
@@ -155,6 +151,36 @@ const LABEL_SOURCES: Record<
     url: '/api/bill-payments?limit=500',
     rows: (d) => ((d as { payments?: AnyRow[] })?.payments ?? []),
     label: (r) => (r.reference ? `Bill Payment #${str(r.reference)}` : 'Bill Payment'),
+  },
+  expense: {
+    url: '/api/expenses?includeVoided=true',
+    rows: (d) => ((d as { expenses?: AnyRow[] })?.expenses ?? []),
+    label: (r) => [r.reference ? `Check/Exp #${str(r.reference)}` : 'Check/Expense', r.vendorName || r.payeeName ? `(${str(r.vendorName || r.payeeName)})` : ''].filter(Boolean).join(' '),
+  },
+  deposit: {
+    url: '/api/deposits',
+    rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
+    label: (r) => (r.accountName ? `Deposit to ${str(r.accountName)}` : 'Deposit'),
+  },
+  credit_memo: {
+    url: '/api/credit-memos',
+    rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
+    label: (r) => `Credit Memo #${str(r.refNumber || r.memoNumber)}`,
+  },
+  vendor_credit: {
+    url: '/api/vendor-credits',
+    rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
+    label: (r) => (r.refNumber ? `Vendor Credit #${str(r.refNumber)}` : 'Vendor Credit'),
+  },
+  sales_receipt: {
+    url: '/api/sales-receipts',
+    rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
+    label: (r) => `Sales Receipt #${str(r.refNumber || r.receiptNumber)}`,
+  },
+  transfer: {
+    url: '/api/transfers',
+    rows: (d) => (Array.isArray(d) ? (d as AnyRow[]) : []),
+    label: () => 'Transfer',
   },
 };
 
@@ -170,7 +196,10 @@ async function buildLabelMap(): Promise<LabelMap> {
         if (typeof row.id !== 'string') continue;
         const label = source.label(row);
         if (!label) continue;
-        map.set(`${type}:${row.id}`, { label, href: source.href?.(row.id) });
+        map.set(`${type}:${row.id}`, {
+          label,
+          href: source.href?.(row.id) ?? entityDrillHref(type, row.id, '/audit-trail') ?? undefined,
+        });
       }
     }),
   );
@@ -253,6 +282,11 @@ function AuditRow({
 
   const shownDetail = detail ?? row;
   const entity = entityLabels.get(`${row.entityType}:${row.entityId}`);
+  const fallbackHref =
+    entity?.href ??
+    (row.entityType === 'payment_received'
+      ? `/payments?focus=${row.entityId}`
+      : entityDrillHref(row.entityType, row.entityId, '/audit-trail'));
   // The server's own words for the entry, as text (never markup): the list's, or the full entry's.
   const summary = shownDetail.summary || row.summary || '';
 
@@ -288,9 +322,9 @@ function AuditRow({
         </Td>
         <Td>
           {entity ? (
-            entity.href ? (
+            fallbackHref ? (
               <Link
-                href={entity.href}
+                href={fallbackHref}
                 onClick={(e) => e.stopPropagation()}
                 className="text-sm font-medium text-electric hover:underline"
               >
@@ -300,17 +334,29 @@ function AuditRow({
               <span className="text-sm text-navy/80">{entity.label}</span>
             )
           ) : (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                copyId(row.entityId);
-              }}
-              title="Copy record ID"
-              className="inline-flex items-center gap-1 text-xs text-navy/50 hover:text-navy"
-            >
-              <Copy className="h-3 w-3" />
-              Copy record ID
-            </button>
+            <span className="inline-flex items-center gap-2">
+              {fallbackHref && (
+                <Link
+                  href={fallbackHref}
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-sm font-medium text-electric hover:underline"
+                >
+                  Open {auditEntityLabel(row.entityType)}
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  copyId(row.entityId);
+                }}
+                title="Copy record ID"
+                className="inline-flex items-center gap-1 text-xs text-navy/50 hover:text-navy"
+              >
+                <Copy className="h-3 w-3" />
+                Copy ID
+              </button>
+            </span>
           )}
           {summary && (
             <span className="mt-0.5 block text-xs text-navy/60" data-audit-summary="">
@@ -490,7 +536,7 @@ export default function AuditTrailPage() {
       />
 
       {/* ---- Filters ---- */}
-      <Card className="p-4 mb-6">
+      <Card data-filter-form="" className="p-4 mb-6">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 items-end">
           <div>
             <Label htmlFor="filterAction">Action</Label>

@@ -1,12 +1,15 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
-import { Building2 } from 'lucide-react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { Building2, ChevronRight } from 'lucide-react';
 import { Button, Card, PageHeader, Table, Th, Td, Tr, Badge, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { Money, toAmountString } from '@/lib/money';
 import { MoneyProvider, useMoney, useReportNumbers } from '@/app/reports/_components/NumberFormatPanel';
+import ReportToolbar, { type ExportTable } from '@/app/reports/_components/ReportToolbar';
+import { recordRecentReport, useReportWindowTitle } from '@/app/reports/_components/useReportViewState';
 import type { ConsolidatedPL, ConsolidatedBS } from '@/lib/services/consolidation';
 import { AsOfControl, RangeControls } from '../_components/shared';
 
@@ -380,19 +383,45 @@ function BSTable({ data }: { data: ConsolidatedBS }) {
 // ---------------------------------------------------------------------------
 
 export default function ConsolidatedReportPage() {
+  return (
+    <Suspense fallback={null}>
+      <ConsolidatedReportView />
+    </Suspense>
+  );
+}
+
+function ConsolidatedReportView() {
+  const router = useRouter();
+  const pathname = usePathname() || '/reports/consolidated';
+  const search = useSearchParams();
   // Fonts & Numbers (the same remembered format as the standard reports).
   const nums = useReportNumbers();
-  const [reportType, setReportType] = useState<ReportType>('pl');
+  const [reportType, setReportType] = useState<ReportType>(() => (search?.get('type') === 'bs' ? 'bs' : 'pl'));
   const [plData, setPlData] = useState<ConsolidatedPL | null>(null);
   const [bsData, setBsData] = useState<ConsolidatedBS | null>(null);
   const [loading, setLoading] = useState(false);
   // Blank = the server's defaults (fiscal year to date / as of today), shown in the subtitle.
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [asOf, setAsOf] = useState('');
+  const [from, setFrom] = useState(() => search?.get('from') ?? '');
+  const [to, setTo] = useState(() => search?.get('to') ?? '');
+  const [asOf, setAsOf] = useState(() => search?.get('asOf') ?? '');
+
+  useReportWindowTitle(reportType === 'pl' ? 'Consolidated Profit & Loss' : 'Consolidated Balance Sheet');
+  useEffect(() => {
+    recordRecentReport({ key: 'consolidated', title: 'Consolidated Reports', href: '/reports/consolidated' });
+  }, []);
 
   const fetchReport = useCallback(
-    async (type: ReportType, dates: { from: string; to: string; asOf: string }) => {
+    async (type: ReportType, dates: { from: string; to: string; asOf: string }, syncUrl = true) => {
+      if (syncUrl) {
+        const u = new URLSearchParams({ type });
+        if (type === 'pl') {
+          if (dates.from) u.set('from', dates.from);
+          if (dates.to) u.set('to', dates.to);
+        } else if (dates.asOf) {
+          u.set('asOf', dates.asOf);
+        }
+        router.replace(`${pathname}?${u.toString()}`, { scroll: false });
+      }
       setLoading(true);
       try {
         if (type === 'pl') {
@@ -413,11 +442,11 @@ export default function ConsolidatedReportPage() {
         setLoading(false);
       }
     },
-    [],
+    [pathname, router],
   );
 
   useEffect(() => {
-    fetchReport(reportType, { from, to, asOf });
+    void fetchReport(reportType, { from, to, asOf }, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reportType, fetchReport]);
 
@@ -430,12 +459,93 @@ export default function ConsolidatedReportPage() {
         ? `As of ${dayLabel(bsData.consolidated.asOf)}`
         : '';
 
+  const exportTable: ExportTable | null = useMemo(() => {
+    if (reportType === 'pl' && plData && plData.companies.length > 0) {
+      const companies = plData.companies;
+      const columns = [
+        { header: 'Account' },
+        ...companies.map((c) => ({ header: c.companyName, numeric: true })),
+        { header: 'Consolidated', numeric: true },
+      ];
+      const rows: (string | number | null)[][] = [];
+      const addSection = (label: string, getLines: (c: ConsolidatedPL['companies'][number]) => { code: string; name: string; amount: string }[], totalLabel: string, getTotal: (c: ConsolidatedPL['companies'][number]) => string, consTotal: string) => {
+        rows.push([label, ...companies.map(() => ''), '']);
+        const codes = Array.from(new Map(companies.flatMap((c) => getLines(c).map((l) => [l.code, l.name]))).entries()).sort(([a], [b]) => a.localeCompare(b));
+        for (const [code, name] of codes) {
+          rows.push([
+            `  ${code} ${name}`,
+            ...companies.map((c) => getLines(c).find((l) => l.code === code)?.amount ?? '0.00'),
+            toAmountString(Money.add(...companies.map((c) => getLines(c).find((l) => l.code === code)?.amount))),
+          ]);
+        }
+        rows.push([totalLabel, ...companies.map(getTotal), consTotal]);
+      };
+      addSection('Income', (c) => c.report.income, 'Total Income', (c) => c.report.totalIncome, plData.consolidated.totalIncome);
+      addSection('Expenses', (c) => c.report.expenses, 'Total Expenses', (c) => c.report.totalExpenses, plData.consolidated.totalExpenses);
+      return {
+        filename: 'consolidated-profit-loss',
+        title: 'Consolidated Profit & Loss',
+        subtitle: period,
+        columns,
+        rows,
+        totals: [['Net Income', ...companies.map((c) => c.report.netIncome), plData.consolidated.netIncome]],
+      };
+    }
+    if (reportType === 'bs' && bsData && bsData.companies.length > 0) {
+      const companies = bsData.companies;
+      const columns = [
+        { header: 'Account' },
+        ...companies.map((c) => ({ header: c.companyName, numeric: true })),
+        { header: 'Consolidated', numeric: true },
+      ];
+      const rows: (string | number | null)[][] = [];
+      const addSection = (label: string, getLines: (c: ConsolidatedBS['companies'][number]) => { code: string; name: string; amount: string }[], consTotal: string) => {
+        rows.push([label, ...companies.map(() => ''), '']);
+        const codes = Array.from(new Map(companies.flatMap((c) => getLines(c).map((l) => [l.code, l.name]))).entries()).sort(([a], [b]) => a.localeCompare(b));
+        for (const [code, name] of codes) {
+          rows.push([
+            `  ${code} ${name}`,
+            ...companies.map((c) => getLines(c).find((l) => l.code === code)?.amount ?? '0.00'),
+            toAmountString(Money.add(...companies.map((c) => getLines(c).find((l) => l.code === code)?.amount))),
+          ]);
+        }
+        rows.push([
+          `Total ${label}`,
+          ...companies.map((c) => toAmountString(Money.add(...getLines(c).map((l) => l.amount)))),
+          consTotal,
+        ]);
+      };
+      addSection('Assets', (c) => c.report.assets, bsData.consolidated.totalAssets);
+      addSection('Liabilities', (c) => c.report.liabilities, bsData.consolidated.totalLiabilities);
+      addSection('Equity', (c) => c.report.equity, bsData.consolidated.totalEquity);
+      return {
+        filename: 'consolidated-balance-sheet',
+        title: 'Consolidated Balance Sheet',
+        subtitle: period,
+        columns,
+        rows,
+        totals: [
+          ['Retained Earnings (net income)', ...companies.map((c) => c.report.retainedEarnings), bsData.consolidated.retainedEarnings],
+          ['Total Equity (incl. retained earnings)', ...companies.map((c) => c.report.totalEquity), bsData.consolidated.totalEquity],
+        ],
+      };
+    }
+    return null;
+  }, [reportType, plData, bsData, period]);
+
   const companyCount =
     reportType === 'pl' ? (plData?.companies.length ?? 0) : (bsData?.companies.length ?? 0);
 
   return (
     <MoneyProvider value={nums.money}>
     <main className={`min-h-screen bg-offwhite p-8 ${nums.tableClass}`}>
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <span>Multiple Companies</span>
+      </nav>
       <nav aria-label="More combined reports" className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-sm print-hidden">
         <span className="text-navy/50">More combined reports:</span>
         <Link className="text-electric hover:underline" href="/reports/std/combined-trial-balance">Trial Balance</Link>
@@ -448,32 +558,41 @@ export default function ConsolidatedReportPage() {
         title="Consolidated Reports"
         icon={Building2}
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 print-hidden">
             <Button
               variant={reportType === 'pl' ? 'primary' : 'secondary'}
               size="sm"
-              onClick={() => setReportType('pl')}
+              onClick={() => {
+                setReportType('pl');
+                void fetchReport('pl', { from, to, asOf }, true);
+              }}
             >
               Profit &amp; Loss
             </Button>
             <Button
               variant={reportType === 'bs' ? 'primary' : 'secondary'}
               size="sm"
-              onClick={() => setReportType('bs')}
+              onClick={() => {
+                setReportType('bs');
+                void fetchReport('bs', { from, to, asOf }, true);
+              }}
             >
               Balance Sheet
             </Button>
           </div>
         }
       />
-      <div className="-mt-3 mb-4 flex justify-end print-hidden">{nums.button}</div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print-hidden">
+        <ReportToolbar table={exportTable} disabled={loading} className="mb-0" />
+        {nums.button}
+      </div>
       {nums.panel}
 
-      <Card className="p-4 mb-4 print-hidden">
+      <Card className="p-4 mb-4 print-hidden" data-filter-form="">
         {reportType === 'pl' ? (
-          <RangeControls from={from} to={to} onFrom={setFrom} onTo={setTo} onRun={() => fetchReport('pl', { from, to, asOf })} />
+          <RangeControls from={from} to={to} onFrom={setFrom} onTo={setTo} onRun={() => void fetchReport('pl', { from, to, asOf }, true)} />
         ) : (
-          <AsOfControl asOf={asOf} onChange={setAsOf} onRun={() => fetchReport('bs', { from, to, asOf })} />
+          <AsOfControl asOf={asOf} onChange={setAsOf} onRun={() => void fetchReport('bs', { from, to, asOf }, true)} />
         )}
       </Card>
 

@@ -13,8 +13,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MAIL_LINK_PROPS } from '@/lib/mailLink';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ChevronDown, FileText, Pencil, Plus } from 'lucide-react';
-import { Badge, Button, Card, Select, Spinner } from '@/components/ui';
+import { ChevronDown, ExternalLink, FileText, Pencil, Plus, Search, X } from 'lucide-react';
+import { Badge, Button, Card, Input, Select, Spinner } from '@/components/ui';
+import { EntityNotes } from '@/components/lists/EntityNotes';
+import AttachmentPanel from '@/components/AttachmentPanel';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { HIDDEN_BALANCE_TITLE, balanceText } from '@/lib/permissions/balances';
@@ -60,8 +62,11 @@ const COLUMNS: ReadonlyArray<{ key: string; header: string; money?: boolean; dat
   { key: 'amount', header: 'Amount', money: true },
 ];
 
-/** The report URL for one name's transactions over a Center date choice. */
-export function centerTransactionsUrl(kind: CenterKind, id: string, dates: string): string {
+/** The report URL for one name's (or job's) transactions over a Center date choice. */
+export function centerTransactionsUrl(kind: CenterKind, id: string, dates: string, jobId?: string | null): string {
+  if (kind === 'customer' && jobId) {
+    return `/api/reports/std/transaction-list-by-customer?dates=${encodeURIComponent(dates)}&customerJobId=${encodeURIComponent(jobId)}`;
+  }
   const param = kind === 'customer' ? 'customerId' : 'vendorId';
   return `/api/reports/std/transaction-list-by-${kind}?dates=${encodeURIComponent(dates)}&${param}=${encodeURIComponent(id)}`;
 }
@@ -156,18 +161,32 @@ function cellText(c: (typeof COLUMNS)[number], v: CellValue): string {
   return String(v);
 }
 
+export interface CenterJob {
+  id: string;
+  name: string;
+  customerId: string | null;
+  isActive?: boolean;
+}
+
+type DetailTab = 'transactions' | 'notes' | 'attachments';
+
 export default function CenterDetail({
   kind,
   record,
+  job = null,
   onEdit,
 }: {
   kind: CenterKind;
   record: CenterRecord | null;
+  /** Selected customer job (Customer:Job row clicked in Customer Center). */
+  job?: CenterJob | null;
   onEdit: (id: string) => void;
 }) {
   const router = useRouter();
+  const [activeTab, setActiveTab] = useState<DetailTab>('transactions');
   const [dates, setDates] = useState<string>('all');
   const [txnTypeFilter, setTxnTypeFilter] = useState<string>('');
+  const [txnSearch, setTxnSearch] = useState<string>('');
   const [rows, setRows] = useState<StdRow[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -177,10 +196,12 @@ export default function CenterDetail({
   const txnPicker = usePickerKeys<HTMLDivElement>();
   const listKeys = useListKeys<HTMLDivElement>();
   const recordId = record?.id ?? null;
+  const jobId = job?.id ?? null;
 
   useEffect(() => {
     setTxnTypeFilter('');
-  }, [recordId]);
+    setTxnSearch('');
+  }, [recordId, jobId]);
 
   useEffect(() => {
     if (!txnMenuOpen) return;
@@ -210,10 +231,14 @@ export default function CenterDetail({
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [rows]);
 
-  const filteredRows = useMemo(
-    () => (txnTypeFilter ? rows.filter((r) => String(r.cells.type ?? '').trim() === txnTypeFilter) : rows),
-    [rows, txnTypeFilter],
-  );
+  const filteredRows = useMemo(() => {
+    const q = txnSearch.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (txnTypeFilter && String(r.cells.type ?? '').trim() !== txnTypeFilter) return false;
+      if (!q) return true;
+      return COLUMNS.some((c) => cellText(c, r.cells[c.key] ?? null).toLowerCase().includes(q));
+    });
+  }, [rows, txnTypeFilter, txnSearch]);
 
   useEffect(() => {
     if (!recordId) {
@@ -224,7 +249,7 @@ export default function CenterDetail({
     setLoading(true);
     setError(null);
     api
-      .get<StdReport>(centerTransactionsUrl(kind, recordId, dates))
+      .get<StdReport>(centerTransactionsUrl(kind, recordId, dates, jobId))
       .then((report) => {
         if (cancelled) return;
         setRows(centerTransactionRows(report));
@@ -247,7 +272,7 @@ export default function CenterDetail({
     return () => {
       cancelled = true;
     };
-  }, [kind, recordId, dates]);
+  }, [kind, recordId, jobId, dates]);
 
   if (!record) {
     return (
@@ -324,8 +349,20 @@ export default function CenterDetail({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="truncate text-lg font-semibold text-navy" data-center-name>
-              {record.displayName}
+              {job ? `${record.displayName}:${job.name}` : record.displayName}
             </h2>
+            {job && (
+              <div className="mt-0.5 flex items-center gap-2 text-xs text-navy/60">
+                <Badge tone="info">Job</Badge>
+                <span>under {record.displayName}</span>
+                <Link
+                  href={`/invoices?new=1&job=${encodeURIComponent(job.id)}`}
+                  className="font-semibold text-electric hover:underline"
+                >
+                  New Invoice for Job
+                </Link>
+              </div>
+            )}
             {record.companyName && <p className="text-sm text-navy/60">{record.companyName}</p>}
             <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
               {record.phone && (
@@ -420,46 +457,105 @@ export default function CenterDetail({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-2">
-        <h3 className="text-sm font-semibold text-navy">Transactions</h3>
-        <div className="flex flex-wrap items-center gap-3">
-          {distinctTypes.length > 1 && (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2" data-filter-form="">
+        <div className="flex items-center gap-1" role="tablist" aria-label={`${noun} details`}>
+          {(
+            [
+              ['transactions', 'Transactions'],
+              ['notes', 'Notes'],
+              ['attachments', 'Attachments'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === key}
+              onClick={() => setActiveTab(key)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                activeTab === key
+                  ? 'bg-electric/10 text-electric'
+                  : 'text-navy/60 hover:bg-navy/5 hover:text-navy'
+              }`}
+            >
+              {label}
+              {key === 'transactions' && !loading && rows.length > 0 && (
+                <span className="ml-1 text-[11px] opacity-70">({filteredRows.length})</span>
+              )}
+            </button>
+          ))}
+        </div>
+        {activeTab === 'transactions' && (
+          <div className="flex flex-wrap items-center gap-2">
+            {rows.length > 0 && (
+              <div className="relative">
+                <Search className="pointer-events-none h-3.5 w-3.5 text-navy/35 absolute left-2 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <Input
+                  type="search"
+                  aria-label="Filter transactions"
+                  placeholder="Search #, memo, amount…"
+                  value={txnSearch}
+                  onChange={(e) => setTxnSearch(e.target.value)}
+                  className="h-7 w-44 pl-7 pr-6 py-0 text-xs"
+                />
+                {txnSearch && (
+                  <button
+                    type="button"
+                    aria-label="Clear transaction filter"
+                    onClick={() => setTxnSearch('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-navy/40 hover:text-navy"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+            {distinctTypes.length > 1 && (
+              <label className="flex items-center gap-1.5 text-xs text-navy/60">
+                Show
+                <Select
+                  aria-label="Transaction type"
+                  className="w-auto py-1 text-xs"
+                  value={txnTypeFilter}
+                  onChange={(e) => setTxnTypeFilter(e.target.value)}
+                >
+                  <option value="">All transactions</option>
+                  {distinctTypes.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            )}
             <label className="flex items-center gap-1.5 text-xs text-navy/60">
-              Show
+              Dates
               <Select
-                aria-label="Transaction type"
+                aria-label="Transaction dates"
                 className="w-auto py-1 text-xs"
-                value={txnTypeFilter}
-                onChange={(e) => setTxnTypeFilter(e.target.value)}
+                value={dates}
+                onChange={(e) => setDates(e.target.value)}
               >
-                <option value="">All transactions</option>
-                {distinctTypes.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
+                {CENTER_DATE_CHOICES.map((d) => (
+                  <option key={d.value} value={d.value}>
+                    {d.label}
                   </option>
                 ))}
               </Select>
             </label>
-          )}
-          <label className="flex items-center gap-1.5 text-xs text-navy/60">
-            Dates
-            <Select
-              aria-label="Transaction dates"
-              className="w-auto py-1 text-xs"
-              value={dates}
-              onChange={(e) => setDates(e.target.value)}
-            >
-              {CENTER_DATE_CHOICES.map((d) => (
-                <option key={d.value} value={d.value}>
-                  {d.label}
-                </option>
-              ))}
-            </Select>
-          </label>
-        </div>
+          </div>
+        )}
       </div>
 
-      {loading ? (
+      {activeTab === 'notes' ? (
+        <div className="p-4">
+          <EntityNotes entityType={kind} entityId={record.id} />
+        </div>
+      ) : activeTab === 'attachments' ? (
+        <div className="p-4">
+          <AttachmentPanel entityType={kind} entityId={record.id} />
+        </div>
+      ) : loading ? (
         <div className="flex items-center justify-center py-12 text-navy/40">
           <Spinner className="h-5 w-5" />
         </div>
@@ -481,30 +577,56 @@ export default function CenterDetail({
                     {c.header}
                   </th>
                 ))}
+                <th scope="col" className="border-b border-slate-200 px-2 py-1.5 w-14">
+                  <span className="sr-only">Open</span>
+                </th>
               </tr>
             </thead>
             <tbody>
-              {filteredRows.map((r) => (
+              {filteredRows.map((r) => {
+                const openHref = r.entryId
+                  ? sourceFormHref(r.entryId, kind === 'customer' ? '/customers' : '/vendors')
+                  : null;
+                return (
                 <tr
                   key={r.id}
-                  className={`border-b border-slate-100 text-navy hover:bg-electric/[.04] ${r.entryId ? 'cursor-pointer' : ''}`}
+                  className={`border-b border-slate-100 text-navy hover:bg-electric/[.04] ${openHref ? 'cursor-pointer' : ''}`}
                   data-journal-entry={r.entryId ?? undefined}
-                  onDoubleClick={
-                    r.entryId
-                      ? () => go(sourceFormHref(r.entryId!, kind === 'customer' ? '/customers' : '/vendors'))
-                      : undefined
-                  }
+                  onDoubleClick={openHref ? () => go(openHref) : undefined}
                 >
                   {COLUMNS.map((c) => (
                     <td
                       key={c.key}
                       className={`whitespace-nowrap px-3 py-1 ${c.money ? 'text-right tabular-nums' : ''} ${c.key === 'memo' ? 'max-w-[14rem] truncate' : ''}`}
                     >
-                      {cellText(c, r.cells[c.key] ?? null)}
+                      {c.key === 'type' && openHref ? (
+                        <Link
+                          href={openHref}
+                          onClick={(e) => e.stopPropagation()}
+                          className="text-electric hover:underline font-medium"
+                        >
+                          {cellText(c, r.cells[c.key] ?? null)}
+                        </Link>
+                      ) : (
+                        cellText(c, r.cells[c.key] ?? null)
+                      )}
                     </td>
                   ))}
+                  <td className="whitespace-nowrap px-2 py-1 text-right">
+                    {openHref && (
+                      <Link
+                        href={openHref}
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-0.5 text-xs font-medium text-electric hover:underline"
+                        title="Open transaction"
+                      >
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" /> Open
+                      </Link>
+                    )}
+                  </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           {truncated && (

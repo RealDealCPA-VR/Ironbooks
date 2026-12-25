@@ -52,6 +52,8 @@ export function CompanyFileStatus({ className }: { className?: string }) {
   const [open, setOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [recoveryOpen, setRecoveryOpen] = React.useState(false);
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const btnRef = React.useRef<HTMLButtonElement>(null);
 
   const load = React.useCallback(async () => {
     try {
@@ -81,13 +83,38 @@ export function CompanyFileStatus({ className }: { className?: string }) {
     }
   }, [recoveryId]);
 
-  if (!s?.singleFile) return null;
+  const close = React.useCallback(
+    (refocus = false) => {
+      setOpen(false);
+      if (recoveryOpen && recoveryId) markRecoverySeen(recoveryId);
+      setRecoveryOpen(false);
+      if (refocus) btnRef.current?.focus();
+    },
+    [recoveryOpen, recoveryId],
+  );
 
-  function close() {
-    setOpen(false);
-    if (recoveryOpen && recoveryId) markRecoverySeen(recoveryId);
-    setRecoveryOpen(false);
-  }
+  // Dismiss on outside click or Escape (strict top-down Escape stack).
+  React.useEffect(() => {
+    if (!open) return;
+    function onDown(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) close(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const inside = Boolean(rootRef.current?.contains(document.activeElement));
+      close(inside);
+    }
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, close]);
+
+  if (!s?.singleFile) return null;
 
   async function saveNow() {
     setSaving(true);
@@ -133,16 +160,18 @@ export function CompanyFileStatus({ className }: { className?: string }) {
   }
 
   return (
-    <div className={cn('relative app-no-drag', className)}>
+    <div ref={rootRef} className={cn('relative app-no-drag', className)}>
       <button
+        ref={btnRef}
         type="button"
-        onClick={() => (open ? close() : setOpen(true))}
+        onClick={() => (open ? close(false) : setOpen(true))}
         className={cn(
           'flex h-6 items-center gap-1.5 rounded-md px-2 text-xs outline-none hover:bg-navy/[.06] focus-visible:ring-2 focus-visible:ring-electric/50',
           tone,
         )}
         title={title}
         aria-label={`Company file: ${label}. ${title}`}
+        aria-haspopup="dialog"
         aria-expanded={open}
       >
         {icon}
@@ -153,9 +182,6 @@ export function CompanyFileStatus({ className }: { className?: string }) {
           role="dialog"
           aria-label="Company file"
           className="absolute right-0 top-8 z-[90] w-80 rounded-xl border border-slate-200 bg-white p-4 text-sm text-navy shadow-xl"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') close();
-          }}
         >
           <p className="font-semibold">{label}</p>
           <p className="mt-1 break-all font-mono text-[11px] text-navy/50">{s.path}</p>
@@ -178,7 +204,7 @@ export function CompanyFileStatus({ className }: { className?: string }) {
                 {saving ? 'Saving…' : 'Save now'}
               </button>
             )}
-            <button type="button" onClick={close} className="rounded-md border border-slate-200 px-3 py-1.5 text-xs">
+            <button type="button" onClick={() => close(true)} className="rounded-md border border-slate-200 px-3 py-1.5 text-xs">
               Close
             </button>
           </div>

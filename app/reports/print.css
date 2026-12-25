@@ -35,6 +35,20 @@
     display: none !important;
   }
 
+  /* Report data cells rendered as buttons (QuickZoom amounts, dates, types, nums) MUST print! */
+  main table td button:not(.print-hidden),
+  main table th button:not(.print-hidden) {
+    display: inline !important;
+    background: transparent !important;
+    border: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    color: inherit !important;
+    font: inherit !important;
+    text-align: inherit !important;
+    box-shadow: none !important;
+  }
+
   main {
     padding: 0 !important;
     background: #fff !important;
@@ -51,10 +65,19 @@
     box-shadow: none !important;
   }
 
-  /* Let long tables break across pages instead of clipping. */
+  /* Let long tables break across pages instead of clipping or overlapping sticky headers. */
   .overflow-hidden,
-  .overflow-x-auto {
+  .overflow-x-auto,
+  .overflow-auto,
+  [data-report-scroll] {
     overflow: visible !important;
+    max-height: none !important;
+  }
+
+  main table thead,
+  main table th,
+  main table td {
+    position: static !important;
   }
 
   table {

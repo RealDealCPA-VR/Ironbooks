@@ -1,9 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { CheckSquare, ExternalLink } from 'lucide-react';
+import { CheckSquare, ChevronUp, ExternalLink, Plus } from 'lucide-react';
 import { sourceFormHref } from '@/lib/reports/drilldown';
 import {
   AmountInput,
@@ -15,6 +15,7 @@ import {
   Label,
   Modal,
   PageHeader,
+  SearchInput,
   Select,
   Spinner,
   Table,
@@ -23,12 +24,15 @@ import {
   Tr,
   toast, toastError,
 } from '@/components/ui';
+import { AccountSelect } from '@/components/AccountSelect';
 import { Help } from '@/components/Help';
-import { api } from '@/lib/client';
+import LoadFailed from '@/components/LoadFailed';
+import { api, ApiError } from '@/lib/client';
 import { formatCurrency, Money } from '@/lib/money';
 import { canFinishReconciliation, reconcilesAsLiability, statementLineAmount } from '@/lib/reconcileRules';
 import { isBankAccount, isCreditCardAccount } from '@/lib/accountTypes';
-import { formatDate as fmtDate, todayISO } from '@/lib/dates';
+import { formatDate as fmtDate, localDateISO, todayISO } from '@/lib/dates';
+import type { TypeaheadChoice } from '@/lib/typeahead';
 // cmdbar: "reconcile checking" opens this page with the account picked.
 import { usePrefill } from '@/lib/commands/usePrefill';
 import { applyClearedAnswer } from './reconcileMath';
@@ -48,6 +52,7 @@ interface BankAccount {
   /** GL type / detail type of the linked account (a card is paid from a bank account only). */
   glAccountType?: string;
   glAccountSubtype?: string | null;
+  currency?: string | null;
   lastReconciledDate: string | null;
   lastReconciledBalance: string | null;
 }
@@ -118,15 +123,14 @@ interface GLAccount {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** p1 fx: currency of the account being reconciled (set when its info loads). */
-let displayCurrency: string | undefined;
-function setDisplayCurrency(info: ReconcileInfo | null) {
-  displayCurrency = info?.currency ?? undefined;
+function fmt(v: string | null | undefined, currency?: string | null) {
+  if (v == null) return '—';
+  return formatCurrency(v, currency ?? undefined);
 }
 
-function fmt(v: string | null | undefined) {
-  if (v == null) return '—';
-  return formatCurrency(v, displayCurrency);
+/** Last calendar day of the previous month in local time, as YYYY-MM-DD. */
+function lastDayOfPreviousMonthISO(now: Date = new Date()): string {
+  return localDateISO(new Date(now.getFullYear(), now.getMonth(), 0));
 }
 
 function statusTone(status: string): 'info' | 'success' | 'warning' | 'neutral' {
@@ -179,7 +183,8 @@ function StartForm({
   onUndone: () => void;
 }) {
   const [bankAccountId, setBankAccountId] = useState('');
-  const [statementDate, setStatementDate] = useState('');
+  const [statementDate, setStatementDate] = useState(() => lastDayOfPreviousMonthISO());
+  const statementDateDirtyRef = useRef(false);
   const [statementBalance, setStatementBalance] = useState('');
   const [saving, setSaving] = useState(false);
   const [info, setInfo] = useState<ReconcileInfo | null>(null);
@@ -203,7 +208,10 @@ function StartForm({
     const account = q.get('account') ?? q.get('bankAccountId');
     const through = q.get('through') ?? q.get('statementDate');
     if (account && bankAccounts.some((b) => b.id === account)) setBankAccountId(account);
-    if (through && /^\d{4}-\d{2}-\d{2}$/.test(through)) setStatementDate(through);
+    if (through && /^\d{4}-\d{2}-\d{2}$/.test(through)) {
+      statementDateDirtyRef.current = true;
+      setStatementDate(through);
+    }
   }, [bankAccounts]);
 
   // Load Begin-Reconciliation info (beginning balance, last reconciled,
@@ -215,7 +223,16 @@ function StartForm({
     api
       .get<ReconcileInfo>(`/api/reconciliations/info?bankAccountId=${bankAccountId}`)
       .then((i) => {
-        if (!cancelled) setInfo(i);
+        if (!cancelled) {
+          setInfo(i);
+          if (!statementDateDirtyRef.current) {
+            if (i.lastFeedBalanceDate && /^\d{4}-\d{2}-\d{2}/.test(i.lastFeedBalanceDate)) {
+              setStatementDate(i.lastFeedBalanceDate.slice(0, 10));
+            } else {
+              setStatementDate(lastDayOfPreviousMonthISO());
+            }
+          }
+        }
       })
       .catch((err) => {
         toastError(err, 'Failed to load account info.');
@@ -225,7 +242,8 @@ function StartForm({
     };
   }, [bankAccountId]);
 
-  async function handleStart() {
+  async function handleStart(e?: React.FormEvent) {
+    e?.preventDefault();
     if (!bankAccountId || !statementDate || !statementBalance) {
       toast('All fields are required.', 'danger');
       return;
@@ -279,7 +297,7 @@ function StartForm({
   }
 
   const hasDiscrepancy = info != null && !Money.isZero(info.discrepancy);
-  setDisplayCurrency(info);
+  const startCurrency = info?.currency ?? bankAccounts.find((b) => b.id === bankAccountId)?.currency ?? undefined;
 
   return (
     <Card className="p-6 max-w-lg">
@@ -290,7 +308,7 @@ function StartForm({
         Have your bank statement handy. Enter its date and ending balance, then tick each
         transaction that appears on it until the difference is 0.00.
       </p>
-      <div className="space-y-4">
+      <form onSubmit={handleStart} className="space-y-4">
         <div>
           <Label htmlFor="recon-bank-account" required>Bank Account</Label>
           <Select
@@ -338,7 +356,7 @@ function StartForm({
             <div className="flex justify-between">
               <span className="text-navy/60">Beginning Balance</span>
               <span className="font-mono font-semibold text-navy">
-                {fmt(info.beginningBalance)}
+                {fmt(info.beginningBalance, startCurrency)}
               </span>
             </div>
             <div className="flex justify-between">
@@ -352,13 +370,14 @@ function StartForm({
                   {info.lastFeedBalanceDate ? ` (${fmtDate(info.lastFeedBalanceDate)})` : ''}
                 </span>
                 <span className="inline-flex items-center gap-2">
-                  <span className="font-mono font-semibold text-navy">{fmt(info.lastFeedBalance)}</span>
+                  <span className="font-mono font-semibold text-navy">{fmt(info.lastFeedBalance, startCurrency)}</span>
                   <button
                     type="button"
                     className="text-xs font-semibold text-electric hover:underline"
                     onClick={() => {
                       setStatementBalance(info.lastFeedBalance ?? '');
                       if (info.lastFeedBalanceDate && /^\d{4}-\d{2}-\d{2}/.test(info.lastFeedBalanceDate)) {
+                        statementDateDirtyRef.current = true;
                         setStatementDate(info.lastFeedBalanceDate.slice(0, 10));
                       }
                     }}
@@ -380,9 +399,9 @@ function StartForm({
             )}
             {hasDiscrepancy && (
               <div className="mt-2 rounded-md bg-gold/10 border border-gold/40 p-2 text-navy text-xs">
-                <strong>Beginning balance discrepancy of {fmt(info.discrepancy)}.</strong>{' '}
+                <strong>Beginning balance discrepancy of {fmt(info.discrepancy, startCurrency)}.</strong>{' '}
                 A previously reconciled transaction was voided or changed (recomputed cleared
-                balance: {fmt(info.recomputedBalance)}). See the{' '}
+                balance: {fmt(info.recomputedBalance, startCurrency)}). See the{' '}
                 <Link href="/reports/reconciliation" className="underline">
                   Reconciliation Discrepancy report
                 </Link>{' '}
@@ -391,7 +410,7 @@ function StartForm({
             )}
             {info.lastReconciledDate && (
               <div className="pt-2">
-                <Button size="sm" variant="secondary" onClick={() => setConfirmUndo(true)}>
+                <Button type="button" size="sm" variant="secondary" onClick={() => setConfirmUndo(true)}>
                   Undo Last Reconciliation
                 </Button>
               </div>
@@ -405,7 +424,10 @@ function StartForm({
             id="recon-statement-date"
             type="date"
             value={statementDate}
-            onChange={(e) => setStatementDate(e.target.value)}
+            onChange={(e) => {
+              statementDateDirtyRef.current = true;
+              setStatementDate(e.target.value);
+            }}
           />
         </div>
         <div>
@@ -419,10 +441,10 @@ function StartForm({
             onChange={(e) => setStatementBalance(e.target.value)}
           />
         </div>
-        <Button onClick={handleStart} loading={saving}>
+        <Button type="submit" loading={saving}>
           Start Reconciliation
         </Button>
-      </div>
+      </form>
 
       <ConfirmDialog
         open={confirmUndo}
@@ -455,8 +477,11 @@ function ReconcileSession({
   const router = useRouter();
   const [progress, setProgress] = useState<Progress | null>(null);
   const [info, setInfo] = useState<ReconcileInfo | null>(null);
-  setDisplayCurrency(info); // p1 fx: amounts in the account currency
+  const reconBankAccount = bankAccounts.find((b) => b.id === recon.bankAccountId);
+  const sessionCurrency = info?.currency ?? reconBankAccount?.currency ?? undefined;
+  const returnHref = `/reconcile?account=${encodeURIComponent(recon.bankAccountId)}`;
   const [glAccounts, setGlAccounts] = useState<GLAccount[]>([]);
+  const [showAdjustments, setShowAdjustments] = useState(false);
   const [loadingLines, setLoadingLines] = useState(true);
   const [completing, setCompleting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -538,14 +563,63 @@ function ReconcileSession({
     loadLines();
   }, [loadLines]);
 
+  const expenseChoices = useMemo<TypeaheadChoice[]>(
+    () =>
+      glAccounts
+        .filter((a) => a.type === 'expense')
+        .map((a) => ({
+          id: a.id,
+          label: a.code ? `${a.code} — ${a.name}` : a.name,
+          terms: [a.code, a.name].filter(Boolean),
+        })),
+    [glAccounts],
+  );
+  const revenueChoices = useMemo<TypeaheadChoice[]>(
+    () =>
+      glAccounts
+        .filter((a) => a.type === 'revenue')
+        .map((a) => ({
+          id: a.id,
+          label: a.code ? `${a.code} — ${a.name}` : a.name,
+          terms: [a.code, a.name].filter(Boolean),
+        })),
+    [glAccounts],
+  );
+  const handleAccountCreated = useCallback((a: { id: string; code: string; name: string; type: string }) => {
+    setGlAccounts((prev) =>
+      prev.some((x) => x.id === a.id) ? prev : [...prev, { id: a.id, code: a.code, name: a.name, type: a.type }],
+    );
+  }, []);
+  const adjustmentsExpanded = showAdjustments || Boolean(chargeAmount.trim() || interestAmount.trim());
+
   async function handleToggle(line: ClearableLine) {
     const id = line.journalEntryLineId;
-    if (toggling.has(id)) return;
-    const want = !line.isCleared;
+    if (toggling.has(id) || recon.status !== 'in_progress') return;
+    const prevCleared = line.isCleared;
+    const want = !prevCleared;
     const mine = ++toggleSeq.current;
     if (inFlight.current > 0) overlapped.current = true;
     inFlight.current++;
     setToggling((prev) => new Set(prev).add(id));
+
+    // Optimistic update: flip cleared immediately and adjust progress totals by statement amount.
+    const isLiab = reconcilesAsLiability(
+      info ?? (reconBankAccount ? { glType: reconBankAccount.glAccountType ?? null } : null),
+    );
+    const amt = Money.of(lineAmount(line, isLiab));
+    const delta = want ? amt : amt.negated();
+    setLines((prev) => applyClearedAnswer(prev, id, want));
+    setProgress((prev) => {
+      if (!prev) return prev;
+      const nextCleared = Money.add(prev.clearedBalance, delta);
+      const nextDiff = Money.sub(prev.statementBalance, nextCleared);
+      return {
+        ...prev,
+        clearedBalance: Money.toString(nextCleared),
+        difference: Money.toString(nextDiff),
+      };
+    });
+
     try {
       const updatedProgress = await api.patch<Progress>(`/api/reconciliations/${recon.id}`, {
         action: 'toggleCleared',
@@ -558,6 +632,17 @@ function ReconcileSession({
       setLines((prev) => applyClearedAnswer(prev, id, want));
       if (mine === toggleSeq.current) setProgress(updatedProgress);
     } catch (err) {
+      setLines((prev) => applyClearedAnswer(prev, id, prevCleared));
+      setProgress((prev) => {
+        if (!prev) return prev;
+        const nextCleared = Money.sub(prev.clearedBalance, delta);
+        const nextDiff = Money.sub(prev.statementBalance, nextCleared);
+        return {
+          ...prev,
+          clearedBalance: Money.toString(nextCleared),
+          difference: Money.toString(nextDiff),
+        };
+      });
       toastError(err, 'Failed to toggle line.');
     } finally {
       setToggling((prev) => {
@@ -596,11 +681,11 @@ function ReconcileSession({
     }
   }
 
-  /** Mark All / Unmark All (one request, same checks as single ticks). */
-  async function handleMarkAll(isCleared: boolean) {
+  /** Mark / Unmark a specific subset of lines (used by global Mark/Unmark All and per-pane buttons). */
+  async function handleMarkSubset(targetLines: ClearableLine[], isCleared: boolean, failMsg: string) {
     setMarkingAll(true);
     try {
-      const ids = lines.filter((l) => l.isCleared !== isCleared).map((l) => l.journalEntryLineId);
+      const ids = targetLines.filter((l) => l.isCleared !== isCleared).map((l) => l.journalEntryLineId);
       if (ids.length) {
         const updated = await api.patch<Progress>(`/api/reconciliations/${recon.id}`, {
           action: 'setClearedMany',
@@ -612,10 +697,15 @@ function ReconcileSession({
         setLines((prev) => prev.map((l) => (ids.includes(l.journalEntryLineId) ? { ...l, isCleared } : l)));
       }
     } catch (err) {
-      toastError(err, isCleared ? 'Failed to mark all.' : 'Failed to unmark all.');
+      toastError(err, failMsg);
     } finally {
       setMarkingAll(false);
     }
+  }
+
+  /** Mark All / Unmark All (one request, same checks as single ticks). */
+  async function handleMarkAll(isCleared: boolean) {
+    await handleMarkSubset(lines, isCleared, isCleared ? 'Failed to mark all.' : 'Failed to unmark all.');
   }
 
   /** QuickBooks' "Enter Adjustment": post the difference to Reconciliation Discrepancies and finish. */
@@ -758,114 +848,134 @@ function ReconcileSession({
 
   return (
     <div className="space-y-6">
-      {/* Progress summary */}
-      <Card className="p-6">
-        <h2 className="text-lg font-bold text-navy mb-1">
-          Reconciliation — {recon.bankName} (statement date: {fmtDate(displayedStatementDate)})
-        </h2>
-        {info && (
-          <p className="text-sm text-navy/60 mb-4">
-            {info.isCreditCard && (
-              <span className="mr-2 align-middle">
-                <Badge tone="info">Credit Card</Badge>
-              </span>
+      {/* Sticky progress summary & primary actions */}
+      <Card className="sticky top-[var(--titlebar-h,0px)] z-20 p-5 bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/90 shadow-lg">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-navy mb-0.5">
+              Reconciliation — {recon.bankName} (statement date: {fmtDate(displayedStatementDate)})
+            </h2>
+            {info && (
+              <p className="text-xs text-navy/60">
+                {info.isCreditCard && (
+                  <span className="mr-2 align-middle">
+                    <Badge tone="info">Credit Card</Badge>
+                  </span>
+                )}
+                {info.currency && (
+                  <span className="mr-2 align-middle">
+                    <Badge tone="info">Amounts in {info.currency}</Badge>
+                  </span>
+                )}
+                Last reconciled: {fmtDate(info.lastReconciledDate)}
+                {info.lastReconciledDate ? ` at ${fmt(info.beginningBalance, sessionCurrency)}` : ' — never'}
+                {!Money.isZero(info.discrepancy) && (
+                  <span className="ml-2 text-gold font-semibold">
+                    Beginning balance discrepancy: {fmt(info.discrepancy, sessionCurrency)}
+                  </span>
+                )}
+              </p>
             )}
-            {info.currency && (
-              <span className="mr-2 align-middle">
-                <Badge tone="info">Amounts in {info.currency}</Badge>
-              </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {recon.status === 'in_progress' && (
+              <Button variant="secondary" size="sm" onClick={() => setConfirmCancel(true)}>
+                Cancel Reconciliation
+              </Button>
             )}
-            Last reconciled: {fmtDate(info.lastReconciledDate)}
-            {info.lastReconciledDate ? ` at ${fmt(info.beginningBalance)}` : ' — never'}
-            {!Money.isZero(info.discrepancy) && (
-              <span className="ml-2 text-gold font-semibold">
-                Beginning balance discrepancy: {fmt(info.discrepancy)}
-              </span>
+            {recon.status === 'in_progress' && progress && !canComplete && !Money.isZero(progress.difference) && (
+              <Button variant="secondary" size="sm" onClick={() => setConfirmAdjust(true)} disabled={completing}>
+                Finish with Adjustment
+              </Button>
             )}
-          </p>
-        )}
+            <Button size="sm" onClick={handleComplete} loading={completing} disabled={!canComplete}>
+              Finish Reconciliation
+            </Button>
+          </div>
+        </div>
         {progress ? (
-          <div className="grid grid-cols-2 xl:grid-cols-4 gap-6 text-center">
+          <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 xl:grid-cols-4 gap-4 text-center">
             <div>
-              <p className="text-xs text-navy/60 uppercase tracking-wide mb-1">Beginning Balance</p>
-              <p className="text-2xl font-bold text-navy">
-                {info ? fmt(info.beginningBalance) : '…'}
+              <p className="text-xs text-navy/60 uppercase tracking-wide mb-0.5">Beginning Balance</p>
+              <p className="text-xl font-bold tabular-nums text-navy">
+                {info ? fmt(info.beginningBalance, sessionCurrency) : '…'}
               </p>
             </div>
             <div>
-              <p className="text-xs text-navy/60 uppercase tracking-wide mb-1">Statement Balance</p>
-              <p className="text-2xl font-bold text-navy">{fmt(progress.statementBalance)}</p>
+              <p className="text-xs text-navy/60 uppercase tracking-wide mb-0.5">Statement Balance</p>
+              <p className="text-xl font-bold tabular-nums text-navy">{fmt(progress.statementBalance, sessionCurrency)}</p>
             </div>
             <div>
-              <p className="text-xs text-navy/60 uppercase tracking-wide mb-1">Cleared Balance</p>
-              <p className="text-2xl font-bold text-navy">{fmt(progress.clearedBalance)}</p>
+              <p className="text-xs text-navy/60 uppercase tracking-wide mb-0.5">Cleared Balance</p>
+              <p className="text-xl font-bold tabular-nums text-navy">{fmt(progress.clearedBalance, sessionCurrency)}</p>
             </div>
             <div>
-              <p className="text-xs text-navy/60 uppercase tracking-wide mb-1">Difference</p>
+              <p className="text-xs text-navy/60 uppercase tracking-wide mb-0.5">Difference</p>
               <p
-                className={`text-2xl font-bold ${differenceClose(progress.difference) ? 'text-emerald' : 'text-red-500'}`}
+                className={`text-xl font-bold tabular-nums ${differenceClose(progress.difference) ? 'text-emerald' : 'text-red-500'}`}
               >
-                {fmt(progress.difference)}
+                {fmt(progress.difference, sessionCurrency)}
               </p>
             </div>
           </div>
         ) : (
-          <p className="text-navy/50 text-sm">Loading progress…</p>
+          <p className="mt-3 text-navy/50 text-sm">Loading progress…</p>
         )}
-        {recon.status === 'in_progress' && (
-          <div className="mt-4 flex flex-wrap items-end gap-3">
-            <div>
-              <Label htmlFor="recon-correct-date">Statement Date</Label>
-              <Input
-                id="recon-correct-date"
-                type="date"
-                value={editStatementDate}
-                onChange={(e) => setEditStatementDate(e.target.value)}
-              />
-            </div>
-            <div>
-              <Label htmlFor="recon-correct-balance">Correct Statement Balance</Label>
-              <AmountInput
-                id="recon-correct-balance"
-                placeholder={progress?.statementBalance ?? '0.00'}
-                value={editBalance}
-                onChange={(e) => setEditBalance(e.target.value)}
-              />
-            </div>
-            <Button
-              variant="secondary"
-              onClick={handleUpdateBalance}
-              loading={savingBalance}
-              disabled={
-                !editBalance &&
-                editStatementDate === (displayedStatementDate ? new Date(displayedStatementDate).toISOString().slice(0, 10) : '')
-              }
-            >
-              Update Statement
-            </Button>
-          </div>
-        )}
-        <div className="mt-4 flex justify-end gap-2">
-          {recon.status === 'in_progress' && (
-            <Button variant="secondary" onClick={() => setConfirmCancel(true)}>
-              Cancel Reconciliation
-            </Button>
-          )}
-          {recon.status === 'in_progress' && progress && !canComplete && !Money.isZero(progress.difference) && (
-            <Button variant="secondary" onClick={() => setConfirmAdjust(true)} disabled={completing}>
-              Finish with Adjustment
-            </Button>
-          )}
-          <Button onClick={handleComplete} loading={completing} disabled={!canComplete}>
-            Finish Reconciliation
-          </Button>
-        </div>
       </Card>
+
+      {recon.status === 'in_progress' && (
+        <Card className="p-4">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <Label htmlFor="recon-correct-date">Statement Date</Label>
+                <Input
+                  id="recon-correct-date"
+                  type="date"
+                  value={editStatementDate}
+                  onChange={(e) => setEditStatementDate(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="recon-correct-balance">Correct Statement Balance</Label>
+                <AmountInput
+                  id="recon-correct-balance"
+                  placeholder={progress?.statementBalance ?? '0.00'}
+                  value={editBalance}
+                  onChange={(e) => setEditBalance(e.target.value)}
+                />
+              </div>
+              <Button
+                variant="secondary"
+                onClick={handleUpdateBalance}
+                loading={savingBalance}
+                disabled={
+                  !editBalance &&
+                  editStatementDate === (displayedStatementDate ? new Date(displayedStatementDate).toISOString().slice(0, 10) : '')
+                }
+              >
+                Update Statement
+              </Button>
+            </div>
+            {!adjustmentsExpanded && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowAdjustments(true)}
+                className="text-navy/70 hover:text-navy"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Service charge / interest
+              </Button>
+            )}
+          </div>
+        </Card>
+      )}
 
       <ConfirmDialog
         open={confirmAdjust}
         title="Finish with an adjustment?"
-        message={`The statement and your cleared transactions differ by ${fmt(progress?.difference)}. Ironbooks will post that amount to Reconciliation Discrepancies, dated ${fmtDate(recon.statementDate)}, and finish, as QuickBooks' Enter Adjustment does. Use this for a difference you can't trace, such as a check written before you converted that is still outstanding; you can void the adjustment in the register later.`}
+        message={`The statement and your cleared transactions differ by ${fmt(progress?.difference, sessionCurrency)}. Ironbooks will post that amount to Reconciliation Discrepancies, dated ${fmtDate(recon.statementDate)}, and finish, as QuickBooks' Enter Adjustment does. Use this for a difference you can't trace, such as a check written before you converted that is still outstanding; you can void the adjustment in the register later.`}
         confirmLabel="Enter Adjustment and Finish"
         loading={completing}
         onConfirm={handleCompleteWithAdjustment}
@@ -883,10 +993,23 @@ function ReconcileSession({
         onClose={() => setConfirmCancel(false)}
       />
 
-      {/* Service charge / interest earned */}
-      {recon.status === 'in_progress' && (
+      {/* Service charge / interest earned (collapsed by default behind toggle button) */}
+      {recon.status === 'in_progress' && adjustmentsExpanded && (
         <Card className="p-6">
-          <h3 className="text-base font-bold text-navy mb-1">Service Charge & Interest Earned</h3>
+          <div className="flex items-start justify-between gap-2 mb-1">
+            <h3 className="text-base font-bold text-navy">Service Charge & Interest Earned</h3>
+            {!chargeAmount.trim() && !interestAmount.trim() && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowAdjustments(false)}
+                aria-label="Hide service charge and interest"
+              >
+                <ChevronUp className="h-4 w-4" aria-hidden="true" /> Hide
+              </Button>
+            )}
+          </div>
           <p className="text-sm text-navy/60 mb-4">
             Amounts on the statement that are not in your books yet. They post journal entries
             dated {fmtDate(recon.statementDate)} and are cleared into this reconciliation
@@ -901,20 +1024,16 @@ function ReconcileSession({
                 value={chargeAmount}
                 onChange={(e) => setChargeAmount(e.target.value)}
               />
-              <Select
+              <AccountSelect
                 aria-label="Service charge expense account"
+                placeholder="Expense account…"
                 value={chargeAccountId}
-                onChange={(e) => setChargeAccountId(e.target.value)}
-              >
-                <option value="">Expense account…</option>
-                {glAccounts
-                  .filter((a) => a.type === 'expense')
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code} — {a.name}
-                    </option>
-                  ))}
-              </Select>
+                onChange={setChargeAccountId}
+                choices={expenseChoices}
+                accounts={glAccounts}
+                newAccountType="expense"
+                onAccountCreated={handleAccountCreated}
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="recon-interest-earned">Interest Earned</Label>
@@ -924,20 +1043,16 @@ function ReconcileSession({
                 value={interestAmount}
                 onChange={(e) => setInterestAmount(e.target.value)}
               />
-              <Select
+              <AccountSelect
                 aria-label="Interest earned income account"
+                placeholder="Income account…"
                 value={interestAccountId}
-                onChange={(e) => setInterestAccountId(e.target.value)}
-              >
-                <option value="">Income account…</option>
-                {glAccounts
-                  .filter((a) => a.type === 'revenue')
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code} — {a.name}
-                    </option>
-                  ))}
-              </Select>
+                onChange={setInterestAccountId}
+                choices={revenueChoices}
+                accounts={glAccounts}
+                newAccountType="income"
+                onAccountCreated={handleAccountCreated}
+              />
             </div>
           </div>
           {info?.currency && (
@@ -1076,7 +1191,7 @@ function ReconcileSession({
               </span>
             )}
           </h3>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3" data-filter-form="">
             <label className="flex items-center gap-1.5 text-xs text-navy/70 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -1086,12 +1201,13 @@ function ReconcileSession({
               />
               Hide transactions after statement date
             </label>
-            <Input
+            <SearchInput
               aria-label="Filter transactions"
-              className="w-44 h-8 text-xs"
+              containerClassName="flex-none min-w-0 w-48 max-w-none"
+              className="h-8 py-1 text-xs"
               placeholder="Search payee, ref, memo…"
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={setSearchTerm}
             />
             <Select
               aria-label="Sort transactions"
@@ -1171,17 +1287,47 @@ function ReconcileSession({
               .filter((l) => l.isCleared)
               .reduce((acc, l) => acc.plus(Money.abs(lineAmount(l, isLiab))), Money.zero());
 
-          const renderPane = (title: string, paneLines: ClearableLine[], orderClass: string) => {
+          const renderPane = (
+            title: string,
+            paneLines: ClearableLine[],
+            orderClass: string,
+            markAriaLabel: string,
+            unmarkAriaLabel: string,
+          ) => {
             const clearedCount = paneLines.filter((l) => l.isCleared).length;
             return (
               <div className={`rounded-lg border border-slate-200 overflow-hidden flex flex-col ${orderClass}`}>
-                <div className="flex items-center justify-between bg-slate-50 border-b border-slate-200 px-3 py-2">
+                <div className="flex items-center justify-between gap-2 bg-slate-50 border-b border-slate-200 px-3 py-2">
                   <span className="text-xs font-bold uppercase tracking-wide text-navy">
                     {title} ({clearedCount}/{paneLines.length})
                   </span>
-                  <span className="text-xs font-semibold tabular-nums text-navy">
-                    Cleared: {fmt(clearedSum(paneLines).toFixed(2))}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold tabular-nums text-navy">
+                      Cleared: {fmt(clearedSum(paneLines).toFixed(2), sessionCurrency)}
+                    </span>
+                    {recon.status === 'in_progress' && paneLines.length > 0 && (
+                      <span className="inline-flex items-center gap-1 border-l border-slate-200 pl-2">
+                        <button
+                          type="button"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-medium text-electric hover:bg-electric/10 disabled:opacity-40 disabled:pointer-events-none"
+                          aria-label={markAriaLabel}
+                          disabled={markingAll || paneLines.every((l) => l.isCleared)}
+                          onClick={() => handleMarkSubset(paneLines, true, `Failed to mark ${title.toLowerCase()}.`)}
+                        >
+                          All
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-medium text-navy/60 hover:bg-slate-200/70 disabled:opacity-40 disabled:pointer-events-none"
+                          aria-label={unmarkAriaLabel}
+                          disabled={markingAll || !paneLines.some((l) => l.isCleared)}
+                          onClick={() => handleMarkSubset(paneLines, false, `Failed to unmark ${title.toLowerCase()}.`)}
+                        >
+                          None
+                        </button>
+                      </span>
+                    )}
+                  </div>
                 </div>
                 {paneLines.length === 0 ? (
                   <p className="text-xs text-navy/40 text-center py-6">None in this view.</p>
@@ -1201,8 +1347,13 @@ function ReconcileSession({
                       {paneLines.map((line) => (
                         <Tr
                           key={line.journalEntryLineId}
-                          className={`${line.isCleared ? 'bg-emerald/10' : ''} cursor-pointer`}
-                          onDoubleClick={() => router.push(sourceFormHref(line.journalEntryId, '/reconcile'))}
+                          className={`${line.isCleared ? 'bg-emerald/10' : ''} cursor-pointer select-none`}
+                          onClick={() => {
+                            if (recon.status === 'in_progress' && !toggling.has(line.journalEntryLineId)) {
+                              void handleToggle(line);
+                            }
+                          }}
+                          onDoubleClick={() => router.push(sourceFormHref(line.journalEntryId, returnHref))}
                         >
                           <Td>
                             <input
@@ -1225,14 +1376,14 @@ function ReconcileSession({
                               const amount = lineAmount(line, reconcilesAsLiability(info));
                               return (
                                 <span className={Money.isZero(amount) ? 'text-navy/40' : Money.isNegative(amount) ? 'text-red-500' : 'text-navy'}>
-                                  {fmt(amount)}
+                                  {fmt(amount, sessionCurrency)}
                                 </span>
                               );
                             })()}
                           </Td>
                           <Td className="text-right whitespace-nowrap">
                             <Link
-                              href={sourceFormHref(line.journalEntryId, '/reconcile')}
+                              href={sourceFormHref(line.journalEntryId, returnHref)}
                               onClick={(e) => e.stopPropagation()}
                               className="inline-flex items-center gap-1 text-xs font-medium text-electric hover:underline"
                               title="Open transaction form"
@@ -1252,8 +1403,20 @@ function ReconcileSession({
           return (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
               {/* Deposits/Charges first in DOM (shown on right on wide screens), Checks/Payments on left */}
-              {renderPane(isLiab ? 'Charges and Cash Advances' : 'Deposits and Other Credits', posLines, 'xl:order-2')}
-              {renderPane(isLiab ? 'Payments and Credits' : 'Checks and Payments', negLines, 'xl:order-1')}
+              {renderPane(
+                isLiab ? 'Charges and Cash Advances' : 'Deposits and Other Credits',
+                posLines,
+                'xl:order-2',
+                'Mark all deposits & credits',
+                'Unmark all deposits & credits',
+              )}
+              {renderPane(
+                isLiab ? 'Payments and Credits' : 'Checks and Payments',
+                negLines,
+                'xl:order-1',
+                'Mark all checks & payments',
+                'Unmark all checks & payments',
+              )}
             </div>
           );
         })()}
@@ -1268,12 +1431,15 @@ function ReconcileSession({
 
 function PastReconciliations({
   reconciliations,
+  bankAccounts,
   onResume,
 }: {
   reconciliations: Reconciliation[];
+  bankAccounts: BankAccount[];
   onResume: (recon: Reconciliation) => void;
 }) {
   if (reconciliations.length === 0) return null;
+  const currencyByBankId = new Map(bankAccounts.map((b) => [b.id, b.currency ?? undefined]));
 
   return (
     <Card className="p-6">
@@ -1291,35 +1457,38 @@ function PastReconciliations({
           </tr>
         </thead>
         <tbody>
-          {reconciliations.map((r) => (
-            <Tr key={r.id}>
-              <Td>
-                {r.bankName}
-                <span className="ml-1 text-navy/40 text-xs">…{r.accountNumber.slice(-4)}</span>
-              </Td>
-              <Td>{fmtDate(r.statementDate)}</Td>
-              <Td numeric>{fmt(r.statementBalance)}</Td>
-              <Td numeric>{fmt(r.reconciledBalance)}</Td>
-              <Td>
-                <Badge tone={statusTone(r.status)}>{statusLabel(r.status)}</Badge>
-              </Td>
-              <Td>{fmtDate(r.completedAt)}</Td>
-              <Td>
-                {r.status === 'in_progress' ? (
-                  <Button size="sm" variant="secondary" onClick={() => onResume(r)}>
-                    Resume
-                  </Button>
-                ) : (
-                  <Link
-                    href={`/reports/reconciliation/${r.id}`}
-                    className="text-electric text-sm font-semibold hover:underline"
-                  >
-                    Report
-                  </Link>
-                )}
-              </Td>
-            </Tr>
-          ))}
+          {reconciliations.map((r) => {
+            const cur = currencyByBankId.get(r.bankAccountId);
+            return (
+              <Tr key={r.id}>
+                <Td>
+                  {r.bankName}
+                  <span className="ml-1 text-navy/40 text-xs">…{r.accountNumber.slice(-4)}</span>
+                </Td>
+                <Td>{fmtDate(r.statementDate)}</Td>
+                <Td numeric>{fmt(r.statementBalance, cur)}</Td>
+                <Td numeric>{fmt(r.reconciledBalance, cur)}</Td>
+                <Td>
+                  <Badge tone={statusTone(r.status)}>{statusLabel(r.status)}</Badge>
+                </Td>
+                <Td>{fmtDate(r.completedAt)}</Td>
+                <Td>
+                  {r.status === 'in_progress' ? (
+                    <Button size="sm" variant="secondary" onClick={() => onResume(r)}>
+                      Resume
+                    </Button>
+                  ) : (
+                    <Link
+                      href={`/reports/reconciliation/${r.id}`}
+                      className="text-electric text-sm font-semibold hover:underline"
+                    >
+                      Report
+                    </Link>
+                  )}
+                </Td>
+              </Tr>
+            );
+          })}
         </tbody>
       </Table>
     </Card>
@@ -1336,9 +1505,11 @@ export default function ReconcilePage() {
   const [reconciliations, setReconciliations] = useState<Reconciliation[]>([]);
   const [activeRecon, setActiveRecon] = useState<Reconciliation | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [bas, recons, chart] = await Promise.all([
         api.get<BankAccount[]>('/api/bank-accounts'),
@@ -1365,6 +1536,8 @@ export default function ReconcilePage() {
         setActiveRecon(inProgress);
       }
     } catch (err) {
+      const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Failed to load reconciliation data.';
+      setLoadError(msg);
       toastError(err, 'Failed to load data.');
     } finally {
       setLoading(false);
@@ -1401,6 +1574,8 @@ export default function ReconcilePage() {
         <div className="py-10 flex justify-center">
           <Spinner className="text-electric" />
         </div>
+      ) : loadError ? (
+        <LoadFailed message={loadError} onRetry={loadData} retrying={loading} />
       ) : activeRecon ? (
         <div className="space-y-4">
           <Button
@@ -1428,6 +1603,7 @@ export default function ReconcilePage() {
           />
           <PastReconciliations
             reconciliations={reconciliations}
+            bankAccounts={bankAccounts}
             onResume={(r) => setActiveRecon(r)}
           />
         </div>

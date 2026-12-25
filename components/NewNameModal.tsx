@@ -124,13 +124,21 @@ export function NewNameModal({
           <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button onClick={save} loading={saving}>
+          <Button type="submit" form="new-name-modal-form" loading={saving}>
             Add {CHOICES.find((c) => c.type === type)!.label}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <form
+        id="new-name-modal-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void save();
+        }}
+        className="flex flex-col gap-4"
+      >
         {choices.length > 1 && (
         <div>
           <Label>Who is this?</Label>
@@ -196,7 +204,8 @@ export function NewNameModal({
             <p className="text-xs text-navy/50 mt-1">You can add the address and other details later.</p>
           </div>
         )}
-      </div>
+        <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true" />
+      </form>
     </Modal>
   );
 }

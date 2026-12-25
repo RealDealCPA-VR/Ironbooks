@@ -60,15 +60,33 @@ export const fixSalesTaxSchema = z.discriminatedUnion('action', [
 
 export const reclassifySchema = z
   .object({
-    lineIds: z.array(zUuid).min(1, 'select at least one line').max(2000),
-    newAccountId: zUuid.nullish(),
+    lineIds: z
+      .array(zUuid)
+      .min(1, 'select at least one line')
+      .max(2000)
+      .describe('Ids of the posted journal entry lines to reclassify (from GET /api/accountant/reclassify).'),
+    newAccountId: zUuid.nullish().describe('Id of the destination non-control account; omit to keep each line on its current account.'),
     /** null clears the class; omit to keep it. */
-    newClassId: zUuid.nullable().optional(),
+    newClassId: zUuid
+      .nullable()
+      .optional()
+      .describe('Id of the destination class; pass null to clear the class, or omit to leave classes unchanged.'),
+    /** 'all' = atomic (refuse whole batch on any ineligible line); 'skip_ineligible' = reclassify eligible lines and report skipped ones. */
+    mode: z
+      .enum(['all', 'skip_ineligible'])
+      .optional()
+      .describe('all refuses the batch if any line is ineligible (default); skip_ineligible moves eligible lines and reports skipped ones.'),
+    /** Preview impact & skipped lines without writing. */
+    dryRun: z.boolean().optional().describe('When true, return debit/credit impact and skipped lines without modifying the ledger.'),
   })
   .refine((v) => Boolean(v.newAccountId) || v.newClassId !== undefined, {
     message: 'Choose a new account and/or a new class.',
     path: ['newAccountId'],
   });
+
+export const reclassifyUndoSchema = z.object({
+  batchId: zUuid.describe('Id of the reclassification batch (from GET /api/accountant/reclassify/history) to undo.'),
+});
 
 export const writeOffSchema = z.object({
   invoiceIds: z.array(zUuid).min(1, 'select at least one invoice').max(500),

@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Scale, Plus } from 'lucide-react';
-import { Badge, Button, Card, Input, Label, Modal, PageHeader, Select, Table, Td, Th, Tr, toast, toastError } from '@/components/ui';
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { ArrowLeftRight, Plus, Scale, Trash2 } from 'lucide-react';
+import { Badge, Button, Card, Input, Label, Modal, PageHeader, Table, Td, Th, Tr, toast, toastError } from '@/components/ui';
+import { AccountSelect } from '@/components/AccountSelect';
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
 import { type AccountOpt, BackToCenter, accountLabel, money, thisYearStart, today, useList } from '../_shared';
@@ -33,7 +35,16 @@ interface AdjLine {
 }
 
 export default function WorkingTrialBalancePage() {
-  const accounts = useList<AccountOpt>('/api/accounts');
+  const fetchedAccounts = useList<AccountOpt>('/api/accounts');
+  const [addedAccounts, setAddedAccounts] = useState<AccountOpt[]>([]);
+  const accounts = useMemo(() => [...fetchedAccounts, ...addedAccounts], [fetchedAccounts, addedAccounts]);
+  const accountChoices = useMemo(
+    () =>
+      accounts
+        .filter((a) => a.isActive !== false)
+        .map((a) => ({ id: a.id, label: accountLabel(a), terms: [a.code, a.name].filter(Boolean) })),
+    [accounts],
+  );
   const [from, setFrom] = useState(thisYearStart());
   const [to, setTo] = useState(today());
   const [data, setData] = useState<Wtb | null>(null);
@@ -118,7 +129,7 @@ export default function WorkingTrialBalancePage() {
         the ending balance. Debits are positive and credits negative, so every column adds up to zero. Add a workpaper
         reference and notes for each account; they are kept per period end.
       </p>
-      <Card className="mb-6 p-4">
+      <Card className="mb-6 p-4" data-filter-form="">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <Label htmlFor="wtb-from">Period from</Label>
@@ -146,6 +157,7 @@ export default function WorkingTrialBalancePage() {
                 <Th numeric>Ending</Th>
                 <Th>Workpaper ref</Th>
                 <Th>Notes</Th>
+                <Th className="w-24 text-right">Tools</Th>
               </tr>
             </thead>
             <tbody>
@@ -168,9 +180,19 @@ export default function WorkingTrialBalancePage() {
                       <Td className="min-w-[220px]">
                         <Input aria-label={`Notes for ${r.name}`} defaultValue={r.note ?? ''} onBlur={(e) => saveNote(r, { note: e.target.value })} />
                       </Td>
+                      <Td className="text-right whitespace-nowrap">
+                        <Link
+                          href={`/accountant/reclassify?accountId=${encodeURIComponent(r.accountId)}&from=${encodeURIComponent(data.from)}&to=${encodeURIComponent(data.to)}`}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-electric hover:underline"
+                          title={`Reclassify transactions in ${r.name} for ${data.from} to ${data.to}`}
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          Reclassify
+                        </Link>
+                      </Td>
                     </>
                   ) : (
-                    <Td colSpan={2} className="text-sm text-navy/60">Earlier years&apos; profit or loss, carried into equity.</Td>
+                    <Td colSpan={3} className="text-sm text-navy/60">Earlier years&apos; profit or loss, carried into equity.</Td>
                   )}
                 </Tr>
               ))}
@@ -182,7 +204,7 @@ export default function WorkingTrialBalancePage() {
                 <td className="py-3 px-4 text-right tabular-nums">{money(data.totals.transactions)}</td>
                 <td className="py-3 px-4 text-right tabular-nums">{money(data.totals.adjustments)}</td>
                 <td className="py-3 px-4 text-right tabular-nums">{money(data.totals.ending)}</td>
-                <td colSpan={2} />
+                <td colSpan={3} />
               </tr>
             </tfoot>
           </Table>
@@ -207,18 +229,18 @@ export default function WorkingTrialBalancePage() {
         <Label htmlFor="adj-desc">Description</Label>
         <Input id="adj-desc" value={adjDesc} onChange={(e) => setAdjDesc(e.target.value)} className="mb-3" />
         {adjLines.map((l, i) => (
-          <div key={i} className="mb-2 grid grid-cols-12 gap-2">
-            <Select
-              aria-label={`Line ${i + 1} account`}
-              className="col-span-5"
-              value={l.accountId}
-              onChange={(e) => setAdjLines((ls) => ls.map((x, j) => (j === i ? { ...x, accountId: e.target.value } : x)))}
-            >
-              <option value="">Account…</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>{accountLabel(a)}</option>
-              ))}
-            </Select>
+          <div key={i} className="mb-2 grid grid-cols-12 gap-2 items-center">
+            <div className="col-span-5">
+              <AccountSelect
+                aria-label={`Line ${i + 1} account`}
+                placeholder="Search account…"
+                value={l.accountId}
+                onChange={(id) => setAdjLines((ls) => ls.map((x, j) => (j === i ? { ...x, accountId: id } : x)))}
+                choices={accountChoices}
+                accounts={accounts}
+                onAccountCreated={(a) => setAddedAccounts((prev) => [...prev, a as unknown as AccountOpt])}
+              />
+            </div>
             <Input
               aria-label={`Line ${i + 1} debit`}
               className="col-span-2 text-right"
@@ -237,11 +259,23 @@ export default function WorkingTrialBalancePage() {
             />
             <Input
               aria-label={`Line ${i + 1} memo`}
-              className="col-span-3"
+              className="col-span-2"
               placeholder="Memo"
               value={l.memo}
               onChange={(e) => setAdjLines((ls) => ls.map((x, j) => (j === i ? { ...x, memo: e.target.value } : x)))}
             />
+            <div className="col-span-1 flex justify-end">
+              {adjLines.length > 2 && (
+                <button
+                  type="button"
+                  aria-label={`Remove line ${i + 1}`}
+                  onClick={() => setAdjLines((ls) => ls.filter((_, j) => j !== i))}
+                  className="rounded p-1 text-navy/35 hover:bg-red-50 hover:text-red-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
+            </div>
           </div>
         ))}
         <Button variant="ghost" size="sm" onClick={() => setAdjLines((ls) => [...ls, { accountId: '', debit: '', credit: '', memo: '' }])}>

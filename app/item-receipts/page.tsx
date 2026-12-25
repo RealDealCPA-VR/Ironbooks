@@ -6,6 +6,7 @@
  * quantities) + Convert to Bill + Void.
  */
 import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   PackageCheck,
   Plus,
@@ -52,6 +53,10 @@ import {
 import { formatCurrency } from '@/lib/money';
 import { billItemLineAmount, sumLineAmounts } from '@/lib/purchaseLineMath';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
+import { TransactionNav, useAdjacentTransactions } from '@/components/TransactionNav';
+import { SaveAndNewButton } from '@/components/FormShortcuts';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 import { formatDate } from '@/lib/utils';
 
 // ---------------------------------------------------------------------------
@@ -157,9 +162,14 @@ interface NewReceiptModalProps {
   onCreated: () => void;
   /** When set, edits this saved (unbilled) receipt (PATCH) instead of creating one. */
   editId?: string | null;
+  /** QB Previous / Next / Revert / Journal toolbar. */
+  nav?: React.ReactNode;
 }
 
-function NewReceiptModal({ open, onClose, vendors, items, onCreated, editId }: NewReceiptModalProps) {
+function NewReceiptModal({ open, onClose, vendors, items, onCreated, editId, nav = null }: NewReceiptModalProps) {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const [vendorId, setVendorId] = useState('');
   const [date, setDate] = useState(() => todayISO());
   const [reference, setReference] = useState('');
@@ -380,6 +390,10 @@ function NewReceiptModal({ open, onClose, vendors, items, onCreated, editId }: N
       }
       onCreated();
       onClose();
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } catch (err: unknown) {
       toastError(err, editId ? 'Failed to save changes.' : 'Failed to create item receipt.');
     } finally {
@@ -398,13 +412,32 @@ function NewReceiptModal({ open, onClose, vendors, items, onCreated, editId }: N
           <Button variant="secondary" onClick={onClose} disabled={saving}>
             {editId ? 'Cancel edit' : 'Cancel'}
           </Button>
-          <Button onClick={handleSubmit} loading={saving} disabled={poLoading || loadingEdit}>
+          <SaveAndNewButton disabled={saving || poLoading || loadingEdit} />
+          <Button
+            data-shortcut="save-close"
+            onClick={() => {
+              returnAfterSaveRef.current = false;
+              void handleSubmit();
+            }}
+            loading={saving}
+            disabled={poLoading || loadingEdit}
+          >
             {editId ? 'Save Changes' : 'Receive Items'}
           </Button>
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => {
+              returnAfterSaveRef.current = true;
+              void handleSubmit();
+            }}
+            loading={saving}
+            disabled={poLoading || loadingEdit}
+          />
         </>
       }
     >
       <div className="space-y-4" data-qb-tab-order="">
+        {nav}
         {editId && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
             You can change this receipt until its bill is entered. Saving replaces the received
@@ -742,7 +775,15 @@ function ItemReceiptsPageContent() {
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
+  const [formKey, setFormKey] = useState(0);
   const [convertTarget, setConvertTarget] = useState<ItemReceipt | null>(null);
+  const openReceipts = receipts.filter((r) => r.status === 'open');
+  const nav = useAdjacentTransactions(openReceipts, editId, (r) => r.date, (r) => r.reference ?? '');
+  const goTo = (r: ItemReceipt) => {
+    setEditId(r.id);
+    setShowNew(true);
+    setFormKey((k) => k + 1);
+  };
   const [voidTarget, setVoidTarget] = useState<ItemReceipt | null>(null);
   const [voiding, setVoiding] = useState(false);
 
@@ -829,7 +870,7 @@ function ItemReceiptsPageContent() {
             <Button variant="secondary" onClick={() => window.location.assign('/receive-bill')} title="Bill received items with quantity / price variances">
               <ArrowRight className="h-4 w-4" /> Enter Bill for Received Items
             </Button>
-            <Button onClick={() => setShowNew(true)}>
+            <Button data-shortcut="new" onClick={() => setShowNew(true)}>
               <Plus className="h-4 w-4" /> Receive Items
             </Button>
           </div>
@@ -867,7 +908,19 @@ function ItemReceiptsPageContent() {
             </thead>
             <tbody>
               {receipts.map((r) => (
-                <Tr key={r.id} id={`item-receipt-row-${r.id}`} className={r.id === focusedId ? 'bg-electric/10' : undefined}>
+                <Tr
+                  key={r.id}
+                  id={`item-receipt-row-${r.id}`}
+                  data-source-ref={`item_receipt:${r.id}`}
+                  data-row-open={r.status === 'open' ? '' : undefined}
+                  onDoubleClick={() => {
+                    if (r.status === 'open') {
+                      setEditId(r.id);
+                      setShowNew(true);
+                    }
+                  }}
+                  className={`${r.status === 'open' ? 'cursor-pointer' : ''}${r.id === focusedId ? ' bg-electric/10' : ''}`.trim() || undefined}
+                >
                   <Td className="font-semibold text-navy">
                     {r.reference ?? r.id.slice(0, 8)}
                   </Td>
@@ -956,7 +1009,17 @@ function ItemReceiptsPageContent() {
       )}
 
       <NewReceiptModal
+        key={formKey}
         open={showNew}
+        nav={
+          <TransactionNav
+            sourceRef={editId ? `item_receipt:${editId}` : null}
+            onPrevious={nav.prev ? () => goTo(nav.prev!) : null}
+            onNext={nav.next ? () => goTo(nav.next!) : null}
+            onRevert={() => setFormKey((k) => k + 1)}
+            loadKey={`${formKey}:${editId ?? 'new'}`}
+          />
+        }
         onClose={() => {
           setShowNew(false);
           setEditId(null);

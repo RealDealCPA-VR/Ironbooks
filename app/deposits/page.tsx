@@ -4,7 +4,7 @@ import { Suspense, useEffect, useRef, useState, useCallback, useMemo } from 'rea
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
-import { ArrowLeft, BookOpen, Landmark, Lock, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
+import { BookOpen, Landmark, Lock, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
 import {
   AmountInput,
   Badge,
@@ -31,6 +31,8 @@ import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
 import { registerReturnHref } from '@/lib/returnNav';
 import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
+import { TransactionNav, useAdjacentTransactions, useDiscardGuard } from '@/components/TransactionNav';
 import { usePrefill } from '@/lib/commands/usePrefill';
 import MemorizeButton from '@/components/MemorizeButton';
 import { Money, formatCurrency } from '@/lib/money';
@@ -42,7 +44,7 @@ import { useErrorFixes } from '@/components/ErrorFixPanel';
 import { FieldError, fieldA11y, focusFirstError } from '@/components/FieldError';
 import { getPath, parseLinePath, type ErrorFix } from '@/lib/errorFixes';
 import { amountMessage, collectErrors, dateMessage, hasErrors, requiredMessage, type FieldErrors } from '@/lib/fieldValidation';
-import { TransactionNav, useAdjacentTransactions } from '@/components/TransactionNav';
+// TransactionNav imported above with useDiscardGuard.
 // QB Make Deposits "Received From": any customer, vendor, employee or Other Name.
 import { TypeaheadSelect } from '@/components/TypeaheadSelect';
 import { AccountSelect } from '@/components/AccountSelect';
@@ -130,6 +132,8 @@ function MakeDepositModal({
   const router = useRouter();
   const returnTarget = useReturnTarget();
   const returnAfterSaveRef = useRef(false);
+  const discard = useDiscardGuard();
+  const modalScope = () => document.querySelector<HTMLElement>('[role="dialog"][data-modal]');
   // While editing, the items already on the deposit are selectable alongside the free ones.
   const allItems = editing
     ? [...editing.items, ...freeItems.filter((f) => !editing.items.some((i) => i.id === f.id))]
@@ -454,10 +458,12 @@ function MakeDepositModal({
               variant="ghost"
               type="button"
               data-nav-ignore
-              onClick={() => {
-                onClose();
-                router.push(registerReturnHref(depositAccountId));
-              }}
+              onClick={() =>
+                discard.askFirst(modalScope(), () => {
+                  onClose();
+                  router.push(registerReturnHref(depositAccountId));
+                })
+              }
               title="Open this bank account's register"
             >
               <BookOpen className="h-4 w-4" aria-hidden="true" /> View Register
@@ -468,6 +474,7 @@ function MakeDepositModal({
           </Button>
           <SaveAndNewButton disabled={saving || reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))} />
           <Button
+            data-shortcut="save-close"
             onClick={() => void handleSubmit(false)}
             loading={saving}
             disabled={reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))}
@@ -479,23 +486,17 @@ function MakeDepositModal({
           >
             Save &amp; Close
           </Button>
-          {returnTarget && (
-            <Button
-              type="button"
-              variant="secondary"
-              data-nav-ignore
-              onClick={() => void handleSubmit(true)}
-              loading={saving}
-              disabled={reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))}
-              title={
-                reconciledAmountMismatch && editing?.reconciled
-                  ? `Net deposit must match the reconciled amount (${money(editing.reconciled.reconciledAmount)}).`
-                  : undefined
-              }
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {returnTarget.saveLabel}
-            </Button>
-          )}
+          <SaveAndReturnButton
+            target={returnTarget}
+            onClick={() => void handleSubmit(true)}
+            loading={saving}
+            disabled={reconciledAmountMismatch || (selectedIds.size === 0 && extraLines.every(isBlankExtraLine))}
+            title={
+              reconciledAmountMismatch && editing?.reconciled
+                ? `Net deposit must match the reconciled amount (${money(editing.reconciled.reconciledAmount)}).`
+                : undefined
+            }
+          />
         </>
       }
     >
@@ -523,7 +524,7 @@ function MakeDepositModal({
         ) : editing ? (
           <div className="rounded-lg border border-electric/30 bg-electric/5 px-4 py-3 text-sm text-navy/80">
             You are changing a saved deposit. Uncheck a payment to send it back to Undeposited
-            Funds, or check more to add them. Pick the account again for any additional lines.
+            Funds, or check more to add them.
           </div>
         ) : null}
         {/* Bank account */}
@@ -869,6 +870,7 @@ function MakeDepositModal({
         )}
       </div>
       <AttachmentPanel className="mt-4" entityType="deposit" entityId={editing?.id} />
+      {discard.dialog}
     </Modal>
   );
 }
@@ -887,6 +889,7 @@ function DepositsPageContent() {
   const [voidingId, setVoidingId] = useState<string | null>(null);
   const [pendingVoid, setPendingVoid] = useState<string | null>(null);
   const [editing, setEditing] = useState<DepositEdit | null>(null);
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
 
   /** Remounts the form: Revert / Clear, and moving to another deposit (Previous / Next). */
   const [formKey, setFormKey] = useState(0);
@@ -900,13 +903,18 @@ function DepositsPageContent() {
   useOpenParam((id) => void openEdit(id), !loading);
 
   async function openEdit(id: string) {
+    setLoadingEditId(id);
     try {
-      const dep = await api.get<Deposit>(`/api/deposits/${id}`);
-      await fetchSupportingData();
+      const [dep] = await Promise.all([
+        api.get<Deposit>(`/api/deposits/${id}`),
+        fetchSupportingData(),
+      ]);
       setEditing(depositToEdit(dep));
       setShowModal(true);
     } catch (err: unknown) {
       toastError(err, 'Failed to load the deposit.');
+    } finally {
+      setLoadingEditId(null);
     }
   }
 
@@ -1067,7 +1075,15 @@ function DepositsPageContent() {
             </thead>
             <tbody>
               {deposits.map((dep) => (
-                <Tr key={dep.id} data-source-ref={`deposit:${dep.id}`} className={dep.voidedAt ? 'opacity-60' : undefined}>
+                <Tr
+                  key={dep.id}
+                  data-source-ref={`deposit:${dep.id}`}
+                  data-row-open={!dep.voidedAt ? '' : undefined}
+                  onDoubleClick={() => {
+                    if (!dep.voidedAt) void openEdit(dep.id);
+                  }}
+                  className={dep.voidedAt ? 'opacity-60' : 'cursor-pointer'}
+                >
                   <Td className="text-navy/70">{formatDate(dep.date)}</Td>
                   <Td className="font-medium text-navy">
                     {dep.accountCode ? (
@@ -1095,7 +1111,7 @@ function DepositsPageContent() {
                   </Td>
                   <Td className="text-right">
                     {!dep.voidedAt && (
-                      <Button variant="ghost" size="sm" onClick={() => openEdit(dep.id)}>
+                      <Button variant="ghost" size="sm" loading={loadingEditId === dep.id} onClick={() => openEdit(dep.id)}>
                         <Pencil className="h-4 w-4" />
                         Edit
                       </Button>

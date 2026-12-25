@@ -6,8 +6,9 @@
  * Sales Tax Codes, Payment Methods, Ship Via, Customer Messages and Vehicles, plus links to the
  * list tools (Billing Rate Levels, Units of Measure, To Do, Add/Edit Multiple, Clean Up).
  */
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ListChecks, Ruler, Timer, Table2, Eraser, BadgeDollarSign, ClipboardCheck } from 'lucide-react';
 import { Card, PageHeader } from '@/components/ui';
 import { SimpleListEditor } from '@/components/lists/SimpleListEditor';
@@ -23,14 +24,20 @@ const TOOLS = [
   { href: '/lists/cleanup', label: 'Clean Up Lists', icon: Eraser, text: 'Remove inactive entries nothing uses.' },
 ];
 
-export default function ListsPage() {
-  const [active, setActive] = useState(LIST_SPECS[0].key);
+function ListsPageContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const listParam = searchParams?.get('list') ?? null;
+  const [active, setActive] = useState(() =>
+    listParam && LIST_SPECS.some((s) => s.key === listParam) ? listParam : LIST_SPECS[0].key,
+  );
 
-  // Deep link: /lists?list=terms
+  // Deep link & reactive client navigation: /lists?list=terms -> /lists?list=ship-via
   useEffect(() => {
-    const k = new URLSearchParams(window.location.search).get('list');
-    if (k && LIST_SPECS.some((s) => s.key === k)) setActive(k);
-  }, []);
+    if (listParam && LIST_SPECS.some((s) => s.key === listParam)) {
+      setActive(listParam);
+    }
+  }, [listParam]);
 
   const spec = LIST_SPECS.find((s) => s.key === active) ?? LIST_SPECS[0];
 
@@ -47,7 +54,7 @@ export default function ListsPage() {
                     type="button"
                     onClick={() => {
                       setActive(s.key);
-                      window.history.replaceState(null, '', `/lists?list=${s.key}`);
+                      router.replace(`/lists?list=${s.key}`, { scroll: false });
                     }}
                     aria-current={s.key === active ? 'page' : undefined}
                     className={cn(
@@ -80,5 +87,13 @@ export default function ListsPage() {
         </div>
       </div>
     </main>
+  );
+}
+
+export default function ListsPage() {
+  return (
+    <Suspense fallback={null}>
+      <ListsPageContent />
+    </Suspense>
   );
 }

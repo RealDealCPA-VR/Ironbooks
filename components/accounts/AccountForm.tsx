@@ -98,12 +98,14 @@ export function AccountTypePicker({
   subtype,
   onChange,
   disabled,
+  autoFocus,
 }: {
   id: string;
   qbType: QbAccountType;
   subtype: string;
   onChange: (qbType: QbAccountType, subtype: string) => void;
   disabled?: boolean;
+  autoFocus?: boolean;
 }) {
   const info = getQbAccountTypeInfo(qbType)!;
   return (
@@ -116,6 +118,7 @@ export function AccountTypePicker({
           id={id}
           value={qbType}
           disabled={disabled}
+          autoFocus={autoFocus}
           onChange={(e) => {
             const next = getQbAccountTypeInfo(e.target.value)!;
             onChange(next.value, next.defaultSubtype);
@@ -219,9 +222,11 @@ export function AddAccountModal({ open, onClose, onCreated, accounts, initial }:
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [taxForm] = useIncomeTaxForm(open);
-  // Preferences > Accounting: 'Require account numbers' (else a blank number is assigned for you).
+  // Preferences > Accounting: 'Use account numbers' & 'Require account numbers'.
   const acctPrefs = usePreferences().company;
-  const numberRequired = acctPrefs.accountNumbersEnabled && acctPrefs.requireAccountNumbers;
+  const numbersOn = acctPrefs.accountNumbersEnabled;
+  const numberRequired = numbersOn && acctPrefs.requireAccountNumbers;
+  const prefilledName = Boolean(initial?.name?.trim());
 
   // Reset form when modal opens
   useEffect(() => {
@@ -292,21 +297,24 @@ export function AddAccountModal({ open, onClose, onCreated, accounts, initial }:
           id="acc-type"
           qbType={form.qbType}
           subtype={form.subtype}
+          autoFocus={prefilledName}
           onChange={(qbType, subtype) =>
             // Changing the type resets the parent (parent must have the same type).
             setForm((prev) => ({ ...prev, qbType, subtype, parentId: prev.qbType === qbType ? prev.parentId : '' }))
           }
         />
-        <div>
-          <Label htmlFor="acc-code" required={numberRequired}>Account number</Label>
-          <Input
-            id="acc-code"
-            placeholder={numberRequired ? 'e.g. 1010' : 'Leave blank to number it for you'}
-            value={form.code}
-            onChange={(e) => set('code', e.target.value)}
-            autoFocus
-          />
-        </div>
+        {(numbersOn || Boolean(form.code)) && (
+          <div>
+            <Label htmlFor="acc-code" required={numberRequired}>Account number</Label>
+            <Input
+              id="acc-code"
+              placeholder={numberRequired ? 'e.g. 1010' : 'Leave blank to number it for you'}
+              value={form.code}
+              onChange={(e) => set('code', e.target.value)}
+              autoFocus={!prefilledName && numbersOn}
+            />
+          </div>
+        )}
         <div>
           <Label htmlFor="acc-name" required>Account name</Label>
           <Input
@@ -314,6 +322,7 @@ export function AddAccountModal({ open, onClose, onCreated, accounts, initial }:
             placeholder="e.g. Business Checking"
             value={form.name}
             onChange={(e) => set('name', e.target.value)}
+            autoFocus={!prefilledName && !numbersOn}
           />
         </div>
         <ParentSelect

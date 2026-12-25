@@ -57,11 +57,6 @@ domTest('Run Payroll: the server warning about a second paycheck for the pay dat
     },
     'POST /api/payroll': { id: 'pc-2', warning: WARNING },
   });
-  const alerts: string[] = [];
-  const realAlert = window.alert;
-  window.alert = (m?: unknown) => {
-    alerts.push(String(m));
-  };
   try {
     await mount(
       <>
@@ -79,10 +74,10 @@ domTest('Run Payroll: the server warning about a second paycheck for the pay dat
     }, 'Post Paycheck enabled', 5000);
     await click(post, 'Post Paycheck');
     await until(() => fetchLog().find((c) => c.method === 'POST' && c.path === '/api/payroll') ?? null, 'the paycheck');
-    await until(() => (alerts.length ? true : null), 'the warning box', 5000);
-    equal(alerts[0], WARNING, 'the server warning, word for word');
+    const notice = await until(() => dialogWith(WARNING), 'the warning dialog', 5000);
+    check(textOf(notice).includes(WARNING), 'the server warning, word for word');
+    await click(button('OK', notice), 'OK');
   } finally {
-    window.alert = realAlert;
     await unmount();
   }
 });

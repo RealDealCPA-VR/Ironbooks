@@ -11,13 +11,12 @@
  * QuickZoom: a transaction's entry number (or a double-click on its row) opens its form, as on the
  * standard reports; Back returns to this report.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { CheckSquare } from 'lucide-react';
+import { CheckSquare, ChevronRight } from 'lucide-react';
 import {
   Badge,
-  Button,
   Card,
   PageHeader,
   Spinner,
@@ -26,12 +25,15 @@ import {
   Th,
   Tr,
   toast,
+  useListKeys,
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatShortDate } from '@/lib/format';
-import { csvMinimal, withCsvBom } from '@/lib/csv';
 import { sourceFormHref } from '@/lib/reports/drilldown';
+import { useReportNumbers } from '@/app/reports/_components/NumberFormatPanel';
+import ReportToolbar, { type ExportTable } from '@/app/reports/_components/ReportToolbar';
+import { useReportViewState, useReportWindowTitle } from '@/app/reports/_components/useReportViewState';
 
 // ---------------------------------------------------------------------------
 // Types (mirror lib/services/reconcile.ts ReconciliationReport)
@@ -116,71 +118,27 @@ function statusLabel(status: string): string {
   return status;
 }
 
-/** Formula-safe CSV cell (lib/csv.ts). */
-function toCsvCell(value: string | number | null | undefined): string {
-  return csvMinimal(value);
-}
-
-function toCsvRow(...cells: (string | number | null | undefined)[]): string {
-  return cells.map(toCsvCell).join(',');
-}
-
-function buildCsv(r: ReconciliationReport): string {
-  const out: string[] = [];
-  out.push(toCsvRow('Reconciliation Report', `${r.bankName} (${r.glAccountCode} ${r.glAccountName})`));
-  out.push(toCsvRow('Statement Date', fmtDate(r.statementDate)));
-  out.push(toCsvRow('Status', statusLabel(r.status)));
-  out.push(toCsvRow('Beginning Balance', r.beginningBalance));
-  out.push(toCsvRow('Deposits and Credits Cleared', r.depositsCount, r.depositsTotal));
-  out.push(toCsvRow('Checks and Payments Cleared', r.paymentsCount, r.paymentsTotal));
-  out.push(toCsvRow('Cleared Balance', r.clearedBalance));
-  out.push(toCsvRow('Statement Ending Balance', r.statementBalance));
-  out.push(toCsvRow('Difference', r.difference));
-  out.push('');
-  out.push(toCsvRow('Date', 'Entry #', 'Description', 'Memo', 'Debit', 'Credit', 'Amount', 'Voided After Reconcile'));
-  for (const l of r.lines) {
-    out.push(
-      toCsvRow(
-        fmtDate(l.date),
-        l.entryNumber,
-        l.description,
-        l.memo ?? '',
-        l.debit ?? '',
-        l.credit ?? '',
-        l.amount,
-        l.isVoided ? 'YES' : '',
-      ),
-    );
-  }
-  if (r.uncleared && r.registerBalance != null) {
-    out.push('');
-    out.push(toCsvRow(`Uncleared Transactions as of ${fmtDate(r.statementDate)}`));
-    out.push(toCsvRow('Date', 'Entry #', 'Description', 'Memo', 'Debit', 'Credit', 'Amount'));
-    for (const l of r.uncleared) {
-      out.push(toCsvRow(fmtDate(l.date), l.entryNumber, l.description, l.memo ?? '', l.debit ?? '', l.credit ?? '', l.amount));
-    }
-    out.push(toCsvRow('Total Uncleared', r.unclearedTotal ?? '0.00'));
-    out.push(toCsvRow(`Register Balance as of ${fmtDate(r.statementDate)}`, r.registerBalance));
-  }
-  return out.join('\n');
-}
-
-function downloadCsv(csv: string, filename: string) {
-  const blob = new Blob([withCsvBom(csv)], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
 /** The entry number as a QuickZoom link to the transaction's form (plain text when there is none). */
-function EntryLink({ entryId, entryNumber, back }: { entryId: string | null; entryNumber: number | null; back: string }) {
+function EntryLink({
+  entryId,
+  entryNumber,
+  back,
+  onNavigate,
+}: {
+  entryId: string | null;
+  entryNumber: number | null;
+  back: string;
+  onNavigate?: () => void;
+}) {
   if (entryNumber == null) return null;
   if (!entryId) return <>#{entryNumber}</>;
   return (
-    <Link href={sourceFormHref(entryId, back)} className="text-electric hover:underline" title="Open this transaction (QuickZoom)">
+    <Link
+      href={sourceFormHref(entryId, back)}
+      onClick={onNavigate}
+      className="text-electric hover:underline"
+      title="Open this transaction (QuickZoom)"
+    >
       #{entryNumber}
     </Link>
   );
@@ -193,7 +151,7 @@ function SummaryRow({
   danger,
 }: {
   label: string;
-  value: string;
+  value: React.ReactNode;
   bold?: boolean;
   danger?: boolean;
 }) {
@@ -218,15 +176,32 @@ function SummaryRow({
 export default function ReconciliationDetailReportPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const mainRef = useRef<HTMLElement | null>(null);
+  const nums = useReportNumbers();
+  const clearedKeys = useListKeys<HTMLDivElement>();
   const [report, setReport] = useState<ReconciliationReport | null>(null);
   const [loading, setLoading] = useState(true);
   // QuickZoom comes back to this report.
   const back = `/reports/reconciliation/${params?.id ?? ''}`;
+  const { save: saveViewState } = useReportViewState({
+    viewKey: back,
+    ready: !loading && !!report,
+    rootRef: mainRef,
+  });
+  useReportWindowTitle(report ? `Reconciliation — ${report.bankName} (${fmtDate(report.statementDate)})` : 'Reconciliation Report');
+
   /** Row props for QuickZoom on a double-click (QB opens the transaction from any report line). */
-  const zoomRow = (entryId: string | null | undefined) =>
+  const zoomRow = (rowId: string, entryId: string | null | undefined) =>
     entryId
-      ? { onDoubleClick: () => router.push(sourceFormHref(entryId, back)), 'data-journal-entry': entryId }
-      : {};
+      ? {
+          'data-row-id': rowId,
+          onDoubleClick: () => {
+            saveViewState(rowId, entryId);
+            router.push(sourceFormHref(entryId, back));
+          },
+          'data-journal-entry': entryId,
+        }
+      : { 'data-row-id': rowId };
 
   useEffect(() => {
     if (!params?.id) return;
@@ -239,35 +214,78 @@ export default function ReconciliationDetailReportPage() {
       .finally(() => setLoading(false));
   }, [params?.id]);
 
-  function handleDownload() {
-    if (!report) return;
-    downloadCsv(
-      buildCsv(report),
-      `Reconciliation_${report.bankName.replace(/\s+/g, '_')}_${fmtDate(report.statementDate).replace(/\//g, '-')}.csv`,
-    );
-    toast('CSV downloaded.', 'success');
-  }
+  const exportTable: ExportTable | null = useMemo(() => {
+    if (!report) return null;
+    const rows: (string | number | null)[][] = [
+      ['Beginning Balance', '', '', '', '', '', report.beginningBalance, ''],
+      ...report.lines.map((l) => [
+        fmtDate(l.date),
+        `#${l.entryNumber}`,
+        l.description,
+        l.memo ?? '',
+        l.debit ?? '',
+        l.credit ?? '',
+        l.amount,
+        l.isVoided ? 'Voided' : 'Cleared',
+      ]),
+    ];
+    if (report.uncleared?.length) {
+      rows.push(['Uncleared Transactions', '', '', '', '', '', '', '']);
+      for (const l of report.uncleared) {
+        rows.push([fmtDate(l.date), `#${l.entryNumber}`, l.description, l.memo ?? '', l.debit ?? '', l.credit ?? '', l.amount, 'Uncleared']);
+      }
+    }
+    return {
+      filename: `reconciliation-${report.bankName.toLowerCase().replace(/\s+/g, '-')}-${fmtDate(report.statementDate).replace(/\//g, '-')}`,
+      title: `Reconciliation Report — ${report.bankName}`,
+      subtitle: `${report.glAccountCode} ${report.glAccountName} · Statement date ${fmtDate(report.statementDate)}`,
+      columns: [
+        { header: 'Date' },
+        { header: 'Entry #' },
+        { header: 'Description' },
+        { header: 'Memo' },
+        { header: 'Debit', numeric: true },
+        { header: 'Credit', numeric: true },
+        { header: 'Amount', numeric: true },
+        { header: 'Status' },
+      ],
+      rows,
+      totals: [
+        ['Cleared Balance', '', '', '', '', '', report.clearedBalance, ''],
+        ['Statement Ending Balance', '', '', '', '', '', report.statementBalance, ''],
+        ['Difference', '', '', '', '', '', report.difference, ''],
+        ...(report.registerBalance != null ? [['Register Balance', '', '', '', '', '', report.registerBalance, '']] : []),
+      ],
+    };
+  }, [report]);
 
   const isBalanced = report ? Number(report.difference) === 0 : false;
+  const fmtAmt = (v: string, cur?: string) => (cur ? formatCurrency(v, cur) : nums.money(v));
 
   return (
-    <main className="min-h-screen bg-offwhite p-8 font-sans">
-      <PageHeader
-        title="Reconciliation Report"
-        icon={CheckSquare}
-        action={
-          <Button variant="secondary" size="sm" onClick={handleDownload} disabled={!report}>
-            Download CSV
-          </Button>
-        }
-      />
+    <main ref={mainRef} className={`min-h-screen bg-offwhite p-8 ${nums.tableClass}`}>
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <Link href="/reports/reconciliation" className="font-medium text-electric hover:underline">
+          Reconciliation Reports
+        </Link>
+        {report && (
+          <>
+            <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+            <span className="font-semibold text-navy">{report.bankName}</span>
+          </>
+        )}
+      </nav>
+      <PageHeader title="Reconciliation Report" icon={CheckSquare} />
 
-      <Link
-        href="/reports/reconciliation"
-        className="inline-block mb-4 text-sm text-electric font-semibold hover:underline"
-      >
-        ← All reconciliation reports
-      </Link>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print-hidden">
+        <ReportToolbar table={exportTable} disabled={loading} className="mb-0" />
+        {nums.button}
+      </div>
+      {nums.panel}
 
       {loading ? (
         <Card className="p-12">
@@ -301,23 +319,23 @@ export default function ReconciliationDetailReportPage() {
               const cur = report.currency ?? undefined;
               return (
                 <div className="max-w-xl">
-                  <SummaryRow label="Beginning Balance" value={formatCurrency(report.beginningBalance, cur)} />
+                  <SummaryRow label="Beginning Balance" value={fmtAmt(report.beginningBalance, cur)} />
                   <SummaryRow
                     label={`Deposits and Credits Cleared (${report.depositsCount})`}
-                    value={formatCurrency(report.depositsTotal, cur)}
+                    value={fmtAmt(report.depositsTotal, cur)}
                   />
                   <SummaryRow
                     label={`Checks and Payments Cleared (${report.paymentsCount})`}
-                    value={`-${formatCurrency(report.paymentsTotal, cur)}`}
+                    value={<>-{fmtAmt(report.paymentsTotal, cur)}</>}
                   />
-                  <SummaryRow label="Cleared Balance" value={formatCurrency(report.clearedBalance, cur)} bold />
+                  <SummaryRow label="Cleared Balance" value={fmtAmt(report.clearedBalance, cur)} bold />
                   <SummaryRow
                     label="Statement Ending Balance"
-                    value={formatCurrency(report.statementBalance, cur)}
+                    value={fmtAmt(report.statementBalance, cur)}
                   />
                   <SummaryRow
                     label="Difference"
-                    value={formatCurrency(report.difference, cur)}
+                    value={fmtAmt(report.difference, cur)}
                     bold
                     danger={!isBalanced}
                   />
@@ -347,14 +365,19 @@ export default function ReconciliationDetailReportPage() {
                 </thead>
                 <tbody>
                   {report.discrepancies.map((l) => (
-                    <Tr key={l.lineId} className="bg-red-50/50 cursor-pointer" {...zoomRow(l.journalEntryId)}>
+                    <Tr key={l.lineId} className="bg-red-50/50 cursor-pointer" {...zoomRow(`disc:${l.lineId}`, l.journalEntryId)}>
                       <Td>{fmtDate(l.date)}</Td>
                       <Td className="tabular-nums text-navy/60">
-                        <EntryLink entryId={l.journalEntryId} entryNumber={l.entryNumber} back={back} />
+                        <EntryLink
+                          entryId={l.journalEntryId}
+                          entryNumber={l.entryNumber}
+                          back={back}
+                          onNavigate={() => saveViewState(`disc:${l.lineId}`, l.journalEntryId)}
+                        />
                       </Td>
                       <Td>{l.description}</Td>
                       <Td numeric className="text-red-600">
-                        {formatCurrency(l.amount, report.currency ?? undefined)}
+                        {fmtAmt(l.amount, report.currency ?? undefined)}
                       </Td>
                     </Tr>
                   ))}
@@ -386,15 +409,20 @@ export default function ReconciliationDetailReportPage() {
                 </thead>
                 <tbody>
                   {report.changes!.map((c) => (
-                    <Tr key={c.id} className={c.journalEntryId ? 'cursor-pointer' : ''} {...zoomRow(c.journalEntryId)}>
+                    <Tr key={c.id} className={c.journalEntryId ? 'cursor-pointer' : ''} {...zoomRow(`chg:${c.id}`, c.journalEntryId)}>
                       <Td>{fmtDate(c.date)}</Td>
                       <Td className="tabular-nums text-navy/60">
-                        <EntryLink entryId={c.journalEntryId} entryNumber={c.entryNumber} back={back} />
+                        <EntryLink
+                          entryId={c.journalEntryId}
+                          entryNumber={c.entryNumber}
+                          back={back}
+                          onNavigate={() => saveViewState(`chg:${c.id}`, c.journalEntryId)}
+                        />
                       </Td>
                       <Td>{c.description}</Td>
-                      <Td numeric>{formatCurrency(c.reconciledAmount, report.currency ?? undefined)}</Td>
+                      <Td numeric>{fmtAmt(c.reconciledAmount, report.currency ?? undefined)}</Td>
                       <Td>{c.changeType === 'removed' ? 'Moved to another account' : 'Amount changed'}</Td>
-                      <Td numeric className="text-red-600">{formatCurrency(c.effect, report.currency ?? undefined)}</Td>
+                      <Td numeric className="text-red-600">{fmtAmt(c.effect, report.currency ?? undefined)}</Td>
                       <Td>{fmtDate(c.changedAt)}</Td>
                     </Tr>
                   ))}
@@ -413,41 +441,48 @@ export default function ReconciliationDetailReportPage() {
                 No transactions were cleared in this session.
               </p>
             ) : (
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Date</Th>
-                    <Th>Entry #</Th>
-                    <Th>Description</Th>
-                    <Th>Memo</Th>
-                    <Th className="text-right">Debit</Th>
-                    <Th className="text-right">Credit</Th>
-                    <Th className="text-right">Amount</Th>
-                    <Th></Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.lines.map((l) => (
-                    <Tr key={l.lineId} className={`cursor-pointer ${l.isVoided ? 'bg-red-50/50' : ''}`} {...zoomRow(l.journalEntryId)}>
-                      <Td className="whitespace-nowrap">{fmtDate(l.date)}</Td>
-                      <Td className="tabular-nums text-navy/60">
-                        <EntryLink entryId={l.journalEntryId} entryNumber={l.entryNumber} back={back} />
-                      </Td>
-                      <Td className="max-w-xs truncate">{l.description}</Td>
-                      <Td className="text-navy/60">{l.memo ?? '—'}</Td>
-                      <Td numeric>{l.debit ? formatCurrency(l.debit, report.currency ?? undefined) : ''}</Td>
-                      <Td numeric>{l.credit ? formatCurrency(l.credit, report.currency ?? undefined) : ''}</Td>
-                      <Td
-                        numeric
-                        className={Number(l.amount) < 0 ? 'text-red-500' : 'text-navy'}
-                      >
-                        {formatCurrency(l.amount, report.currency ?? undefined)}
-                      </Td>
-                      <Td>{l.isVoided && <Badge tone="danger">Voided</Badge>}</Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
+              <div {...clearedKeys}>
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Date</Th>
+                      <Th>Entry #</Th>
+                      <Th>Description</Th>
+                      <Th>Memo</Th>
+                      <Th className="text-right">Debit</Th>
+                      <Th className="text-right">Credit</Th>
+                      <Th className="text-right">Amount</Th>
+                      <Th></Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.lines.map((l) => (
+                      <Tr key={l.lineId} className={`cursor-pointer ${l.isVoided ? 'bg-red-50/50' : ''}`} {...zoomRow(`clr:${l.lineId}`, l.journalEntryId)}>
+                        <Td className="whitespace-nowrap">{fmtDate(l.date)}</Td>
+                        <Td className="tabular-nums text-navy/60">
+                          <EntryLink
+                            entryId={l.journalEntryId}
+                            entryNumber={l.entryNumber}
+                            back={back}
+                            onNavigate={() => saveViewState(`clr:${l.lineId}`, l.journalEntryId)}
+                          />
+                        </Td>
+                        <Td className="max-w-xs truncate">{l.description}</Td>
+                        <Td className="text-navy/60">{l.memo ?? '—'}</Td>
+                        <Td numeric>{l.debit ? fmtAmt(l.debit, report.currency ?? undefined) : ''}</Td>
+                        <Td numeric>{l.credit ? fmtAmt(l.credit, report.currency ?? undefined) : ''}</Td>
+                        <Td
+                          numeric
+                          className={Number(l.amount) < 0 ? 'text-red-500' : 'text-navy'}
+                        >
+                          {fmtAmt(l.amount, report.currency ?? undefined)}
+                        </Td>
+                        <Td>{l.isVoided && <Badge tone="danger">Voided</Badge>}</Td>
+                      </Tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
             )}
           </Card>
 
@@ -474,15 +509,20 @@ export default function ReconciliationDetailReportPage() {
                   </thead>
                   <tbody>
                     {report.uncleared.map((l) => (
-                      <Tr key={l.lineId} className="cursor-pointer" {...zoomRow(l.journalEntryId)}>
+                      <Tr key={l.lineId} className="cursor-pointer" {...zoomRow(`unclr:${l.lineId}`, l.journalEntryId)}>
                         <Td className="whitespace-nowrap">{fmtDate(l.date)}</Td>
                         <Td className="tabular-nums text-navy/60">
-                          <EntryLink entryId={l.journalEntryId} entryNumber={l.entryNumber} back={back} />
+                          <EntryLink
+                            entryId={l.journalEntryId}
+                            entryNumber={l.entryNumber}
+                            back={back}
+                            onNavigate={() => saveViewState(`unclr:${l.lineId}`, l.journalEntryId)}
+                          />
                         </Td>
                         <Td className="max-w-xs truncate">{l.description}</Td>
                         <Td className="text-navy/60">{l.memo ?? '—'}</Td>
                         <Td numeric className={Number(l.amount) < 0 ? 'text-red-500' : 'text-navy'}>
-                          {formatCurrency(l.amount, report.currency ?? undefined)}
+                          {fmtAmt(l.amount, report.currency ?? undefined)}
                         </Td>
                       </Tr>
                     ))}
@@ -490,8 +530,8 @@ export default function ReconciliationDetailReportPage() {
                 </Table>
               )}
               <div className="mt-3">
-                <SummaryRow label="Total uncleared" value={formatCurrency(report.unclearedTotal ?? '0', report.currency ?? undefined)} />
-                <SummaryRow label={`Register balance as of ${fmtDate(report.statementDate)}`} value={formatCurrency(report.registerBalance, report.currency ?? undefined)} bold />
+                <SummaryRow label="Total uncleared" value={fmtAmt(report.unclearedTotal ?? '0', report.currency ?? undefined)} />
+                <SummaryRow label={`Register balance as of ${fmtDate(report.statementDate)}`} value={fmtAmt(report.registerBalance, report.currency ?? undefined)} bold />
               </div>
             </Card>
           )}

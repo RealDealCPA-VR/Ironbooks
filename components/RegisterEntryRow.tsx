@@ -44,6 +44,7 @@ import {
   type RegisterSide,
 } from '@/lib/registerEntryPlan';
 import { PASTE_TRANSACTION_EVENT, type CopiedTransaction } from '@/lib/keyboardTargets';
+import { resetPageFormChanges } from '@/components/LeaveGuard';
 
 export interface RegisterEntryAccount {
   id: string;
@@ -82,6 +83,8 @@ export function RegisterEntryRow({
   register,
   columns,
   colSpanAfter,
+  from,
+  to,
   onSaved,
 }: {
   register: RegisterEntryAccount;
@@ -89,6 +92,9 @@ export function RegisterEntryRow({
   columns: { key: RegisterSide; label: string }[];
   /** Extra trailing cells to fill (balance columns). */
   colSpanAfter: number;
+  /** Active register date filters preserved when opening Splits. */
+  from?: string;
+  to?: string;
   onSaved: (saved: { kind: RegisterEntryKind; id: string }) => void;
 }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -388,7 +394,12 @@ export function RegisterEntryRow({
       return;
     }
     window.dispatchEvent(new Event(PREFILL_EVENT));
-    router.push(withBackHref(PREFILL_PATHS[splitsKind], registerReturnHref(register.id)));
+    router.push(
+      withBackHref(
+        PREFILL_PATHS[splitsKind],
+        registerReturnHref(register.id, { from: from || undefined, to: to || undefined }),
+      ),
+    );
   }
 
   return (
@@ -399,6 +410,14 @@ export function RegisterEntryRow({
         className="bg-electric/5 border-t-2 border-electric/20"
         onKeyDown={(e) => {
           const t = e.target as HTMLElement;
+          if (e.key === 'Escape' && !e.defaultPrevented && t.getAttribute('aria-expanded') !== 'true' && !blank) {
+            e.preventDefault();
+            e.stopPropagation();
+            reset();
+            setTimeout(() => resetPageFormChanges(), 0);
+            toast('Register line cleared.', 'info');
+            return;
+          }
           if (e.key === 'Enter' && !e.defaultPrevented && t.getAttribute('aria-expanded') !== 'true' && t.tagName !== 'BUTTON') {
             e.preventDefault();
             save();

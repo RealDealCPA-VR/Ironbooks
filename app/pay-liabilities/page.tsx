@@ -19,6 +19,7 @@ import {
   Button,
   Card,
   AmountInput,
+  ConfirmDialog,
   Input,
   Select,
   Label,
@@ -588,6 +589,7 @@ export default function PayLiabilitiesPage() {
   const [balances, setBalances] = useState<LiabilityBalances | null>(null);
   const [checks, setChecks] = useState<LiabilityCheck[]>([]);
   const [loading, setLoading] = useState(true);
+  const [pendingVoid, setPendingVoid] = useState<LiabilityCheck | null>(null);
   const [voidingId, setVoidingId] = useState<string | null>(null);
 
   // Modal state
@@ -634,12 +636,14 @@ export default function PayLiabilitiesPage() {
     await fetchData();
   }
 
-  async function handleVoid(c: LiabilityCheck) {
-    if (!window.confirm(`Void the ${formatCurrency(c.amount)} liability check to ${c.payeeName}? The amount will show as owed again.`)) return;
+  async function handleVoid() {
+    const c = pendingVoid;
+    if (!c) return;
     setVoidingId(c.id);
     try {
       await api.post(`/api/pay-liabilities/checks/${c.id}`, { action: 'void' });
       toast('Liability check voided.', 'success');
+      setPendingVoid(null);
       await fetchData();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not void the check.', 'danger');
@@ -715,7 +719,7 @@ export default function PayLiabilitiesPage() {
                         <Td numeric className={c.isVoid ? 'line-through text-navy/40' : ''}>{formatCurrency(c.amount)}</Td>
                         <Td className="text-right">
                           {!c.isVoid && (
-                            <Button variant="ghost" size="sm" loading={voidingId === c.id} onClick={() => handleVoid(c)}>
+                            <Button variant="ghost" size="sm" loading={voidingId === c.id} onClick={() => setPendingVoid(c)}>
                               Void
                             </Button>
                           )}
@@ -737,6 +741,21 @@ export default function PayLiabilitiesPage() {
         accounts={accounts}
         onClose={closeModal}
         onSuccess={handleSuccess}
+      />
+
+      <ConfirmDialog
+        open={!!pendingVoid}
+        title="Void liability check?"
+        message={
+          pendingVoid
+            ? `Void the ${formatCurrency(pendingVoid.amount)} liability check to ${pendingVoid.payeeName}? The amount will show as owed again.`
+            : undefined
+        }
+        confirmLabel="Void"
+        tone="danger"
+        loading={voidingId !== null}
+        onConfirm={handleVoid}
+        onClose={() => setPendingVoid(null)}
       />
     </main>
   );

@@ -35,6 +35,8 @@ export interface PricedLineItem {
 }
 
 export interface PricedLineValue {
+  /** Optional stable client key (never sent to the API). */
+  _key?: string;
   itemId: string;
   description: string;
   quantity: string;
@@ -52,8 +54,20 @@ export interface PricedLineValue {
 
 const SPECIAL = new Set(['discount', 'subtotal', 'payment', 'sales_tax']);
 
+let nextLineKey = 1;
+const stableRowKey = new WeakMap<PricedLineValue, string>();
+function keyForLine(line: PricedLineValue): string {
+  if (line._key) return line._key;
+  let k = stableRowKey.get(line);
+  if (!k) {
+    k = `pl-${nextLineKey++}`;
+    stableRowKey.set(line, k);
+  }
+  return k;
+}
+
 export function emptyPricedLine(): PricedLineValue {
-  return { itemId: '', description: '', quantity: '1', rate: '', taxable: true, rateManual: false };
+  return { _key: `pl-${nextLineKey++}`, itemId: '', description: '', quantity: '1', rate: '', taxable: true, rateManual: false };
 }
 
 export function PricedLinesEditor({
@@ -121,7 +135,9 @@ export function PricedLinesEditor({
 
   function patch(idx: number, p: Partial<PricedLineValue>) {
     const next = [...latest.current];
-    next[idx] = { ...next[idx], ...p };
+    const prev = next[idx];
+    const key = keyForLine(prev);
+    next[idx] = { ...prev, ...p, _key: key };
     latest.current = next;
     onChange(next);
   }
@@ -187,18 +203,23 @@ export function PricedLinesEditor({
   };
   const grid = useGridKeys({ addRow: addLine, removeRow: removeLine });
 
+  const gridCols = showTaxable
+    ? 'grid-cols-[minmax(140px,2.2fr)_minmax(140px,2.4fr)_68px_100px_76px_104px_32px]'
+    : 'grid-cols-[minmax(150px,2.4fr)_minmax(160px,2.8fr)_72px_108px_112px_32px]';
+
   return (
-    <div onKeyDown={grid.onKeyDown}>
+    <div onKeyDown={grid.onKeyDown} className="overflow-x-auto">
       {onItemAdded && sellable.length === 0 && (
         <NoItemsPrompt what={formName} onSetUp={() => setItemAsk({ idx: null, name: '' })} />
       )}
-      <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-navy/50 mb-2">
-        <div className="col-span-3">Item</div>
-        <div className={showTaxable ? 'col-span-3' : 'col-span-4'}>Description</div>
-        <div className="col-span-1">Qty</div>
-        <div className="col-span-2">Rate</div>
-        {showTaxable && <div className="col-span-1 text-center">Tax</div>}
-        <div className="col-span-2 text-right">Amount</div>
+      <div className={`grid ${gridCols} gap-2 text-xs font-semibold text-navy/50 mb-2 min-w-[640px]`}>
+        <div>Item</div>
+        <div>Description</div>
+        <div className="text-right">Qty</div>
+        <div className="text-right">Rate</div>
+        {showTaxable && <div className="text-center">Tax</div>}
+        <div className="text-right">Amount</div>
+        <div aria-hidden="true" />
       </div>
       {lines.map((line, idx) => {
         // In decimals, rounded to cents as the server does (qty 1 x 2.675 is 2.68, not float's 2.67).
@@ -210,35 +231,39 @@ export function PricedLinesEditor({
           }
         })();
         return (
-          <div key={idx} data-grid-row className="grid grid-cols-12 gap-2 items-start mb-2">
-            <div className="col-span-3">
+          <div key={keyForLine(line)} data-grid-row className={`grid ${gridCols} gap-2 items-start mb-2 min-w-[640px]`}>
+            <div>
               <TypeaheadSelect
                 aria-label={`Line ${idx + 1} item`}
                 placeholder="— No item —"
                 value={line.itemId}
                 onChange={(id) => pickItem(idx, id)}
                 choices={itemChoices}
+                addLabel="item"
                 // A name that is not on the Item List: offer to add it (Quick Add).
                 onUnknown={onItemAdded ? (text) => setItemAsk({ idx, name: text }) : undefined}
               />
             </div>
-            <div className={showTaxable ? 'col-span-3' : 'col-span-4'}>
+            <div>
               <Input
                 placeholder="Description"
                 value={line.description}
                 onChange={(e) => patch(idx, { description: e.target.value })}
               />
             </div>
-            <div className="col-span-1">
+            <div>
               <AmountInput
+                notMoney
                 placeholder="Qty"
+                className="text-right tabular-nums"
                 value={line.quantity}
                 onChange={(e) => patch(idx, { quantity: e.target.value })}
               />
             </div>
-            <div className="col-span-2">
+            <div>
               <AmountInput
                 placeholder="Rate"
+                className="text-right tabular-nums"
                 value={line.rate}
                 onChange={(e) => patch(idx, { rate: e.target.value, rateManual: true })}
               />
@@ -251,7 +276,7 @@ export function PricedLinesEditor({
               )}
             </div>
             {showTaxable && taxCodes && (
-              <div className="col-span-1 pt-1">
+              <div className="pt-1">
                 <LineTaxCodeCell
                   row={{ ...line, itemType: byId.get(line.itemId)?.type ?? null }}
                   codes={taxCodes}
@@ -262,7 +287,7 @@ export function PricedLinesEditor({
               </div>
             )}
             {showTaxable && !taxCodes && (
-              <div className="col-span-1 flex justify-center pt-2">
+              <div className="flex justify-center pt-2">
                 <input
                   type="checkbox"
                   checked={line.taxable}
@@ -272,10 +297,10 @@ export function PricedLinesEditor({
                 />
               </div>
             )}
-            <div className="col-span-1 pt-2 text-right text-sm tabular-nums text-navy font-semibold">
+            <div className="pt-2 text-right text-sm tabular-nums text-navy font-semibold whitespace-nowrap">
               {formatCurrency(amount.toFixed(2))}
             </div>
-            <div className="col-span-1 flex justify-end pt-1">
+            <div className="flex justify-end pt-1">
               <button
                 type="button"
                 onClick={() => removeLine(idx)}
@@ -287,7 +312,7 @@ export function PricedLinesEditor({
               </button>
             </div>
             {classes && classes.length > 0 && (
-              <div className="col-span-12 sm:col-start-4 sm:col-span-4 -mt-1">
+              <div className="col-span-full sm:col-start-2 sm:col-span-3 -mt-1">
                 <TypeaheadSelect
                   aria-label={`Line ${idx + 1} class`}
                   placeholder="— No class —"

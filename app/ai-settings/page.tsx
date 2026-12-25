@@ -33,6 +33,7 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   Input,
   Label,
   Modal,
@@ -326,6 +327,8 @@ export default function AiSettingsPage() {
   }
   /** "Continue with ChatGPT" in progress: the attempt being waited on. */
   const [chatgptAttempt, setChatgptAttempt] = useState<string | null>(null);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
 
   /**
    * Continue with ChatGPT: open OpenAI's sign-in in the person's browser, then wait for it to
@@ -373,12 +376,13 @@ export default function AiSettingsPage() {
   }
 
   async function disconnectChatGpt() {
-    if (!window.confirm('Disconnect your ChatGPT plan from this company? You can sign in again any time.')) return;
+    setDisconnecting(true);
     try {
       const r = await api.post<{ revoked: boolean }>('/api/ai/chatgpt', { action: 'disconnect' });
       const s = await api.get<Settings>('/api/ai/settings');
       setSettings(s);
       setDrafts((prev) => prev.filter((d) => d.kind !== 'chatgpt'));
+      setConfirmDisconnectOpen(false);
       toast(
         r.revoked
           ? 'ChatGPT disconnected.'
@@ -387,6 +391,8 @@ export default function AiSettingsPage() {
       );
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not disconnect.', 'danger');
+    } finally {
+      setDisconnecting(false);
     }
   }
 
@@ -1007,7 +1013,7 @@ export default function AiSettingsPage() {
                         >
                           Sign in again
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={disconnectChatGpt}>
+                        <Button variant="ghost" size="sm" onClick={() => setConfirmDisconnectOpen(true)}>
                           Disconnect
                         </Button>
                       </div>
@@ -1306,6 +1312,17 @@ export default function AiSettingsPage() {
           <p className="text-sm text-navy/40">Loading…</p>
         )}
       </Card>
+
+      <ConfirmDialog
+        open={confirmDisconnectOpen}
+        title="Disconnect ChatGPT plan?"
+        message="Disconnect your ChatGPT plan from this company? You can sign in again any time."
+        confirmLabel="Disconnect"
+        tone="danger"
+        loading={disconnecting}
+        onConfirm={disconnectChatGpt}
+        onClose={() => setConfirmDisconnectOpen(false)}
+      />
     </main>
   );
 }

@@ -21,6 +21,7 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { formatDate } from '@/lib/format';
+import LoadFailed from '@/components/LoadFailed';
 
 // ---- Types ----------------------------------------------------------------
 
@@ -57,7 +58,8 @@ function ClosePeriodModal({ open, onClose, onClosed }: ClosePeriodModalProps) {
     }
   }, [open]);
 
-  async function handleSubmit() {
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
     if (!periodStart || !periodEnd) {
       toast('Both start and end dates are required.', 'danger');
       return;
@@ -86,40 +88,42 @@ function ClosePeriodModal({ open, onClose, onClosed }: ClosePeriodModalProps) {
       title="Close a Period"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={saving}>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} loading={saving}>
+          <Button type="submit" form="close-period-form" loading={saving}>
             Close Period
           </Button>
         </>
       }
     >
-      <p className="text-navy/60 text-sm mb-4">
-        Closing a period locks it: no journal entries can be posted or voided within the closed
-        date range until the period is reopened.
-      </p>
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <Label htmlFor="fp-start">Period Start *</Label>
-          <Input
-            id="fp-start"
-            type="date"
-            autoFocus
-            value={periodStart}
-            onChange={(e) => setPeriodStart(e.target.value)}
-          />
+      <form id="close-period-form" onSubmit={handleSubmit}>
+        <p className="text-navy/60 text-sm mb-4">
+          Closing a period locks it: no journal entries can be posted or voided within the closed
+          date range until the period is reopened.
+        </p>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <Label htmlFor="fp-start">Period Start *</Label>
+            <Input
+              id="fp-start"
+              type="date"
+              autoFocus
+              value={periodStart}
+              onChange={(e) => setPeriodStart(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="fp-end">Period End *</Label>
+            <Input
+              id="fp-end"
+              type="date"
+              value={periodEnd}
+              onChange={(e) => setPeriodEnd(e.target.value)}
+            />
+          </div>
         </div>
-        <div>
-          <Label htmlFor="fp-end">Period End *</Label>
-          <Input
-            id="fp-end"
-            type="date"
-            value={periodEnd}
-            onChange={(e) => setPeriodEnd(e.target.value)}
-          />
-        </div>
-      </div>
+      </form>
     </Modal>
   );
 }
@@ -129,6 +133,7 @@ function ClosePeriodModal({ open, onClose, onClosed }: ClosePeriodModalProps) {
 export default function FiscalPeriodsPage() {
   const [periods, setPeriods] = useState<FiscalPeriod[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [closeOpen, setCloseOpen] = useState(false);
   const [reopenTarget, setReopenTarget] = useState<FiscalPeriod | null>(null);
   const [reopening, setReopening] = useState(false);
@@ -138,12 +143,16 @@ export default function FiscalPeriodsPage() {
   const [reclosingId, setReclosingId] = useState<string | null>(null);
 
   async function fetchPeriods() {
+    setLoading(true);
+    setLoadError(null);
     try {
       const data = await api.get<FiscalPeriod[]>('/api/fiscal-periods');
       data.sort((a, b) => (a.periodStart < b.periodStart ? -1 : 1));
       setPeriods(data);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Failed to load fiscal periods.', 'danger');
+      const msg = err instanceof ApiError ? err.message : 'Failed to load fiscal periods.';
+      setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -218,6 +227,8 @@ export default function FiscalPeriodsPage() {
           <Card className="p-12 flex justify-center text-electric">
             <Spinner className="h-6 w-6" />
           </Card>
+        ) : loadError && periods.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={fetchPeriods} retrying={loading} />
         ) : periods.length === 0 ? (
           <Card>
             <EmptyState

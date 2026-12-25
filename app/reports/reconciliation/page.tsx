@@ -10,10 +10,10 @@
  * Both tables export to CSV like the other report pages. QuickZoom: a discrepancy's entry number
  * (or a double-click on its row) opens the transaction's form, as on the standard reports.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { CheckSquare } from 'lucide-react';
+import { CheckSquare, ChevronRight } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -25,12 +25,14 @@ import {
   Th,
   Tr,
   toast,
+  useListKeys,
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { useReportNumbers } from '@/app/reports/_components/NumberFormatPanel';
 import { formatShortDate } from '@/lib/format';
 import { csvMinimal, withCsvBom } from '@/lib/csv';
 import { sourceFormHref } from '@/lib/reports/drilldown';
+import { recordRecentReport, useReportViewState, useReportWindowTitle } from '@/app/reports/_components/useReportViewState';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -126,9 +128,22 @@ export default function ReconciliationReportsPage() {
   // Fonts & Numbers (the same remembered format as the standard reports).
   const nums = useReportNumbers();
   const router = useRouter();
+  const mainRef = useRef<HTMLElement | null>(null);
+  const sessionsKeys = useListKeys<HTMLDivElement>();
+  const discKeys = useListKeys<HTMLDivElement>();
   const [sessions, setSessions] = useState<Reconciliation[]>([]);
   const [discrepancies, setDiscrepancies] = useState<DiscrepancyRow[]>([]);
   const [loading, setLoading] = useState(true);
+
+  useReportWindowTitle('Reconciliation Reports');
+  useEffect(() => {
+    recordRecentReport({ key: 'reconciliation', title: 'Reconciliation Reports', href: '/reports/reconciliation' });
+  }, []);
+  const { save: saveViewState } = useReportViewState({
+    viewKey: '/reports/reconciliation',
+    ready: !loading,
+    rootRef: mainRef,
+  });
 
   useEffect(() => {
     Promise.all([
@@ -200,7 +215,14 @@ export default function ReconciliationReportsPage() {
   }
 
   return (
-    <main className={`min-h-screen bg-offwhite p-8 ${nums.tableClass}`}>
+    <main ref={mainRef} className={`min-h-screen bg-offwhite p-8 ${nums.tableClass}`}>
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <span>Banking</span>
+      </nav>
       <PageHeader title="Reconciliation Reports" icon={CheckSquare} />
       <div className="-mt-3 mb-4 flex justify-end print-hidden">{nums.button}</div>
       {nums.panel}
@@ -232,48 +254,51 @@ export default function ReconciliationReportsPage() {
                 No reconciliations yet. Run one from the Reconcile page.
               </p>
             ) : (
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Bank Account</Th>
-                    <Th>Statement Date</Th>
-                    <Th className="text-right">Statement Balance</Th>
-                    <Th className="text-right">Reconciled Balance</Th>
-                    <Th>Status</Th>
-                    <Th>Completed</Th>
-                    <Th></Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sessions.map((r) => (
-                    <Tr key={r.id}>
-                      <Td>
-                        {r.bankName}
-                        <span className="ml-1 text-navy/40 text-xs">
-                          …{r.accountNumber.slice(-4)}
-                        </span>
-                      </Td>
-                      <Td>{fmtDate(r.statementDate)}</Td>
-                      <Td numeric>{nums.money(r.statementBalance)}</Td>
-                      <Td numeric>
-                        {r.reconciledBalance ? nums.money(r.reconciledBalance) : '—'}
-                      </Td>
-                      <Td>
-                        <Badge tone={statusTone(r.status)}>{statusLabel(r.status)}</Badge>
-                      </Td>
-                      <Td>{fmtDate(r.completedAt)}</Td>
-                      <Td>
-                        <Link
-                          href={`/reports/reconciliation/${r.id}`}
-                          className="text-electric text-sm font-semibold hover:underline"
-                        >
-                          View Report
-                        </Link>
-                      </Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
+              <div {...sessionsKeys}>
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Bank Account</Th>
+                      <Th>Statement Date</Th>
+                      <Th className="text-right">Statement Balance</Th>
+                      <Th className="text-right">Reconciled Balance</Th>
+                      <Th>Status</Th>
+                      <Th>Completed</Th>
+                      <Th></Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sessions.map((r) => (
+                      <Tr key={r.id} data-row-id={`sess:${r.id}`}>
+                        <Td>
+                          {r.bankName}
+                          <span className="ml-1 text-navy/40 text-xs">
+                            …{r.accountNumber.slice(-4)}
+                          </span>
+                        </Td>
+                        <Td>{fmtDate(r.statementDate)}</Td>
+                        <Td numeric>{nums.money(r.statementBalance)}</Td>
+                        <Td numeric>
+                          {r.reconciledBalance ? nums.money(r.reconciledBalance) : '—'}
+                        </Td>
+                        <Td>
+                          <Badge tone={statusTone(r.status)}>{statusLabel(r.status)}</Badge>
+                        </Td>
+                        <Td>{fmtDate(r.completedAt)}</Td>
+                        <Td>
+                          <Link
+                            href={`/reports/reconciliation/${r.id}`}
+                            onClick={() => saveViewState(`sess:${r.id}`, null)}
+                            className="text-electric text-sm font-semibold hover:underline"
+                          >
+                            View Report
+                          </Link>
+                        </Td>
+                      </Tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
             )}
           </Card>
 
@@ -300,58 +325,70 @@ export default function ReconciliationReportsPage() {
                 No discrepancies found — reconciled balances are intact.
               </p>
             ) : (
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Bank Account</Th>
-                    <Th>Statement Date</Th>
-                    <Th>Entry #</Th>
-                    <Th>Txn Date</Th>
-                    <Th>Description</Th>
-                    <Th className="text-right">Reconciled Amount</Th>
-                    <Th>Type of Change</Th>
-                    <Th className="text-right">Effect of Change</Th>
-                    <Th>Changed On</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {discrepancies.map((d, i) => (
-                    <Tr
-                      key={`${d.reconciliationId}-${d.journalEntryId}-${i}`}
-                      className={`bg-red-50/50 ${d.journalEntryId ? 'cursor-pointer' : ''}`}
-                      // QuickZoom: the transaction's form (Back returns here).
-                      onDoubleClick={
-                        d.journalEntryId ? () => router.push(sourceFormHref(d.journalEntryId, '/reports/reconciliation')) : undefined
-                      }
-                      data-journal-entry={d.journalEntryId || undefined}
-                    >
-                      <Td>{d.bankName}</Td>
-                      <Td>{fmtDate(d.statementDate)}</Td>
-                      <Td className="tabular-nums text-navy/60">
-                        {d.journalEntryId ? (
-                          <Link
-                            href={sourceFormHref(d.journalEntryId, '/reports/reconciliation')}
-                            className="text-electric hover:underline"
-                            title="Open this transaction (QuickZoom)"
-                          >
-                            #{d.entryNumber}
-                          </Link>
-                        ) : (
-                          `#${d.entryNumber}`
-                        )}
-                      </Td>
-                      <Td>{fmtDate(d.date)}</Td>
-                      <Td className="max-w-xs truncate">{d.description}</Td>
-                      <Td numeric>{d.reconciledAmount != null ? nums.money(d.reconciledAmount) : ''}</Td>
-                      <Td>{changeLabel(d.changeType)}</Td>
-                      <Td numeric className="text-red-600">
-                        {nums.money(d.amount)}
-                      </Td>
-                      <Td>{fmtDate(d.changedAt ?? d.voidedAt)}</Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
+              <div {...discKeys}>
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Bank Account</Th>
+                      <Th>Statement Date</Th>
+                      <Th>Entry #</Th>
+                      <Th>Txn Date</Th>
+                      <Th>Description</Th>
+                      <Th className="text-right">Reconciled Amount</Th>
+                      <Th>Type of Change</Th>
+                      <Th className="text-right">Effect of Change</Th>
+                      <Th>Changed On</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {discrepancies.map((d, i) => {
+                      const rowId = `disc:${d.reconciliationId}-${d.journalEntryId}-${i}`;
+                      return (
+                        <Tr
+                          key={rowId}
+                          data-row-id={rowId}
+                          className={`bg-red-50/50 ${d.journalEntryId ? 'cursor-pointer' : ''}`}
+                          // QuickZoom: the transaction's form (Back returns here).
+                          onDoubleClick={
+                            d.journalEntryId
+                              ? () => {
+                                  saveViewState(rowId, d.journalEntryId);
+                                  router.push(sourceFormHref(d.journalEntryId, '/reports/reconciliation'));
+                                }
+                              : undefined
+                          }
+                          data-journal-entry={d.journalEntryId || undefined}
+                        >
+                          <Td>{d.bankName}</Td>
+                          <Td>{fmtDate(d.statementDate)}</Td>
+                          <Td className="tabular-nums text-navy/60">
+                            {d.journalEntryId ? (
+                              <Link
+                                href={sourceFormHref(d.journalEntryId, '/reports/reconciliation')}
+                                onClick={() => saveViewState(rowId, d.journalEntryId)}
+                                className="text-electric hover:underline"
+                                title="Open this transaction (QuickZoom)"
+                              >
+                                #{d.entryNumber}
+                              </Link>
+                            ) : (
+                              `#${d.entryNumber}`
+                            )}
+                          </Td>
+                          <Td>{fmtDate(d.date)}</Td>
+                          <Td className="max-w-xs truncate">{d.description}</Td>
+                          <Td numeric>{d.reconciledAmount != null ? nums.money(d.reconciledAmount) : ''}</Td>
+                          <Td>{changeLabel(d.changeType)}</Td>
+                          <Td numeric className="text-red-600">
+                            {nums.money(d.amount)}
+                          </Td>
+                          <Td>{fmtDate(d.changedAt ?? d.voidedAt)}</Td>
+                        </Tr>
+                      );
+                    })}
+                  </tbody>
+                </Table>
+              </div>
             )}
           </Card>
         </div>

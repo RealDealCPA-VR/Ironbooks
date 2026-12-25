@@ -36,8 +36,10 @@ function configureSpellChecker(ses, platform, enabled = true) {
 /**
  * Context-menu template for a right-click (Electron 'context-menu' params).
  * @param {{ misspelledWord?: string, dictionarySuggestions?: string[], isEditable?: boolean,
- *           selectionText?: string, editFlags?: Record<string, boolean> }} params
- * @param {{ replace: (word: string) => void, addToDictionary: (word: string) => void }} actions
+ *           selectionText?: string, linkURL?: string, editFlags?: Record<string, boolean> }} params
+ * @param {{ replace: (word: string) => void, addToDictionary: (word: string) => void,
+ *           openInNewWindow?: (url: string) => void, back?: () => void, forward?: () => void,
+ *           refresh?: () => void, canGoBack?: boolean, canGoForward?: boolean }} actions
  */
 function contextMenuTemplate(params, actions) {
   const items = [];
@@ -52,8 +54,28 @@ function contextMenuTemplate(params, actions) {
   if (params.isEditable) {
     items.push({ role: 'undo' }, { role: 'redo' }, { type: 'separator' });
     items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' }, { role: 'selectAll' });
-  } else if (params.selectionText) {
-    items.push({ role: 'copy' });
+  } else {
+    if (params.selectionText) items.push({ role: 'copy' });
+    if (params.linkURL && typeof actions.openInNewWindow === 'function') {
+      if (items.length > 0) items.push({ type: 'separator' });
+      items.push({ label: 'Open Link in New Window', click: () => actions.openInNewWindow(params.linkURL) });
+    }
+    const hasNav =
+      typeof actions.back === 'function' ||
+      typeof actions.forward === 'function' ||
+      typeof actions.refresh === 'function';
+    if (hasNav) {
+      if (items.length > 0) items.push({ type: 'separator' });
+      if (typeof actions.back === 'function') {
+        items.push({ label: 'Back', enabled: actions.canGoBack !== false, click: () => actions.back() });
+      }
+      if (typeof actions.forward === 'function') {
+        items.push({ label: 'Forward', enabled: actions.canGoForward !== false, click: () => actions.forward() });
+      }
+      if (typeof actions.refresh === 'function') {
+        items.push({ label: 'Refresh', click: () => actions.refresh() });
+      }
+    }
   }
   return items;
 }
@@ -65,9 +87,32 @@ function contextMenuTemplate(params, actions) {
  */
 function attachContextMenu(win, Menu) {
   win.webContents.on('context-menu', (_event, params) => {
+    const nav = win.webContents.navigationHistory;
+    const canGoBack = typeof nav?.canGoBack === 'function' ? nav.canGoBack() : (win.webContents.canGoBack?.() ?? true);
+    const canGoForward = typeof nav?.canGoForward === 'function' ? nav.canGoForward() : (win.webContents.canGoForward?.() ?? false);
+    let sameOriginLink = false;
+    if (params.linkURL) {
+      try {
+        const cur = new URL(win.webContents.getURL());
+        const target = new URL(params.linkURL);
+        sameOriginLink = target.origin === cur.origin && (target.protocol === 'http:' || target.protocol === 'https:');
+      } catch {
+        sameOriginLink = false;
+      }
+    }
     const template = contextMenuTemplate(params, {
       replace: (word) => win.webContents.replaceMisspelling(word),
       addToDictionary: (word) => win.webContents.session.addWordToSpellCheckerDictionary(word),
+      openInNewWindow: sameOriginLink
+        ? (url) => {
+            win.webContents.executeJavaScript(`window.open(${JSON.stringify(url)}, '_blank', 'noopener')`).catch(() => {});
+          }
+        : undefined,
+      back: () => win.webContents.send('menu', 'history-back'),
+      forward: () => win.webContents.send('menu', 'history-forward'),
+      refresh: () => win.webContents.send('menu', 'refresh'),
+      canGoBack,
+      canGoForward,
     });
     if (template.length > 0) Menu.buildFromTemplate(template).popup({ window: win });
   });

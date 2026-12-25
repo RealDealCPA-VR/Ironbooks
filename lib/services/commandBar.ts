@@ -340,7 +340,7 @@ export async function executeIntent(
     case 'question':
       return executeQuestion(ctx, intent, hints, today);
     case 'navigate':
-      return executeNavigate(ctx, intent);
+      return executeNavigate(ctx, intent, hints);
     case 'action':
       return executeAction(ctx, intent, hints);
   }
@@ -1157,9 +1157,61 @@ async function reportsNamed(ctx: ServiceContext, target: string, permissions: Pa
   });
 }
 
-async function executeNavigate(ctx: ServiceContext, intent: NavigateIntent): Promise<CommandOutcome> {
+/** Extract the account query from "register checking", "use register 1000", or "checking register". */
+function registerAccountQuery(target: string): string | null {
+  const t = target.trim();
+  const m1 = /^(?:use\s+)?registers?\s+(?:for\s+)?(?:the\s+|my\s+|our\s+)?(.+)$/i.exec(t);
+  if (m1) {
+    const q = m1[1].trim();
+    return q && !/^(?:list|page|all)$/i.test(q) ? q : null;
+  }
+  const m2 = /^(.+?)\s+register$/i.exec(t);
+  if (m2) {
+    const q = m2[1].trim();
+    return q && !/^(?:use|check|account|the|my|our)$/i.test(q) ? q : null;
+  }
+  return null;
+}
+
+async function executeNavigate(ctx: ServiceContext, intent: NavigateIntent, hints: ResolveHints = {}): Promise<CommandOutcome> {
   // prefsperms: area and activity rights in one map (pages and actions check their activity).
   const permissions = ctx.access ? { ...ctx.access.activities, ...ctx.access.permissions } : null;
+
+  // Direct jump to a specific account register ("register checking", "open amex register", "1000 register").
+  const regQuery = hints.subjectAccountId ? intent.target : registerAccountQuery(intent.target);
+  if (regQuery) {
+    if (!allowed(ctx, 'banking.registers', 'view')) return denied('banking.registers', 'open account registers');
+    const accts = await loadAccounts(ctx);
+    if (hints.subjectAccountId) {
+      const hit = accts.find((a) => a.id === hints.subjectAccountId);
+      if (!hit) throw validation('That account is not in this company.');
+      return {
+        type: 'navigate',
+        href: `/registers/${hit.id}`,
+        title: `Register — ${hit.code ? `${hit.code} · ` : ''}${hit.name}`,
+      };
+    }
+    const pick = pickName(regQuery, accts);
+    if (pick.status === 'one') {
+      return {
+        type: 'navigate',
+        href: `/registers/${pick.match.id}`,
+        title: `Register — ${pick.match.code ? `${pick.match.code} · ` : ''}${pick.match.name}`,
+      };
+    }
+    if (pick.status === 'many') {
+      return {
+        type: 'choose',
+        question: `Which account register did you mean by “${regQuery}”?`,
+        options: pick.matches.map((m) => ({
+          label: `${m.code ? `${m.code} · ` : ''}${m.name}`,
+          intent,
+          hints: { subjectAccountId: m.id },
+        })),
+      };
+    }
+    // No specific account matched: fall through to normal page search (e.g. "check register" -> /registers).
+  }
   // Only a page that really answers to the words typed — every word in its name, QuickBooks name
   // or keywords, or a whole plain-language phrase. A loose partial hit ("go to nowhere-page" →
   // Home) is not a match: the user is told the page wasn't found instead.

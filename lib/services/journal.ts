@@ -1619,6 +1619,12 @@ export interface RegisterRow {
    * "-split-" (id null) when the entry has several other accounts. Null when there is none.
    */
   otherAccount?: { id: string | null; label: string } | null;
+  /** Class attached to this register line (null if none). */
+  classId?: string | null;
+  /** When the entry has a single counter-line, that counter-line's ID (for inline/bulk reclassify). */
+  otherLineId?: string | null;
+  /** Class attached to the single counter-line (null if split or none). */
+  otherClassId?: string | null;
   /**
    * QuickBooks' ✓ column: 'reconciled' (✔, in a finished reconciliation) or 'cleared' (*, ticked
    * in a reconciliation still in progress); null when not cleared.
@@ -1718,6 +1724,7 @@ export async function accountRegister(
       debit: journalEntryLines.debit,
       credit: journalEntryLines.credit,
       memo: journalEntryLines.memo,
+      classId: journalEntryLines.classId,
       date: journalEntries.date,
       entryNumber: journalEntries.entryNumber,
       description: journalEntries.description,
@@ -1748,6 +1755,7 @@ export async function accountRegister(
       sourceRef: r.sourceRef ?? null,
       debit: r.debit ?? null,
       credit: r.credit ?? null,
+      classId: r.classId ?? null,
       runningBalance: toAmountString(running),
     };
   });
@@ -1769,10 +1777,18 @@ export async function accountRegister(
   // Account column: the other side of each entry on this page (QB shows "-split-" for several).
   const entryIds = [...new Set(page.map((r) => r.journalEntryId))];
   const others = new Map<string, Map<string, string>>();
+  const otherLineList = new Map<string, Array<{ lineId: string; accountId: string; classId: string | null }>>();
   for (let i = 0; i < entryIds.length; i += 500) {
     const chunk = entryIds.slice(i, i + 500);
     const otherLines = await ctx.db
-      .select({ entryId: journalEntryLines.journalEntryId, id: accounts.id, code: accounts.code, name: accounts.name })
+      .select({
+        lineId: journalEntryLines.id,
+        entryId: journalEntryLines.journalEntryId,
+        id: accounts.id,
+        code: accounts.code,
+        name: accounts.name,
+        classId: journalEntryLines.classId,
+      })
       .from(journalEntryLines)
       .innerJoin(accounts, eq(journalEntryLines.accountId, accounts.id))
       .where(and(inArray(journalEntryLines.journalEntryId, chunk), ne(journalEntryLines.accountId, accountId)));
@@ -1780,6 +1796,9 @@ export async function accountRegister(
       const m = others.get(l.entryId) ?? new Map<string, string>();
       m.set(l.id, l.code ? `${l.code} · ${l.name}` : l.name);
       others.set(l.entryId, m);
+      const arr = otherLineList.get(l.entryId) ?? [];
+      arr.push({ lineId: l.lineId, accountId: l.id, classId: l.classId ?? null });
+      otherLineList.set(l.entryId, arr);
     }
   }
   // The ✓ column: lines ticked in a reconciliation (finished = reconciled, in progress = cleared).
@@ -1799,7 +1818,15 @@ export async function accountRegister(
   const rows = page.map((r) => {
     const m = others.get(r.journalEntryId);
     const otherAccount = !m || m.size === 0 ? null : m.size === 1 ? { id: [...m.keys()][0], label: [...m.values()][0] } : { id: null, label: '-split-' };
-    return { ...r, otherAccount, cleared: cleared.get(r.lineId) ?? null };
+    const ol = otherLineList.get(r.journalEntryId) ?? [];
+    const singleOther = ol.length === 1 ? ol[0] : null;
+    return {
+      ...r,
+      otherAccount,
+      otherLineId: singleOther?.lineId ?? null,
+      otherClassId: singleOther?.classId ?? null,
+      cleared: cleared.get(r.lineId) ?? null,
+    };
   });
 
   return {

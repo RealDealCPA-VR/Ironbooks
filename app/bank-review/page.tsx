@@ -34,7 +34,26 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { CheckCircle, CreditCard, ExternalLink, Inbox, Link2, Plus, SlidersHorizontal, Sparkles, Split, Trash2 } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  CheckCircle,
+  ChevronDown,
+  CreditCard,
+  ExternalLink,
+  Inbox,
+  Link2,
+  Plus,
+  RotateCcw,
+  Scale,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Split,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   AmountInput,
   Badge,
@@ -55,6 +74,7 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { usePreferences } from '@/lib/usePreferences';
+import { useRangeSelection } from '@/lib/useRangeSelection';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { sourceFormHref } from '@/lib/reports/drilldown';
@@ -266,9 +286,19 @@ export default function BankReviewPage() {
   // bankrules: merged suggestions, selection for bulk accept, learning offers, classes.
   const [sugg, setSugg] = useState<Record<string, LineSuggestion>>({});
   const [highConfidence, setHighConfidence] = useState(90);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [offers, setOffers] = useState<RuleOffer[]>([]);
   const [bulkFailures, setBulkFailures] = useState<BulkResult['failed']>([]);
+  // Search, filter, sort, expandable row details, More menu, and sticky bulk-edit bar state.
+  const [searchText, setSearchText] = useState('');
+  const [dirFilter, setDirFilter] = useState<'all' | 'out' | 'in'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'needs_account' | 'suggested' | 'match_found'>('all');
+  const [sortBy, setSortBy] = useState<'date' | 'payee' | 'amount'>('date');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const [bulkAccountId, setBulkAccountId] = useState('');
+  const [bulkPayeeRef, setBulkPayeeRef] = useState('');
+  const [bulkClassId, setBulkClassId] = useState('');
   /** The rule editor opened from a line: a new rule filled in from it, or the rule that covers it. */
   const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null);
   const [openingRuleFor, setOpeningRuleFor] = useState<string | null>(null);
@@ -292,6 +322,91 @@ export default function BankReviewPage() {
   // p1 fx: exchange rate for adding feed lines of a foreign-currency account (blank = list rate).
   const [fxRate, setFxRate] = useState('');
   const feedCurrency = bankAccounts.find((b) => b.id === selectedBankAccountId)?.currency ?? null;
+
+  // ------------------------------------------------------------------
+  // Derived: tab partitioning, search/filter/sort, Shift+Click range selection
+  // ------------------------------------------------------------------
+
+  const unreviewedRows = useMemo(() => transactions.filter((t) => !t.matched && !t.excluded), [transactions]);
+  const unreviewedIds = useMemo(() => new Set(unreviewedRows.map((t) => t.id)), [unreviewedRows]);
+  const highCount = useMemo(
+    () => unreviewedRows.filter((t) => !!sugg[t.id]?.accountId && (sugg[t.id]?.confidence ?? 0) >= highConfidence).length,
+    [unreviewedRows, sugg, highConfidence],
+  );
+  const matchedRows = useMemo(() => transactions.filter((t) => t.matched), [transactions]);
+  const excludedRows = useMemo(() => transactions.filter((t) => t.excluded && !t.matched), [transactions]);
+
+  const tabBaseRows = tab === 'unreviewed' ? unreviewedRows : tab === 'matched' ? matchedRows : excludedRows;
+
+  const visible = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    let list = tabBaseRows.filter((t) => {
+      const amt = parseFloat(t.amount) || 0;
+      if (dirFilter === 'in' && amt < 0) return false;
+      if (dirFilter === 'out' && amt >= 0) return false;
+      if (tab === 'unreviewed' && statusFilter !== 'all') {
+        const candidates = rowCandidates[t.id] ?? [];
+        const hasHighMatch = candidates.filter((c) => c.confidence === 'high').length === 1;
+        const hasSugg = Boolean(sugg[t.id]?.accountId || aiSugg[t.id]?.accountId);
+        const hasAcct = Boolean(rowAccountId[t.id]);
+        if (statusFilter === 'match_found' && !hasHighMatch) return false;
+        if (statusFilter === 'suggested' && (!hasSugg || hasHighMatch)) return false;
+        if (statusFilter === 'needs_account' && (hasAcct || hasHighMatch)) return false;
+      }
+      if (!q) return true;
+      return (
+        (t.payee ?? '').toLowerCase().includes(q) ||
+        (t.description ?? '').toLowerCase().includes(q) ||
+        (t.checkNumber ?? '').toLowerCase().includes(q) ||
+        (rowMemo[t.id] ?? '').toLowerCase().includes(q) ||
+        String(t.amount).includes(q) ||
+        formatDate(t.date).toLowerCase().includes(q)
+      );
+    });
+    const mult = sortDir === 'asc' ? 1 : -1;
+    list = [...list].sort((a, b) => {
+      if (sortBy === 'payee') {
+        const pa = (a.payee || a.description || '').toLowerCase();
+        const pb = (b.payee || b.description || '').toLowerCase();
+        return mult * (pa.localeCompare(pb) || String(a.date).localeCompare(String(b.date)));
+      }
+      if (sortBy === 'amount') {
+        return mult * ((Math.abs(parseFloat(a.amount) || 0) - Math.abs(parseFloat(b.amount) || 0)) || String(a.date).localeCompare(String(b.date)));
+      }
+      return mult * (String(a.date).localeCompare(String(b.date)) || a.id.localeCompare(b.id));
+    });
+    return list;
+  }, [tabBaseRows, searchText, dirFilter, statusFilter, tab, rowCandidates, sugg, aiSugg, rowAccountId, rowMemo, sortBy, sortDir]);
+
+  const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
+  const rangeSel = useRangeSelection(visibleIds);
+  const selected = rangeSel.selected;
+  const setSelected = rangeSel.setSelected;
+  const selectedCount = rangeSel.visibleSelectedCount;
+  const allSelected = rangeSel.allSelected;
+
+  // Clear selection when switching tabs so selected IDs never leak across tabs.
+  useEffect(() => {
+    rangeSel.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  // Close More actions dropdown on outside click / Escape.
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) setMoreMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
 
   // ------------------------------------------------------------------
   // Data fetching
@@ -1003,28 +1118,96 @@ export default function BankReviewPage() {
   }
 
   // ------------------------------------------------------------------
-  // Derived
+  // Bulk selection helpers (sort, bulk-assign fields, bulk exclude/restore/unmatch)
   // ------------------------------------------------------------------
 
-  const unreviewedRows = transactions.filter((t) => !t.matched && !t.excluded);
-  const unreviewedIds = new Set(unreviewedRows.map((t) => t.id));
-  const highCount = unreviewedRows.filter(
-    (t) => !!sugg[t.id]?.accountId && (sugg[t.id]?.confidence ?? 0) >= highConfidence,
-  ).length;
-  const selectedCount = [...selected].filter((id) => unreviewedIds.has(id)).length;
-  const allSelected = unreviewedRows.length > 0 && selectedCount === unreviewedRows.length;
-  const toggleRow = (id: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  const matchedRows = transactions.filter((t) => t.matched);
-  const excludedRows = transactions.filter((t) => t.excluded && !t.matched);
+  const toggleSort = (col: 'date' | 'payee' | 'amount') => {
+    if (sortBy === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortBy(col);
+      setSortDir(col === 'payee' ? 'asc' : 'desc');
+    }
+  };
 
-  const visible =
-    tab === 'unreviewed' ? unreviewedRows : tab === 'matched' ? matchedRows : excludedRows;
+  /** Apply chosen Account / Payee / Class to every selected To Review row in one click. */
+  function handleBulkApplyFields() {
+    const ids = visibleIds.filter((id) => selected.has(id));
+    if (ids.length === 0) return;
+    if (!bulkAccountId && !bulkPayeeRef && !bulkClassId) {
+      toast('Choose an account, payee, or class to apply first.', 'info');
+      return;
+    }
+    if (bulkAccountId) {
+      setRowAccountId((prev) => {
+        const next = { ...prev };
+        for (const id of ids) {
+          touchedAccount.current.add(id);
+          next[id] = bulkAccountId;
+        }
+        return next;
+      });
+      setRowMode((prev) => {
+        const next = { ...prev };
+        for (const id of ids) {
+          choseAdd.current.add(id);
+          next[id] = 'add';
+        }
+        return next;
+      });
+    }
+    if (bulkPayeeRef) {
+      setRowPayeeRef((prev) => {
+        const next = { ...prev };
+        for (const id of ids) next[id] = bulkPayeeRef === '__clear__' ? '' : bulkPayeeRef;
+        return next;
+      });
+    }
+    if (bulkClassId) {
+      setRowClassId((prev) => {
+        const next = { ...prev };
+        for (const id of ids) {
+          touchedClass.current.add(id);
+          next[id] = bulkClassId === '__clear__' ? '' : bulkClassId;
+        }
+        return next;
+      });
+    }
+    toast(`Updated ${ids.length} selected row(s). Click Accept selected to post them.`, 'success');
+  }
+
+  /** Bulk Exclude (To Review), Bulk Restore (Excluded), or Bulk Unmatch (Matched). */
+  async function handleBulkRowAction(kind: 'exclude' | 'restore' | 'unmatch') {
+    const ids = visibleIds.filter((id) => selected.has(id));
+    if (ids.length === 0) return;
+    setBulkRunning(true);
+    let ok = 0;
+    let fail = 0;
+    try {
+      for (const id of ids) {
+        try {
+          if (kind === 'exclude') {
+            await api.post('/api/bank-transactions/exclude', { bankTransactionId: id });
+          } else if (kind === 'restore') {
+            await api.post('/api/bank-transactions/exclude', { bankTransactionId: id, restore: true });
+          } else {
+            await api.post('/api/bank-transactions/unmatch', { bankTransactionId: id });
+          }
+          ok += 1;
+        } catch {
+          fail += 1;
+        }
+      }
+      const verb = kind === 'exclude' ? 'Excluded' : kind === 'restore' ? 'Restored' : 'Unmatched';
+      toast(
+        `${verb} ${ok} transaction(s)${fail ? ` (${fail} failed)` : ''}.`,
+        fail && !ok ? 'danger' : 'success',
+      );
+      rangeSel.clear();
+      if (selectedBankAccountId) await fetchTransactions(selectedBankAccountId);
+    } finally {
+      setBulkRunning(false);
+    }
+  }
 
   const tabs: { key: ReviewTab; label: string; count: number }[] = [
     { key: 'unreviewed', label: 'To Review', count: unreviewedRows.length },
@@ -1115,121 +1298,126 @@ export default function BankReviewPage() {
 
         {/* Mode panel */}
         {mode === 'add' ? (
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Type to find an account; a name not in the chart opens Add Account (Set Up). */}
-            <div className="min-w-[220px]">
-              <AccountSelect
-                aria-label={`Account for ${txn.payee || txn.description || 'transaction'}`}
-                placeholder="Select account…"
-                value={rowAccountId[txn.id] ?? ''}
-                onChange={(id) => {
-                  touchedAccount.current.add(txn.id);
-                  setRowAccountId((prev) => ({ ...prev, [txn.id]: id }));
-                }}
-                choices={accountChoices}
-                accounts={allAccounts}
-                // Money in is usually income; money out an expense.
-                newAccountType={Number(txn.amount) > 0 ? 'income' : 'expense'}
-                onAccountCreated={(a) => setAllAccounts((prev) => [...prev, a as unknown as Account])}
-              />
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Type to find an account; a name not in the chart opens Add Account (Set Up). */}
+              <div className="min-w-[220px]">
+                <AccountSelect
+                  aria-label={`Account for ${txn.payee || txn.description || 'transaction'}`}
+                  placeholder="Select account…"
+                  value={rowAccountId[txn.id] ?? ''}
+                  onChange={(id) => {
+                    touchedAccount.current.add(txn.id);
+                    setRowAccountId((prev) => ({ ...prev, [txn.id]: id }));
+                  }}
+                  choices={accountChoices}
+                  accounts={allAccounts}
+                  // Money in is usually income; money out an expense.
+                  newAccountType={Number(txn.amount) > 0 ? 'income' : 'expense'}
+                  onAccountCreated={(a) => setAllAccounts((prev) => [...prev, a as unknown as Account])}
+                />
+              </div>
+              <Button
+                size="sm"
+                loading={busy}
+                disabled={!rowAccountId[txn.id]}
+                onClick={() => handleAdd(txn)}
+              >
+                Add
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => openSplitModal(txn)}
+                title="Split this transaction across multiple accounts"
+              >
+                <Split className="h-3.5 w-3.5" /> Split
+              </Button>
+              <Button variant="secondary" size="sm" disabled={busy} onClick={() => handleExclude(txn)}>
+                Exclude
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                loading={openingRuleFor === txn.id}
+                title={
+                  sugg[txn.id]?.ruleId
+                    ? `Open the rule that fills in this line${sugg[txn.id]?.ruleName ? ` ("${sugg[txn.id]!.ruleName}")` : ''}`
+                    : 'Make a rule for lines like this one'
+                }
+                onClick={() => openRuleFor(txn)}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" /> {sugg[txn.id]?.ruleId ? 'Edit rule' : 'Create rule'}
+              </Button>
             </div>
-            {(vendorsList.length > 0 || otherNamesList.length > 0) && (
-              <Select
-                aria-label={`Vendor or Payee for ${txn.payee || txn.description || 'transaction'}`}
-                className="min-w-[150px] w-auto"
-                value={rowPayeeRef[txn.id] ?? ''}
-                onChange={(e) => setRowPayeeRef((prev) => ({ ...prev, [txn.id]: e.target.value }))}
-              >
-                <option value="">Payee (optional)…</option>
-                {vendorsList.length > 0 && (
-                  <optgroup label="Vendors">
-                    {vendorsList.map((v) => (
-                      <option key={v.id} value={`vendor:${v.id}`}>
-                        {v.displayName}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {otherNamesList.length > 0 && (
-                  <optgroup label="Other Names">
-                    {otherNamesList.map((o) => (
-                      <option key={o.id} value={`other:${o.id}`}>
-                        {o.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </Select>
-            )}
-            <Input
-              aria-label={`Memo for ${txn.payee || txn.description || 'transaction'}`}
-              className="w-36"
-              placeholder="Memo (optional)"
-              value={rowMemo[txn.id] ?? ''}
-              onChange={(e) => setRowMemo((prev) => ({ ...prev, [txn.id]: e.target.value }))}
-            />
-            {(Number(txn.amount) < 0 || Boolean(txn.checkNumber)) && (
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {(vendorsList.length > 0 || otherNamesList.length > 0) && (
+                <Select
+                  aria-label={`Vendor or Payee for ${txn.payee || txn.description || 'transaction'}`}
+                  className="min-w-[150px] w-auto"
+                  value={rowPayeeRef[txn.id] ?? ''}
+                  onChange={(e) => setRowPayeeRef((prev) => ({ ...prev, [txn.id]: e.target.value }))}
+                >
+                  <option value="">Payee (optional)…</option>
+                  {vendorsList.length > 0 && (
+                    <optgroup label="Vendors">
+                      {vendorsList.map((v) => (
+                        <option key={v.id} value={`vendor:${v.id}`}>
+                          {v.displayName}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {otherNamesList.length > 0 && (
+                    <optgroup label="Other Names">
+                      {otherNamesList.map((o) => (
+                        <option key={o.id} value={`other:${o.id}`}>
+                          {o.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </Select>
+              )}
               <Input
-                aria-label={`Check or Ref # for ${txn.payee || txn.description || 'transaction'}`}
-                className="w-24 font-mono text-xs"
-                placeholder="Chk / Ref #"
-                value={rowReference[txn.id] ?? txn.checkNumber ?? ''}
-                onChange={(e) => setRowReference((prev) => ({ ...prev, [txn.id]: e.target.value }))}
+                aria-label={`Memo for ${txn.payee || txn.description || 'transaction'}`}
+                className="w-36"
+                placeholder="Memo (optional)"
+                value={rowMemo[txn.id] ?? ''}
+                onChange={(e) => setRowMemo((prev) => ({ ...prev, [txn.id]: e.target.value }))}
               />
-            )}
-            {classList.length > 0 && (classOn || !!rowClassId[txn.id]) && (
-              <Select
-                aria-label="Class"
-                className="min-w-[120px] w-auto"
-                value={rowClassId[txn.id] ?? ''}
-                onChange={(e) => {
-                  touchedClass.current.add(txn.id);
-                  setRowClassId((prev) => ({ ...prev, [txn.id]: e.target.value }));
-                }}
-              >
-                <option value="">No class</option>
-                {classList.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </Select>
-            )}
-            <Button
-              size="sm"
-              loading={busy}
-              disabled={!rowAccountId[txn.id]}
-              onClick={() => handleAdd(txn)}
-            >
-              Add
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => openSplitModal(txn)}
-              title="Split this transaction across multiple accounts"
-            >
-              <Split className="h-3.5 w-3.5" /> Split
-            </Button>
-            {renderAiAssist(txn, busy)}
-            <Button variant="secondary" size="sm" disabled={busy} onClick={() => handleExclude(txn)}>
-              Exclude
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              loading={openingRuleFor === txn.id}
-              title={
-                sugg[txn.id]?.ruleId
-                  ? `Open the rule that fills in this line${sugg[txn.id]?.ruleName ? ` ("${sugg[txn.id]!.ruleName}")` : ''}`
-                  : 'Make a rule for lines like this one'
-              }
-              onClick={() => openRuleFor(txn)}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" /> {sugg[txn.id]?.ruleId ? 'Edit rule' : 'Create rule'}
-            </Button>
+              {(Number(txn.amount) < 0 || Boolean(txn.checkNumber)) && (
+                <Input
+                  aria-label={`Check or Ref # for ${txn.payee || txn.description || 'transaction'}`}
+                  className="w-24 font-mono text-xs"
+                  placeholder="Chk / Ref #"
+                  value={rowReference[txn.id] ?? txn.checkNumber ?? ''}
+                  onChange={(e) => setRowReference((prev) => ({ ...prev, [txn.id]: e.target.value }))}
+                />
+              )}
+              {classList.length > 0 && (classOn || !!rowClassId[txn.id]) && (
+                <Select
+                  aria-label="Class"
+                  className="min-w-[120px] w-auto"
+                  value={rowClassId[txn.id] ?? ''}
+                  onChange={(e) => {
+                    touchedClass.current.add(txn.id);
+                    setRowClassId((prev) => ({ ...prev, [txn.id]: e.target.value }));
+                  }}
+                >
+                  <option value="">No class</option>
+                  {classList.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              {renderAiAssist(txn, busy)}
+            </div>
           </div>
         ) : candidates.length === 0 ? (
           <div className="flex items-center gap-2 flex-wrap">
@@ -1388,12 +1576,26 @@ export default function BankReviewPage() {
         title="Bank Review"
         icon={CreditCard}
         action={
-          <Link
-            href="/bank-rules"
-            className="inline-flex items-center justify-center gap-2 rounded-lg font-semibold bg-white text-navy border border-slate-200 hover:bg-slate-50 px-3 py-1.5 text-sm"
-          >
-            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" /> Bank rules
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/banking"
+              className="inline-flex items-center justify-center gap-2 rounded-lg font-semibold bg-white text-navy border border-slate-200 hover:bg-slate-50 px-3 py-1.5 text-sm"
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" /> Import
+            </Link>
+            <Link
+              href={selectedBankAccountId ? `/reconcile?account=${encodeURIComponent(selectedBankAccountId)}` : '/reconcile'}
+              className="inline-flex items-center justify-center gap-2 rounded-lg font-semibold bg-white text-navy border border-slate-200 hover:bg-slate-50 px-3 py-1.5 text-sm"
+            >
+              <Scale className="h-4 w-4" aria-hidden="true" /> Reconcile
+            </Link>
+            <Link
+              href="/bank-rules"
+              className="inline-flex items-center justify-center gap-2 rounded-lg font-semibold bg-white text-navy border border-slate-200 hover:bg-slate-50 px-3 py-1.5 text-sm"
+            >
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" /> Bank rules
+            </Link>
+          </div>
         }
       />
 
@@ -1489,71 +1691,148 @@ export default function BankReviewPage() {
             >
               <CheckCircle className="h-4 w-4" /> Accept all high-confidence (≥{highConfidence}%) ({highCount})
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={bulkRunning || selectedCount === 0}
-              onClick={handleAcceptSelected}
-            >
-              Accept selected ({selectedCount})
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              loading={askingAll}
-              disabled={bulkRunning || !selectedBankAccountId}
-              onClick={handleAskAiAll}
-              title="Ask the AI you connected (Company > AI & Automation) about the least certain lines"
-            >
-              <Sparkles className="h-4 w-4" /> Ask AI about unsure lines
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={bulkRunning || !selectedBankAccountId}
-              onClick={() => handleBulk('applyRules')}
-            >
-              Apply Rules
-            </Button>
-            <Button
-              size="sm"
-              disabled={bulkRunning || !selectedBankAccountId}
-              onClick={() => handleBulk('categorizeSuggested')}
-            >
-              Auto-add Suggested
-            </Button>
-            {aiMeta.autoApplyEnabled && (
+            <div className="relative" ref={moreMenuRef}>
               <Button
-                size="sm"
                 variant="secondary"
+                size="sm"
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
                 disabled={bulkRunning || !selectedBankAccountId}
-                onClick={handleAutoApply}
-                title="Post every line the learned categorizer is at least this confident about"
+                onClick={() => setMoreMenuOpen((v) => !v)}
               >
-                <Sparkles className="h-4 w-4" /> Auto-apply confident (≥
-                {Math.round(aiMeta.threshold * 100)}%)
+                More <ChevronDown className="h-3.5 w-3.5" />
               </Button>
-            )}
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="More bulk review actions"
+                  className="absolute right-0 mt-1.5 w-60 rounded-xl bg-white shadow-xl border border-slate-200 py-1.5 z-30"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={askingAll || bulkRunning}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleAskAiAll();
+                    }}
+                    className="w-full flex items-center gap-2 px-3.5 py-2 text-left text-sm text-navy hover:bg-electric/5 hover:text-electric disabled:opacity-50"
+                  >
+                    <Sparkles className="h-4 w-4 shrink-0" /> Ask AI about unsure lines
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={bulkRunning}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleBulk('applyRules');
+                    }}
+                    className="w-full flex items-center gap-2 px-3.5 py-2 text-left text-sm text-navy hover:bg-electric/5 hover:text-electric disabled:opacity-50"
+                  >
+                    <SlidersHorizontal className="h-4 w-4 shrink-0" /> Apply Rules
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={bulkRunning}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleBulk('categorizeSuggested');
+                    }}
+                    className="w-full flex items-center gap-2 px-3.5 py-2 text-left text-sm text-navy hover:bg-electric/5 hover:text-electric disabled:opacity-50"
+                    title="Post every unreviewed row that already has a rule suggestion"
+                  >
+                    <CheckCircle className="h-4 w-4 shrink-0" /> Auto-add Suggested
+                  </button>
+                  {aiMeta.autoApplyEnabled && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={bulkRunning}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleAutoApply();
+                      }}
+                      className="w-full flex items-center gap-2 px-3.5 py-2 text-left text-sm text-navy hover:bg-electric/5 hover:text-electric disabled:opacity-50"
+                    >
+                      <Sparkles className="h-4 w-4 shrink-0" /> Auto-apply confident (≥{Math.round(aiMeta.threshold * 100)}%)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Filter tabs */}
+        {/* Filter tabs + search / direction / status filters */}
         {transactions.length > 0 && (
-          <div className="flex gap-2 mt-4">
-            {tabs.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setTab(t.key)}
-                className={`px-3 py-1.5 rounded-md text-sm font-semibold border ${
-                  tab === t.key
-                    ? 'bg-electric text-white border-electric'
-                    : 'bg-white text-navy/70 border-navy/20 hover:bg-navy/5'
-                }`}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3" data-filter-form="">
+            <div className="flex gap-2 flex-wrap">
+              {tabs.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setTab(t.key)}
+                  className={`px-3 py-1.5 rounded-md text-sm font-semibold border ${
+                    tab === t.key
+                      ? 'bg-electric text-white border-electric'
+                      : 'bg-white text-navy/70 border-navy/20 hover:bg-navy/5'
+                  }`}
+                >
+                  {t.label} ({t.count})
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px]">
+                <Search className="h-3.5 w-3.5 text-navy/35 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <Input
+                  type="search"
+                  aria-label="Search bank transactions"
+                  className="pl-8 py-1.5 text-xs"
+                  placeholder="Search payee, memo, amount…"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                />
+              </div>
+              <Select
+                aria-label="Filter by direction"
+                className="w-auto py-1.5 text-xs"
+                value={dirFilter}
+                onChange={(e) => setDirFilter(e.target.value as 'all' | 'out' | 'in')}
               >
-                {t.label} ({t.count})
-              </button>
-            ))}
+                <option value="all">In &amp; Out</option>
+                <option value="out">Money Out</option>
+                <option value="in">Money In</option>
+              </Select>
+              {tab === 'unreviewed' && (
+                <Select
+                  aria-label="Filter by review status"
+                  className="w-auto py-1.5 text-xs"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as 'all' | 'needs_account' | 'suggested' | 'match_found')}
+                >
+                  <option value="all">All statuses</option>
+                  <option value="needs_account">Needs account</option>
+                  <option value="suggested">Suggested</option>
+                  <option value="match_found">Match found</option>
+                </Select>
+              )}
+              {(searchText || dirFilter !== 'all' || statusFilter !== 'all') && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSearchText('');
+                    setDirFilter('all');
+                    setStatusFilter('all');
+                  }}
+                >
+                  Reset
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </Card>
@@ -1645,45 +1924,74 @@ export default function BankReviewPage() {
               <span className="text-xs text-navy/40">(home units per 1 {feedCurrency}; leave blank to use the Currencies list)</span>
             </div>
           )}
+          <div className="mb-2 flex items-center justify-between text-xs text-navy/45">
+            <span>
+              Showing {visible.length} of {tabBaseRows.length} · Shift+Click checkboxes to select a range
+            </span>
+          </div>
           <Table>
             <thead>
               <Tr>
-                {tab === 'unreviewed' && (
-                  <Th>
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 accent-electric"
-                      aria-label="Select all transactions to review"
-                      checked={allSelected}
-                      onChange={() => setSelected(allSelected ? new Set() : new Set(unreviewedRows.map((t) => t.id)))}
-                    />
-                  </Th>
-                )}
-                <Th>Date</Th>
-                <Th>Description / Payee</Th>
-                <Th numeric>Amount</Th>
+                <Th className="w-9">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-electric"
+                    aria-label="Select all visible transactions"
+                    checked={allSelected}
+                    onChange={rangeSel.toggleAll}
+                  />
+                </Th>
+                <Th>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('date')}
+                    className="inline-flex items-center gap-1 hover:text-electric uppercase tracking-wide"
+                  >
+                    Date
+                    {sortBy === 'date' ? (sortDir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
+                  </button>
+                </Th>
+                <Th>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('payee')}
+                    className="inline-flex items-center gap-1 hover:text-electric uppercase tracking-wide"
+                  >
+                    Description / Payee
+                    {sortBy === 'payee' ? (sortDir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
+                  </button>
+                </Th>
+                <Th numeric>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('amount')}
+                    className="inline-flex items-center gap-1 hover:text-electric uppercase tracking-wide ml-auto"
+                  >
+                    Amount
+                    {sortBy === 'amount' ? (sortDir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />) : <ArrowUpDown className="h-3 w-3 opacity-40" />}
+                  </button>
+                </Th>
                 <Th>{tab === 'unreviewed' ? 'Action — Add / Match / Exclude' : 'Action'}</Th>
                 <Th className="text-center">Status</Th>
               </Tr>
             </thead>
             <tbody>
-              {visible.map((txn) => {
+              {visible.map((txn, idx) => {
                 const amt = parseFloat(txn.amount);
                 const amtPositive = amt >= 0;
+                const isChecked = selected.has(txn.id);
 
                 return (
-                  <Tr key={txn.id} className={txn.matched ? 'opacity-70' : undefined}>
-                    {tab === 'unreviewed' && (
-                      <Td>
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 accent-electric"
-                          aria-label={`Select ${txn.payee || txn.description || 'transaction'} ${formatDate(txn.date)}`}
-                          checked={selected.has(txn.id)}
-                          onChange={() => toggleRow(txn.id)}
-                        />
-                      </Td>
-                    )}
+                  <Tr key={txn.id} className={`${txn.matched ? 'opacity-75' : ''} ${isChecked ? 'bg-electric/[0.05]' : ''}`}>
+                    <Td>
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-electric"
+                        aria-label={`Select ${txn.payee || txn.description || 'transaction'} ${formatDate(txn.date)}`}
+                        checked={isChecked}
+                        onChange={(e) => rangeSel.toggle(idx, txn.id, (e.nativeEvent as MouseEvent).shiftKey)}
+                      />
+                    </Td>
                     {/* Date */}
                     <Td className="whitespace-nowrap text-sm">{formatDate(txn.date)}</Td>
 
@@ -1726,6 +2034,142 @@ export default function BankReviewPage() {
               })}
             </tbody>
           </Table>
+
+          {/* Sticky Bulk Action Bar for selected rows */}
+          {selectedCount > 0 && (
+            <div
+              className="sticky bottom-3 z-30 mt-4 rounded-xl border border-electric/30 bg-white/95 p-3.5 shadow-xl backdrop-blur"
+              data-bank-bulk-bar=""
+            >
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-navy py-1.5">
+                  <CheckCircle className="h-4 w-4 text-electric shrink-0" aria-hidden="true" />
+                  <span>{selectedCount} selected</span>
+                  <button
+                    type="button"
+                    onClick={rangeSel.clear}
+                    className="text-xs font-normal text-navy/50 hover:text-navy underline"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                {tab === 'unreviewed' ? (
+                  <>
+                    <div className="min-w-[220px] flex-1 max-w-xs">
+                      <Label htmlFor="br-bulk-acct">Set account</Label>
+                      <AccountSelect
+                        id="br-bulk-acct"
+                        aria-label="Bulk set account"
+                        placeholder="Choose account for selected…"
+                        value={bulkAccountId}
+                        onChange={setBulkAccountId}
+                        choices={accountChoices}
+                        accounts={allAccounts}
+                        onAccountCreated={(a) => setAllAccounts((prev) => [...prev, a as unknown as Account])}
+                      />
+                    </div>
+                    {(vendorsList.length > 0 || otherNamesList.length > 0) && (
+                      <div className="min-w-[160px]">
+                        <Label htmlFor="br-bulk-payee">Set payee</Label>
+                        <Select
+                          id="br-bulk-payee"
+                          value={bulkPayeeRef}
+                          onChange={(e) => setBulkPayeeRef(e.target.value)}
+                        >
+                          <option value="">Keep payee</option>
+                          <option value="__clear__">Clear payee</option>
+                          {vendorsList.length > 0 && (
+                            <optgroup label="Vendors">
+                              {vendorsList.map((v) => (
+                                <option key={v.id} value={`vendor:${v.id}`}>
+                                  {v.displayName}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {otherNamesList.length > 0 && (
+                            <optgroup label="Other Names">
+                              {otherNamesList.map((o) => (
+                                <option key={o.id} value={`other:${o.id}`}>
+                                  {o.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </Select>
+                      </div>
+                    )}
+                    {classOn && classList.length > 0 && (
+                      <div className="min-w-[140px]">
+                        <Label htmlFor="br-bulk-class">Set class</Label>
+                        <Select
+                          id="br-bulk-class"
+                          value={bulkClassId}
+                          onChange={(e) => setBulkClassId(e.target.value)}
+                        >
+                          <option value="">Keep class</option>
+                          <option value="__clear__">No class</option>
+                          {classList.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!bulkAccountId && !bulkPayeeRef && !bulkClassId}
+                      onClick={handleBulkApplyFields}
+                    >
+                      Apply to {selectedCount}
+                    </Button>
+                    <div className="flex items-center gap-2 ml-auto">
+                      <Button
+                        size="sm"
+                        disabled={bulkRunning}
+                        onClick={handleAcceptSelected}
+                      >
+                        Accept selected ({selectedCount})
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={bulkRunning}
+                        onClick={() => void handleBulkRowAction('exclude')}
+                      >
+                        Exclude ({selectedCount})
+                      </Button>
+                    </div>
+                  </>
+                ) : tab === 'matched' ? (
+                  <div className="flex items-center gap-2 ml-auto">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={bulkRunning}
+                      onClick={() => void handleBulkRowAction('unmatch')}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Unmatch selected ({selectedCount})
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 ml-auto">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={bulkRunning}
+                      onClick={() => void handleBulkRowAction('restore')}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Restore selected ({selectedCount})
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           </>
         )}
       </Card>

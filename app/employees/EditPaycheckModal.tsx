@@ -161,6 +161,7 @@ export function EditPaycheckModal({
   /** The gross pay the percent deductions were last worked out on (changeEarnings). */
   const percentBase = useRef<Decimal | null>(null);
   const [saving, setSaving] = useState(false);
+  const [liabilityNotice, setLiabilityNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!paycheckId) return;
@@ -253,8 +254,8 @@ export function EditPaycheckModal({
       });
       toast('Paycheck updated.', 'success');
       onSaved();
+      if (saved?.liabilityNotice) setLiabilityNotice(saved.liabilityNotice);
       onClose();
-      if (saved?.liabilityNotice) window.alert(saved.liabilityNotice);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not update the paycheck.', 'danger');
     } finally {
@@ -283,22 +284,23 @@ export function EditPaycheckModal({
   );
 
   return (
-    <Modal
-      open={!!paycheckId}
-      onClose={onClose}
-      title={`Edit paycheck — ${employeeName}`}
-      size="lg"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={save} loading={saving} disabled={!loaded}>
-            Save changes
-          </Button>
-        </>
-      }
-    >
+    <>
+      <Modal
+        open={!!paycheckId}
+        onClose={onClose}
+        title={`Edit paycheck — ${employeeName}`}
+        size="lg"
+        footer={
+          <>
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button onClick={save} loading={saving} disabled={!loaded}>
+              Save changes
+            </Button>
+          </>
+        }
+      >
       {!loaded ? (
         <p className="text-sm text-navy/50">Loading…</p>
       ) : (
@@ -383,6 +385,22 @@ export function EditPaycheckModal({
           </p>
         </div>
       )}
-    </Modal>
+      </Modal>
+
+      <Modal
+        open={!!liabilityNotice}
+        onClose={() => setLiabilityNotice(null)}
+        title="Payroll Liabilities Notice"
+        confirmChanges={false}
+        showReturnLink={false}
+        footer={
+          <Button autoFocus onClick={() => setLiabilityNotice(null)}>
+            OK
+          </Button>
+        }
+      >
+        <p className="text-sm text-navy/70 whitespace-pre-line">{liabilityNotice}</p>
+      </Modal>
+    </>
   );
 }

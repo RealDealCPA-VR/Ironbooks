@@ -28,6 +28,7 @@ import {
   Label,
   Modal,
   PageHeader,
+  SearchInput,
   Select,
   Spinner,
   Table,
@@ -36,6 +37,7 @@ import {
   Tr,
   toast,
 } from '@/components/ui';
+import LoadFailed from '@/components/LoadFailed';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
@@ -80,7 +82,10 @@ export default function BankRulesPage() {
   const [classList, setClassList] = useState<ClassRow[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [ruleFilter, setRuleFilter] = useState<'all' | 'active' | 'off' | 'auto' | 'suggest'>('all');
 
   /** The rule open in the editor; `test` runs "Test on recent lines" as it opens. */
   const [editing, setEditing] = useState<{ draft: Draft; test: boolean } | null>(null);
@@ -96,6 +101,7 @@ export default function BankRulesPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [r, o] = await Promise.all([
         api.get<{ rules: Rule[] }>('/api/bank-rules'),
@@ -104,7 +110,9 @@ export default function BankRulesPage() {
       setRules(r.rules);
       setOffers(o.offers);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not load rules.', 'danger');
+      const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Could not load rules.';
+      setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -208,6 +216,29 @@ export default function BankRulesPage() {
     return parts.join(' · ');
   }
 
+  const isFiltered = Boolean(search.trim()) || ruleFilter !== 'all';
+  const ruleIndexById = useMemo(() => new Map(rules.map((r, i) => [r.id, i])), [rules]);
+  const filteredRules = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rules.filter((r) => {
+      if (ruleFilter === 'active' && !r.enabled) return false;
+      if (ruleFilter === 'off' && r.enabled) return false;
+      if (ruleFilter === 'auto' && r.mode !== 'auto') return false;
+      if (ruleFilter === 'suggest' && r.mode !== 'suggest') return false;
+      if (!q) return true;
+      const haystack = [
+        r.name,
+        conditionSummary(r),
+        actionSummary(r),
+        r.setPayee ?? '',
+        r.setMemo ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [rules, ruleFilter, search, acctName, className, bankName]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ------------------------------------------------------------------
   // Render
   // ------------------------------------------------------------------
@@ -279,10 +310,49 @@ export default function BankRulesPage() {
 
       <Card className="p-6">
         <h2 className="text-lg font-bold text-navy mb-4">Your rules ({rules.length})</h2>
+        {!loading && !loadError && rules.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+            <SearchInput
+              id="bank-rules-search"
+              aria-label="Search bank rules"
+              placeholder="Search rules by name, condition, account, or payee…"
+              value={search}
+              onChange={setSearch}
+            />
+            <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label="Filter rules by status or mode">
+              {(
+                [
+                  ['all', 'All'],
+                  ['active', 'Active'],
+                  ['off', 'Off'],
+                  ['auto', 'Auto-add'],
+                  ['suggest', 'Suggest'],
+                ] as const
+              ).map(([val, label]) => (
+                <Button
+                  key={val}
+                  type="button"
+                  size="sm"
+                  variant={ruleFilter === val ? 'primary' : 'secondary'}
+                  onClick={() => setRuleFilter(val)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            {isFiltered && (
+              <span className="text-xs text-navy/50">
+                Showing {filteredRules.length} of {rules.length}
+              </span>
+            )}
+          </div>
+        )}
         {loading ? (
           <div className="py-10 flex justify-center">
             <Spinner className="text-electric" />
           </div>
+        ) : loadError && rules.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={load} retrying={loading} />
         ) : rules.length === 0 ? (
           <EmptyState
             icon={SlidersHorizontal}
@@ -294,6 +364,20 @@ export default function BankRulesPage() {
               </Button>
             }
           />
+        ) : filteredRules.length === 0 ? (
+          <div className="py-10 text-center text-sm text-navy/50">
+            No bank rules match your filter.{' '}
+            <button
+              type="button"
+              className="font-medium text-electric hover:underline"
+              onClick={() => {
+                setSearch('');
+                setRuleFilter('all');
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
         ) : (
           <Table>
             <thead>
@@ -308,7 +392,9 @@ export default function BankRulesPage() {
               </Tr>
             </thead>
             <tbody>
-              {rules.map((r, i) => (
+              {filteredRules.map((r) => {
+                const i = ruleIndexById.get(r.id) ?? 0;
+                return (
                 <Tr key={r.id} className={r.enabled ? undefined : 'opacity-60'}>
                   <Td className="whitespace-nowrap">
                     <span className="text-sm font-semibold text-navy mr-2">{i + 1}</span>
@@ -316,7 +402,8 @@ export default function BankRulesPage() {
                       variant="ghost"
                       size="sm"
                       aria-label={`Move "${r.name}" up`}
-                      disabled={i === 0 || busy !== null}
+                      title={isFiltered ? 'Clear search/filter to reorder rules' : undefined}
+                      disabled={isFiltered || i === 0 || busy !== null}
                       onClick={() => move(i, -1)}
                     >
                       <ArrowUp className="h-4 w-4" />
@@ -325,7 +412,8 @@ export default function BankRulesPage() {
                       variant="ghost"
                       size="sm"
                       aria-label={`Move "${r.name}" down`}
-                      disabled={i === rules.length - 1 || busy !== null}
+                      title={isFiltered ? 'Clear search/filter to reorder rules' : undefined}
+                      disabled={isFiltered || i === rules.length - 1 || busy !== null}
                       onClick={() => move(i, 1)}
                     >
                       <ArrowDown className="h-4 w-4" />
@@ -376,7 +464,8 @@ export default function BankRulesPage() {
                     </Button>
                   </Td>
                 </Tr>
-              ))}
+                );
+              })}
             </tbody>
           </Table>
         )}

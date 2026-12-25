@@ -750,6 +750,8 @@ function InboxView() {
   const [describing, setDescribing] = useState<Attachment | null>(null);
   const [descText, setDescText] = useState('');
   const [savingDesc, setSavingDesc] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Attachment | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -777,13 +779,19 @@ function InboxView() {
     }
   }
 
-  async function remove(d: Attachment) {
-    if (!window.confirm(`Delete ${d.filename}? This cannot be undone.`)) return;
+  async function confirmDelete() {
+    const d = pendingDelete;
+    if (!d) return;
+    setDeleting(true);
     try {
       await api.del(`/api/attachments/${d.id}`);
+      toast(`"${d.filename}" deleted`, 'success');
+      setPendingDelete(null);
       await load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Delete failed', 'danger');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -877,7 +885,7 @@ function InboxView() {
                     <a href={`/api/attachments/${d.id}`} className="mr-2 inline-flex items-center text-electric" title="Download">
                       <Download className="h-4 w-4" />
                     </a>
-                    <button type="button" onClick={() => void remove(d)} className="inline-flex items-center text-red-500" title="Delete">
+                    <button type="button" onClick={() => setPendingDelete(d)} className="inline-flex items-center text-red-500" title="Delete">
                       <Trash2 className="h-4 w-4" />
                     </button>
                   </Td>
@@ -915,6 +923,17 @@ function InboxView() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={!!pendingDelete}
+        title="Delete document?"
+        message={pendingDelete ? `Delete "${pendingDelete.filename}"? This cannot be undone.` : undefined}
+        confirmLabel="Delete"
+        tone="danger"
+        loading={deleting}
+        onConfirm={confirmDelete}
+        onClose={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

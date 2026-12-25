@@ -86,8 +86,11 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   // Everyone else gets the Home workflow (only the tasks they can do) and their reminders.
   // prefsperms: the same activity GET /api/dashboard needs (Company & Financial reports).
   if (ctx.access && !canActivity(ctx.access, 'reports_financial.company', 'view')) {
-    const myPrefs = await getMyPreferences(ctx);
-    return <LimitedHome allowedHrefs={myPrefs.showHomeWorkflow ? allowedHrefs : null} />;
+    const [myPrefs, att] = await Promise.all([
+      getMyPreferences(ctx),
+      getAttention(ctx).catch(() => null),
+    ]);
+    return <LimitedHome allowedHrefs={myPrefs.showHomeWorkflow ? allowedHrefs : null} attentionCount={att?.total} />;
   }
   // Whether this is the Ironbooks window on the computer that holds the company file, by the test
   // the title bar badge is answered with (app/api/agent-requests/_guards.ts atHostWindow): in a
@@ -95,31 +98,34 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const { remote } = await getRequestOrigin();
   // Single aggregated read model (also served as GET /api/dashboard). KPI cards keep
   // the fiscal-YTD scoping from lib/ytd.ts (settings.fiscalYearEnd; defaults Jan 1).
-  const [d, accountRows, tb, myPrefs, ai] = await Promise.all([
+  const [d, accountRows, tb, myPrefs, ai, attentionCount] = await Promise.all([
     getDashboardInsights(ctx),
     listAccounts(ctx),
     trialBalance(ctx),
     getMyPreferences(ctx),
     // The AI card never blocks Home: a failure just leaves it out.
     aiActivity(ctx, new Date(), { atHost: !remote }).catch(() => null),
+    getAttention(ctx).then((r) => r.total).catch(() => 0),
   ]);
   // prefsperms: QB "View Balance" on Bank Accounts decides whether the balances show.
   const showBalances = !ctx.access || canActivity(ctx.access, 'banking.bank_accounts', 'view_balance');
   // QB "Account Balances" panel: bank + credit card balances straight from the ledger.
   const balances = buildAccountBalances(accountRows, tb.rows);
+  const canArReport = !ctx.access || canActivity(ctx.access, 'reports_sales.receivables', 'view');
+  const canApReport = !ctx.access || canActivity(ctx.access, 'reports_purchases.payables', 'view');
 
   const kpiCards = [
-    { icon: DollarSign, label: 'Revenue (YTD)', value: d.kpis.revenueYtd },
-    { icon: TrendingUp, label: 'Net Profit (YTD)', value: d.kpis.netProfitYtd },
-    { icon: Wallet, label: 'Cash on Hand', value: d.kpis.cash },
-    { icon: FileText, label: 'Accounts Receivable', value: d.kpis.accountsReceivable, help: 'ar' as const },
-    { icon: BookOpen, label: 'Accounts Payable', value: d.kpis.accountsPayable, help: 'ap' as const },
+    { icon: DollarSign, label: 'Revenue (YTD)', value: d.kpis.revenueYtd, href: '/reports/profit-loss' },
+    { icon: TrendingUp, label: 'Net Profit (YTD)', value: d.kpis.netProfitYtd, href: '/reports/profit-loss' },
+    { icon: Wallet, label: 'Cash on Hand', value: d.kpis.cash, href: '/reports/balance-sheet' },
+    { icon: FileText, label: 'Accounts Receivable', value: d.kpis.accountsReceivable, help: 'ar' as const, href: canArReport ? '/reports/ar-aging' : undefined },
+    { icon: BookOpen, label: 'Accounts Payable', value: d.kpis.accountsPayable, help: 'ap' as const, href: canApReport ? '/reports/ap-aging' : undefined },
   ];
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
-      <PageHeader title="Home" action={<QuickActions />} />
-      <HomeTabs active="overview" />
+      <PageHeader title="Home" action={<QuickActions access={ctx.access} />} />
+      <HomeTabs active="overview" attentionCount={attentionCount} />
 
       {/* QuickBooks-style workflow diagram: click any step to start that task
           (My Preferences > Desktop View can hide it). */}
@@ -155,15 +161,28 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           return (
             <div
               key={c.label}
-              className="rounded-2xl p-6 bg-white border border-slate-200/70 shadow-xl flex flex-col items-start hover:-translate-y-0.5 hover:shadow-lg transition duration-200"
+              className="relative rounded-2xl p-6 bg-white border border-slate-200/70 shadow-xl flex flex-col items-start hover:-translate-y-0.5 hover:shadow-lg transition duration-200 group"
             >
-              <Icon className="h-7 w-7 text-electric mb-2" />
-              <span className="text-2xl font-semibold text-navy tabular-nums">
-                {formatCurrency(c.value)}
-              </span>
+              <Icon className="h-7 w-7 text-electric mb-2" aria-hidden="true" />
+              {c.href ? (
+                <Link
+                  href={c.href}
+                  className="text-2xl font-semibold text-navy tabular-nums group-hover:text-electric transition-colors outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-electric/50"
+                >
+                  {formatCurrency(c.value)}
+                </Link>
+              ) : (
+                <span className="text-2xl font-semibold text-navy tabular-nums">
+                  {formatCurrency(c.value)}
+                </span>
+              )}
               <span className="mt-1 text-sm text-navy/50 font-medium inline-flex items-center gap-1">
                 {c.label}
-                {'help' in c && c.help && <Help term={c.help} />}
+                {'help' in c && c.help && (
+                  <span className="relative z-10">
+                    <Help term={c.help} />
+                  </span>
+                )}
               </span>
             </div>
           );
@@ -201,11 +220,11 @@ function AttentionHome({ data }: { data: Awaited<ReturnType<typeof getAttention>
   );
 }
 
-function LimitedHome({ allowedHrefs }: { allowedHrefs: string[] | null }) {
+function LimitedHome({ allowedHrefs, attentionCount }: { allowedHrefs: string[] | null; attentionCount?: number }) {
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
       <PageHeader title="Home" />
-      <HomeTabs active="overview" />
+      <HomeTabs active="overview" attentionCount={attentionCount} />
       <Card className="p-6 max-w-xl mb-6">
         <p className="text-navy/70 text-sm">
           Welcome! Click a task below, or use the menu on the left, to get to the parts of the
@@ -222,14 +241,15 @@ function LimitedHome({ allowedHrefs }: { allowedHrefs: string[] | null }) {
   );
 }
 
-function QuickActions() {
-  const actions = [
+function QuickActions({ access }: { access?: ServiceContext['access'] }) {
+  const allActions = [
     // ?new=1 opens each page's create form directly (same deep links as the command palette).
-    { href: '/invoices?new=1', label: 'New Invoice', icon: FilePlus2 },
-    { href: '/expenses?new=1', label: 'Write Check', icon: PenLine },
-    { href: '/payments?new=1', label: 'Receive Payment', icon: HandCoins },
-    { href: '/deposits?new=1', label: 'Make Deposit', icon: Banknote },
+    { href: '/invoices?new=1', label: 'New Invoice', icon: FilePlus2, activity: 'customers.invoices' as const, title: 'New Invoice (Ctrl+I)' },
+    { href: '/expenses?new=1', label: 'Write Check', icon: PenLine, activity: 'banking.write_checks' as const, title: 'Write Check (Ctrl+W)' },
+    { href: '/payments?new=1', label: 'Receive Payment', icon: HandCoins, activity: 'customers.payments' as const, title: 'Receive Payment' },
+    { href: '/deposits?new=1', label: 'Make Deposit', icon: Banknote, activity: 'banking.deposits' as const, title: 'Make Deposit' },
   ];
+  const actions = allActions.filter((a) => !access || canActivity(access, a.activity, 'create'));
   return (
     <div className="flex flex-wrap gap-2">
       {actions.map((a) => {
@@ -238,6 +258,7 @@ function QuickActions() {
           <Link
             key={a.href}
             href={a.href}
+            title={a.title}
             className="inline-flex items-center gap-2 rounded-lg bg-electric text-white text-sm font-semibold px-4 py-2 shadow hover:bg-electric/90 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50 focus-visible:ring-offset-1"
           >
             <Icon className="h-4 w-4" aria-hidden="true" />
@@ -314,7 +335,7 @@ const AGING_SEGMENTS = [
   { key: 'days1_30', label: '1–30', color: CHART.warning },
   { key: 'days31_60', label: '31–60', color: 'rgb(var(--red-400))' },
   { key: 'days61_90', label: '61–90', color: CHART.negative },
-  { key: 'days91plus', label: '91+', color: '#A11D1D' },
+  { key: 'days91plus', label: '91+', color: 'rgb(var(--red-700))' },
 ] as const;
 
 function ArAgingCard({ aging }: { aging: DashboardInsights['arAging'] }) {

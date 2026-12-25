@@ -1,11 +1,12 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import AttachmentPanel from '@/components/AttachmentPanel'; // J9 Doc Center
+import LoadFailed from '@/components/LoadFailed';
 import Link from 'next/link';
 import {
   UserSquare, Plus, Play, KeyRound, Pencil, Ban, RotateCcw, MinusCircle,
-  CalendarClock, ListChecks, Search,
+  CalendarClock, ListChecks, Search, FileText, NotebookPen,
 } from 'lucide-react';
 import {
   Button,
@@ -1316,6 +1317,8 @@ function EmployeesPageContent() {
   const [payrollItems, setPayrollItems] = useState<PayrollItem[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
   const [showInactive, setShowInactive] = useState(false);
 
   // Payroll item modal (add + edit share the form)
@@ -1357,6 +1360,8 @@ function EmployeesPageContent() {
   // Voiding state (paycheck pending confirmation + id being voided)
   const [pendingVoid, setPendingVoid] = useState<(Paycheck & { employeeName: string }) | null>(null);
   const [voidingId, setVoidingId] = useState<string | null>(null);
+  // In-app notice dialog (duplicate pay date warning / payroll liabilities notice)
+  const [notice, setNotice] = useState<{ title: string; body: string } | null>(null);
   // Edit paycheck (void + repost on the server)
   const [editPaycheck, setEditPaycheck] = useState<{ id: string; employeeName: string } | null>(null);
   const [wcCodes, setWcCodes] = useState<WcCode[]>([]);
@@ -1389,10 +1394,14 @@ function EmployeesPageContent() {
       setPaychecks(pcData);
       setPayrollItems(itemData);
       setAccounts(acctData);
+      setLoadError(null);
+      hasLoadedRef.current = true;
       // Workers' comp codes are optional — the page works without them.
       api.get<WcCode[]>('/api/payroll/workers-comp').then(setWcCodes).catch(() => setWcCodes([]));
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Failed to load data', 'danger');
+      const msg = err instanceof ApiError ? err.message : 'Failed to load data';
+      if (!hasLoadedRef.current) setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -1916,8 +1925,8 @@ function EmployeesPageContent() {
       setPayrollOpen(false);
       await fetchAll();
       // The employee already had a check for this pay date (lib/services/payroll.ts
-      // samePayDateWarning): said in a box, a toast is gone in four seconds.
-      if (posted?.warning) window.alert(posted.warning);
+      // samePayDateWarning): shown in a dialog so it isn't missed like a transient toast.
+      if (posted?.warning) setNotice({ title: 'Duplicate Pay Date Warning', body: posted.warning });
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Failed to run payroll', 'danger');
     } finally {
@@ -1938,8 +1947,8 @@ function EmployeesPageContent() {
       toast('Paycheck voided', 'success');
       setPendingVoid(null);
       await fetchAll();
-      // Its taxes may already have been paid: said in a box, a toast is gone in four seconds.
-      if (voided?.liabilityNotice) window.alert(voided.liabilityNotice);
+      // Its taxes may already have been paid: shown in a dialog so it isn't missed like a transient toast.
+      if (voided?.liabilityNotice) setNotice({ title: 'Payroll Liabilities Notice', body: voided.liabilityNotice });
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Failed to void paycheck', 'danger');
     } finally {
@@ -2073,10 +2082,15 @@ function EmployeesPageContent() {
   }, [employees, showInactive, empSearch, payTypeFilter]);
   const inactiveCount = employees.filter((e) => !e.isActive).length;
 
-  const paycheckWithName = paychecks.map((pc) => {
-    const emp = employees.find((e) => e.id === pc.employeeId);
-    return { ...pc, employeeName: emp ? employeeName(emp) : 'Unknown employee' };
-  });
+  const [paycheckEmployeeFilter, setPaycheckEmployeeFilter] = useState<string>('');
+  const paycheckWithName = useMemo(() => {
+    const mapped = paychecks.map((pc) => {
+      const emp = employees.find((e) => e.id === pc.employeeId);
+      return { ...pc, employeeName: emp ? employeeName(emp) : 'Unknown employee' };
+    });
+    if (!paycheckEmployeeFilter) return mapped;
+    return mapped.filter((pc) => pc.employeeId === paycheckEmployeeFilter);
+  }, [paychecks, employees, paycheckEmployeeFilter]);
 
   const editingEmployee = employees.find((e) => e.id === editId);
 
@@ -2109,6 +2123,10 @@ function EmployeesPageContent() {
         }
       />
 
+      {loadError ? (
+        <LoadFailed message={loadError} onRetry={() => void fetchAll()} retrying={loading} />
+      ) : (
+        <>
       {/* ---- Employees table ---- */}
       <Card className="mb-6">
         <div className="px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-3">
@@ -2211,46 +2229,56 @@ function EmployeesPageContent() {
                     )}
                   </Td>
                   <Td className="text-right whitespace-nowrap">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => openEditModal(emp)}
-                      title="Edit employee"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      Edit
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => openPayrollModal(emp.id)}
-                      disabled={!emp.isActive}
-                      title="Run paycheck for this employee"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      Paycheck
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      title="Set this employee's self-service portal password"
-                      onClick={() => openPortalModal(emp)}
-                    >
-                      <KeyRound className="h-3.5 w-3.5" />
-                      Portal
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => handleToggleActive(emp)}
-                      title={emp.isActive ? 'Deactivate employee' : 'Reactivate employee'}
-                    >
-                      {emp.isActive ? (
-                        <><Ban className="h-3.5 w-3.5" /> Deactivate</>
-                      ) : (
-                        <><RotateCcw className="h-3.5 w-3.5" /> Reactivate</>
-                      )}
-                    </Button>
+                    <div className="inline-flex items-center justify-end gap-0.5" onDoubleClick={(e) => e.stopPropagation()}>
+                      <Link
+                        href={quickReportHref('employee', emp.id)}
+                        className="inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-navy/50 hover:text-electric hover:bg-navy/[.06] transition-colors"
+                        title="Employee QuickReport (Ctrl+Q)"
+                        aria-label={`QuickReport for ${employeeName(emp)}`}
+                      >
+                        <FileText className="h-4 w-4" />
+                      </Link>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => openEditModal(emp)}
+                        title="Edit employee"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => openPayrollModal(emp.id)}
+                        disabled={!emp.isActive}
+                        title="Run paycheck for this employee"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Paycheck
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Set this employee's self-service portal password"
+                        onClick={() => openPortalModal(emp)}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        Portal
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleToggleActive(emp)}
+                        title={emp.isActive ? 'Deactivate employee' : 'Reactivate employee'}
+                      >
+                        {emp.isActive ? (
+                          <><Ban className="h-3.5 w-3.5" /> Deactivate</>
+                        ) : (
+                          <><RotateCcw className="h-3.5 w-3.5" /> Reactivate</>
+                        )}
+                      </Button>
+                    </div>
                   </Td>
                 </Tr>
               ))}
@@ -2261,15 +2289,45 @@ function EmployeesPageContent() {
 
       {/* ---- Recent paychecks table ---- */}
       <Card>
-        <div className="px-5 pt-4 pb-2">
+        <div className="px-5 pt-4 pb-2 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-navy/60 uppercase tracking-wide">Recent Paychecks</h2>
+          {paychecks.length > 0 && employees.length > 0 && (
+            <Select
+              aria-label="Filter paychecks by employee"
+              className="w-52 py-1.5 text-xs"
+              value={paycheckEmployeeFilter}
+              onChange={(e) => setPaycheckEmployeeFilter(e.target.value)}
+            >
+              <option value="">All employees</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {employeeName(emp)}{emp.isActive ? '' : ' (inactive)'}
+                </option>
+              ))}
+            </Select>
+          )}
         </div>
         {loading ? (
           <div className="p-8 flex justify-center text-electric">
             <Spinner className="h-6 w-6" />
           </div>
         ) : paycheckWithName.length === 0 ? (
-          <div className="p-8 text-center text-navy/40 text-sm">No paychecks yet.</div>
+          <div className="p-8 text-center text-navy/40 text-sm">
+            {paycheckEmployeeFilter ? (
+              <>
+                No paychecks for this employee.{' '}
+                <button
+                  type="button"
+                  className="font-semibold text-electric hover:underline"
+                  onClick={() => setPaycheckEmployeeFilter('')}
+                >
+                  Show all
+                </button>
+              </>
+            ) : (
+              'No paychecks yet.'
+            )}
+          </div>
         ) : (
           <Table>
             <thead>
@@ -2309,6 +2367,16 @@ function EmployeesPageContent() {
                     )}
                   </Td>
                   <Td className="text-right whitespace-nowrap">
+                    {pc.postedEntryId && (
+                      <Link
+                        href={`/journal?focus=${encodeURIComponent(pc.postedEntryId)}`}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium text-electric hover:bg-navy/[.06] active:bg-navy/10 transition align-middle"
+                        title="View posted journal entry (GL)"
+                      >
+                        <NotebookPen className="h-3.5 w-3.5" />
+                        Journal
+                      </Link>
+                    )}
                     {!pc.isVoid && (
                       <Button
                         variant="ghost"
@@ -2445,6 +2513,8 @@ function EmployeesPageContent() {
           </Table>
         )}
       </Card>
+        </>
+      )}
 
       {/* ---- Payroll Item Modal (add / edit) ---- */}
       <Modal
@@ -3159,6 +3229,22 @@ function EmployeesPageContent() {
         onConfirm={handleVoidPaycheck}
         onClose={() => setPendingVoid(null)}
       />
+
+      {/* ---- Payroll notice modal (duplicate pay date / liability notice) ---- */}
+      <Modal
+        open={!!notice}
+        onClose={() => setNotice(null)}
+        title={notice?.title ?? 'Notice'}
+        confirmChanges={false}
+        showReturnLink={false}
+        footer={
+          <Button autoFocus onClick={() => setNotice(null)}>
+            OK
+          </Button>
+        }
+      >
+        <p className="text-sm text-navy/70 whitespace-pre-line">{notice?.body}</p>
+      </Modal>
 
       {/* ---- Edit paycheck ---- */}
       <EditPaycheckModal

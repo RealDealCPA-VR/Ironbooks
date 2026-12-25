@@ -3,7 +3,7 @@
 // out to a spreadsheet and come back through Export and Import, which shows what every row will
 // do before anything is saved.
 import * as React from 'react';
-import { domTest, mount, typeText, equal, check, until, runDomTests, $, $$, button, click, focus, settle, stubFetch, fetchLog, reply, textOf, type FetchCall } from './kit';
+import { domTest, mount, press, typeText, equal, check, until, runDomTests, $, $$, button, click, focus, settle, stubFetch, fetchLog, reply, textOf, type FetchCall } from './kit';
 import { Toaster } from '@/components/ui';
 import BankRulesPage from '@/app/bank-rules/page';
 
@@ -128,7 +128,9 @@ domTest('New rule: a second condition with "doesn’t contain" is saved with the
   // A row left empty is not sent.
   await click(button('Add condition'), 'Add condition');
   await until(() => $('#rule-value-3'), 'the third condition row');
-  await choose($<HTMLSelectElement>('#rule-account'), 'a-office', 'the account');
+  await focus($('#rule-account'), 'the account');
+  await typeText('6300');
+  await press('Tab');
   await click(button('Save rule'), 'Save rule');
 
   const [body] = await until(() => (sent('POST', '/api/bank-rules').length ? sent('POST', '/api/bank-rules') : null), 'the save');

@@ -4,7 +4,7 @@
 import * as React from 'react';
 import PurchaseOrdersPage from '@/app/purchase-orders/page';
 import { Toaster } from '@/components/ui';
-import { $, button, check, click, domTest, equal, mount, runDomTests, settle, stubFetch, textOf, unmount, until, type FetchCall } from './kit';
+import { $, button, check, click, domTest, equal, focus, mount, press, runDomTests, settle, stubFetch, textOf, typeText, unmount, until, type FetchCall } from './kit';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const VENDOR = id(4);
@@ -106,11 +106,11 @@ domTest('Purchase order: a new order sends the Ship Via typed, and leaves out a 
   equal($<HTMLInputElement>('#po-ship-via')!.value, '', 'a new order starts with no Ship Via');
   equal($<HTMLInputElement>('#po-fob')!.value, '', 'a new order starts with no F.O.B.');
   await setField($('#po-ship-via'), 'Will call', 'Ship Via');
-  const vendor = $<HTMLSelectElement>('#po-vendor');
+  const vendor = $<HTMLInputElement>('#po-vendor');
   check(vendor, 'the vendor picker');
-  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(vendor, VENDOR);
-  vendor!.dispatchEvent(new Event('change', { bubbles: true }));
-  await settle();
+  await focus(vendor, 'the vendor picker');
+  await typeText('Supplier');
+  await press('Tab');
   const selects = Array.from(dialog()?.querySelectorAll('select') ?? []);
   const accountSelect = selects.find((s) => Array.from(s.options).some((o) => o.value === EXPENSE));
   check(accountSelect, 'the line account picker');

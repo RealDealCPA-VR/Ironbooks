@@ -31,12 +31,13 @@
  * Task status (not started / in progress / completed) and review snapshots are stored per company
  * (client_review_tasks / client_review_snapshots); every change is audited.
  */
-import { and, asc, desc, eq, gt, inArray, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import {
   accounts,
   bills,
   clientReviewSnapshots,
   clientReviewTasks,
+  companies,
   creditMemos,
   customers,
   invoices,
@@ -48,6 +49,7 @@ import {
   vendorCredits,
   vendors,
 } from '@/lib/db/schema';
+import { controlAccountIds } from './reclassify';
 import { Money, toAmountString } from '@/lib/money';
 import { type ServiceContext, ServiceError, inTransaction, notFound, validation, writeAudit } from '../_base';
 import { applyPayment } from '../payments';
@@ -78,6 +80,7 @@ export const REVIEW_TASKS = [
   { key: 'payroll_liabilities', group: 'Payroll', title: 'Find incorrectly paid payroll liabilities' },
   { key: 'employee_defaults', group: 'Payroll', title: 'Review employee defaults' },
   { key: 'closing_date', group: 'Closing', title: 'Set the closing date and review closed-period changes' },
+  { key: 'uncategorized_reclassify', group: 'Account balances', title: 'Review uncategorized and unclassified transactions' },
   { key: 'compare_balances', group: 'Account balances', title: 'Compare balances with the last review' },
   { key: 'prior_balances', group: 'Account balances', title: 'Troubleshoot prior account balances' },
 ] as const;
@@ -437,6 +440,86 @@ async function compareBalances(ctx: ServiceContext): Promise<{ issues: ReviewIss
   return { issues, prior };
 }
 
+/** Find posted lines sitting in Uncategorized / Ask My Accountant accounts, or missing Class when class tracking is enabled. */
+async function uncategorizedAndUnclassifiedIssues(ctx: ServiceContext): Promise<ReviewIssue[]> {
+  const out: ReviewIssue[] = [];
+  const control = await controlAccountIds(ctx);
+  const allAccts = await ctx.db
+    .select({ id: accounts.id, code: accounts.code, name: accounts.name, type: accounts.type })
+    .from(accounts)
+    .where(eq(accounts.companyId, ctx.companyId));
+  const uncatRe = /uncategorized|ask my accountant|suspense|misc(?:ellaneous)?/i;
+  const uncatAccts = allAccts.filter((a) => !control.has(a.id) && uncatRe.test(a.name));
+  if (uncatAccts.length > 0) {
+    const agg = await ctx.db
+      .select({
+        accountId: journalEntryLines.accountId,
+        n: sql<number>`COUNT(*)::int`,
+        debit: sql<string>`COALESCE(SUM(${journalEntryLines.debit}), 0)`,
+        credit: sql<string>`COALESCE(SUM(${journalEntryLines.credit}), 0)`,
+      })
+      .from(journalEntryLines)
+      .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
+      .where(
+        and(
+          eq(journalEntries.companyId, ctx.companyId),
+          eq(journalEntries.status, 'posted'),
+          inArray(journalEntryLines.accountId, uncatAccts.map((a) => a.id)),
+        ),
+      )
+      .groupBy(journalEntryLines.accountId);
+    const byId = new Map(uncatAccts.map((a) => [a.id, a]));
+    for (const r of agg) {
+      const a = byId.get(r.accountId);
+      if (!a || Number(r.n) === 0) continue;
+      const net = Money.sub(r.debit, r.credit).abs();
+      out.push({
+        id: `uncat:${a.id}`,
+        title: `${a.code ? `${a.code} · ` : ''}${a.name}: ${Number(r.n)} posted line(s) to reclassify`,
+        detail: `Transactions posted to "${a.name}" should be moved to their proper income or expense accounts before closing.`,
+        amount: toAmountString(net),
+        fix: { kind: 'link', href: `/accountant/reclassify?accountId=${encodeURIComponent(a.id)}`, label: 'Reclassify' },
+      });
+    }
+  }
+
+  const [company] = await ctx.db
+    .select({ settings: companies.settings })
+    .from(companies)
+    .where(eq(companies.id, ctx.companyId));
+  const classOn = Boolean((company?.settings as Record<string, unknown> | null)?.classTrackingEnabled);
+  if (classOn) {
+    const plNonControl = allAccts.filter((a) => !control.has(a.id) && (a.type === 'revenue' || a.type === 'expense')).map((a) => a.id);
+    if (plNonControl.length > 0) {
+      const [unclassified] = await ctx.db
+        .select({
+          n: sql<number>`COUNT(*)::int`,
+          amt: sql<string>`COALESCE(SUM(GREATEST(COALESCE(${journalEntryLines.debit}, 0), COALESCE(${journalEntryLines.credit}, 0))), 0)`,
+        })
+        .from(journalEntryLines)
+        .innerJoin(journalEntries, eq(journalEntryLines.journalEntryId, journalEntries.id))
+        .where(
+          and(
+            eq(journalEntries.companyId, ctx.companyId),
+            eq(journalEntries.status, 'posted'),
+            inArray(journalEntryLines.accountId, plNonControl),
+            isNull(journalEntryLines.classId),
+          ),
+        );
+      if (unclassified && Number(unclassified.n) > 0) {
+        out.push({
+          id: 'unclassified:pl',
+          title: `${Number(unclassified.n)} income / expense line(s) have no class`,
+          detail: 'Class tracking is turned on. Assign classes in bulk so Profit & Loss by Class is complete.',
+          amount: toAmountString(unclassified.amt),
+          fix: { kind: 'link', href: '/accountant/reclassify?accountId=__all__&classId=__none__', label: 'Assign classes' },
+        });
+      }
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -469,6 +552,7 @@ export async function clientDataReview(
     payroll_liabilities: seesPayroll ? await payrollLiabilityMispayments(ctx) : [],
     employee_defaults: seesPayroll ? await employeeDefaultIssues(ctx) : [],
     closing_date: await closingDateIssues(ctx, snap ? { asOf: snap.asOf, at: snap.createdAt } : null),
+    uncategorized_reclassify: await uncategorizedAndUnclassifiedIssues(ctx),
     compare_balances: cmp.issues,
     prior_balances: cmp.prior,
   };

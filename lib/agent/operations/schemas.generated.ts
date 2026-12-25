@@ -28,6 +28,7 @@ export const SCHEMA_LOADERS: Record<string, () => Promise<unknown>> = {
   '@/lib/validation/accountant#fixSalesTaxSchema': () => import('@/lib/validation/accountant').then((m) => m.fixSalesTaxSchema),
   '@/lib/validation/accountant#listChangesReviewSchema': () => import('@/lib/validation/accountant').then((m) => m.listChangesReviewSchema),
   '@/lib/validation/accountant#reclassifySchema': () => import('@/lib/validation/accountant').then((m) => m.reclassifySchema),
+  '@/lib/validation/accountant#reclassifyUndoSchema': () => import('@/lib/validation/accountant').then((m) => m.reclassifyUndoSchema),
   '@/lib/validation/accountant#salesTaxAdjustmentSchema': () => import('@/lib/validation/accountant').then((m) => m.salesTaxAdjustmentSchema),
   '@/lib/validation/accountant#writeOffSchema': () => import('@/lib/validation/accountant').then((m) => m.writeOffSchema),
   '@/lib/validation/accountant#wtbNoteSchema': () => import('@/lib/validation/accountant').then((m) => m.wtbNoteSchema),

@@ -263,7 +263,7 @@ describe('Linked transactions service', () => {
     expect(tree.kind).toBe('invoice');
     expect(tree.label).toBe('Invoice #1');
     expect(tree.amount).toBe('1000.00');
-    expect(tree.route).toBe('/invoices');
+    expect(tree.route).toBe(`/invoices?open=${invoiceId}`);
 
     const ks = kinds(tree);
     expect(ks).toContain('estimate');

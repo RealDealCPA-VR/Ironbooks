@@ -17,6 +17,7 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   Input,
   Label,
   PageHeader,
@@ -110,6 +111,7 @@ export default function PaySalesTaxPage() {
   const [memo, setMemo] = useState('');
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [pendingVoid, setPendingVoid] = useState<PaymentCheck | null>(null);
   const [voidingId, setVoidingId] = useState<string | null>(null);
   /** Bumped after checks are written or voided, so the next check number is looked up again. */
   const [numberTick, setNumberTick] = useState(0);
@@ -224,12 +226,14 @@ export default function PaySalesTaxPage() {
     }
   }
 
-  async function handleVoid(p: PaymentCheck) {
-    if (!window.confirm(`Void the ${formatCurrency(p.amount)} payment to ${p.payeeName}? The tax will show as owed again.`)) return;
+  async function handleVoid() {
+    const p = pendingVoid;
+    if (!p) return;
     setVoidingId(p.id);
     try {
       await api.post(`/api/sales-tax/payments/${p.id}`, { action: 'void' });
       toast('Sales tax payment voided.', 'success');
+      setPendingVoid(null);
       setNumberTick((n) => n + 1);
       await load(dueThrough);
     } catch (err) {
@@ -465,7 +469,7 @@ export default function PaySalesTaxPage() {
                                 <Printer className="h-4 w-4" /> Reprint
                               </Button>
                             )}
-                            <Button variant="ghost" size="sm" loading={voidingId === p.id} onClick={() => handleVoid(p)}>
+                            <Button variant="ghost" size="sm" loading={voidingId === p.id} onClick={() => setPendingVoid(p)}>
                               Void
                             </Button>
                           </div>
@@ -479,6 +483,21 @@ export default function PaySalesTaxPage() {
           </Card>
         </div>
       ) : null}
+
+      <ConfirmDialog
+        open={!!pendingVoid}
+        title="Void sales tax payment?"
+        message={
+          pendingVoid
+            ? `Void the ${formatCurrency(pendingVoid.amount)} payment to ${pendingVoid.payeeName}? The tax will show as owed again.`
+            : undefined
+        }
+        confirmLabel="Void"
+        tone="danger"
+        loading={voidingId !== null}
+        onConfirm={handleVoid}
+        onClose={() => setPendingVoid(null)}
+      />
     </main>
   );
 }

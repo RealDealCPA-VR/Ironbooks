@@ -19,7 +19,8 @@
  */
 import { isCreditCardAccount, isPaymentSourceAccount } from '@/lib/accountTypes';
 import { methodForPaymentAccount } from '@/lib/billPaymentMethod';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { HandCoins, Pencil, Trash2 } from 'lucide-react';
 import {
   Badge,
@@ -44,6 +45,15 @@ import {
 import { Help } from '@/components/Help';
 import { api } from '@/lib/client';
 import { useOpenParam } from '@/lib/useOpenParam';
+import { useFocusId } from '@/lib/useFocusParam';
+import { useReturnTarget } from '@/lib/useReturnTarget';
+import SaveAndReturnButton from '@/components/SaveAndReturnButton';
+import {
+  ReconciledAllocationBadge,
+  ReconciledLockBanner,
+  reconciledAllocationDelta,
+} from '@/components/ReconciledLockBanner';
+import { TransactionNav, useAdjacentTransactions } from '@/components/TransactionNav';
 import { localDateISO, todayISO } from '@/lib/dates';
 import { useErrorFixes, type FixContext } from '@/components/ErrorFixPanel';
 import { getPath, parseLinePath, type ErrorFix } from '@/lib/errorFixes';
@@ -189,6 +199,17 @@ const notAmount = (v: string | undefined) => !!v && v.trim() !== '' && !Number.i
 // ---------------------------------------------------------------------------
 
 export default function PayBillsPage() {
+  return (
+    <Suspense fallback={null}>
+      <PayBillsPageContent />
+    </Suspense>
+  );
+}
+
+function PayBillsPageContent() {
+  const router = useRouter();
+  const returnTarget = useReturnTarget();
+  const returnAfterSaveRef = useRef(false);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [vendorId, setVendorId] = useState('');
@@ -226,6 +247,8 @@ export default function PayBillsPage() {
   // Recent payments (edit / void)
   const [payments, setPayments] = useState<BillPayment[]>([]);
   const [editPay, setEditPay] = useState<PaymentDetail | null>(null);
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
+  const [editLoadCount, setEditLoadCount] = useState(0);
   const [editAmounts, setEditAmounts] = useState<Record<string, string>>({});
   const [editDate, setEditDate] = useState('');
   const [editRef, setEditRef] = useState('');
@@ -696,18 +719,23 @@ export default function PayBillsPage() {
 
   // ── edit / void a recent payment ─────────────────────────────────────────
 
-  // QuickZoom from a report line (/reports/open → ?open=<id>): open that bill payment.
+  // QuickZoom / deep-links (?open=<id> or ?focus=<id>): open that bill payment.
   useOpenParam((id) => void openEditPayment({ id } as BillPayment));
+  useFocusId(true, (id) => void openEditPayment({ id } as BillPayment));
+
+  const editNav = useAdjacentTransactions(payments, editPay?.id ?? null, (p) => p.date, (p) => p.reference ?? '');
 
   async function openEditPayment(p: BillPayment) {
+    setLoadingEditId(p.id);
     try {
       const detail = await api.get<PaymentDetail>(`/api/bill-payments/${p.id}`);
-      const info: Record<string, { billNumber: string | null; balanceDue: string }> = {};
-      for (const a of detail.applications) {
-        const b = await api.get<{ billNumber: string | null; balanceDue: string }>(`/api/bills/${a.billId}`);
-        info[a.billId] = { billNumber: b.billNumber, balanceDue: b.balanceDue };
-      }
-      setEditBills(info);
+      const billPairs = await Promise.all(
+        detail.applications.map(async (a) => {
+          const b = await api.get<{ billNumber: string | null; balanceDue: string }>(`/api/bills/${a.billId}`);
+          return [a.billId, { billNumber: b.billNumber, balanceDue: b.balanceDue }] as const;
+        }),
+      );
+      setEditBills(Object.fromEntries(billPairs));
       setEditAmounts(Object.fromEntries(detail.applications.map((a) => [a.billId, Number(a.amountApplied).toFixed(2)])));
       setEditDate(detail.date.slice(0, 10));
       setEditRef(detail.reference ?? '');
@@ -719,8 +747,11 @@ export default function PayBillsPage() {
       // so the page lists its bills and a save goes to the right vendor.
       if (detail.vendorId) setVendorId(detail.vendorId);
       setEditPay(detail);
+      setEditLoadCount((c) => c + 1);
     } catch (err) {
       toastError(err, 'Failed to load the payment.');
+    } finally {
+      setLoadingEditId(null);
     }
   }
 
@@ -782,6 +813,10 @@ export default function PayBillsPage() {
       toast('Payment updated.', 'success');
       setEditPay(null);
       await loadVendorData(String(body.vendorId || vendorId));
+      if (returnAfterSaveRef.current && returnTarget) {
+        returnAfterSaveRef.current = false;
+        router.push(returnTarget.href);
+      }
     } finally {
       setSavingEdit(false);
     }
@@ -1172,7 +1207,13 @@ export default function PayBillsPage() {
             </thead>
             <tbody>
               {payments.map((p) => (
-                <Tr key={p.id}>
+                <Tr
+                  key={p.id}
+                  data-source-ref={`bill_payment:${p.id}`}
+                  data-row-open=""
+                  className="cursor-pointer"
+                  onDoubleClick={() => void openEditPayment(p)}
+                >
                   <Td>{formatDate(p.date, 'MMM d, yyyy')}</Td>
                   <Td className="capitalize">{p.method.replace('_', ' ')}</Td>
                   <Td className="font-mono text-sm">
@@ -1183,7 +1224,7 @@ export default function PayBillsPage() {
                     {p.currency && <span className="ml-1 text-xs text-navy/50">{p.currency}</span>}
                   </Td>
                   <Td className="text-right">
-                    <Button variant="ghost" size="sm" onClick={() => openEditPayment(p)}>
+                    <Button variant="ghost" size="sm" loading={loadingEditId === p.id} onClick={() => openEditPayment(p)}>
                       <Pencil className="h-4 w-4" /> Edit
                     </Button>
                     <Button variant="ghost" size="sm" className="text-red-500 hover:text-red-700 hover:bg-red-50" onClick={() => setPendingVoid(p)}>
@@ -1197,6 +1238,17 @@ export default function PayBillsPage() {
         </Card>
       )}
 
+      {(() => {
+        const editBillTotal = Object.values(editAmounts).reduce((sum, v) => sum + num(v), 0);
+        const editJournalTotal = (editPay?.journalApplications ?? [])
+          .filter((j) => j.kind === 'bill_payment')
+          .reduce((sum, j) => sum + Number(j.amount), 0);
+        const editTotal = editBillTotal + editJournalTotal;
+        const editReconciledDelta = editPay?.reconciled?.isReconciled
+          ? reconciledAllocationDelta(editPay.reconciled.reconciledAmount, editTotal)
+          : null;
+        const editReconciledMismatch = Boolean(editReconciledDelta?.mismatch);
+        return (
       <Modal
         open={!!editPay}
         onClose={() => {
@@ -1205,6 +1257,7 @@ export default function PayBillsPage() {
           setEditPay(null);
         }}
         title={editReadOnly ? 'Bill Payment' : 'Edit Bill Payment'}
+        confirmChanges={!editReadOnly}
         footer={
           editReadOnly ? (
             <Button variant="secondary" onClick={() => setEditPay(null)}>
@@ -1215,15 +1268,49 @@ export default function PayBillsPage() {
               <Button variant="secondary" onClick={() => setEditPay(null)} disabled={savingEdit}>
                 Cancel
               </Button>
-              <Button onClick={saveEditPayment} loading={savingEdit}>
+              <Button
+                data-shortcut="save-close"
+                onClick={() => {
+                  returnAfterSaveRef.current = false;
+                  void saveEditPayment();
+                }}
+                loading={savingEdit}
+                disabled={editReconciledMismatch}
+                title={
+                  editReconciledMismatch && editPay?.reconciled
+                    ? `Total must match the reconciled amount (${formatCurrency(editPay.reconciled.reconciledAmount, editPay.currency ?? undefined)}).`
+                    : undefined
+                }
+              >
                 Save Changes
               </Button>
+              <SaveAndReturnButton
+                target={returnTarget}
+                onClick={() => {
+                  returnAfterSaveRef.current = true;
+                  void saveEditPayment();
+                }}
+                loading={savingEdit}
+                disabled={editReconciledMismatch}
+                title={
+                  editReconciledMismatch && editPay?.reconciled
+                    ? `Total must match the reconciled amount (${formatCurrency(editPay.reconciled.reconciledAmount, editPay.currency ?? undefined)}).`
+                    : undefined
+                }
+              />
             </>
           )
         }
       >
         {editPay && (
           <div className="space-y-4">
+            <TransactionNav
+              sourceRef={`bill_payment:${editPay.id}`}
+              onPrevious={editNav.prev ? () => void openEditPayment(editNav.prev!) : null}
+              onNext={editNav.next ? () => void openEditPayment(editNav.next!) : null}
+              onRevert={() => void openEditPayment(editPay)}
+              loadKey={`${editLoadCount}:${editPay.id}`}
+            />
             {editFixer.panel}
             {editReadOnly ? (
               <p role="note" className="text-xs text-navy/70 rounded-lg bg-sky-50 border border-sky-200 px-3 py-2">
@@ -1231,17 +1318,19 @@ export default function PayBillsPage() {
                 changed here. Void it and pay the bills again to change it.
               </p>
             ) : editPay.reconciled?.isReconciled ? (
-              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
-                <p className="font-semibold">
-                  Reconciled bill payment — statement date {formatDate(editPay.reconciled.statementDate)} (
-                  {editPay.reconciled.glAccountName}, {formatCurrency(editPay.reconciled.reconciledAmount)})
-                </p>
-                <p className="mt-0.5 text-amber-900/90">
-                  Date, payment account, and total amount are locked until you undo the reconciliation. You can still
-                  update the check number or re-apply the same total ({formatCurrency(editPay.reconciled.reconciledAmount)})
-                  across bills.
-                </p>
-              </div>
+              <ReconciledLockBanner
+                kindLabel="Reconciled bill payment"
+                info={editPay.reconciled}
+                currency={editPay.currency}
+                lockedFields="Date, payment account, and total amount"
+                allowedGuidance={
+                  <>
+                    You can still update the check number or re-apply the same total (
+                    <strong>{formatCurrency(editPay.reconciled.reconciledAmount, editPay.currency ?? undefined)}</strong>)
+                    across bills.
+                  </>
+                }
+              />
             ) : (
               <p className="text-xs text-navy/50 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
                 Changing only the check number keeps the original entry. Changing amounts, the account, the
@@ -1317,9 +1406,25 @@ export default function PayBillsPage() {
                 </div>
               ))}
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 text-sm">
+              <div>
+                {editPay.reconciled?.isReconciled && (
+                  <ReconciledAllocationBadge
+                    reconciledAmount={editPay.reconciled.reconciledAmount}
+                    currentTotal={editTotal}
+                    currency={editPay.currency}
+                  />
+                )}
+              </div>
+              <div className="font-semibold text-navy tabular-nums">
+                Total: {formatCurrency(editTotal.toFixed(2), editPay.currency ?? undefined)}
+              </div>
+            </div>
           </div>
         )}
       </Modal>
+        );
+      })()}
 
       <ConfirmDialog
         open={!!pendingVoid}

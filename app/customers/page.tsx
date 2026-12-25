@@ -2,7 +2,7 @@
 
 import { Fragment, Suspense, useEffect, useMemo, useState } from 'react';
 import { MAIL_LINK_PROPS } from '@/lib/mailLink';
-import { Users, Pencil, UserX, UserCheck, Plus, Download, ListPlus, PlusCircle, MinusCircle, Briefcase, Search } from 'lucide-react';
+import { Users, Pencil, UserX, UserCheck, Plus, Download, ListPlus, PlusCircle, MinusCircle, Briefcase } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -11,6 +11,7 @@ import {
   DateInput,
   EmptyState,
   Input,
+  SearchInput,
   Select,
   Label,
   Badge,
@@ -36,7 +37,8 @@ import { EntityNotes } from '@/components/lists/EntityNotes';
 import { Help } from '@/components/Help';
 import Link from 'next/link';
 import { ShipToEditor, shipToRowsFrom, shipToRowsPayload, type ShipToRow } from '@/components/sales/ShipToEditor';
-import CenterDetail, { CENTER_ROW_ATTR, useCenterLayout, useCenterSelection } from '@/components/lists/CenterDetail';
+import CenterDetail, { CENTER_ROW_ATTR, type CenterJob, useCenterLayout, useCenterSelection } from '@/components/lists/CenterDetail';
+import LoadFailed from '@/components/LoadFailed';
 import type { ShipToAddress } from '@/lib/shipTo';
 import { todayISO } from '@/lib/dates';
 
@@ -616,6 +618,7 @@ function CustomersPageContent() {
   const [jobName, setJobName] = useState('');
   const [jobSaving, setJobSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [includeInactive, setIncludeInactive] = useState(false);
 
   // Custom fields (definitions + per-modal values)
@@ -684,6 +687,7 @@ function CustomersPageContent() {
 
   async function fetchCustomers() {
     setLoading(true);
+    setLoadError(null);
     try {
       // Balances come from the A/R ledger (the stored customers.balance column is not kept up to date).
       const url = includeInactive
@@ -694,7 +698,9 @@ function CustomersPageContent() {
       // Jobs need Jobs access; without it the list simply shows customers.
       api.get<typeof custJobs>('/api/jobs').then(setCustJobs, () => setCustJobs([]));
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Failed to load customers', 'danger');
+      const msg = err instanceof ApiError ? err.message : 'Failed to load customers';
+      setLoadError(msg);
+      toast(msg, 'danger');
     } finally {
       setLoading(false);
     }
@@ -952,14 +958,41 @@ function CustomersPageContent() {
     });
   }, [customers, search, balanceView]);
 
-  // QB Customer Center: the list on the left, the chosen customer's transactions on the right.
+  const visibleJobsByCustomer = useMemo(() => {
+    const map = new Map<string, typeof custJobs>();
+    for (const j of custJobs) {
+      if (!j.customerId) continue;
+      if (!includeInactive && j.isActive === false) continue;
+      const arr = map.get(j.customerId) ?? [];
+      arr.push(j);
+      map.set(j.customerId, arr);
+    }
+    return map;
+  }, [custJobs, includeInactive]);
+
+  const allCenterIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const c of visibleCustomers) {
+      ids.push(c.id);
+      for (const j of visibleJobsByCustomer.get(c.id) ?? []) {
+        ids.push(`job:${j.id}`);
+      }
+    }
+    return ids;
+  }, [visibleCustomers, visibleJobsByCustomer]);
+
+  // QB Customer Center: the list on the left, the chosen customer's (or job's) transactions on the right.
   const [layout, setLayout] = useCenterLayout();
   const wide = layout === 'list';
-  const center = useCenterSelection(
-    visibleCustomers.map((c) => c.id),
-    !wide && !loading,
-  );
-  const selected = visibleCustomers.find((c) => c.id === center.selectedId) ?? null;
+  const center = useCenterSelection(allCenterIds, !wide && !loading);
+  const selectedJob: CenterJob | null = center.selectedId?.startsWith('job:')
+    ? (custJobs.find((j) => j.id === center.selectedId!.slice(4)) ?? null)
+    : null;
+  const selected = selectedJob
+    ? (visibleCustomers.find((c) => c.id === selectedJob.customerId) ??
+      customers.find((c) => c.id === selectedJob.customerId) ??
+      null)
+    : (visibleCustomers.find((c) => c.id === center.selectedId) ?? null);
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
@@ -1026,18 +1059,14 @@ function CustomersPageContent() {
       />
 
       {!loading && customers.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
-            <Search className="h-4 w-4 text-navy/30 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-            <Input
-              id="customers-search"
-              aria-label="Search customers"
-              className="pl-9 bg-white"
-              placeholder="Search customers by name, company, email, phone…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+        <div className="mb-4 flex flex-wrap items-center gap-3" data-filter-form="">
+          <SearchInput
+            id="customers-search"
+            aria-label="Search customers"
+            placeholder="Search customers by name, company, email, phone…"
+            value={search}
+            onChange={setSearch}
+          />
           <Select
             aria-label="Customer view filter"
             value={balanceView}
@@ -1061,6 +1090,8 @@ function CustomersPageContent() {
           <div className="flex items-center justify-center py-20 text-navy/40">
             <Spinner className="h-6 w-6" />
           </div>
+        ) : loadError && customers.length === 0 ? (
+          <LoadFailed message={loadError} onRetry={() => void fetchCustomers()} retrying={loading} />
         ) : customers.length === 0 ? (
           <EmptyState
             icon={Users}
@@ -1224,10 +1255,13 @@ function CustomersPageContent() {
                     </div>
                   </Td>
                 </Tr>
-                {custJobs
-                  .filter((j) => j.customerId === c.id && (includeInactive || j.isActive !== false))
-                  .map((j) => (
-                    <Tr key={j.id} data-list-label={`${c.displayName}:${j.name}`}>
+                {(visibleJobsByCustomer.get(c.id) ?? []).map((j) => (
+                    <Tr
+                      key={j.id}
+                      {...{ [CENTER_ROW_ATTR]: `job:${j.id}` }}
+                      data-list-label={`${c.displayName}:${j.name}`}
+                      className="cursor-pointer"
+                    >
                       <Td className="pl-8 text-navy/80">
                         <span className="mr-1.5 text-navy/40" aria-hidden="true">
                           {'◆'}
@@ -1239,7 +1273,11 @@ function CustomersPageContent() {
                       <Td />
                       {wide && <Td>{j.isActive === false ? <Badge tone="neutral">Inactive</Badge> : <Badge tone="info">Job</Badge>}</Td>}
                       <Td className="text-right">
-                        <Link href={`/invoices?new=1&job=${j.id}`} className="text-xs font-semibold text-electric hover:underline">
+                        <Link
+                          href={`/invoices?new=1&job=${j.id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="text-xs font-semibold text-electric hover:underline"
+                        >
                           Invoice
                         </Link>
                       </Td>
@@ -1255,6 +1293,7 @@ function CustomersPageContent() {
         <CenterDetail
           kind="customer"
           record={selected ? { ...selected, termsLabel: termsLabel(selected) } : null}
+          job={selectedJob}
           onEdit={(id) => {
             const c = customers.find((x) => x.id === id);
             if (c) openEditModal(c);
@@ -1274,34 +1313,41 @@ function CustomersPageContent() {
               Cancel
             </Button>
             <Button
+              type="submit"
+              form="add-job-form"
               loading={jobSaving}
               disabled={!jobName.trim()}
-              onClick={async () => {
-                if (!jobFor || !jobName.trim()) return;
-                setJobSaving(true);
-                try {
-                  await api.post('/api/jobs', { name: jobName.trim(), customerId: jobFor.id });
-                  toast(`Job "${jobFor.displayName}:${jobName.trim()}" added.`, 'success');
-                  setJobFor(null);
-                  setCustJobs(await api.get<typeof custJobs>('/api/jobs'));
-                } catch (err) {
-                  toast(err instanceof ApiError ? err.message : 'Could not add the job.', 'danger');
-                } finally {
-                  setJobSaving(false);
-                }
-              }}
             >
               OK
             </Button>
           </>
         }
       >
-        <Label htmlFor="job-name" required>Job name</Label>
-        <Input id="job-name" autoFocus value={jobName} onChange={(e) => setJobName(e.target.value)} placeholder="e.g. Kitchen Remodel" />
-        <p className="mt-2 text-xs text-navy/50">
-          Pick it on invoices as {jobFor ? `${jobFor.displayName}:` : 'Customer:'}
-          {jobName.trim() || 'Job'}. Budgets, dates and job types are on the Jobs list.
-        </p>
+        <form
+          id="add-job-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!jobFor || !jobName.trim()) return;
+            setJobSaving(true);
+            try {
+              await api.post('/api/jobs', { name: jobName.trim(), customerId: jobFor.id });
+              toast(`Job "${jobFor.displayName}:${jobName.trim()}" added.`, 'success');
+              setJobFor(null);
+              setCustJobs(await api.get<typeof custJobs>('/api/jobs'));
+            } catch (err) {
+              toast(err instanceof ApiError ? err.message : 'Could not add the job.', 'danger');
+            } finally {
+              setJobSaving(false);
+            }
+          }}
+        >
+          <Label htmlFor="job-name" required>Job name</Label>
+          <Input id="job-name" autoFocus value={jobName} onChange={(e) => setJobName(e.target.value)} placeholder="e.g. Kitchen Remodel" />
+          <p className="mt-2 text-xs text-navy/50">
+            Pick it on invoices as {jobFor ? `${jobFor.displayName}:` : 'Customer:'}
+            {jobName.trim() || 'Job'}. Budgets, dates and job types are on the Jobs list.
+          </p>
+        </form>
       </Modal>
 
       {/* ---- Add customer modal ---- */}

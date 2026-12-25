@@ -2,18 +2,20 @@
 
 /**
  * QB-style graphs (Reports → Company & Financial → graphs): Income & Expense, Net Worth, Sales,
- * Accounts Receivable, Accounts Payable and Budget vs. Actual. Plain SVG (no chart library),
- * one shared y-axis per chart, a legend for 2+ series, a hover tooltip on every bar / point,
- * QuickZoom on click, and a "Show as table" view for screen readers and printing.
- * Palette: validated reference categorical slots 1-3 (light + dark steps).
+ * Accounts Receivable, Accounts Payable and Budget vs. Actual. Settings stay in the URL so
+ * QuickZooming any bar or breakdown link and returning restores the exact graph and dates.
+ * Includes keyboard-accessible bar drilldown, `?back=` return links, and shared ReportToolbar export.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { PieChart } from 'lucide-react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { ChevronRight, PieChart } from 'lucide-react';
 import { Button, Card, Input, Label, PageHeader, Select, Spinner, toast, useListKeys } from '@/components/ui';
 import { api, ApiError } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
+import { withBackHref } from '@/lib/returnNav';
+import ReportToolbar, { type ExportTable } from '../_components/ReportToolbar';
+import { recordRecentReport, useReportWindowTitle } from '../_components/useReportViewState';
 
 interface GraphData {
   kind: string;
@@ -72,45 +74,60 @@ function BarChart({ data, onZoom }: { data: GraphData; onZoom: (i: number) => vo
           </g>
         ))}
         <line x1={pad.l} x2={W - pad.r} y1={y(0)} y2={y(0)} stroke="var(--viz-axis)" strokeWidth={1} />
-        {data.labels.map((label, i) => (
-          <g key={label}>
-            <text x={cx(i)} y={H - pad.b + 16} textAnchor="middle" fontSize={11} fill="var(--viz-muted)">
-              {n > 12 && i % 2 ? '' : label}
-            </text>
-            {barSeries.map((s, si) => {
-              const v = s.values[i] ?? 0;
-              const x = cx(i) - (barSeries.length * (barW + 2)) / 2 + si * (barW + 2) + 1;
-              const top = Math.min(y(v), y(0));
-              const h = Math.max(1, Math.abs(y(v) - y(0)));
-              return (
-                <rect
-                  key={s.name}
-                  x={x}
-                  y={top}
-                  width={barW}
-                  height={h}
-                  rx={Math.min(4, barW / 2)}
-                  fill={`var(--viz-s${si + 1})`}
-                  opacity={hover && (hover.i !== i || hover.s !== si) ? 0.55 : 1}
-                />
-              );
-            })}
-            {/* Hit target larger than the marks: the whole column. */}
-            <rect
-              x={pad.l + groupW * i}
-              y={pad.t}
-              width={groupW}
-              height={H - pad.t - pad.b}
-              fill="transparent"
-              style={{ cursor: data.hrefs?.[i] ? 'pointer' : 'default' }}
-              onMouseEnter={() => setHover({ i, s: -1 })}
-              onMouseLeave={() => setHover(null)}
-              onClick={() => onZoom(i)}
-            >
-              <title>{`${label}: ${data.series.map((s) => `${s.name} ${fmtFull(s.values[i] ?? 0)}`).join(', ')}`}</title>
-            </rect>
-          </g>
-        ))}
+        {data.labels.map((label, i) => {
+          const zoomable = Boolean(data.hrefs?.[i]);
+          const summary = `${label}: ${data.series.map((s) => `${s.name} ${fmtFull(s.values[i] ?? 0)}`).join(', ')}`;
+          return (
+            <g key={label}>
+              <text x={cx(i)} y={H - pad.b + 16} textAnchor="middle" fontSize={11} fill="var(--viz-muted)">
+                {n > 12 && i % 2 ? '' : label}
+              </text>
+              {barSeries.map((s, si) => {
+                const v = s.values[i] ?? 0;
+                const x = cx(i) - (barSeries.length * (barW + 2)) / 2 + si * (barW + 2) + 1;
+                const top = Math.min(y(v), y(0));
+                const h = Math.max(1, Math.abs(y(v) - y(0)));
+                return (
+                  <rect
+                    key={s.name}
+                    x={x}
+                    y={top}
+                    width={barW}
+                    height={h}
+                    rx={Math.min(4, barW / 2)}
+                    fill={`var(--viz-s${si + 1})`}
+                    opacity={hover && (hover.i !== i || hover.s !== si) ? 0.55 : 1}
+                  />
+                );
+              })}
+              {/* Keyboard & mouse accessible hit target covering the full column. */}
+              <rect
+                x={pad.l + groupW * i}
+                y={pad.t}
+                width={groupW}
+                height={H - pad.t - pad.b}
+                fill="transparent"
+                tabIndex={zoomable ? 0 : undefined}
+                role={zoomable ? 'button' : undefined}
+                aria-label={zoomable ? `${summary}. Press Enter to open report` : summary}
+                style={{ cursor: zoomable ? 'pointer' : 'default' }}
+                onMouseEnter={() => setHover({ i, s: -1 })}
+                onMouseLeave={() => setHover(null)}
+                onFocus={() => setHover({ i, s: -1 })}
+                onBlur={() => setHover(null)}
+                onClick={() => zoomable && onZoom(i)}
+                onKeyDown={(e) => {
+                  if (zoomable && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    onZoom(i);
+                  }
+                }}
+              >
+                <title>{summary}</title>
+              </rect>
+            </g>
+          );
+        })}
         {lineSeries && (
           <>
             <polyline
@@ -144,7 +161,7 @@ function BarChart({ data, onZoom }: { data: GraphData; onZoom: (i: number) => vo
   );
 }
 
-function Breakdown({ items }: { items: NonNullable<GraphData['breakdown']> }) {
+function Breakdown({ items, backHref }: { items: NonNullable<GraphData['breakdown']>; backHref: string }) {
   const max = Math.max(1, ...items.map((i) => Math.abs(i.value)));
   return (
     <ul className="space-y-2">
@@ -152,7 +169,7 @@ function Breakdown({ items }: { items: NonNullable<GraphData['breakdown']> }) {
         <li key={it.label} className="text-sm">
           <div className="flex justify-between text-navy">
             {it.href ? (
-              <Link href={it.href} className="hover:text-electric hover:underline">
+              <Link href={withBackHref(it.href, backHref)} className="hover:text-electric hover:underline">
                 {it.label}
               </Link>
             ) : (
@@ -170,18 +187,40 @@ function Breakdown({ items }: { items: NonNullable<GraphData['breakdown']> }) {
 }
 
 export default function GraphsPage() {
+  return (
+    <Suspense fallback={null}>
+      <GraphsView />
+    </Suspense>
+  );
+}
+
+function GraphsView() {
   const router = useRouter();
+  const pathname = usePathname() || '/reports/graphs';
+  const search = useSearchParams();
   const year = new Date().getFullYear();
-  const [kind, setKind] = useState('income-expense');
-  const [from, setFrom] = useState(`${year}-01-01`);
-  const [to, setTo] = useState(todayISO());
-  const [budgetId, setBudgetId] = useState('');
+
+  const [kind, setKind] = useState(() => {
+    const k = search?.get('kind');
+    return k && KINDS.some(([id]) => id === k) ? k : 'income-expense';
+  });
+  const [from, setFrom] = useState(() => search?.get('from') || `${year}-01-01`);
+  const [to, setTo] = useState(() => search?.get('to') || search?.get('asOf') || todayISO());
+  const [budgetId, setBudgetId] = useState(() => search?.get('budgetId') || '');
   const [budgets, setBudgets] = useState<{ id: string; name: string; fiscalYear: number }[]>([]);
   const [data, setData] = useState<GraphData | null>(null);
   const [loading, setLoading] = useState(false);
-  const [asTable, setAsTable] = useState(false);
-  // The data table takes the QuickBooks list keys: arrows move, Enter QuickZooms the period.
+  const [asTable, setAsTable] = useState(() => search?.get('view') === 'table');
   const tableKeys = useListKeys<HTMLDivElement>();
+
+  const kindLabel = KINDS.find(([k]) => k === kind)?.[1] ?? 'Graphs';
+  useReportWindowTitle(`Graphs — ${kindLabel}`);
+  useEffect(() => {
+    recordRecentReport({ key: 'graphs', title: 'Graphs', href: '/reports/graphs' });
+  }, []);
+
+  const searchKey = search?.toString() ?? '';
+  const currentHref = `${pathname}${searchKey ? `?${searchKey}` : ''}`;
 
   useEffect(() => {
     api
@@ -190,35 +229,72 @@ export default function GraphsPage() {
       .catch(() => setBudgets([]));
   }, []);
 
-  const load = useCallback(async () => {
-    if (kind === 'budget-vs-actual' && !budgetId) {
-      setData(null);
-      return;
-    }
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams({ kind });
-      if (kind === 'ar' || kind === 'ap') qs.set('asOf', to);
-      else if (kind === 'budget-vs-actual') qs.set('budgetId', budgetId);
-      else {
-        qs.set('from', from);
-        qs.set('to', to);
+  const syncUrl = useCallback(
+    (next: { kind: string; from: string; to: string; budgetId: string; asTable: boolean }) => {
+      const qs = new URLSearchParams({ kind: next.kind });
+      if (next.kind === 'ar' || next.kind === 'ap') qs.set('asOf', next.to);
+      else if (next.kind === 'budget-vs-actual') {
+        if (next.budgetId) qs.set('budgetId', next.budgetId);
+      } else {
+        if (next.from) qs.set('from', next.from);
+        if (next.to) qs.set('to', next.to);
       }
-      setData(await api.get<GraphData>(`/api/reports/graphs?${qs.toString()}`));
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not draw the graph.', 'danger');
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [kind, from, to, budgetId]);
+      if (next.asTable) qs.set('view', 'table');
+      router.replace(`${pathname}?${qs.toString()}`, { scroll: false });
+    },
+    [pathname, router],
+  );
+
+  const load = useCallback(
+    async (opts?: { kind?: string; from?: string; to?: string; budgetId?: string; asTable?: boolean; pushUrl?: boolean }) => {
+      const k = opts?.kind ?? kind;
+      const f = opts?.from ?? from;
+      const t = opts?.to ?? to;
+      const b = opts?.budgetId ?? budgetId;
+      const tbl = opts?.asTable ?? asTable;
+      if (opts?.pushUrl !== false) syncUrl({ kind: k, from: f, to: t, budgetId: b, asTable: tbl });
+      if (k === 'budget-vs-actual' && !b) {
+        setData(null);
+        return;
+      }
+      setLoading(true);
+      try {
+        const qs = new URLSearchParams({ kind: k });
+        if (k === 'ar' || k === 'ap') qs.set('asOf', t);
+        else if (k === 'budget-vs-actual') qs.set('budgetId', b);
+        else {
+          qs.set('from', f);
+          qs.set('to', t);
+        }
+        setData(await api.get<GraphData>(`/api/reports/graphs?${qs.toString()}`));
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : 'Could not draw the graph.', 'danger');
+        setData(null);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [kind, from, to, budgetId, asTable, syncUrl],
+  );
 
   useEffect(() => {
-    load();
+    void load({ pushUrl: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, budgetId]);
 
   const totals = useMemo(() => data?.series.map((s) => s.values.reduce((a, b) => a + b, 0)) ?? [], [data]);
+
+  const exportTable: ExportTable | null = useMemo(() => {
+    if (!data) return null;
+    return {
+      filename: `graph-${data.kind}`,
+      title: data.title,
+      subtitle: data.subtitle,
+      columns: [{ header: 'Period' }, ...data.series.map((s) => ({ header: s.name, numeric: true }))],
+      rows: data.labels.map((l, i) => [l, ...data.series.map((s) => (s.values[i] ?? 0).toFixed(2))]),
+      totals: [['Total', ...totals.map((v) => v.toFixed(2))]],
+    };
+  }, [data, totals]);
 
   return (
     <main className="viz-root min-h-screen bg-offwhite p-8 font-sans">
@@ -227,18 +303,35 @@ export default function GraphsPage() {
         @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .viz-root { --viz-surface:#1a1a19; --viz-grid:#3a3a38; --viz-axis:#6b6b68; --viz-muted:#c3c2b7; --viz-s1:#3987e5; --viz-s2:#d95926; --viz-s3:#199e70; } }
         :root[data-theme="dark"] .viz-root { --viz-surface:#1a1a19; --viz-grid:#3a3a38; --viz-axis:#6b6b68; --viz-muted:#c3c2b7; --viz-s1:#3987e5; --viz-s2:#d95926; --viz-s3:#199e70; }
       `}</style>
+      <nav aria-label="Report breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-navy/55 print-hidden">
+        <Link href="/reports" className="font-medium text-electric hover:underline">
+          Reports
+        </Link>
+        <ChevronRight className="h-3.5 w-3.5 text-navy/35" aria-hidden="true" />
+        <span>Report tools</span>
+      </nav>
       <PageHeader title="Graphs" icon={PieChart} />
+      <ReportToolbar table={exportTable} disabled={loading} />
       <Card className="p-4 mb-4 print-hidden">
         <form
+          data-filter-form=""
           className="flex items-end gap-3 flex-wrap"
           onSubmit={(e) => {
             e.preventDefault();
-            load();
+            void load();
           }}
         >
           <div>
             <Label htmlFor="g-kind">Graph</Label>
-            <Select id="g-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+            <Select
+              id="g-kind"
+              value={kind}
+              onChange={(e) => {
+                const nextKind = e.target.value;
+                setKind(nextKind);
+                syncUrl({ kind: nextKind, from, to, budgetId, asTable });
+              }}
+            >
               {KINDS.map(([k, l]) => (
                 <option key={k} value={k}>
                   {l}
@@ -249,7 +342,15 @@ export default function GraphsPage() {
           {kind === 'budget-vs-actual' ? (
             <div>
               <Label htmlFor="g-budget">Budget</Label>
-              <Select id="g-budget" value={budgetId} onChange={(e) => setBudgetId(e.target.value)}>
+              <Select
+                id="g-budget"
+                value={budgetId}
+                onChange={(e) => {
+                  const nextB = e.target.value;
+                  setBudgetId(nextB);
+                  syncUrl({ kind, from, to, budgetId: nextB, asTable });
+                }}
+              >
                 <option value="">Choose…</option>
                 {budgets.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -278,7 +379,17 @@ export default function GraphsPage() {
           <Button type="submit" size="sm">
             Draw graph
           </Button>
-          <Button type="button" variant="secondary" size="sm" onClick={() => setAsTable((v) => !v)} aria-pressed={asTable}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              const nextTbl = !asTable;
+              setAsTable(nextTbl);
+              syncUrl({ kind, from, to, budgetId, asTable: nextTbl });
+            }}
+            aria-pressed={asTable}
+          >
             {asTable ? 'Show as graph' : 'Show as table'}
           </Button>
         </form>
@@ -307,42 +418,50 @@ export default function GraphsPage() {
             )}
             {asTable ? (
               <div {...tableKeys} aria-label="Graph data">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-navy/20">
-                    <th className="text-left py-1 px-2">Period</th>
-                    {data.series.map((s) => (
-                      <th key={s.name} className="text-right py-1 px-2">
-                        {s.name}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.labels.map((l, i) => (
-                    <tr key={l} className="border-b border-slate-100">
-                      <td className="py-1 px-2">{data.hrefs?.[i] ? <Link href={data.hrefs[i]} className="text-electric hover:underline">{l}</Link> : l}</td>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-navy/20">
+                      <th className="text-left py-1 px-2">Period</th>
                       {data.series.map((s) => (
-                        <td key={s.name} className="text-right tabular-nums py-1 px-2">
-                          {fmtFull(s.values[i] ?? 0)}
-                        </td>
+                        <th key={s.name} className="text-right py-1 px-2">
+                          {s.name}
+                        </th>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {data.labels.map((l, i) => (
+                      <tr key={l} className="border-b border-slate-100">
+                        <td className="py-1 px-2">
+                          {data.hrefs?.[i] ? (
+                            <Link href={withBackHref(data.hrefs[i], currentHref)} className="text-electric hover:underline">
+                              {l}
+                            </Link>
+                          ) : (
+                            l
+                          )}
+                        </td>
+                        {data.series.map((s) => (
+                          <td key={s.name} className="text-right tabular-nums py-1 px-2">
+                            {fmtFull(s.values[i] ?? 0)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             ) : (
-              <BarChart data={data} onZoom={(i) => data.hrefs?.[i] && router.push(data.hrefs[i])} />
+              <BarChart data={data} onZoom={(i) => data.hrefs?.[i] && router.push(withBackHref(data.hrefs[i], currentHref))} />
             )}
-            <p className="text-xs text-navy/40 mt-2 print-hidden">Click a bar to see the report behind it.</p>
+            <p className="text-xs text-navy/40 mt-2 print-hidden">Click (or focus and press Enter on) a bar to see the report behind it.</p>
           </Card>
           {data.breakdown && data.breakdown.length > 0 && (
             <Card className="p-5">
               <h2 className="font-bold text-navy mb-3">
                 {data.kind === 'income-expense' ? 'Expenses by account' : data.kind === 'sales' ? 'Sales by customer' : data.kind === 'ar' ? 'Owed by customer' : 'Owed to vendor'}
               </h2>
-              <Breakdown items={data.breakdown} />
+              <Breakdown items={data.breakdown} backHref={currentHref} />
             </Card>
           )}
         </div>

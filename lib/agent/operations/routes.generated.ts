@@ -165,6 +165,20 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       POST: { bodySchema: '@/lib/validation/accountant#reclassifySchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/accountant/reclassify/history': {
+    file: 'app/api/accountant/reclassify/history/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/accountant/reclassify/undo': {
+    file: 'app/api/accountant/reclassify/undo/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/accountant#reclassifyUndoSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/accountant/sales-tax/adjustments': {
     file: 'app/api/accountant/sales-tax/adjustments/route.ts',
     params: [],
