@@ -68,6 +68,9 @@ import {
 // salesar (B7): Payment Method list names and QB's "View payment method type" on Payments to Deposit.
 import { depositMethodLabel, depositMethodViews, matchesDepositMethodView } from '@/lib/salesFormListsClient';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import EntryDetailModal from '@/components/EntryDetailModal';
+import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
 
 /** Nothing entered on an additional line (Enter on the last line adds one): not validated or saved. */
 function isBlankExtraLine(l: ExtraLine): boolean {
@@ -170,6 +173,7 @@ function MakeDepositModal({
   // into it (it is SUBTRACTED from the deposit) and the deposit showed as a negative amount.
   const [showCashBack, setShowCashBack] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
   // Fix errors where they happen: server fix suggestions + inline field messages.
   const fixer = useErrorFixes<DepositBody>();
   const [showErrors, setShowErrors] = useState(false);
@@ -279,6 +283,36 @@ function MakeDepositModal({
       ? Money.round2(Money.sub(editing.reconciled.reconciledAmount, netTotal.toFixed(2)))
       : null;
   const reconciledAmountMismatch = Boolean(reconciledRemaining && !reconciledRemaining.isZero());
+
+  // Real-time non-blocking pre-save guardrails (duplicates, dates, signs, expense account on deposit).
+  const positiveExtraAccountIds = useMemo(
+    () => extraLines.filter((l) => l.accountId && (Number(l.amount) || 0) > 0).map((l) => l.accountId),
+    [extraLines],
+  );
+  const selectedPayments = useMemo(
+    () => undepositedItems.filter((p) => selectedIds.has(p.id)),
+    [undepositedItems, selectedIds],
+  );
+  const guardrailCustomerId =
+    (selectedPayments.length === 1 ? selectedPayments[0].customerId : null) ??
+    extraLines.find((l) => l.entityType === 'customer' && l.entityId)?.entityId ??
+    null;
+  const guardrailPayeeName =
+    memo.trim() || (selectedPayments.length === 1 ? selectedPayments[0].customerName : null) || null;
+  const guardrails = useEntryGuardrails({
+    kind: 'deposit',
+    date,
+    amount: netTotal.toFixed(2),
+    customerId: guardrailCustomerId,
+    payeeName: guardrailPayeeName,
+    accountIds: positiveExtraAccountIds,
+    excludeDocId: editing?.id ?? null,
+    enabled: open && !isReconciled,
+  });
+  useEffect(() => {
+    if (open) guardrails.resetDismissed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing?.id]);
 
   /** Inline field messages (lib/fieldValidation.ts). */
   function validateForm(): FieldErrors {
@@ -828,6 +862,12 @@ function MakeDepositModal({
         )}
         <FieldError formId="dep" name="total" errors={fieldErrors} />
 
+        <EntryGuardrailsBanner
+          warnings={guardrails.warnings}
+          onDismiss={guardrails.dismiss}
+          onInspectEntry={(id) => setInspectEntryId(id)}
+        />
+
         {/* Live total */}
         {(selectedIds.size > 0 || extraTotal !== 0 || cashBackNum > 0) && (
           <div className="rounded-lg bg-navy/5 px-4 py-3 space-y-1">
@@ -870,6 +910,7 @@ function MakeDepositModal({
         )}
       </div>
       <AttachmentPanel className="mt-4" entityType="deposit" entityId={editing?.id} />
+      <EntryDetailModal entryId={inspectEntryId} back="/deposits" onClose={() => setInspectEntryId(null)} />
       {discard.dialog}
     </Modal>
   );
@@ -961,8 +1002,18 @@ function DepositsPageContent() {
     setShowModal(true);
   }
 
-  // Quick Actions navigate here with ?new=1 — open the Make Deposit modal.
-  useNewParam(openModal);
+  // Quick Actions & Missing-Recurring Radar navigate here with ?new=1 (with optional accountId/amount).
+  useNewParam((sp) => {
+    const qAccountId = sp.get('accountId');
+    const qAmount = sp.get('amount');
+    if (qAccountId || qAmount) {
+      setPrefill({
+        lines: [{ ...emptyExtraLine(), accountId: qAccountId ?? '', amount: qAmount ?? '' }],
+      });
+      setFormKey((k) => k + 1);
+    }
+    openModal();
+  });
   // A register's Splits button (or the command bar): a NEW deposit filled in, one line per split.
   const [prefill, setPrefill] = useState<DepositPrefill | null>(null);
   usePrefill(

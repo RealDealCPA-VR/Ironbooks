@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { CheckSquare, ChevronUp, ExternalLink, Plus } from 'lucide-react';
+import { CheckSquare, ChevronUp, ExternalLink, FileText, Plus, Upload } from 'lucide-react';
 import { sourceFormHref } from '@/lib/reports/drilldown';
 import {
   AmountInput,
@@ -25,8 +25,10 @@ import {
   toast, toastError,
 } from '@/components/ui';
 import { AccountSelect } from '@/components/AccountSelect';
+import { type AttachmentInfo, uploadFiles } from '@/components/AttachmentPanel';
 import { Help } from '@/components/Help';
 import LoadFailed from '@/components/LoadFailed';
+import SplitDocumentViewer, { detectDocumentKind } from '@/components/SplitDocumentViewer';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency, Money } from '@/lib/money';
 import { canFinishReconciliation, reconcilesAsLiability, statementLineAmount } from '@/lib/reconcileRules';
@@ -527,6 +529,109 @@ function ReconcileSession({
   const [payRate, setPayRate] = useState('');
   const [paying, setPaying] = useState(false);
 
+  // Side-by-side bank statement PDF/image viewer (loaded lazily when toggled open)
+  const [showStatement, setShowStatement] = useState(false);
+  const [statementLocalFile, setStatementLocalFile] = useState<File | null>(null);
+  const [statementLocalUrl, setStatementLocalUrl] = useState<string | null>(null);
+  const [statementAttachments, setStatementAttachments] = useState<AttachmentInfo[]>([]);
+  const [statementAttachmentsLoaded, setStatementAttachmentsLoaded] = useState(false);
+  const [selectedAttachmentId, setSelectedAttachmentId] = useState('');
+  const [statementDragOver, setStatementDragOver] = useState(false);
+  const [savingStatement, setSavingStatement] = useState(false);
+  const statementFileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!statementLocalFile) {
+      setStatementLocalUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(statementLocalFile);
+    setStatementLocalUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [statementLocalFile]);
+
+  const loadStatementAttachments = useCallback(async () => {
+    try {
+      const [attached, allDocs] = await Promise.all([
+        api
+          .get<AttachmentInfo[]>(
+            `/api/attachments?entityType=reconciliation&entityId=${encodeURIComponent(recon.id)}`,
+          )
+          .catch(() => [] as AttachmentInfo[]),
+        api.get<AttachmentInfo[]>('/api/attachments?all=1&limit=100').catch(() => [] as AttachmentInfo[]),
+      ]);
+      const seen = new Set<string>();
+      const merged: AttachmentInfo[] = [];
+      for (const item of [...(Array.isArray(attached) ? attached : []), ...(Array.isArray(allDocs) ? allDocs : [])]) {
+        if (!item?.id || seen.has(item.id)) continue;
+        if (detectDocumentKind(item.mimeType, item.filename) === 'unsupported') continue;
+        seen.add(item.id);
+        merged.push(item);
+      }
+      setStatementAttachments(merged);
+      setStatementAttachmentsLoaded(true);
+      const attachedFirst = (Array.isArray(attached) ? attached : []).find(
+        (a) => detectDocumentKind(a.mimeType, a.filename) !== 'unsupported',
+      );
+      if (attachedFirst) {
+        setSelectedAttachmentId((prev) => prev || attachedFirst.id);
+      }
+    } catch {
+      setStatementAttachmentsLoaded(true);
+    }
+  }, [recon.id]);
+
+  useEffect(() => {
+    if (showStatement && !statementAttachmentsLoaded) {
+      void loadStatementAttachments();
+    }
+  }, [showStatement, statementAttachmentsLoaded, loadStatementAttachments]);
+
+  function pickLocalStatement(file: File | null | undefined) {
+    if (!file) return;
+    if (detectDocumentKind(file.type, file.name) === 'unsupported') {
+      toast('Choose a PDF or image (JPG, PNG, WebP) bank statement.', 'danger');
+      return;
+    }
+    setStatementLocalFile(file);
+    setSelectedAttachmentId('');
+  }
+
+  async function saveLocalStatement() {
+    if (!statementLocalFile) return;
+    setSavingStatement(true);
+    try {
+      const saved = await uploadFiles([statementLocalFile], {
+        entityType: 'reconciliation',
+        entityId: recon.id,
+      });
+      if (saved[0]) {
+        toast('Statement attached to this reconciliation.', 'success');
+        setStatementLocalFile(null);
+        setSelectedAttachmentId(saved[0].id);
+        await loadStatementAttachments();
+      }
+    } finally {
+      setSavingStatement(false);
+    }
+  }
+
+  const selectedStatementAttachment = statementAttachments.find((a) => a.id === selectedAttachmentId) ?? null;
+  const statementViewerSrc = statementLocalUrl
+    ? statementLocalUrl
+    : selectedStatementAttachment
+      ? `/api/attachments/${selectedStatementAttachment.id}?inline=1`
+      : null;
+  const statementViewerDownload = statementLocalUrl
+    ? statementLocalUrl
+    : selectedStatementAttachment
+      ? `/api/attachments/${selectedStatementAttachment.id}`
+      : null;
+  const statementViewerFilename =
+    statementLocalFile?.name ?? selectedStatementAttachment?.filename ?? 'Bank Statement';
+  const statementViewerMime =
+    statementLocalFile?.type ?? selectedStatementAttachment?.mimeType ?? null;
+
   // Load account info (beginning balance / CC detection) + GL accounts for the
   // service charge / interest selects.
   useEffect(() => {
@@ -878,6 +983,16 @@ function ReconcileSession({
             )}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant={showStatement ? 'primary' : 'secondary'}
+              size="sm"
+              aria-pressed={showStatement}
+              onClick={() => setShowStatement((v) => !v)}
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              Statement PDF
+            </Button>
             {recon.status === 'in_progress' && (
               <Button variant="secondary" size="sm" onClick={() => setConfirmCancel(true)}>
                 Cancel Reconciliation
@@ -1180,8 +1295,9 @@ function ReconcileSession({
         </div>
       </Modal>
 
-      {/* Clearable lines — QuickBooks two-pane layout with filter, sort, and post-statement toggle */}
-      <Card className="p-6">
+      {/* Clearable lines — QuickBooks two-pane layout with optional side-by-side Statement PDF viewer */}
+      <div className={showStatement ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start' : undefined}>
+      <Card className={showStatement ? 'p-6 lg:col-span-7 min-w-0' : 'p-6'}>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-base font-bold text-navy">
             Transactions to Clear
@@ -1401,19 +1517,19 @@ function ReconcileSession({
           };
 
           return (
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+            <div className={showStatement ? 'grid grid-cols-1 2xl:grid-cols-2 gap-4 items-start' : 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'}>
               {/* Deposits/Charges first in DOM (shown on right on wide screens), Checks/Payments on left */}
               {renderPane(
                 isLiab ? 'Charges and Cash Advances' : 'Deposits and Other Credits',
                 posLines,
-                'xl:order-2',
+                showStatement ? '2xl:order-2' : 'xl:order-2',
                 'Mark all deposits & credits',
                 'Unmark all deposits & credits',
               )}
               {renderPane(
                 isLiab ? 'Payments and Credits' : 'Checks and Payments',
                 negLines,
-                'xl:order-1',
+                showStatement ? '2xl:order-1' : 'xl:order-1',
                 'Mark all checks & payments',
                 'Unmark all checks & payments',
               )}
@@ -1421,6 +1537,109 @@ function ReconcileSession({
           );
         })()}
       </Card>
+
+      {showStatement && (
+        <div
+          className="lg:col-span-5 lg:sticky lg:top-[calc(var(--titlebar-h,0px)+11rem)]"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setStatementDragOver(true);
+          }}
+          onDragLeave={() => setStatementDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setStatementDragOver(false);
+            pickLocalStatement(e.dataTransfer.files?.[0]);
+          }}
+        >
+          <input
+            ref={statementFileInputRef}
+            type="file"
+            accept="application/pdf,image/jpeg,image/png,image/webp"
+            className="sr-only"
+            aria-label="Choose bank statement PDF or image"
+            onChange={(e) => {
+              pickLocalStatement(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <SplitDocumentViewer
+            src={statementViewerSrc}
+            downloadUrl={statementViewerDownload}
+            filename={statementViewerFilename}
+            mimeType={statementViewerMime}
+            onHide={() => setShowStatement(false)}
+            viewportClassName="h-[66vh]"
+            className={statementDragOver ? 'ring-2 ring-electric' : undefined}
+            toolbarExtra={
+              <div className="flex flex-wrap items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="px-2 py-1 text-xs"
+                  onClick={() => statementFileInputRef.current?.click()}
+                >
+                  <Upload className="h-3 w-3" aria-hidden="true" /> Open PDF
+                </Button>
+                {statementLocalFile && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="px-2 py-1 text-xs text-electric"
+                    loading={savingStatement}
+                    onClick={() => void saveLocalStatement()}
+                    title="Save this statement as an attachment on this reconciliation"
+                  >
+                    Attach
+                  </Button>
+                )}
+                {statementAttachments.length > 0 && (
+                  <Select
+                    aria-label="Pick uploaded statement"
+                    className="h-7 w-36 py-0.5 text-xs"
+                    value={selectedAttachmentId}
+                    onChange={(e) => {
+                      setSelectedAttachmentId(e.target.value);
+                      if (e.target.value) setStatementLocalFile(null);
+                    }}
+                  >
+                    <option value="">Uploaded file…</option>
+                    {statementAttachments.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.filename}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </div>
+            }
+            emptyState={
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <FileText className="h-10 w-10 text-navy/25" aria-hidden="true" />
+                <div>
+                  <p className="text-sm font-semibold text-navy">View your bank statement side-by-side</p>
+                  <p className="mt-1 text-xs text-navy/55">
+                    Drop a PDF or image here, choose a local file, or pick an attachment from Doc Center.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => statementFileInputRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" /> Choose statement PDF
+                  </Button>
+                </div>
+              </div>
+            }
+          />
+        </div>
+      )}
+      </div>
     </div>
   );
 }

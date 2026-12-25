@@ -78,6 +78,8 @@ import {
   salesTaxCodes, shipViaMethods, todoItems, todos, uomSetUnits, uomSets, vehicles, vendorTypes,
   // salesar: Billing Groups (C6)
   billingGroupMembers, billingGroups,
+  // ux workspace suite (0114): Review Tickmarks & Split Templates
+  reviewTickmarks, splitTemplates,
 } from '@/lib/db/schema';
 import { ServiceError, type ServiceContext } from './_base';
 import { cloneAttachmentFileForRestore, normalizeStoragePath, safeAttachmentPath } from './attachments';
@@ -1197,6 +1199,9 @@ const COMPANY_TABLES: CompanyTableSpec[] = [
   { name: 'qbGlImports', table: qbGlImports, joins: [], companyCol: qbGlImports.companyId },
   { name: 'conversionRuns', table: conversionRuns, joins: [], companyCol: conversionRuns.companyId },
   { name: 'receiptScans', table: receiptScans, joins: [], companyCol: receiptScans.companyId },
+  // ux workspace suite (0114): accountant review tickmarks & reusable split templates
+  { name: 'reviewTickmarks', table: reviewTickmarks, joins: [], companyCol: reviewTickmarks.companyId },
+  { name: 'splitTemplates', table: splitTemplates, joins: [], companyCol: splitTemplates.companyId },
 ];
 
 /** SQL names of the tables a per-company backup carries (coverage guard test). */
@@ -1306,7 +1311,7 @@ const USER_REF_KEYS = new Set([
 ]);
 
 export interface CompanyExportData {
-  company: { id: string; name: string; settings: unknown };
+  company: { id: string; name: string; accentColor?: string | null; settings: unknown };
   tables: Record<string, Array<Record<string, unknown>>>;
   /**
    * Made on a computer with a device secret: that computer's proof over the company's network
@@ -1341,7 +1346,12 @@ export async function exportCompanyData(db: DB, companyId: string): Promise<Comp
     tables[spec.name] = rows.map((r) => stripSecrets(r.row));
   }
   const data: CompanyExportData = {
-    company: { id: company.id, name: company.name, settings: stripSecrets(company.settings ?? null) },
+    company: {
+      id: company.id,
+      name: company.name,
+      accentColor: company.accentColor ?? null,
+      settings: stripSecrets(company.settings ?? null),
+    },
     tables,
   };
   // Which computer made it, over the settings that reach out (restored as they are only there).
@@ -1750,6 +1760,7 @@ async function restoreCompanyRows(
       .values({
         name,
         ownerId: opts.ownerId,
+        accentColor: data.company.accentColor ?? null,
         settings: (remapEmbeddedIds((hold ? hold.settings : data.company.settings) ?? null, idMap) ?? null) as never,
       })
       .returning();

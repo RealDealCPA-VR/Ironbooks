@@ -204,6 +204,7 @@ export const navGroups: NavGroup[] = [
       // The Accountant Center's tools, as on QuickBooks' Accountant menu (and the desktop app's,
       // electron/menuRoutes.js). They were reachable only from that page (gap audit F53-07).
       { icon: ClipboardCheck, label: 'Client Data Review', path: '/accountant/client-data-review', qb: 'Client Data Review', keywords: 'accountant clean up cleanup unapplied payments undeposited funds changed balances' },
+      { icon: MessageSquare, label: 'Client Questions', path: '/accountant/client-questions', keywords: 'client questions ask client tickmarks review answers packet' },
       { icon: ArrowLeftRight, label: 'Reclassify transactions', path: '/accountant/reclassify', qb: 'Reclassify Transactions', keywords: 'wrong account class move lines recategorize' },
       { icon: Scale, label: 'Working Trial Balance', path: '/accountant/working-trial-balance', qb: 'Working Trial Balance', keywords: 'adjusting entries workpaper notes ending balance' },
       { icon: Trash2, label: 'Void or delete many', path: '/accountant/batch-void', qb: 'Batch Delete/Void Transactions', keywords: 'batch void delete bulk transactions' },

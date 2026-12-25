@@ -99,12 +99,15 @@ export const ACCOUNTANT_COPY_ALLOWED_EXACT = [
   '/api/form-templates/preview', // live preview of a template on sample data
   '/api/single-user', // switch to / from single-user mode (a session mode)
   '/api/ai/assistant', // questions answered with read-only report tools (proposals stay refused)
+  '/api/transactions/guardrails', // read-only pre-save advisory check while editing checks/bills
+  '/api/accountant/client-questions/export', // read-only CSV/PDF export of flagged review questions
 ];
 
 /**
  * Sub-paths of allowed prefixes that are still refused: they change several records at once
  * outside the forms the changes file carries, or post something it can't (retainage release,
- * paying a credit card from a reconciliation, bulk list edits, estimate expiry sweeps).
+ * paying a credit card from a reconciliation, bulk list edits, estimate expiry sweeps,
+ * inline register batch edits).
  */
 export const ACCOUNTANT_COPY_DENIED_API: RegExp[] = [
   /^\/api\/invoices\/retainage(\/|$)/,
@@ -112,6 +115,7 @@ export const ACCOUNTANT_COPY_DENIED_API: RegExp[] = [
   /^\/api\/reconciliations\/[^/]+\/pay(\/|$)/,
   /^\/api\/(customers|vendors|items)\/bulk(\/|$)/,
   /^\/api\/items\/change-prices(\/|$)/,
+  /^\/api\/registers\/[^/]+\/batch-edit(\/|$)/,
 ];
 
 export function accountantCopyAllowsApi(path: string): boolean {

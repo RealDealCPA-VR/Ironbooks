@@ -75,6 +75,7 @@ export const AUDIT_ENTITY_REFS: Record<string, AccessRef> = {
   letter_template: 'lists.letters',
   billing_rate_level: 'lists.billing_rates',
   uom_set: 'lists.uom',
+  split_template: 'lists.other_lists',
   // Customers & Receivables
   billing_group: 'customers.batch_invoicing',
   retainage_billing: 'customers.invoices',
@@ -134,9 +135,12 @@ export const AUDIT_ENTITY_REFS: Record<string, AccessRef> = {
   reclassify_batch: 'accounting.accountant_tools',
   reclassify_batch_undo: 'accounting.accountant_tools',
   working_tb_note: 'accounting.accountant_tools',
+  review_tickmark: 'accounting.accountant_tools',
+  mass_cleanup: 'accounting.accountant_tools',
   // Company & Preferences
   company: 'company.preferences',
   company_settings: 'company.preferences',
+  company_template_copy: 'company.company_file',
   budget: 'company.budgets',
   forecast: 'company.budgets',
   budgetLine: 'company.budgets',

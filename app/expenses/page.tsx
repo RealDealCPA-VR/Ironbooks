@@ -37,7 +37,6 @@ import {
   Table,
   Th,
   Td,
-  Tr,
   PageHeader,
   Modal,
   toast, toastError,
@@ -71,6 +70,10 @@ import MemorizeButton from '@/components/MemorizeButton';
 import { memorizedExpenseTemplate } from '@/lib/purchaseMemorize';
 import { TransactionNav, compareDocNumbers, useDiscardGuard } from '@/components/TransactionNav';
 import AttachmentPanel from '@/components/AttachmentPanel';
+import EntryDetailModal from '@/components/EntryDetailModal';
+import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { RowDropAttachTr } from '@/components/RowDropAttach';
+import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
 import { visibleOtherNames, type OtherNameEntry } from '@/lib/lists/otherNameOptions';
 import { recallNote, useSmartDefaults } from '@/lib/useSmartDefaults';
 import type { SmartForm, SmartLine } from '@/lib/smartDefaults';
@@ -376,6 +379,7 @@ function ExpensesPageContent() {
   // charge, next check number per bank account, default date per form type.
   const smart = useSmartDefaults(ENTRY_SMART_FORM[entryType], ENTRY_DATE_KEY[entryType]);
   const [attachFor, setAttachFor] = useState<string | null>(null);
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
   // My Preferences > General "Default date": today, or the last date entered on this kind of
   // entry this session — on a new entry whose date the user has not typed.
   useEffect(() => {
@@ -532,12 +536,26 @@ function ExpensesPageContent() {
   const classChoices: TypeaheadChoice[] = classes.map((c) => ({ id: c.id, label: c.name }));
   const customerChoices: TypeaheadChoice[] = customers.map((c) => ({ id: c.id, label: c.displayName }));
 
-  // Ctrl+W (QB Write Checks) / Quick Actions navigate here with ?new=1 — the entry form is always
-  // visible, so jump focus to the start of it (the payee field). Banking > Enter Credit Card
-  // Charges adds &type=cc_charge to start on a credit card charge.
-  useNewParam(() => {
-    const type = new URLSearchParams(window.location.search).get('type');
+  // Ctrl+W (QB Write Checks) / Quick Actions / Missing-Recurring Radar navigate here with ?new=1
+  // — jump focus to the start of the form and honor optional prefill params from the snapshot.
+  useNewParam((sp) => {
+    const type = sp.get('type');
     if (type === 'cc_charge' || type === 'cc_credit' || type === 'check' || type === 'cash') setEntryType(type);
+    const qVendorId = sp.get('vendorId');
+    const qPayeeName = sp.get('payeeName');
+    const qAccountId = sp.get('accountId');
+    const qAmount = sp.get('amount');
+    if (qVendorId || qPayeeName || qAccountId || qAmount) {
+      if (qVendorId) {
+        setPayeeSel(qVendorId);
+      } else if (qPayeeName) {
+        setPayeeSel(OTHER_PAYEE);
+        setPayeeName(qPayeeName);
+      }
+      if (qAccountId || qAmount) {
+        setLines([{ ...emptyLine('expense'), accountId: qAccountId ?? '', amount: qAmount ?? '' }]);
+      }
+    }
     document.getElementById('exp-payee')?.focus();
   });
 
@@ -598,6 +616,35 @@ function ExpensesPageContent() {
   const selectedVendor = vendors.find((v) => v.id === payeeSel);
   const payAccount = accounts.find((a) => a.id === paymentAccountId);
   const docCurrency = payAccount?.currency || selectedVendor?.currency || '';
+
+  // Real-time non-blocking pre-save entry guardrails (duplicates, vendor coding memory, dates, signs).
+  const guardrailVendorId =
+    payeeSel && payeeSel !== OTHER_PAYEE && !payeeSel.startsWith(OTHER_NAME_PREFIX) ? payeeSel : null;
+  const guardrailPayeeName =
+    payeeSel === OTHER_PAYEE
+      ? payeeName
+      : payeeSel.startsWith(OTHER_NAME_PREFIX)
+        ? otherNames.find((o) => `${OTHER_NAME_PREFIX}${o.id}` === payeeSel)?.name ?? null
+        : selectedVendor?.displayName ?? null;
+  const guardrailAccountIds = useMemo(
+    () => lines.filter((l) => l.mode === 'expense' && l.accountId).map((l) => l.accountId),
+    [lines],
+  );
+  const guardrails = useEntryGuardrails({
+    kind: 'expense',
+    date,
+    amount: runningTotal.toFixed(2),
+    vendorId: guardrailVendorId,
+    payeeName: guardrailPayeeName,
+    accountIds: guardrailAccountIds,
+    excludeDocId: editingId,
+    isRefund: entryType === 'cc_credit',
+    enabled: !loading && !(editingId && reconciled?.isReconciled),
+  });
+  useEffect(() => {
+    guardrails.resetDismissed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingId]);
 
   function pickItem(index: number, itemId: string) {
     const item = items.find((it) => it.id === itemId);
@@ -675,6 +722,7 @@ function ExpensesPageContent() {
     setMemo('');
     setLines([emptyLine()]);
     setPrefillNote('');
+    guardrails.resetDismissed();
     setLoadCount((n) => n + 1);
   }
 
@@ -1400,6 +1448,18 @@ function ExpensesPageContent() {
           </div>
         </div>
 
+        <EntryGuardrailsBanner
+          warnings={guardrails.warnings}
+          onDismiss={guardrails.dismiss}
+          onInspectEntry={(id) => setInspectEntryId(id)}
+          onSwitchAccount={(accountId, accountLabel) => {
+            const idx = lines.findIndex((row) => row.mode === 'expense' && row.accountId && row.accountId !== accountId);
+            if (idx < 0) return;
+            setLines((prev) => prev.map((row, i) => (i === idx ? { ...row, accountId } : row)));
+            toast(`Switched account to ${accountLabel}.`, 'info');
+          }}
+        />
+
         <div className="flex justify-end gap-2 pt-1">
           <MemorizeButton
             docType={entryType === 'check' ? 'check' : 'expense'}
@@ -1478,11 +1538,18 @@ function ExpensesPageContent() {
             </thead>
             <tbody>
               {expenses.map((e) => (
-                <Tr
+                <RowDropAttachTr
                   key={e.id}
+                  entityType="expense"
+                  entityId={e.id}
+                  attachLabel={
+                    e.reference
+                      ? `Expense #${e.reference}`
+                      : (e.vendorName ?? e.otherName ?? e.payeeName ?? 'Expense')
+                  }
                   data-source-ref={`expense:${e.id}`}
                   data-row-open={!e.voidedAt ? '' : undefined}
-                  className={!e.voidedAt ? 'cursor-pointer' : undefined}
+                  className={`transition-colors hover:bg-electric/[.04]${!e.voidedAt ? ' cursor-pointer' : ''}`}
                   onDoubleClick={() => {
                     if (!e.voidedAt) discard.askFirst(formScope(), () => void startEdit(e));
                   }}
@@ -1532,7 +1599,7 @@ function ExpensesPageContent() {
                       </Button>
                     )}
                   </Td>
-                </Tr>
+                </RowDropAttachTr>
               ))}
             </tbody>
           </Table>
@@ -1544,6 +1611,8 @@ function ExpensesPageContent() {
       </Modal>
 
       {discard.dialog}
+
+      <EntryDetailModal entryId={inspectEntryId} back="/expenses" onClose={() => setInspectEntryId(null)} />
 
       {/* Void confirm */}
       <ConfirmDialog

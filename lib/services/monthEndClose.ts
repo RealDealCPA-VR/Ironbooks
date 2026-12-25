@@ -73,6 +73,7 @@ import { detectErrors, listErrors } from './errorDetection';
 import { listUnbilled } from './billables';
 import { balanceSheetReport, profitAndLossReport, trialBalanceReport } from './reportsStandard';
 import { getReconciliationReport } from './reconcile';
+import { detectMissingRecurring } from './missingRecurring';
 
 // ---------------------------------------------------------------------------
 // Step catalogue
@@ -795,7 +796,29 @@ async function stepOpenItems({ ctx, periodEnd, asOf }: StepInput): Promise<Compu
       hrefLabel: 'Invoice for costs',
     });
   }
-  if (!poOn && !timeOn && !costCount) {
+  // Missing-Recurring Radar: surface regular monthly items missing in this closing period
+  // without altering step keys or blocking close when none exist.
+  let missingCount = 0;
+  try {
+    const missing = await detectMissingRecurring(ctx, { asOf: periodEnd });
+    missingCount = missing.items.length;
+    if (missingCount > 0) {
+      figures.push({ label: 'Missing recurring items', value: String(missingCount), kind: 'text' });
+      for (const m of missing.items.slice(0, 25)) {
+        rows.push({
+          label: `Missing recurring ${m.kind}: ${m.payeeName}`,
+          detail: `Usually around day ${m.typicalDay} (seen ${m.monthsObserved} of last ${m.lookbackMonths} months; last seen ${prettyDay(m.lastSeenDate)}).`,
+          amount: m.typicalAmount,
+          status: 'attention',
+          href: m.prefillHref,
+          hrefLabel: 'Enter transaction',
+        });
+      }
+    }
+  } catch {
+    /* advisory radar never fails the month-end checklist */
+  }
+  if (!poOn && !timeOn && !costCount && missingCount === 0) {
     return { status: 'skipped', reason: 'Purchase orders and time tracking are turned off.', summary: 'Nothing to look at.', rows: [], figures };
   }
   if (!rows.length) {

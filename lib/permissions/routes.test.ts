@@ -165,6 +165,9 @@ describe('API permission map coverage', () => {
         '/api/auth/signup',
         '/api/companies',
         '/api/companies/[id]',
+        '/api/companies/[id]/accent',
+        '/api/companies/copy-template',
+        '/api/companies/firm-overview',
         '/api/companies/select',
         // Single-file company file: close / save-as accept only the desktop shell's internal
         // token (checked in the handler); info is the sign-in screen's name + location.

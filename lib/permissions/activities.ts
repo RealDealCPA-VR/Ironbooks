@@ -58,7 +58,7 @@ export const ACTIVITIES = [
   // ---- Banking ----
   act('banking', 'write_checks', 'Write Checks & Expenses', 'Checks, credit card charges, cash and EFT expenses', [C, M, D, P]),
   act('banking', 'deposits', 'Make Deposits', 'Deposits, Undeposited Funds', [C, M, D, P]),
-  act('banking', 'registers', 'Use Register', 'Open account registers and enter transactions in them', [C, D, P], true),
+  act('banking', 'registers', 'Use Register', 'Open account registers and enter transactions in them', [C, M, D, P], true),
   act('banking', 'bank_accounts', 'Bank Accounts', 'Bank and credit card accounts list and their balances', [C, M, P], true),
   act('banking', 'bank_feeds', 'Bank Feeds', 'Import statements, match, add and exclude downloaded lines', [C, M, P]),
   act('banking', 'bank_rules', 'Bank Rules', 'Rules that categorize downloaded bank lines', [C, M, D]),

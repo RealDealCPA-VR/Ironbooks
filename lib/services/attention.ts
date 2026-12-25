@@ -61,6 +61,7 @@ import { runVersionedBackup } from './backupSchedule';
 import { buildInvoicePdf } from '@/lib/pdf/forms';
 import { ATTENTION_KINDS, UUID_RE, parseAttentionKey, type AttentionKind } from '@/lib/attentionKinds';
 import { getHomeCurrencyCode } from './currencies';
+import { detectMissingRecurring, deterministicUuid } from './missingRecurring';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -595,8 +596,8 @@ const ERROR_TITLES: Record<string, string> = {
 };
 const SEVERITY_URGENCY: Record<string, number> = { critical: 60, high: 30, medium: 5, low: -10 };
 
-/** Open findings of the error scan (AI Review), worst first. */
-const aiErrorSource: Source = async ({ ctx, today, timeZone }) => {
+/** Open findings of the error scan (AI Review), worst first, plus overdue Missing-Recurring Radar items. */
+const aiErrorSource: Source = async ({ ctx, today, timeZone, homeCurrency }) => {
   const rows = await ctx.db
     .select({
       id: errorDetections.id,
@@ -625,6 +626,47 @@ const aiErrorSource: Source = async ({ ctx, today, timeZone }) => {
       data: { detectionId: r.id, severity: r.severity, errorType: r.errorType, journalEntryId: r.journalEntryId },
     });
   });
+
+  // Missing-Recurring Radar: only appends items when regular monthly vendors/customers are overdue.
+  try {
+    const missing = await detectMissingRecurring(ctx, { asOf: today });
+    const monthKey = today.slice(0, 7);
+    for (const m of missing.items) {
+      const keyUuid = deterministicUuid(`missing_recurring|${ctx.companyId}|${m.id}|${monthKey}`);
+      items.push(
+        item({
+          key: `ai_error:${keyUuid}`,
+          kind: 'ai_error',
+          title: `Missing recurring ${m.kind}: ${m.payeeName}`,
+          detail: `Usually ${formatCurrency(m.typicalAmount, homeCurrency)} around day ${m.typicalDay} of each month (seen in ${m.monthsObserved} of last ${m.lookbackMonths} months; last seen ${shortDate(m.lastSeenDate)}).`,
+          amount: m.typicalAmount,
+          date: m.expectedDate,
+          urgency: Math.min(25, Math.max(2, m.daysOverdue)),
+          href: m.prefillHref,
+          action: { type: 'open', label: 'Record now', href: m.prefillHref },
+          data: {
+            source: 'missing_recurring',
+            missingRecurring: true,
+            kind: m.kind,
+            payeeName: m.payeeName,
+            vendorId: m.vendorId,
+            customerId: m.customerId,
+            accountId: m.accountId,
+            accountName: m.accountName,
+            typicalAmount: m.typicalAmount,
+            typicalDay: m.typicalDay,
+            lastSeenDate: m.lastSeenDate,
+            monthsObserved: m.monthsObserved,
+            daysOverdue: m.daysOverdue,
+            prefillHref: m.prefillHref,
+          },
+        }),
+      );
+    }
+  } catch (err) {
+    console.warn('[attention] missing_recurring radar unavailable:', err instanceof Error ? err.message : err);
+  }
+
   return { items };
 };
 

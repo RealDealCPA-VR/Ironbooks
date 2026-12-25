@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -52,6 +52,8 @@ import { formatDate } from '@/lib/format';
 import { firstOfNextMonthISO, todayISO } from '@/lib/dates';
 import { useFocusId, useNewParam } from '@/lib/useFocusParam';
 import EntryDetailModal from '@/components/EntryDetailModal';
+import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
 // wave2 prefs: Preferences-driven labels/warnings, memorize (Ctrl+M), attachments
 import { usePreferences } from '@/lib/usePreferences';
 import { classWarningApplies, confirmTransactionDate } from '@/lib/formPrefs';
@@ -279,6 +281,7 @@ function EntryFormModal({
     emptyLine(++lineCounter),
   ]);
   const [saving, setSaving] = useState(false);
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
   const prefs = usePreferences();
   const fixer = useErrorFixes<JournalPayload>();
   /** Fields the user has left (inline messages show after the first visit, not while typing). */
@@ -554,6 +557,30 @@ function EntryFormModal({
   const isReconciled = Boolean(editing && editEntry?.reconciled?.isReconciled);
   const reconciledLineIds = new Set((editEntry?.reconciled?.reconciledLines ?? []).map((r) => r.lineId));
   const diffIsZero = Number(bal.difference) === 0;
+
+  // Real-time non-blocking pre-save guardrails (duplicates, vendor coding memory, dates).
+  const guardrailAccountIds = useMemo(
+    () => lines.filter((l) => l.accountId).map((l) => l.accountId),
+    [lines],
+  );
+  const firstVendorId = lines.find((l) => l.name.startsWith('vendor:'))?.name.slice('vendor:'.length) ?? null;
+  const firstCustomerId = lines.find((l) => l.name.startsWith('customer:'))?.name.slice('customer:'.length) ?? null;
+  const guardrailAmount = Number(bal.totalDebits) > 0 ? bal.totalDebits : bal.totalCredits;
+  const guardrails = useEntryGuardrails({
+    kind: 'journal',
+    date,
+    amount: guardrailAmount,
+    payeeName: description.trim() || null,
+    vendorId: firstVendorId,
+    customerId: firstCustomerId,
+    accountIds: guardrailAccountIds,
+    excludeEntryId: editEntry?.id ?? null,
+    enabled: open && !isReconciled,
+  });
+  useEffect(() => {
+    if (open) guardrails.resetDismissed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editEntry?.id]);
 
   const gridCols = 'grid-cols-[1fr_130px_110px_120px_92px_92px_28px]';
 
@@ -851,6 +878,26 @@ function EntryFormModal({
         </button>
       </div>
 
+      {/* Real-time pre-save guardrails */}
+      <EntryGuardrailsBanner
+        className="mb-3"
+        warnings={guardrails.warnings}
+        onDismiss={guardrails.dismiss}
+        onInspectEntry={(id) => setInspectEntryId(id)}
+        onSwitchAccount={(accountId, accountLabel) => {
+          const debitIdx = lines.findIndex(
+            (row) => row.accountId && row.accountId !== accountId && Number(row.debit) > 0,
+          );
+          const targetIdx =
+            debitIdx >= 0
+              ? debitIdx
+              : lines.findIndex((row) => row.accountId && row.accountId !== accountId);
+          if (targetIdx < 0) return;
+          setLines((prev) => prev.map((row, i) => (i === targetIdx ? { ...row, accountId } : row)));
+          toast(`Switched account to ${accountLabel}.`, 'info');
+        }}
+      />
+
       {/* Totals + balance indicator */}
       <div className="border-t border-slate-100 pt-4 mt-2">
         <div className={`grid ${gridCols} gap-2 items-center`}>
@@ -899,6 +946,7 @@ function EntryFormModal({
         </div>
       </div>
       {open && <AttachmentPanel className="mt-4" entityType="journal_entry" entityId={editEntry?.id} />}
+      <EntryDetailModal entryId={inspectEntryId} back="/journal" onClose={() => setInspectEntryId(null)} />
     </Modal>
   );
 }

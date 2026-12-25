@@ -24,21 +24,34 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Filter,
+  HelpCircle,
   Lock,
   MessageSquare,
+  Pin,
   Search,
   Type,
   X,
 } from 'lucide-react';
 import { Button, Card, Input, Label, Modal, PageHeader, Select, Spinner, toast, toastError } from '@/components/ui';
 import { AccountSelect } from '@/components/AccountSelect';
-import EntryDetailModal from '@/components/EntryDetailModal';
+import TransactionDrawer from '@/components/TransactionDrawer';
 import {
   ReclassifyBar,
   type ReclassifyBarAccount,
   type ReclassifyBarClass,
   type ReclassifyBarLine,
 } from '@/components/ReclassifyBar';
+import TickmarkPopover from '@/components/TickmarkPopover';
+import VarianceDiffModal, { type VarianceDiffRequest } from '@/components/VarianceDiffModal';
+import {
+  loadPinnedWatchers,
+  makePinnedWatchId,
+  pinReportWatcher,
+  subscribeWatchSync,
+  unpinReportWatcher,
+} from '@/lib/pinnedWatch';
+import { emitCrossWindowDataChange, subscribeCrossWindowDataChange } from '@/lib/crossWindowSync';
+import type { ReviewTickmarkDTO, TickmarkEntityType } from '@/lib/types/uxSuite';
 import { MEMORIZE_SHORTCUT, activeListRow, isEditableTarget, setActiveListRow } from '@/lib/shortcuts';
 import { api, ApiError } from '@/lib/client';
 import { formatCurrency } from '@/lib/money';
@@ -112,6 +125,37 @@ const PARAM_KEYS = [
 ];
 
 const NON_FILTER_KEYS = new Set(['dates', 'from', 'to', 'asOf', 'priorAsOf', 'basis', 'columns', 'compare', 'view', 'period', 'budgetId']);
+
+const TICKMARK_REPORTS = new Set([
+  'general-ledger',
+  'transaction-detail-by-account',
+  'profit-loss-detail',
+  'balance-sheet-detail',
+]);
+const LINE_UUID_RE = /:l:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const ROW_ACCT_UUID_RE = /:a:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::other|:total)?$/i;
+const PURE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function tickmarkTargetForRow(row: StdRow): { entityType: TickmarkEntityType; entityKey: string } | null {
+  if (row.kind !== 'data') return null;
+  const reclassLineId = row.reclassify?.lineId;
+  if (reclassLineId && PURE_UUID_RE.test(reclassLineId)) {
+    return { entityType: 'journal_line', entityKey: reclassLineId };
+  }
+  const m = LINE_UUID_RE.exec(row.id);
+  if (m) return { entityType: 'journal_line', entityKey: m[1] };
+  if (row.entryId && PURE_UUID_RE.test(row.entryId)) {
+    return { entityType: 'journal_entry', entityKey: row.entryId };
+  }
+  return null;
+}
+
+function primaryMoneyColumn(report: StdReport): string | null {
+  const moneyCols = report.columns.filter((c) => c.type === 'money');
+  if (moneyCols.length === 0) return null;
+  const preferred = moneyCols.find((c) => c.key === 'total' || c.key === 'cur' || c.key === 'amount');
+  return (preferred ?? moneyCols[moneyCols.length - 1]).key;
+}
 
 function paramsFromSearch(sp: URLSearchParams | null): Params {
   const out: Params = {};
@@ -196,6 +240,9 @@ export default function StdReportView({
   const classOn = usePreferences().company.classTrackingEnabled;
   const supportsReclassify = reportKey === 'general-ledger' || reportKey === 'transaction-detail-by-account';
   const canReclassify = supportsReclassify && canDoActivity(me, 'accounting.accountant_tools', 'modify');
+  const supportsTickmarks = TICKMARK_REPORTS.has(reportKey);
+  const canViewTickmarks = supportsTickmarks && canDoActivity(me, 'accounting.accountant_tools', 'view');
+  const canEditTickmarks = supportsTickmarks && canDoActivity(me, 'accounting.accountant_tools', 'modify');
   const [reclassifyMode, setReclassifyMode] = useState(false);
   const [reclassAccounts, setReclassAccounts] = useState<ReclassifyBarAccount[]>([]);
   const [reclassControlIds, setReclassControlIds] = useState<string[]>([]);
@@ -203,6 +250,116 @@ export default function StdReportView({
   const [reclassMetaLoaded, setReclassMetaLoaded] = useState(false);
   const [quickRow, setQuickRow] = useState<StdRow | null>(null);
   const [reclassPeekEntryId, setReclassPeekEntryId] = useState<string | null>(null);
+
+  // Accountant Review Tickmarks (Pillar 2A)
+  const [tickmarksByKey, setTickmarksByKey] = useState<Map<string, ReviewTickmarkDTO>>(new Map());
+  const [tickmarkFilter, setTickmarkFilter] = useState<'all' | 'unreviewed' | 'needs_client' | 'reviewed'>('all');
+  const [flagClientOpen, setFlagClientOpen] = useState(false);
+  const [flagClientQuestion, setFlagClientQuestion] = useState('');
+  const [flaggingClient, setFlaggingClient] = useState(false);
+
+  // Comparative P&L Variance Diff Modal (Pillar 2B)
+  const [varianceReq, setVarianceReq] = useState<VarianceDiffRequest | null>(null);
+
+  // Pinned KPI Watch Strip state (Pillar 2C)
+  const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const syncPinned = () => setPinnedIds(new Set(loadPinnedWatchers(me?.companyId).map((w) => w.id)));
+    syncPinned();
+    return subscribeWatchSync(() => undefined, syncPinned);
+  }, [me?.companyId]);
+
+  // Soft optional fetch for review tickmarks on detail reports (.catch chained directly on api.get
+  // so restricted roles never fail page load — guarded by lib/permissions/model.test.ts).
+  const loadTickmarks = useCallback(async () => {
+    if (!supportsTickmarks || !canViewTickmarks) {
+      setTickmarksByKey(new Map());
+      return;
+    }
+    const res = await api
+      .get<{ tickmarks: ReviewTickmarkDTO[] }>('/api/accountant/tickmarks?limit=5000')
+      .catch(() => null);
+    if (!res?.tickmarks) return;
+    const next = new Map<string, ReviewTickmarkDTO>();
+    for (const tm of res.tickmarks) {
+      next.set(`${tm.entityType}:${tm.entityKey}`, tm);
+    }
+    setTickmarksByKey(next);
+  }, [supportsTickmarks, canViewTickmarks]);
+
+  useEffect(() => {
+    if (!report || !supportsTickmarks || !canViewTickmarks) return;
+    void loadTickmarks();
+  }, [report, supportsTickmarks, canViewTickmarks, loadTickmarks]);
+
+  const tickmarkStats = useMemo(() => {
+    if (!supportsTickmarks || !report) {
+      return { total: 0, unreviewed: 0, needsClient: 0, reviewed: 0 };
+    }
+    let total = 0;
+    let unreviewed = 0;
+    let needsClient = 0;
+    let reviewed = 0;
+    for (const r of report.rows) {
+      const t = tickmarkTargetForRow(r);
+      if (!t) continue;
+      total += 1;
+      const tm = tickmarksByKey.get(`${t.entityType}:${t.entityKey}`);
+      if (!tm) unreviewed += 1;
+      else if (tm.status === 'needs_client') needsClient += 1;
+      else reviewed += 1; // 'reviewed' or 'adjusted'
+    }
+    return { total, unreviewed, needsClient, reviewed };
+  }, [supportsTickmarks, report, tickmarksByKey]);
+
+  const tickmarkRowPredicate = useMemo(() => {
+    if (!supportsTickmarks || !canViewTickmarks || tickmarkFilter === 'all') return undefined;
+    return (r: StdRow) => {
+      const t = tickmarkTargetForRow(r);
+      if (!t) return false;
+      const tm = tickmarksByKey.get(`${t.entityType}:${t.entityKey}`);
+      if (tickmarkFilter === 'unreviewed') return !tm;
+      if (tickmarkFilter === 'needs_client') return tm?.status === 'needs_client';
+      return tm?.status === 'reviewed' || tm?.status === 'adjusted';
+    };
+  }, [supportsTickmarks, canViewTickmarks, tickmarkFilter, tickmarksByKey]);
+
+  const handleBulkFlagForClient = async () => {
+    const validIds = selectedReclassLines
+      .map((l) => l.lineId)
+      .filter((id) => PURE_UUID_RE.test(id));
+    if (validIds.length === 0) {
+      toast('Select at least one posted accrual line to flag for the client.', 'info');
+      return;
+    }
+    setFlaggingClient(true);
+    try {
+      const res = await api.post<{ tickmarks: ReviewTickmarkDTO[]; updatedCount: number }>(
+        '/api/accountant/tickmarks/bulk',
+        {
+          items: validIds.map((lineId) => ({
+            entityType: 'journal_line',
+            entityKey: lineId,
+            status: 'needs_client',
+            clientQuestion: flagClientQuestion.trim() || null,
+          })),
+        },
+      );
+      setTickmarksByKey((prev) => {
+        const next = new Map(prev);
+        for (const tm of res.tickmarks ?? []) next.set(`${tm.entityType}:${tm.entityKey}`, tm);
+        return next;
+      });
+      setFlagClientOpen(false);
+      setFlagClientQuestion('');
+      reclassSelection.clear();
+      toast(`Flagged ${res.updatedCount} line(s) for Client Questions.`, 'success');
+    } catch (err) {
+      toastError(err, 'Could not flag selected lines for the client.');
+    } finally {
+      setFlaggingClient(false);
+    }
+  };
 
   const ensureReclassMeta = useCallback(async () => {
     if (reclassMetaLoaded) return;
@@ -474,31 +631,37 @@ export default function StdReportView({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [report, memoOpen, saveCommentsOpen, commentEdit.adding, commentEdit.editing, switcherOpen, panel, commenting, reclassifyMode, reclassSelection, rowFilter, returnBackHref, router]);
 
-  const run = useCallback(async (p: Params) => {
+  const run = useCallback(async (p: Params, opts?: { silent?: boolean }) => {
     if (fixedBasis) p = { ...p, basis: fixedBasis };
     clearExplainCache();
-    setLoading(true);
-    setError(null);
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const qs = new URLSearchParams(p).toString();
       const r = await api.get<StdReport>(`/api/reports/std/${reportKey}${qs ? `?${qs}` : ''}`);
       setReport(r);
       setRunParams(p);
+      setError(null);
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'The report could not be run.';
-      setError(msg);
-      setReport(null);
+      if (!silent) {
+        const msg = err instanceof ApiError ? err.message : 'The report could not be run.';
+        setError(msg);
+        setReport(null);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [reportKey, fixedBasis]);
 
-  /** Refresh the report in place after reclassification / undo while keeping scroll position & collapsed groups. */
+  /** Refresh the report in place after reclassification / undo while keeping scroll position, collapsed groups, and docked TransactionDrawer mounted. */
   const refreshInPlace = useCallback(async () => {
     const scrollBox = mainRef.current?.querySelector<HTMLElement>('[data-report-scroll]') ?? null;
     const prevBoxTop = scrollBox?.scrollTop ?? 0;
     const prevWinY = typeof window !== 'undefined' ? window.scrollY : 0;
-    await run(runParams);
+    await run(runParams, { silent: true });
     if (typeof window !== 'undefined') {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -510,15 +673,13 @@ export default function StdReportView({
     }
   }, [run, runParams]);
 
-  // Cross-tab undo / reclassification refreshes GL & Transaction Detail in place.
+  // Cross-window live sync (BroadcastChannel + localStorage 'bka:dataChangedAt' fallback): mutations
+  // in a docked drawer, torn-off window, or another tab refresh the active report in-place while preserving scroll.
   useEffect(() => {
-    if (!supportsReclassify) return;
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === 'bka:dataChangedAt') void refreshInPlace();
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [supportsReclassify, refreshInPlace]);
+    return subscribeCrossWindowDataChange(() => {
+      void refreshInPlace();
+    });
+  }, [refreshInPlace]);
 
   useEffect(() => {
     // Comments point at amounts of the report on screen: other options = another report.
@@ -587,6 +748,83 @@ export default function StdReportView({
   const effectiveParamsForCarry = useMemo(
     () => (entry?.basis && !ranParams.basis && report?.basis ? { ...ranParams, basis: report.basis } : ranParams),
     [entry?.basis, ranParams, report?.basis],
+  );
+
+  const isComparativePlReport = useMemo(() => {
+    if (reportKey === 'profit-loss-prev-year' || reportKey === 'pl-comparative') return true;
+    if (reportKey === 'profit-loss' || reportKey === 'profit-loss-by-month' || reportKey === 'profit-loss-percent') {
+      return Boolean(ranParams.compare && ranParams.compare !== 'none');
+    }
+    return false;
+  }, [reportKey, ranParams.compare]);
+
+  const handleVarianceCellClick = useCallback(
+    (row: StdRow, col: { key: string; header: string }) => {
+      if (!report) return;
+      const labelCol = report.columns[0]?.key ?? 'label';
+      const rowLabel = String(row.cells[labelCol] ?? row.collapsedCells?.[labelCol] ?? '').trim() || 'Line';
+      const acctMatch = ROW_ACCT_UUID_RE.exec(row.id);
+      setVarianceReq({
+        report: reportKey,
+        rowId: row.id,
+        accountId: acctMatch && row.kind === 'data' ? acctMatch[1] : undefined,
+        rowLabel,
+        column: col.key,
+        columns: ranParams.columns,
+        compare: ranParams.compare || (reportKey === 'profit-loss-prev-year' ? 'prev_year' : undefined),
+        dates: ranParams.dates,
+        from: ranParams.from || report.range?.from,
+        to: ranParams.to || report.range?.to,
+        basis: ranParams.basis || report.basis,
+        classId: ranParams.classId,
+      });
+    },
+    [report, reportKey, ranParams],
+  );
+
+  const togglePinRow = useCallback(
+    (row: StdRow) => {
+      if (!report) return;
+      const colKey = primaryMoneyColumn(report);
+      if (!colKey) return;
+      const labelCol = report.columns[0]?.key ?? 'label';
+      const rowLabel = String(row.cells[labelCol] ?? row.collapsedCells?.[labelCol] ?? '').trim() || report.title;
+      const rawVal = row.cells[colKey] ?? row.collapsedCells?.[colKey];
+      const valStr = rawVal !== null && rawVal !== undefined && rawVal !== '' ? String(rawVal) : null;
+      const watchId = makePinnedWatchId({
+        companyId: me?.companyId,
+        reportKey,
+        rowId: row.id,
+        columnKey: colKey,
+        params: effectiveParamsForCarry,
+      });
+      if (pinnedIds.has(watchId)) {
+        const next = unpinReportWatcher(watchId, me?.companyId);
+        setPinnedIds(new Set(next.map((w) => w.id)));
+        toast(`Unpinned “${rowLabel}” from Watch Strip.`, 'info');
+      } else {
+        const res = pinReportWatcher({
+          companyId: me?.companyId,
+          label: rowLabel,
+          reportKey,
+          reportTitle: displayTitle,
+          rowId: row.id,
+          rowLabel,
+          columnKey: colKey,
+          params: effectiveParamsForCarry,
+          lastValue: valStr,
+          href: backHref,
+        });
+        setPinnedIds(new Set(res.items.map((w) => w.id)));
+        toast(
+          res.evicted
+            ? `Pinned “${rowLabel}” (replaced oldest watcher “${res.evicted.label}”).`
+            : `Pinned “${rowLabel}” to Watch Strip.`,
+          'success',
+        );
+      }
+    },
+    [report, me?.companyId, reportKey, effectiveParamsForCarry, pinnedIds, displayTitle, backHref],
   );
 
   if (!entry) {
@@ -926,6 +1164,17 @@ export default function StdReportView({
                   Switch to Accrual basis
                 </Button>
               )}
+              {canEditTickmarks && !isCashBasis && selectedReclassLines.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setFlagClientOpen(true)}
+                  title="Flag all selected lines with Needs Client ? for your Client Questions packet"
+                >
+                  <HelpCircle className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
+                  Flag {selectedReclassLines.length} for Client ?
+                </Button>
+              )}
               <Link
                 href={actionHrefWithParams('/accountant/reclassify', ranParams, report.range)}
                 className="text-xs font-semibold text-electric hover:underline"
@@ -945,6 +1194,49 @@ export default function StdReportView({
             </div>
           );
         })()
+      )}
+
+      {supportsTickmarks && canViewTickmarks && report && tickmarkStats.total > 0 && (
+        <div
+          role="region"
+          aria-label="Review tickmark filter"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs print-hidden"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-navy/60 mr-1">Review filter:</span>
+            {(
+              [
+                ['all', `All (${tickmarkStats.total})`],
+                ['unreviewed', `Unreviewed (${tickmarkStats.unreviewed})`],
+                ['needs_client', `Needs Client ? (${tickmarkStats.needsClient})`],
+                ['reviewed', `Reviewed (${tickmarkStats.reviewed})`],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setTickmarkFilter(k)}
+                aria-pressed={tickmarkFilter === k}
+                className={`rounded-full px-2.5 py-0.5 font-semibold transition-colors ${
+                  tickmarkFilter === k
+                    ? k === 'needs_client'
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-electric text-white'
+                    : 'bg-slate-100 text-navy/75 hover:bg-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <Link
+            href="/accountant/client-questions"
+            className="inline-flex items-center gap-1 font-semibold text-electric hover:underline"
+          >
+            <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            Ask the Client{tickmarkStats.needsClient > 0 ? ` (${tickmarkStats.needsClient})` : ''}
+          </Link>
+        </div>
       )}
 
       {report?.balanced === false && (
@@ -976,6 +1268,8 @@ export default function StdReportView({
             onToggle={toggle}
             hiddenColumns={hidden}
             filterQuery={rowFilter}
+            rowPredicate={tickmarkRowPredicate}
+            onVarianceClick={isComparativePlReport ? handleVarianceCellClick : undefined}
             explain={{ reportKey, params: ranParams, backHref, onNavigate: saveViewState }}
             onRefresh={() => void refreshInPlace()}
             marks={marks}
@@ -1062,33 +1356,119 @@ export default function StdReportView({
                 : undefined
             }
             renderRowActions={
-              canReclassify && !commenting
+              !commenting
                 ? (r) => {
-                    if (r.kind !== 'data' || !r.reclassify) return null;
-                    const meta = r.reclassify;
-                    if (!meta.canAccount && !meta.canClass) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void ensureReclassMeta();
-                          setQuickRow(r);
-                        }}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                        className={`rounded p-0.5 text-navy/45 hover:text-electric hover:bg-electric/10 transition-opacity ${
-                          reclassifyMode ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                        }`}
-                        title={
-                          meta.canAccount
-                            ? 'Quick reclassify this line'
-                            : 'Quick reclassify class for this line'
-                        }
-                        aria-label={`Quick reclassify ${String(r.cells.type ?? 'line')} ${String(r.cells.num ?? '')}`.trim()}
-                      >
-                        <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    );
+                    const items: React.ReactNode[] = [];
+
+                    // Pin summary / total / grand rows to the live KPI Watch Strip (Pillar 2C).
+                    if (r.kind === 'total' || r.kind === 'grand' || r.kind === 'subtotal') {
+                      const colKey = primaryMoneyColumn(report);
+                      const rawVal = colKey ? (r.cells[colKey] ?? r.collapsedCells?.[colKey]) : null;
+                      if (colKey && rawVal !== null && rawVal !== undefined && rawVal !== '') {
+                        const labelCol = report.columns[0]?.key ?? 'label';
+                        const rowLabel = String(r.cells[labelCol] ?? '').trim() || report.title;
+                        const watchId = makePinnedWatchId({
+                          companyId: me?.companyId,
+                          reportKey,
+                          rowId: r.id,
+                          columnKey: colKey,
+                          params: effectiveParamsForCarry,
+                        });
+                        const isPinned = pinnedIds.has(watchId);
+                        items.push(
+                          <button
+                            key="pin"
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePinRow(r);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            title={isPinned ? `Unpin “${rowLabel}” from Watch Strip` : `Pin “${rowLabel}” to Watch Strip`}
+                            aria-label={isPinned ? `Unpin ${rowLabel}` : `Pin ${rowLabel} to Watch Strip`}
+                            className={`print-hidden rounded p-0.5 transition-opacity ${
+                              isPinned
+                                ? 'text-electric opacity-100 hover:bg-electric/10'
+                                : 'text-navy/40 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-electric hover:bg-electric/10'
+                            }`}
+                          >
+                            <Pin className={`h-3.5 w-3.5 ${isPinned ? 'fill-electric/20' : ''}`} aria-hidden="true" />
+                          </button>,
+                        );
+                      }
+                    }
+
+                    // GL / detail report review tickmark badge & popover (Pillar 2A).
+                    if (supportsTickmarks && canViewTickmarks && r.kind === 'data') {
+                      const target = tickmarkTargetForRow(r);
+                      if (target) {
+                        const key = `${target.entityType}:${target.entityKey}`;
+                        const tm = tickmarksByKey.get(key) ?? null;
+                        const summary = [
+                          r.cells.type ? String(r.cells.type) : '',
+                          r.cells.num ? `#${String(r.cells.num).replace(/^#/, '')}` : '',
+                          r.cells.name ? String(r.cells.name) : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
+                        items.push(
+                          <TickmarkPopover
+                            key="tm"
+                            entityType={target.entityType}
+                            entityKey={target.entityKey}
+                            tickmark={tm}
+                            rowSummary={summary || undefined}
+                            canEdit={canEditTickmarks}
+                            onSaved={(saved) =>
+                              setTickmarksByKey((prev) => {
+                                const next = new Map(prev);
+                                next.set(`${saved.entityType}:${saved.entityKey}`, saved);
+                                return next;
+                              })
+                            }
+                            onDeleted={(et, ek) =>
+                              setTickmarksByKey((prev) => {
+                                const next = new Map(prev);
+                                next.delete(`${et}:${ek}`);
+                                return next;
+                              })
+                            }
+                          />,
+                        );
+                      }
+                    }
+
+                    // Quick inline reclassify button on GL / Transaction Detail rows.
+                    if (canReclassify && r.kind === 'data' && r.reclassify) {
+                      const meta = r.reclassify;
+                      if (meta.canAccount || meta.canClass) {
+                        items.push(
+                          <button
+                            key="reclass"
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void ensureReclassMeta();
+                              setQuickRow(r);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            className={`print-hidden rounded p-0.5 text-navy/45 hover:text-electric hover:bg-electric/10 transition-opacity ${
+                              reclassifyMode ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                            }`}
+                            title={
+                              meta.canAccount
+                                ? 'Quick reclassify this line'
+                                : 'Quick reclassify class for this line'
+                            }
+                            aria-label={`Quick reclassify ${String(r.cells.type ?? 'line')} ${String(r.cells.num ?? '')}`.trim()}
+                          >
+                            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>,
+                        );
+                      }
+                    }
+
+                    return items.length > 0 ? <>{items}</> : null;
                   }
                 : undefined
             }
@@ -1114,6 +1494,7 @@ export default function StdReportView({
             }
             onSuccess={async () => {
               reclassSelection.clear();
+              emitCrossWindowDataChange('report:reclassify');
               await refreshInPlace();
             }}
             onClearSelection={reclassSelection.clear}
@@ -1202,11 +1583,59 @@ export default function StdReportView({
         onClose={() => setQuickRow(null)}
         onSaved={async () => {
           setQuickRow(null);
+          emitCrossWindowDataChange('report:quick-reclassify');
           await refreshInPlace();
         }}
       />
 
-      <EntryDetailModal
+      <Modal
+        open={flagClientOpen}
+        onClose={() => setFlagClientOpen(false)}
+        title={`Flag ${selectedReclassLines.length} line${selectedReclassLines.length === 1 ? '' : 's'} for Client`}
+        confirmChanges={false}
+        showReturnLink={false}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setFlagClientOpen(false)}>
+              Cancel
+            </Button>
+            <Button loading={flaggingClient} onClick={() => void handleBulkFlagForClient()}>
+              <HelpCircle className="h-4 w-4" aria-hidden="true" />
+              Flag for Client ?
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-navy/65">
+            Every selected line will be stamped <strong>Needs Client ?</strong> and added to your{' '}
+            <Link href="/accountant/client-questions" className="text-electric underline">
+              Ask the Client
+            </Link>{' '}
+            packet.
+          </p>
+          <div>
+            <Label htmlFor="bulk-flag-client-question">Question for client (optional)</Label>
+            <textarea
+              id="bulk-flag-client-question"
+              rows={3}
+              maxLength={2000}
+              value={flagClientQuestion}
+              onChange={(e) => setFlagClientQuestion(e.target.value)}
+              placeholder="e.g. Please confirm what these charges were for so we can categorize them accurately."
+              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-navy outline-none focus:border-electric focus:ring-2 focus:ring-electric/20"
+            />
+          </div>
+        </div>
+      </Modal>
+
+      <VarianceDiffModal
+        request={varianceReq}
+        backHref={backHref}
+        onClose={() => setVarianceReq(null)}
+      />
+
+      <TransactionDrawer
         entryId={reclassPeekEntryId}
         back={backHref}
         onMutated={() => void refreshInPlace()}

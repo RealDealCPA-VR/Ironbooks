@@ -26,7 +26,7 @@ import { SUBTYPE_LABELS } from '@/lib/accountTypes';
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, ArrowLeftRight, Ban, BookOpen, ChevronDown, ChevronRight, Eye, FileText, Lock, Pencil, Plus, Scale, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Ban, BookOpen, Check, ChevronDown, ChevronRight, Eye, FileText, Lock, Pencil, Plus, Save, Scale, Search, Table2, Trash2, X } from 'lucide-react';
 import {
   Button,
   Card,
@@ -53,15 +53,22 @@ import {
 import { quickReportHref, setActiveListRow } from '@/lib/shortcuts';
 import { usePickerKeys } from '@/lib/menuKeys';
 import { api, ApiError } from '@/lib/client';
-import { formatCurrency } from '@/lib/money';
+import { Money, formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { canDoActivity, useMe } from '@/lib/usePermissions';
 import { usePreferences } from '@/lib/usePreferences';
 import { useRangeSelection } from '@/lib/useRangeSelection';
-import EntryDetailModal, { sourceRefLink } from '@/components/EntryDetailModal';
+import { sourceRefLink } from '@/components/EntryDetailModal';
+import TransactionDrawer from '@/components/TransactionDrawer';
+import { emitCrossWindowDataChange, subscribeCrossWindowDataChange } from '@/lib/crossWindowSync';
 import { registerReturnHref, withBackHref } from '@/lib/returnNav';
 import { RegisterEntryRow } from '@/components/RegisterEntryRow';
+import { RowDropAttachTr, resolveAttachmentTarget } from '@/components/RowDropAttach';
+import { SplitTemplatePicker, type ComputedSplitLine } from '@/components/SplitTemplatePicker';
+import { ShortcutHintBar } from '@/components/ShortcutHintBar';
 import WhyChanged from '@/components/WhyChanged';
+import { isEditableTarget } from '@/lib/shortcuts';
+import type { SplitTemplateDTO } from '@/lib/types/uxSuite';
 import { clearedMark, copyOfRow, registerBody, registerTypeCode, showEntryRow, transferHref } from './registerView';
 
 // ---------------------------------------------------------------------------
@@ -361,12 +368,37 @@ function RegisterPageInner() {
   const { me } = useMe();
   const classOn = usePreferences().company.classTrackingEnabled;
   const canReclassify = canDoActivity(me, 'accounting.accountant_tools', 'modify');
+  const canEditRegister = canDoActivity(me, 'banking.registers', 'modify');
   const [bulkReclassify, setBulkReclassify] = useState(false);
   const [reclassAccounts, setReclassAccounts] = useState<ReclassifyBarAccount[]>([]);
   const [reclassControlIds, setReclassControlIds] = useState<string[]>([]);
   const [reclassClasses, setReclassClasses] = useState<ReclassifyBarClass[]>([]);
   const [reclassMetaLoaded, setReclassMetaLoaded] = useState(false);
   const [quickReclassRow, setQuickReclassRow] = useState<RegisterRow | null>(null);
+
+  // Inline spreadsheet edit mode state (Pillar 4)
+  type InlineDraft = {
+    ref: string;
+    payeeName: string;
+    offsetAccountId: string;
+    memo: string;
+    classId: string;
+  };
+  const [inlineEditMode, setInlineEditMode] = useState(false);
+  const [inlineDrafts, setInlineDrafts] = useState<Record<string, InlineDraft>>({});
+  const [savingInline, setSavingInline] = useState(false);
+  const [activeRowKey, setActiveRowKey] = useState<string | null>(null);
+
+  // Saved Split Template -> Quick Split Transaction modal state
+  const [pendingSplit, setPendingSplit] = useState<{
+    template: SplitTemplateDTO;
+    lines: ComputedSplitLine[];
+    kind: 'check' | 'deposit';
+    date: string;
+    payee: string;
+    memo: string;
+  } | null>(null);
+  const [savingSplitTxn, setSavingSplitTxn] = useState(false);
 
   const ensureReclassMeta = useCallback(async () => {
     if (reclassMetaLoaded) return;
@@ -380,13 +412,17 @@ function RegisterPageInner() {
       setReclassAccounts(acctRes.accounts ?? []);
       setReclassControlIds(acctRes.controlAccountIds ?? []);
       setReclassClasses(Array.isArray(clsRes) ? clsRes : []);
+    } else {
+      const fallbackAccts = await api.get<ReclassifyBarAccount[]>('/api/accounts').catch(() => []);
+      setReclassAccounts(Array.isArray(fallbackAccts) ? fallbackAccts : []);
+      setReclassClasses(Array.isArray(clsRes) ? clsRes : []);
     }
     setReclassMetaLoaded(true);
   }, [reclassMetaLoaded]);
 
   useEffect(() => {
-    if (canReclassify) void ensureReclassMeta();
-  }, [canReclassify, ensureReclassMeta]);
+    if (canReclassify || canEditRegister) void ensureReclassMeta();
+  }, [canReclassify, canEditRegister, ensureReclassMeta]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const listKeys = useListKeys({ ref: scrollRef });
@@ -458,13 +494,12 @@ function RegisterPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
 
-  // Cross-tab undo / reclassification refreshes register in place while preserving scrollTop.
+  // Cross-window live sync (BroadcastChannel + localStorage 'bka:dataChangedAt' fallback): mutations
+  // in a docked drawer, torn-off window, or another tab refresh the register in-place while preserving scrollTop.
   useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === 'bka:dataChangedAt') void load(resultFrom, resultTo, resultSearch, showAll, null, true);
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return subscribeCrossWindowDataChange(() => {
+      void load(resultFrom, resultTo, resultSearch, showAll, null, true);
+    });
   }, [load, resultFrom, resultTo, resultSearch, showAll]);
 
   // Announce specific register title to WindowList / title bar ("Register — Checking").
@@ -708,6 +743,317 @@ function RegisterPageInner() {
 
   const extraCols = bulkReclassify ? 1 : 0;
 
+  // Non-control active destination accounts for inline offset picker & split templates.
+  const inlineOffsetAccounts = useMemo(
+    () =>
+      reclassAccounts
+        .filter((a) => a.isActive !== false && !controlIdSet.has(a.id) && a.id !== account?.id)
+        .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }) || a.name.localeCompare(b.name)),
+    [reclassAccounts, controlIdSet, account?.id],
+  );
+
+  // Determine whether a register row is eligible for inline spreadsheet editing.
+  const isInlineRowEditable = useCallback(
+    (row: RegisterRow): boolean => {
+      if (row.cleared === 'reconciled') return false;
+      const isSplit = Boolean(row.otherAccount && !row.otherAccount.id);
+      if (isSplit || !row.otherLineId || !row.otherAccount?.id) return false;
+      const prefix = row.sourceRef ? row.sourceRef.split(':')[0] : null;
+      if (
+        prefix &&
+        ['paycheck', 'payment', 'customer', 'vendor', 'item_receipt', 'expense_report', 'refund', 'bounced', 'transfer'].includes(prefix)
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [],
+  );
+
+  const isInlinePayeeEditable = useCallback((row: RegisterRow): boolean => {
+    if (!row.sourceRef || row.sourceRef === 'manual') return true;
+    const prefix = row.sourceRef.split(':')[0];
+    return prefix === 'expense' || prefix === 'deposit';
+  }, []);
+
+  const isInlineRefEditable = useCallback((row: RegisterRow): boolean => {
+    if (!row.sourceRef || row.sourceRef === 'manual') return true;
+    const prefix = row.sourceRef.split(':')[0];
+    return prefix === 'expense';
+  }, []);
+
+  const stripPayeePrefix = useCallback((raw: string): string => {
+    let out = (raw ?? '').trim();
+    const re = /^(?:Check|Credit card charge|Credit card credit|Cash expense|Deposit)\s+[—–-]\s+/i;
+    while (re.test(out)) out = out.replace(re, '').trim();
+    return out;
+  }, []);
+
+  const rowInitialDraft = useCallback(
+    (row: RegisterRow): InlineDraft => ({
+      ref: row.reference ?? '',
+      payeeName: isInlinePayeeEditable(row) ? stripPayeePrefix(row.description ?? '') : (row.description ?? ''),
+      offsetAccountId: row.otherAccount?.id ?? '',
+      memo: row.memo && row.memo !== row.description ? row.memo : '',
+      classId: (isControlAccount ? row.otherClassId : row.classId) ?? '',
+    }),
+    [isInlinePayeeEditable, stripPayeePrefix, isControlAccount],
+  );
+
+  const dirtyInlineEntries = useMemo(() => {
+    const out: Array<{
+      lineId: string;
+      ref?: string | null;
+      memo?: string | null;
+      payeeName?: string | null;
+      offsetAccountId?: string;
+      classId?: string | null;
+    }> = [];
+    for (const row of displayRows) {
+      const draft = inlineDrafts[row.lineId];
+      if (!draft) continue;
+      const base = rowInitialDraft(row);
+      const patch: {
+        lineId: string;
+        ref?: string | null;
+        memo?: string | null;
+        payeeName?: string | null;
+        offsetAccountId?: string;
+        classId?: string | null;
+      } = { lineId: row.lineId };
+      let changed = false;
+      if (isInlineRefEditable(row) && draft.ref !== base.ref) {
+        patch.ref = draft.ref.trim() || null;
+        changed = true;
+      }
+      if (isInlinePayeeEditable(row) && draft.payeeName !== base.payeeName && draft.payeeName.trim()) {
+        patch.payeeName = draft.payeeName.trim();
+        changed = true;
+      }
+      if (draft.offsetAccountId && draft.offsetAccountId !== base.offsetAccountId && !controlIdSet.has(draft.offsetAccountId)) {
+        patch.offsetAccountId = draft.offsetAccountId;
+        changed = true;
+      }
+      if (draft.memo !== base.memo) {
+        patch.memo = draft.memo.trim() || null;
+        changed = true;
+      }
+      if (classOn && draft.classId !== base.classId) {
+        patch.classId = draft.classId || null;
+        changed = true;
+      }
+      if (changed) out.push(patch);
+    }
+    return out;
+  }, [displayRows, inlineDrafts, rowInitialDraft, isInlineRefEditable, isInlinePayeeEditable, controlIdSet, classOn]);
+
+  const dirtyLineIds = useMemo(() => new Set(dirtyInlineEntries.map((e) => e.lineId)), [dirtyInlineEntries]);
+
+  const updateInlineField = useCallback(
+    (row: RegisterRow, field: keyof InlineDraft, value: string) => {
+      setInlineDrafts((prev) => ({
+        ...prev,
+        [row.lineId]: { ...(prev[row.lineId] ?? rowInitialDraft(row)), [field]: value },
+      }));
+    },
+    [rowInitialDraft],
+  );
+
+  const saveInlineEdits = useCallback(async () => {
+    if (!accountId || dirtyInlineEntries.length === 0 || savingInline) return;
+    setSavingInline(true);
+    try {
+      const res = await api.post<{
+        updated: number;
+        skipped: Array<{ entryNumber: number; reason: string }>;
+      }>(`/api/registers/${encodeURIComponent(accountId)}/batch-edit`, {
+        edits: dirtyInlineEntries,
+        mode: 'skip_ineligible',
+      });
+      if (res.updated > 0) {
+        emitCrossWindowDataChange('register:batch-edit');
+        toast(
+          `Saved ${res.updated} inline change${res.updated === 1 ? '' : 's'}${res.skipped.length ? ` (${res.skipped.length} skipped)` : ''}.`,
+          'success',
+        );
+      } else if (res.skipped.length > 0) {
+        toast(res.skipped[0].reason, 'danger');
+      }
+      setInlineDrafts({});
+      await load(resultFrom, resultTo, resultSearch, showAll, null, true);
+    } catch (err) {
+      toastError(err, 'Could not save inline register edits.');
+    } finally {
+      setSavingInline(false);
+    }
+  }, [accountId, dirtyInlineEntries, savingInline, load, resultFrom, resultTo, resultSearch, showAll]);
+
+  // Inline spreadsheet keyboard controls: Ctrl+S batch save, Escape exits inline edit mode.
+  useEffect(() => {
+    if (!inlineEditMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+        void saveInlineEdits();
+      } else if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        setInlineEditMode(false);
+        setInlineDrafts({});
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [inlineEditMode, saveInlineEdits]);
+
+  // Power register row keyboard shortcuts (when focus is not in an input/select and no modal is open):
+  // Space = select row in bulk mode, e = toggle inline edit, x = quick-reclassify, p = quick-peek.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableTarget(e.target as HTMLElement | null)) return;
+      if (document.querySelector('[role="dialog"]')) return;
+
+      const key = e.key.toLowerCase();
+      if (key !== ' ' && key !== 'e' && key !== 'x' && key !== 'p') return;
+
+      const activeRow =
+        displayRows.find((r) => r.lineId === activeRowKey) ??
+        (() => {
+          const domEntry = scrollRef.current?.querySelector<HTMLElement>('tr[data-active-row="true"]')?.getAttribute('data-journal-entry');
+          return domEntry ? displayRows.find((r) => r.journalEntryId === domEntry) : displayRows[displayRows.length - 1];
+        })();
+
+      if (key === 'e' && canEditRegister && account) {
+        e.preventDefault();
+        setBulkReclassify(false);
+        regSelection.clear();
+        void ensureReclassMeta();
+        setInlineEditMode((v) => {
+          if (v) setInlineDrafts({});
+          return !v;
+        });
+        return;
+      }
+
+      if (!activeRow) return;
+
+      if (key === 'p') {
+        e.preventDefault();
+        setDetailId(activeRow.journalEntryId);
+      } else if (key === 'x' && canReclassify) {
+        const isSplit = Boolean(activeRow.otherAccount && !activeRow.otherAccount.id);
+        if (!isSplit && activeRow.otherLineId && activeRow.otherAccount?.id && !controlIdSet.has(activeRow.otherAccount.id)) {
+          e.preventDefault();
+          void ensureReclassMeta();
+          setQuickReclassRow(activeRow);
+        }
+      } else if (key === ' ' && canReclassify) {
+        e.preventDefault();
+        if (!bulkReclassify) {
+          setInlineEditMode(false);
+          setInlineDrafts({});
+          setBulkReclassify(true);
+          void ensureReclassMeta();
+        }
+        const idx = regReclassMap.indexByRowKey.get(activeRow.lineId) ?? -1;
+        if (idx >= 0 && !regReclassMap.disabledIds.has(activeRow.lineId)) {
+          regSelection.toggle(idx, activeRow.lineId, e.shiftKey);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    displayRows,
+    activeRowKey,
+    canEditRegister,
+    canReclassify,
+    account,
+    bulkReclassify,
+    controlIdSet,
+    ensureReclassMeta,
+    regReclassMap,
+    regSelection,
+  ]);
+
+  // Navigate spreadsheet cells vertically with Enter / ArrowDown / ArrowUp.
+  const handleInlineCellKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>, rowLineId: string, colKey: string) => {
+    if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    // Allow Select dropdowns to keep native ArrowUp/ArrowDown; Enter moves to next row.
+    if (e.currentTarget.tagName === 'SELECT' && e.key !== 'Enter') return;
+    e.preventDefault();
+    const cells = Array.from(
+      scrollRef.current?.querySelectorAll<HTMLElement>(`[data-inline-col="${colKey}"]`) ?? [],
+    );
+    const curIdx = cells.findIndex((el) => el.getAttribute('data-inline-row') === rowLineId);
+    if (curIdx < 0) return;
+    const nextIdx = e.key === 'ArrowUp' ? curIdx - 1 : curIdx + 1;
+    cells[nextIdx]?.focus();
+  }, []);
+
+  async function saveSplitTemplateTransaction(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pendingSplit || !account) return;
+    const nonZeroLines = pendingSplit.lines.filter((l) => {
+      try {
+        return Money.of(l.amount).abs().greaterThan(0);
+      } catch {
+        return false;
+      }
+    });
+    if (nonZeroLines.length === 0) {
+      toast('Enter a non-zero total amount before posting this split transaction.', 'danger');
+      return;
+    }
+    setSavingSplitTxn(true);
+    try {
+      const isCard = account.subtype === 'credit_card';
+      if (pendingSplit.kind === 'check') {
+        if (!pendingSplit.payee.trim()) {
+          toast('Enter a payee for this split transaction.', 'danger');
+          setSavingSplitTxn(false);
+          return;
+        }
+        await api.post('/api/expenses', {
+          payeeName: pendingSplit.payee.trim(),
+          date: pendingSplit.date,
+          method: isCard ? 'credit_card' : 'check',
+          paymentAccountId: account.id,
+          memo: pendingSplit.memo.trim() || pendingSplit.template.name,
+          lines: nonZeroLines.map((l) => ({
+            accountId: l.accountId,
+            classId: l.classId,
+            amount: l.amount,
+            description: l.memo || pendingSplit.memo.trim() || pendingSplit.template.name,
+          })),
+        });
+      } else {
+        await api.post('/api/deposits', {
+          depositAccountId: account.id,
+          date: pendingSplit.date,
+          memo: pendingSplit.memo.trim() || pendingSplit.template.name,
+          extraLines: nonZeroLines.map((l) => ({
+            accountId: l.accountId,
+            classId: l.classId,
+            amount: l.amount,
+            description: l.memo || pendingSplit.payee.trim() || pendingSplit.template.name,
+          })),
+        });
+      }
+      emitCrossWindowDataChange('register:split-template');
+      toast(`Saved split ${pendingSplit.kind === 'deposit' ? 'deposit' : isCard ? 'credit card charge' : 'check'} from "${pendingSplit.template.name}".`, 'success');
+      setPendingSplit(null);
+      await load(resultFrom, resultTo, resultSearch);
+    } catch (err) {
+      toastError(err, 'Could not save split transaction.');
+    } finally {
+      setSavingSplitTxn(false);
+    }
+  }
+
   // QB View Balance: the server blanked every balance for this role (lib/permissions/balances.ts).
   const balancesHidden = Boolean(
     (result as { balanceHidden?: boolean } | null)?.balanceHidden || (account as { balanceHidden?: boolean } | null)?.balanceHidden,
@@ -744,6 +1090,29 @@ function RegisterPageInner() {
                 </Button>
               </Link>
             )}
+            {account && canEditRegister && (
+              <Button
+                type="button"
+                variant={inlineEditMode ? 'primary' : 'secondary'}
+                size="sm"
+                aria-pressed={inlineEditMode}
+                onClick={() => {
+                  const next = !inlineEditMode;
+                  setInlineEditMode(next);
+                  if (next) {
+                    setBulkReclassify(false);
+                    regSelection.clear();
+                    void ensureReclassMeta();
+                  } else {
+                    setInlineDrafts({});
+                  }
+                }}
+                title="Spreadsheet inline edit mode (press E; Ctrl+S to save, Esc to exit)"
+              >
+                <Table2 className="h-4 w-4" />
+                {inlineEditMode ? 'Exit inline edit' : 'Edit inline'}
+              </Button>
+            )}
             {account && canReclassify && (
               <Button
                 type="button"
@@ -753,8 +1122,11 @@ function RegisterPageInner() {
                 onClick={() => {
                   const next = !bulkReclassify;
                   setBulkReclassify(next);
-                  if (next) void ensureReclassMeta();
-                  else regSelection.clear();
+                  if (next) {
+                    setInlineEditMode(false);
+                    setInlineDrafts({});
+                    void ensureReclassMeta();
+                  } else regSelection.clear();
                 }}
                 title={
                   isControlAccount
@@ -765,6 +1137,24 @@ function RegisterPageInner() {
                 <ArrowLeftRight className="h-4 w-4" />
                 {bulkReclassify ? 'Done reclassifying' : 'Bulk Reclassify'}
               </Button>
+            )}
+            {account && canEditRegister && ['checking', 'savings', 'credit_card'].includes(account.subtype) && (
+              <SplitTemplatePicker
+                accounts={inlineOffsetAccounts.length > 0 ? inlineOffsetAccounts : reclassAccounts}
+                classes={reclassClasses}
+                triggerLabel="Split Template"
+                subtitle="Pick a saved percentage or fixed split template to create a pre-allocated split transaction in this register."
+                onApply={(lines, template) => {
+                  setPendingSplit({
+                    template,
+                    lines,
+                    kind: 'check',
+                    date: new Date().toISOString().slice(0, 10),
+                    payee: '',
+                    memo: template.description || template.name,
+                  });
+                }}
+              />
             )}
             <NewTransactionMenu
               accountId={accountId}
@@ -891,6 +1281,49 @@ function RegisterPageInner() {
           Apply
         </Button>
       </Card>
+
+      {/* Inline Spreadsheet Edit mode bar */}
+      {inlineEditMode && account && (
+        <div
+          role="status"
+          data-inline-edit-bar=""
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50/90 p-3 text-sm text-navy print-hidden"
+        >
+          <span className="flex-1 min-w-[16rem] text-xs sm:text-sm">
+            <strong>Edit inline mode:</strong> Edit Number, Payee, Offset Account, or Memo directly on open 2-line rows.
+            Use <kbd className="rounded border border-amber-300 bg-white px-1 font-mono text-[11px]">Tab</kbd> /{' '}
+            <kbd className="rounded border border-amber-300 bg-white px-1 font-mono text-[11px]">Enter</kbd> /{' '}
+            <kbd className="rounded border border-amber-300 bg-white px-1 font-mono text-[11px]">↓</kbd> to navigate,{' '}
+            <kbd className="rounded border border-amber-300 bg-white px-1 font-mono text-[11px]">Ctrl+S</kbd> to save,{' '}
+            <kbd className="rounded border border-amber-300 bg-white px-1 font-mono text-[11px]">Esc</kbd> to exit.
+            Reconciled &amp; split rows stay locked.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={savingInline}
+              onClick={() => {
+                setInlineDrafts({});
+                if (dirtyInlineEntries.length === 0) setInlineEditMode(false);
+              }}
+            >
+              <X className="h-3.5 w-3.5" /> {dirtyInlineEntries.length > 0 ? 'Discard' : 'Close'}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              loading={savingInline}
+              disabled={dirtyInlineEntries.length === 0}
+              onClick={() => void saveInlineEdits()}
+            >
+              <Save className="h-3.5 w-3.5" />
+              Save {dirtyInlineEntries.length} change{dirtyInlineEntries.length === 1 ? '' : 's'}
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Bulk Reclassify mode banner */}
       {bulkReclassify && account && (
@@ -1045,18 +1478,37 @@ function RegisterPageInner() {
                       canReclassify &&
                       !isSplit &&
                       Boolean(row.otherLineId && row.otherAccount?.id && !controlIdSet.has(row.otherAccount.id));
+                    const rowEditable = inlineEditMode && isInlineRowEditable(row);
+                    const draft = rowEditable ? (inlineDrafts[row.lineId] ?? rowInitialDraft(row)) : null;
+                    const isDirty = dirtyLineIds.has(row.lineId);
+                    const attachTarget = resolveAttachmentTarget(row.sourceRef, row.journalEntryId);
+                    const attachLabel = row.reference ? `${row.reference} (${row.description})` : row.description || `#${row.entryNumber}`;
                     return (
                       <Fragment key={row.lineId}>
-                      <tr
+                      <RowDropAttachTr
+                        entityType={attachTarget?.entityType}
+                        entityId={attachTarget?.entityId}
+                        attachLabel={attachLabel}
                         onClick={(e) => {
+                          setActiveRowKey(row.lineId);
                           if (scrollRef.current) setActiveListRow(scrollRef.current, e.currentTarget, false);
                         }}
-                        onDoubleClick={() => handleRowClick(row)}
-                        className="group hover:bg-electric/5 cursor-pointer"
+                        onDoubleClick={() => {
+                          if (!inlineEditMode) handleRowClick(row);
+                        }}
+                        className={`group cursor-pointer ${
+                          isDirty
+                            ? 'bg-amber-50/80 border-l-2 border-l-amber-400 hover:bg-amber-50'
+                            : 'hover:bg-electric/5'
+                        }`}
                         title={
-                          source
-                            ? `Double-click or press Enter to open ${source.label}`
-                            : 'Double-click or press Enter to view journal entry'
+                          inlineEditMode
+                            ? rowEditable
+                              ? 'Edit cells inline; Ctrl+S to save'
+                              : 'Locked row (reconciled or split)'
+                            : source
+                              ? `Double-click or press Enter to open ${source.label} · Drop a PDF/image here to attach`
+                              : 'Double-click or press Enter to view journal entry · Drop a PDF/image here to attach'
                         }
                         data-row-open=""
                         data-journal-entry={row.journalEntryId}
@@ -1097,18 +1549,98 @@ function RegisterPageInner() {
                             )}
                           </Td>
                         )}
-                        <Td className="whitespace-nowrap">{formatDate(row.date)}</Td>
+                        <Td className="whitespace-nowrap">
+                          {inlineEditMode && !rowEditable && (
+                            <Lock className="inline h-3 w-3 mr-1 text-navy/35" aria-label="Locked" />
+                          )}
+                          {formatDate(row.date)}
+                        </Td>
                         <Td className="text-navy/60 text-xs font-mono whitespace-nowrap">
-                          {row.reference ?? `#${row.entryNumber}`}
+                          {rowEditable && draft && isInlineRefEditable(row) ? (
+                            <input
+                              type="text"
+                              aria-label={`Reference for ${row.description}`}
+                              data-inline-row={row.lineId}
+                              data-inline-col="ref"
+                              value={draft.ref}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => updateInlineField(row, 'ref', e.target.value)}
+                              onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'ref')}
+                              className="w-20 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs font-mono text-navy focus:border-electric focus:outline-none"
+                            />
+                          ) : (
+                            row.reference ?? `#${row.entryNumber}`
+                          )}
                         </Td>
                         <Td className="text-navy/60 text-xs font-mono whitespace-nowrap">{registerTypeCode(row.sourceRef)}</Td>
                         <Td className="max-w-xs">
-                          <span className="block truncate" title={row.description}>
-                            {row.description}
-                          </span>
+                          {rowEditable && draft && isInlinePayeeEditable(row) ? (
+                            <input
+                              type="text"
+                              aria-label={`Payee for ${row.description}`}
+                              data-inline-row={row.lineId}
+                              data-inline-col="payee"
+                              value={draft.payeeName}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => updateInlineField(row, 'payeeName', e.target.value)}
+                              onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'payee')}
+                              className="w-full min-w-[130px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
+                            />
+                          ) : (
+                            <span className="block truncate" title={row.description}>
+                              {row.description}
+                            </span>
+                          )}
                         </Td>
                         <Td className="text-navy/70 text-xs max-w-[220px]" title={row.otherAccount?.label ?? ''}>
-                          {isSplit ? (
+                          {rowEditable && draft && (!controlIdSet.has(row.otherAccount?.id ?? '') || (!isControlAccount && classOn && reclassClasses.length > 0)) ? (
+                            <div className="flex flex-col gap-1">
+                              {!controlIdSet.has(row.otherAccount?.id ?? '') ? (
+                                <select
+                                  aria-label={`Offset account for ${row.description}`}
+                                  data-inline-row={row.lineId}
+                                  data-inline-col="account"
+                                  value={draft.offsetAccountId}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => updateInlineField(row, 'offsetAccountId', e.target.value)}
+                                  onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'account')}
+                                  className="w-full min-w-[150px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
+                                >
+                                  {row.otherAccount?.id && !inlineOffsetAccounts.some((a) => a.id === row.otherAccount?.id) && (
+                                    <option value={row.otherAccount.id}>{row.otherAccount.label}</option>
+                                  )}
+                                  {inlineOffsetAccounts.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.code ? `${a.code} · ${a.name}` : a.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="block truncate">{row.otherAccount?.label ?? ''}</span>
+                              )}
+                              {classOn && reclassClasses.length > 0 && (
+                                <select
+                                  aria-label={`Class for ${row.description}`}
+                                  data-inline-row={row.lineId}
+                                  data-inline-col="class"
+                                  value={draft.classId}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => updateInlineField(row, 'classId', e.target.value)}
+                                  onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'class')}
+                                  className="w-full min-w-[150px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-navy/80 focus:border-electric focus:outline-none"
+                                >
+                                  <option value="">No class</option>
+                                  {reclassClasses
+                                    .filter((c) => c.isActive !== false)
+                                    .map((c) => (
+                                      <option key={c.id} value={c.id}>
+                                        {c.name}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            </div>
+                          ) : isSplit ? (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1151,7 +1683,22 @@ function RegisterPageInner() {
                         </Td>
                         {/* A line memo that only repeats the description (checks write "Check — payee") adds nothing. */}
                         <Td className="text-navy/50 text-xs max-w-[180px] truncate" title={row.memo ?? ''}>
-                          {row.memo && row.memo !== row.description ? row.memo : ''}
+                          {rowEditable && draft ? (
+                            <input
+                              type="text"
+                              aria-label={`Memo for ${row.description}`}
+                              data-inline-row={row.lineId}
+                              data-inline-col="memo"
+                              value={draft.memo}
+                              placeholder="Memo…"
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => updateInlineField(row, 'memo', e.target.value)}
+                              onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'memo')}
+                              className="w-full min-w-[120px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
+                            />
+                          ) : (
+                            row.memo && row.memo !== row.description ? row.memo : ''
+                          )}
                         </Td>
                         {config.columns.map((col) => {
                           const amount = amountFor(row, result.account.type, col.key, !!fxCur);
@@ -1182,7 +1729,7 @@ function RegisterPageInner() {
                           <span className="inline-flex gap-0.5">
                             <button
                               type="button"
-                              title="Quick peek journal entry & history (Ctrl+Y)"
+                              title="Quick peek journal entry & history (P / Ctrl+Y)"
                               aria-label={`Quick peek ${row.description}`}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1221,7 +1768,7 @@ function RegisterPageInner() {
                             </button>
                           </span>
                         </Td>
-                      </tr>
+                      </RowDropAttachTr>
                       {splitOpen && (
                         <tr data-list-skip="" className="bg-slate-50/90">
                           <td colSpan={(fxCur ? 12 : 11) + extraCols} className="px-6 py-2.5 border-b border-slate-200 text-xs">
@@ -1268,7 +1815,7 @@ function RegisterPageInner() {
                       </Fragment>
                     );
                   })}
-                  {showEntryRow(resultSearch) && !bulkReclassify && (
+                  {showEntryRow(resultSearch) && !bulkReclassify && !inlineEditMode && (
                     <RegisterEntryRow
                       register={result.account}
                       columns={config.columns}
@@ -1329,6 +1876,7 @@ function RegisterPageInner() {
             }
             onSuccess={async () => {
               regSelection.clear();
+              emitCrossWindowDataChange('register:reclassify');
               await load(resultFrom, resultTo, resultSearch, showAll, null, true);
             }}
             onClearSelection={regSelection.clear}
@@ -1352,11 +1900,12 @@ function RegisterPageInner() {
         onClose={() => setQuickReclassRow(null)}
         onSaved={async () => {
           setQuickReclassRow(null);
+          emitCrossWindowDataChange('register:quick-reclassify');
           await load(resultFrom, resultTo, resultSearch, showAll, null, true);
         }}
       />
 
-      <EntryDetailModal
+      <TransactionDrawer
         entryId={detailId}
         onClose={() => setDetailId(null)}
         back={
@@ -1392,6 +1941,7 @@ function RegisterPageInner() {
             await api.del(
               `/api/registers/${accountId}?entryId=${encodeURIComponent(removal.row.journalEntryId)}&action=${removal.action}`,
             );
+            emitCrossWindowDataChange('register:remove');
             toast(removal.action === 'delete' ? 'Transaction deleted.' : 'Transaction voided.', 'success');
             setRemoval(null);
             await load(resultFrom, resultTo, resultSearch, showAll, null, true);
@@ -1402,6 +1952,107 @@ function RegisterPageInner() {
           }
         }}
         onClose={() => setRemoval(null)}
+      />
+      {/* Quick Split Transaction confirmation modal (from SplitTemplatePicker) */}
+      <Modal
+        open={pendingSplit !== null}
+        onClose={() => setPendingSplit(null)}
+        title={pendingSplit ? `Post Split from "${pendingSplit.template.name}"` : 'Split Transaction'}
+        confirmChanges={false}
+        showReturnLink={false}
+        footer={
+          <>
+            <Button variant="secondary" type="button" onClick={() => setPendingSplit(null)} disabled={savingSplitTxn}>
+              Cancel
+            </Button>
+            <Button type="submit" form="reg-split-template-form" loading={savingSplitTxn}>
+              <Check className="h-4 w-4" /> Post split transaction
+            </Button>
+          </>
+        }
+      >
+        {pendingSplit && account && (
+          <form id="reg-split-template-form" onSubmit={saveSplitTemplateTransaction} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="reg-st-kind">Transaction type</Label>
+                <Select
+                  id="reg-st-kind"
+                  value={pendingSplit.kind}
+                  onChange={(e) =>
+                    setPendingSplit((prev) => (prev ? { ...prev, kind: e.target.value as 'check' | 'deposit' } : prev))
+                  }
+                >
+                  <option value="check">{account.subtype === 'credit_card' ? 'Credit Card Charge' : 'Check / Expense'}</option>
+                  {account.subtype !== 'credit_card' && <option value="deposit">Deposit</option>}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="reg-st-date">Date</Label>
+                <Input
+                  id="reg-st-date"
+                  type="date"
+                  required
+                  value={pendingSplit.date}
+                  onChange={(e) =>
+                    setPendingSplit((prev) => (prev ? { ...prev, date: e.target.value } : prev))
+                  }
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="reg-st-payee">{pendingSplit.kind === 'deposit' ? 'Received from (optional)' : 'Payee'}</Label>
+                <Input
+                  id="reg-st-payee"
+                  required={pendingSplit.kind === 'check'}
+                  placeholder="e.g. City Power & Light"
+                  value={pendingSplit.payee}
+                  onChange={(e) =>
+                    setPendingSplit((prev) => (prev ? { ...prev, payee: e.target.value } : prev))
+                  }
+                  autoFocus
+                />
+              </div>
+              <div>
+                <Label htmlFor="reg-st-memo">Memo</Label>
+                <Input
+                  id="reg-st-memo"
+                  value={pendingSplit.memo}
+                  onChange={(e) =>
+                    setPendingSplit((prev) => (prev ? { ...prev, memo: e.target.value } : prev))
+                  }
+                />
+              </div>
+            </div>
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70 text-xs">
+              {pendingSplit.lines.map((l, idx) => {
+                const a = reclassAccounts.find((x) => x.id === l.accountId);
+                return (
+                  <div key={idx} className="flex items-center justify-between gap-2 px-3 py-2">
+                    <span className="truncate font-medium text-navy">
+                      {a ? `${a.code ? `${a.code} · ` : ''}${a.name}` : l.accountId}
+                      {l.memo ? <span className="font-normal text-navy/55"> · {l.memo}</span> : null}
+                    </span>
+                    <span className="tabular-nums font-semibold text-navy">{formatCurrency(l.amount)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <ShortcutHintBar
+        storageKey="ib.shortcutHintBar.register.dismissed"
+        hints={[
+          { keys: 'Space', label: 'Select' },
+          { keys: 'E', label: 'Edit inline' },
+          { keys: 'X', label: 'Reclassify' },
+          { keys: 'P', label: 'Quick peek' },
+          { keys: 'Ctrl+S', label: 'Save inline' },
+          { keys: 'Ctrl+Shift+C', label: 'Switch company' },
+        ]}
       />
     </main>
   );

@@ -54,6 +54,7 @@ const osFiles = require('./osFiles');
 const spelling = require('./spelling');
 const windowTheme = require('./windowTheme');
 const startScreen = require('./startScreen');
+const { createTearOffWindow } = require('./tearOffWindow');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -115,6 +116,21 @@ let sessionEnding = false;
 let installAfterClose = false;
 /** Restore / Accountant's Copy scratch servers still running (stopped at quit). */
 const scratchChildren = new Set();
+/** Secondary tear-off BrowserWindows spawned via `window:tearOff` (tracked and cleaned up on close/quit). */
+const tearOffWindows = new Set();
+const MAX_TEAR_OFF_WINDOWS = 12;
+
+/** Close every secondary tear-off window (company switch, main window close, or quit). */
+function closeAllTearOffWindows() {
+  for (const win of [...tearOffWindows]) {
+    tearOffWindows.delete(win);
+    try {
+      if (!win.isDestroyed()) win.destroy();
+    } catch {
+      /* already gone */
+    }
+  }
+}
 
 /**
  * The command line for a relaunch, without the file it was first started with: app.relaunch()
@@ -269,6 +285,7 @@ async function closeThenOpenInWindow(nextConfig) {
  * before-quit and the end of the process did when closing a company restarted the app.
  */
 async function releaseClosedCompany() {
+  closeAllTearOffWindows();
   stopLockMaintenance();
   stopBackgroundJobs();
   backgroundJobsUrl = null;
@@ -3607,6 +3624,9 @@ function ensureMainWindow() {
     if (openingCompany) e.preventDefault();
   });
   spelling.attachContextMenu(win, Menu);
+  win.on('closed', () => {
+    closeAllTearOffWindows();
+  });
   return win;
 }
 
@@ -4178,14 +4198,25 @@ app.on('before-quit', () => {
 
 /** Paint the title bar, window controls and background for the current light/dark state. */
 function applyWindowTheme() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
   const dark = nativeTheme.shouldUseDarkColors;
-  mainWindow.setBackgroundColor(windowTheme.WINDOW_COLORS[dark ? 'dark' : 'light'].background);
-  if (process.platform !== 'darwin') {
-    try {
-      mainWindow.setTitleBarOverlay(windowTheme.overlayFor(dark));
-    } catch {
-      /* window without an overlay */
+  const bg = windowTheme.WINDOW_COLORS[dark ? 'dark' : 'light'].background;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(bg);
+    if (process.platform !== 'darwin') {
+      try {
+        mainWindow.setTitleBarOverlay(windowTheme.overlayFor(dark));
+      } catch {
+        /* window without an overlay */
+      }
+    }
+  }
+  for (const win of tearOffWindows) {
+    if (!win.isDestroyed()) {
+      try {
+        win.setBackgroundColor(bg);
+      } catch {
+        /* ignore */
+      }
     }
   }
 }
@@ -4244,6 +4275,66 @@ ipcMain.handle('chrome:theme', (e, raw) => {
   nativeTheme.themeSource = theme.mode; // fires 'updated' when the light/dark state changes
   applyWindowTheme();
   return true;
+});
+
+// Multi-monitor tear-off window: validates the same-origin path strictly through security.js and
+// spawns a themed secondary BrowserWindow with the same preload bridge and spellcheck enabled.
+ipcMain.handle('window:tearOff', async (e, rawHrefOrOpts, rawTitle) => {
+  if (!fromAppOrigin(e) || startScreenMode || openingCompany || closingInProgress || !serverUrl) {
+    return { ok: false, error: 'Tear-off windows are only available when a company is open.' };
+  }
+  if (tearOffWindows.size >= MAX_TEAR_OFF_WINDOWS) {
+    return { ok: false, error: 'Too many windows are open. Close one before popping out another.' };
+  }
+  const opts = rawHrefOrOpts && typeof rawHrefOrOpts === 'object' ? rawHrefOrOpts : { href: rawHrefOrOpts, title: rawTitle };
+  const targetUrl = security.tearOffTargetUrl(opts.href, serverUrl);
+  if (!targetUrl) {
+    console.warn('[security] blocked tear-off window for invalid or cross-origin path');
+    return { ok: false, error: 'Only in-app pages can be popped out to a new window.' };
+  }
+  const cleanTitle =
+    typeof opts.title === 'string'
+      ? opts.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
+      : '';
+  const dark = nativeTheme.shouldUseDarkColors;
+  const offset = 32 * ((tearOffWindows.size % 6) + 1);
+  let boundsOpts = {};
+  try {
+    const owner = BrowserWindow.fromWebContents(e.sender) || mainWindow;
+    if (owner && !owner.isDestroyed()) {
+      const b = owner.getBounds();
+      boundsOpts = { x: b.x + offset, y: b.y + offset };
+    }
+  } catch {
+    /* let OS position the window */
+  }
+  const child = createTearOffWindow({
+    boundsOpts,
+    title: cleanTitle ? `${cleanTitle} — Ironbooks` : 'Ironbooks',
+    icon: APP_ICON,
+    backgroundColor: windowTheme.WINDOW_COLORS[dark ? 'dark' : 'light'].background,
+    preloadPath: path.join(__dirname, 'preload.js'),
+  });
+  tearOffWindows.add(child);
+  child.on('closed', () => {
+    tearOffWindows.delete(child);
+  });
+  spelling.attachContextMenu(child, Menu);
+  try {
+    await child.loadURL(targetUrl);
+    return { ok: true };
+  } catch (err) {
+    if (!/ERR_ABORTED/.test(String(err?.message || err))) {
+      try {
+        if (!child.isDestroyed()) child.destroy();
+      } catch {
+        /* ignore */
+      }
+      tearOffWindows.delete(child);
+      return { ok: false, error: String(err?.message || 'Could not open window.') };
+    }
+    return { ok: true };
+  }
 });
 
 // The application menu is not shown as a bar (the window has no frame); the page lists its
@@ -5302,6 +5393,7 @@ app.on('before-quit', (event) => {
     return;
   }
   // Second pass: backup done (or skipped) — stop hosting and shut the servers down for real.
+  if (typeof closeAllTearOffWindows === 'function') closeAllTearOffWindows();
   if (hostingState) hosting.stopHosting(hostingState).catch(() => {});
   if (serverProcess) serverProcess.kill();
   for (const child of scratchChildren) {

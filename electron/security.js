@@ -137,6 +137,52 @@ function windowOpenAction(url, appOrigin) {
   return mailLinkOf(url) ? 'mail' : 'deny';
 }
 
+/** Max length of an in-app route passed to `window:tearOff`. */
+const TEAR_OFF_HREF_MAX = 2048;
+
+/** Reject dot-dot path traversal segments (raw or percent-encoded). */
+const PATH_TRAVERSAL_RE = /(?:^|\/)(?:\.\.|%2e%2e|%2e\.|\.%2e)(?:\/|$)/i;
+
+/**
+ * Validate a relative in-app path requested for a multi-monitor tear-off window.
+ * Strictly requires a leading `/` and rejects protocol-relative (`//`), backslash escapes (`/\`),
+ * path traversal (`..`), control characters, and external / non-app schemes (`javascript:`,
+ * `https://`, `file:`, `data:`).
+ */
+function isSafeTearOffPath(rawHref) {
+  if (typeof rawHref !== 'string') return false;
+  const trimmed = rawHref.trim();
+  if (!trimmed || trimmed.length > TEAR_OFF_HREF_MAX) return false;
+  if (/[\u0000-\u001f\u007f\\]/.test(trimmed)) return false;
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
+  const pathnameOnly = trimmed.split(/[?#]/)[0];
+  if (PATH_TRAVERSAL_RE.test(pathnameOnly)) return false;
+  try {
+    if (PATH_TRAVERSAL_RE.test(decodeURIComponent(pathnameOnly))) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Resolve a tear-off window's relative path against `appOrigin`, returning the full same-origin
+ * URL string or `null` if anything is unsafe, malformed, or escapes `appOrigin`.
+ */
+function tearOffTargetUrl(rawHref, appOrigin) {
+  const origin = originOf(appOrigin);
+  if (!origin || !isSafeTearOffPath(rawHref)) return null;
+  try {
+    const resolved = new URL(rawHref.trim(), origin);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null;
+    if (resolved.username || resolved.password) return null;
+    if (resolved.origin !== origin) return null;
+    return isAppUrlFor(resolved.toString(), origin) ? resolved.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * @param {object} opts
  * @param {() => string|null} opts.getAppOrigin   origin the windows may load
@@ -298,4 +344,6 @@ module.exports = {
   navigationAllowed,
   windowOpenAction,
   mailLinkOf,
+  isSafeTearOffPath,
+  tearOffTargetUrl,
 };

@@ -5611,6 +5611,14 @@
       "first": "Work down the tasks and set each one's status. When done, pick the review end date and click \"Save review balances\"."
     },
     {
+      "path": "/accountant/client-questions",
+      "label": "Client Questions",
+      "group": "Admin",
+      "menu": "Admin › Client Questions",
+      "what": "Transactions flagged as Needs Client during your review, ready to export for answers and reclassify in bulk.",
+      "first": "Click \"Download CSV\", \"Download PDF\", or \"Copy Email Table\", then record answers and apply changes."
+    },
+    {
       "path": "/accountant/reclassify",
       "label": "Reclassify transactions",
       "group": "Admin",

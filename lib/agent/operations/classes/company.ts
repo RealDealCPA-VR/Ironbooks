@@ -257,6 +257,56 @@ export const COMPANY_CLASSES: ClassificationMap = {
       'documents to their prior accounts and classes. Refuses if any line was modified afterwards or falls ' +
       'in a closed period without the closing-date password.',
   },
+  'POST /api/accountant/mass-cleanup': {
+    class: 'bulk',
+    describe: 'Mass-update accounts, classes, memos, or payees on the selected ledger lines (dryRun: {dryRun})',
+    why:
+      'Updates up to 2,000 posted ledger lines and their source documents in one request (new account, class, ' +
+      'memo, or payee rename). dryRun: true previews affected rows and ineligible skips without writing. The ' +
+      'dates are on the lines named, so the closed-period check cannot see them; the service checks each entry ' +
+      'and refuses one dated on or before the closing date.',
+    countField: 'lineIds',
+    dryRun: 'preview',
+  },
+  'GET /api/accountant/tickmarks': {
+    class: 'read',
+    describe: 'List accountant review tickmarks and client questions',
+  },
+  'POST /api/accountant/tickmarks': {
+    class: 'change',
+    id: 'accountant.tickmarks.save',
+    describe: 'Set review tickmark status ({status}) on a transaction or line',
+    why: 'Saves or updates a review tickmark, reviewer note, or client question on an entry, line, or account. Touches no ledger amounts.',
+  },
+  'DELETE /api/accountant/tickmarks': {
+    class: 'change',
+    describe: 'Clear a review tickmark from a transaction or line',
+    why: 'Removes a review stamp from an entry, line, or account; touches no ledger amounts and can be stamped again at any time.',
+    bodySchema: '@/lib/validation/uxReview#deleteTickmarkSchema',
+  },
+  'POST /api/accountant/tickmarks/bulk': {
+    class: 'bulk',
+    describe: 'Stamp review tickmarks in bulk on selected transactions or lines',
+    why: 'Creates or updates up to 500 review tickmarks (such as flagging lines for client follow-up) in one request; touches no ledger amounts.',
+    countField: 'items',
+  },
+  'POST /api/accountant/client-questions/export': {
+    class: 'read',
+    describe: 'Export the Ask the Client question packet (format: {format})',
+    why: 'A POST only because the selected tickmark ids and export options are a body; it builds a CSV or PDF packet and writes nothing.',
+    output: 'file',
+  },
+  'POST /api/accountant/client-questions/apply': {
+    class: 'bulk',
+    id: 'accountant.client-questions.apply',
+    describe: 'Apply client answers and reclassify the selected flagged ledger lines',
+    why:
+      'Saves client answers, updates up to 500 review tickmarks, and reclassifies lines whose target account ' +
+      'changed in place through the reclassification service. The dates are on the lines named, so the ' +
+      'closed-period check cannot see them; the service checks each entry and refuses one dated on or before ' +
+      'the closing date.',
+    countField: 'items',
+  },
   'GET /api/accountant/write-off': {
     class: 'read',
     describe: 'List invoices that could be written off',

@@ -29,6 +29,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
 import {
   Badge,
@@ -197,8 +198,24 @@ function ReclassifyPageContent() {
   const [onlyActiveAccts, setOnlyActiveAccts] = useState(true);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
 
-  // Classes list
+  // Classes & vendors lists (vendors soft-loaded for Bulk Payee Cleanup)
   const [classes, setClasses] = useState<ReclassifyBarClass[]>([]);
+  const [vendors, setVendors] = useState<Array<{ id: string; displayName: string; isActive?: boolean }>>([]);
+
+  // Collapsible Bulk Memo & Payee Cleanup state
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupMemoAction, setCleanupMemoAction] = useState<'keep' | 'replace' | 'append' | 'prefix' | 'clear'>('keep');
+  const [cleanupMemoText, setCleanupMemoText] = useState('');
+  const [cleanupPayeeAction, setCleanupPayeeAction] = useState<'keep' | 'vendor' | 'custom'>('keep');
+  const [cleanupVendorId, setCleanupVendorId] = useState('');
+  const [cleanupPayeeText, setCleanupPayeeText] = useState('');
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupResult, setCleanupResult] = useState<{
+    linesUpdated: number;
+    entriesUpdated: number;
+    skipped: Array<{ entryNumber: number; reason: string }>;
+    dryRun?: boolean;
+  } | null>(null);
 
   // Right-pane lines state
   const [lines, setLines] = useState<ReclassifyLine[]>([]);
@@ -231,13 +248,17 @@ function ReclassifyPageContent() {
     router.replace(next, { scroll: false });
   }, [accountId, from, to, sourceType, classId, payee, amountMin, amountMax, clearedFilter, pathname, router]);
 
-  // Load classes once
+  // Load classes & optional vendor list once (chained .catch directly for permission safety)
   useEffect(() => {
     let alive = true;
     api
       .get<ReclassifyBarClass[]>('/api/classes')
-      .then((rows) => alive && setClasses(Array.isArray(rows) ? rows : []))
-      .catch(() => alive && setClasses([]));
+      .catch(() => [])
+      .then((rows) => alive && setClasses(Array.isArray(rows) ? rows : []));
+    api
+      .get<Array<{ id: string; displayName: string; isActive?: boolean }>>('/api/vendors')
+      .catch(() => [])
+      .then((rows) => alive && setVendors(Array.isArray(rows) ? rows.filter((v) => v.isActive !== false) : []));
     return () => {
       alive = false;
     };
@@ -437,6 +458,70 @@ function ReclassifyPageContent() {
     () => visibleLines.filter((l) => (isControl ? l.canReclassifyClass : l.canReclassifyAccount)).length,
     [visibleLines, isControl],
   );
+
+  async function runBulkCleanup(dryRun: boolean) {
+    const ids = [...selection.selected];
+    if (ids.length === 0) return;
+    const body: Record<string, unknown> = {
+      lineIds: ids,
+      mode: 'skip_ineligible',
+      dryRun,
+    };
+    if (cleanupMemoAction === 'clear') {
+      body.memo = null;
+      body.memoMode = 'replace';
+    } else if (cleanupMemoAction !== 'keep') {
+      if (!cleanupMemoText.trim()) {
+        toast('Enter memo text to apply.', 'danger');
+        return;
+      }
+      body.memo = cleanupMemoText.trim();
+      body.memoMode = cleanupMemoAction;
+    }
+    if (cleanupPayeeAction === 'vendor') {
+      if (!cleanupVendorId) {
+        toast('Choose a vendor to assign.', 'danger');
+        return;
+      }
+      body.vendorId = cleanupVendorId;
+    } else if (cleanupPayeeAction === 'custom') {
+      if (!cleanupPayeeText.trim()) {
+        toast('Enter a payee name.', 'danger');
+        return;
+      }
+      body.payeeName = cleanupPayeeText.trim();
+    }
+    if (body.memo === undefined && body.vendorId === undefined && body.payeeName === undefined) {
+      toast('Choose a memo and/or payee change to apply.', 'danger');
+      return;
+    }
+
+    setCleanupBusy(true);
+    try {
+      const res = await api.post<{
+        linesUpdated: number;
+        entriesUpdated: number;
+        skipped: Array<{ entryNumber: number; reason: string }>;
+      }>('/api/accountant/mass-cleanup', body);
+      setCleanupResult({ ...res, dryRun });
+      if (!dryRun) {
+        toast(
+          res.linesUpdated > 0
+            ? `Updated ${res.linesUpdated} line(s) across ${res.entriesUpdated} transaction(s)${res.skipped.length ? ` (${res.skipped.length} skipped)` : ''}.`
+            : `No lines updated (${res.skipped.length} skipped).`,
+          res.linesUpdated > 0 ? 'success' : 'info',
+        );
+        if (res.linesUpdated > 0) {
+          selection.clear();
+          await Promise.all([loadAccounts(), loadLines()]);
+        }
+      }
+    } catch (err) {
+      toastError(err, 'Bulk memo/payee cleanup failed.');
+    } finally {
+      setCleanupBusy(false);
+    }
+  }
 
   async function confirmUndo() {
     if (!undoTarget) return;
@@ -1076,6 +1161,162 @@ function ReclassifyPageContent() {
               </>
             )}
           </Card>
+
+          {/* Collapsible Bulk Memo & Payee Cleanup (shown when rows are selected) */}
+          {selection.selected.size > 0 && (
+            <Card className="mt-4 p-4 border-electric/25" data-mass-cleanup="">
+              <button
+                type="button"
+                aria-expanded={cleanupOpen}
+                onClick={() => {
+                  setCleanupOpen((v) => !v);
+                  setCleanupResult(null);
+                }}
+                className="flex w-full items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2 text-sm font-bold text-navy">
+                  {cleanupOpen ? (
+                    <ChevronDown className="h-4 w-4 text-electric" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-electric" aria-hidden="true" />
+                  )}
+                  <Wand2 className="h-4 w-4 text-electric" aria-hidden="true" />
+                  Bulk Memo &amp; Payee Cleanup
+                  <Badge tone="info">{selection.selected.size} selected</Badge>
+                </span>
+                <span className="text-xs text-navy/50">
+                  {cleanupOpen ? 'Hide' : 'Standardize memos or payees on selected lines'}
+                </span>
+              </button>
+
+              {cleanupOpen && (
+                <div className="mt-4 pt-3 border-t border-slate-100 space-y-3" data-filter-form="">
+                  <p className="text-xs text-navy/60">
+                    Updates memos on eligible open, unreconciled transactions (syncing original documents) and
+                    updates payees strictly on non-A/P, non-A/R checks, credit-card charges, direct deposits,
+                    and manual JEs. Ineligible rows (A/P bills, A/R invoices, payments, paychecks, reconciled,
+                    or closed periods) are safely skipped with exact reasons.
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <Label htmlFor="mc-memo-mode">Memo update</Label>
+                      <Select
+                        id="mc-memo-mode"
+                        value={cleanupMemoAction}
+                        onChange={(e) => {
+                          setCleanupMemoAction(e.target.value as typeof cleanupMemoAction);
+                          setCleanupResult(null);
+                        }}
+                      >
+                        <option value="keep">Keep existing memo</option>
+                        <option value="replace">Replace memo with…</option>
+                        <option value="append">Append to existing memo…</option>
+                        <option value="prefix">Prefix existing memo with…</option>
+                        <option value="clear">Clear memo</option>
+                      </Select>
+                      {cleanupMemoAction !== 'keep' && cleanupMemoAction !== 'clear' && (
+                        <Input
+                          id="mc-memo-text"
+                          aria-label="Memo text"
+                          placeholder="e.g. Q1 software subscription"
+                          value={cleanupMemoText}
+                          onChange={(e) => {
+                            setCleanupMemoText(e.target.value);
+                            setCleanupResult(null);
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <Label htmlFor="mc-payee-mode">Payee update (direct expenses, deposits &amp; JEs only)</Label>
+                      <Select
+                        id="mc-payee-mode"
+                        value={cleanupPayeeAction}
+                        onChange={(e) => {
+                          setCleanupPayeeAction(e.target.value as typeof cleanupPayeeAction);
+                          setCleanupResult(null);
+                        }}
+                      >
+                        <option value="keep">Keep existing payee</option>
+                        <option value="vendor">Set payee to vendor…</option>
+                        <option value="custom">Set custom payee name…</option>
+                      </Select>
+                      {cleanupPayeeAction === 'vendor' && (
+                        <Select
+                          id="mc-vendor"
+                          aria-label="Select vendor"
+                          value={cleanupVendorId}
+                          onChange={(e) => {
+                            setCleanupVendorId(e.target.value);
+                            setCleanupResult(null);
+                          }}
+                        >
+                          <option value="">Choose vendor…</option>
+                          {vendors.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.displayName}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                      {cleanupPayeeAction === 'custom' && (
+                        <Input
+                          id="mc-payee-text"
+                          aria-label="Custom payee name"
+                          placeholder="e.g. Amazon"
+                          value={cleanupPayeeText}
+                          onChange={(e) => {
+                            setCleanupPayeeText(e.target.value);
+                            setCleanupResult(null);
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={cleanupBusy}
+                      disabled={cleanupMemoAction === 'keep' && cleanupPayeeAction === 'keep'}
+                      onClick={() => void runBulkCleanup(true)}
+                    >
+                      Preview impact
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      loading={cleanupBusy}
+                      disabled={cleanupMemoAction === 'keep' && cleanupPayeeAction === 'keep'}
+                      onClick={() => void runBulkCleanup(false)}
+                    >
+                      <Wand2 className="h-3.5 w-3.5" /> Apply Cleanup to {selection.selected.size} line(s)
+                    </Button>
+                  </div>
+
+                  {cleanupResult && (
+                    <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs space-y-1.5">
+                      <div className="font-semibold text-navy">
+                        {cleanupResult.dryRun ? 'Preview:' : 'Completed:'} {cleanupResult.linesUpdated} line(s) across{' '}
+                        {cleanupResult.entriesUpdated} transaction(s)
+                        {cleanupResult.skipped.length > 0 ? ` · ${cleanupResult.skipped.length} skipped` : ''}
+                      </div>
+                      {cleanupResult.skipped.length > 0 && (
+                        <ul className="list-disc list-inside text-amber-800 space-y-0.5 max-h-28 overflow-y-auto">
+                          {cleanupResult.skipped.slice(0, 10).map((s, idx) => (
+                            <li key={idx}>{s.reason}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Card>
+          )}
 
           {/* Sticky Bulk Reclassification Bar */}
           <ReclassifyBar

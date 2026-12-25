@@ -64,7 +64,7 @@ QuickBooks: Collections Center · Menu: Sales › Collect overdue payments · Gu
 
 QuickBooks: Create Credit Memos/Refunds · Menu: Sales › Credit Memos · Guides: `credit-memo-refund`
 
-- **UI:** `app/credit-memos/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/ItemQuickAddModal.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/PriceSourceBadge.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`
+- **UI:** `app/credit-memos/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/ItemQuickAddModal.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/PriceSourceBadge.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`
 - **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/classes`, `/api/credit-memos`, `/api/credit-memos/[id]`, `/api/customers`, `/api/customers/[id]`, `/api/doc-numbers`, `/api/form-templates`, `/api/inventory-sites`, `/api/inventory-sites/bins`, `/api/inventory-sites/reports`, `/api/invoices`, `/api/items`, `/api/items/barcode`, `/api/jobs`, `/api/lists/[list]`, `/api/recurring`, `/api/sales-forms/[kind]/[id]/email`, `/api/tax-rates`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/billables.ts`, `lib/services/concurrency.ts`, `lib/services/creditMemos.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/docNumbers.ts`, `lib/services/formTemplates.ts`, `lib/services/inventory.ts`, `lib/services/inventorySiteReports.ts`, `lib/services/inventorySites.ts`, `lib/services/invoices.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/recurring.ts`, `lib/services/salesForms.ts`, `lib/services/salesTax.ts`
 
@@ -80,7 +80,7 @@ QuickBooks: Customer Center · Menu: Sales › Customers · Guides: `add-custome
 
 QuickBooks: Create Estimates · Menu: Sales › Estimates · Guides: `estimate-to-invoice`
 
-- **UI:** `app/estimates/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/PrefillNotice.tsx`, `components/PricedLinesEditor.tsx`, `components/TransactionNav.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`, `components/sales/VoidDeleteButtons.tsx`
+- **UI:** `app/estimates/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/PrefillNotice.tsx`, `components/PricedLinesEditor.tsx`, `components/TransactionNav.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`, `components/sales/VoidDeleteButtons.tsx`
 - **API:** `/api/attachments`, `/api/attachments/[id]`, `/api/classes`, `/api/customers`, `/api/customers/[id]`, `/api/doc-numbers`, `/api/estimates`, `/api/estimates/[id]`, `/api/form-templates`, `/api/items`, `/api/jobs`, `/api/lists/[list]`, `/api/purchase-orders`, `/api/recurring`, `/api/sales-forms/[kind]/[id]/email`, `/api/sales-orders`, `/api/sales-reps`, `/api/tax-rates`
 - **Logic:** `lib/services/access.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/docNumbers.ts`, `lib/services/estimates.ts`, `lib/services/formTemplates.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/purchaseOrders.ts`, `lib/services/recurring.ts`, `lib/services/salesForms.ts`, `lib/services/salesOrders.ts`, `lib/services/salesReps.ts`, `lib/services/salesTax.ts`
 
@@ -104,7 +104,7 @@ QuickBooks: Income Tracker · Menu: Sales › Money coming in · Guides: `who-ow
 
 QuickBooks: Create Invoices · Menu: Sales › Invoices · Guides: `create-invoice`
 
-- **UI:** `app/invoices/page.tsx` + `components/AttachmentPanel.tsx`, `components/DocumentDropZone.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/ItemQuickAddModal.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/PrefillNotice.tsx`, `components/PriceSourceBadge.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`
+- **UI:** `app/invoices/page.tsx` + `components/AttachmentPanel.tsx`, `components/DocumentDropZone.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/ItemQuickAddModal.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/PrefillNotice.tsx`, `components/PriceSourceBadge.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`
 - **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/billables`, `/api/classes`, `/api/customers`, `/api/customers/[id]`, `/api/doc-numbers`, `/api/email/status`, `/api/form-templates`, `/api/inventory-sites`, `/api/inventory-sites/bins`, `/api/inventory-sites/reports`, `/api/invoices`, `/api/invoices/[id]`, `/api/invoices/[id]/email`, `/api/invoices/[id]/packing-slip`, `/api/invoices/[id]/post`, `/api/invoices/custom-fields`, `/api/invoices/statement-charges/[id]`, `/api/items`, `/api/items/[id]/components`, `/api/items/barcode`, `/api/jobs`, `/api/lists/[list]`, `/api/recurring`, `/api/sales-forms/[kind]/[id]/email`, `/api/sales-reps`, `/api/tax-rates`, `/api/terms/compute`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/batchInvoicing.ts`, `lib/services/billables.ts`, `lib/services/company.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/docNumbers.ts`, `lib/services/emailSettings.ts`, `lib/services/formTemplates.ts`, `lib/services/inventory.ts`, `lib/services/inventorySiteReports.ts`, `lib/services/inventorySites.ts`, `lib/services/invoices.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/lists/terms.ts`, `lib/services/recurring.ts`, `lib/services/salesForms.ts`, `lib/services/salesReps.ts`, `lib/services/salesTax.ts`
 
@@ -136,7 +136,7 @@ QuickBooks: Lead Center · Menu: Sales › Leads · Guides: `leads`
 
 QuickBooks: Receive Payments · Menu: Sales › Receive Payments · Guides: `got-paid`, `fix-a-mistake`
 
-- **UI:** `app/payments/page.tsx` + `components/AttachmentPanel.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/TransactionNav.tsx`, `components/sales/FormLists.tsx`
+- **UI:** `app/payments/page.tsx` + `components/AttachmentPanel.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/sales/FormLists.tsx`
 - **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/currencies`, `/api/customers`, `/api/invoices`, `/api/items`, `/api/lists/[list]`, `/api/payments`, `/api/payments/[id]`, `/api/payments/[id]/adjacent`, `/api/payments/credits`, `/api/payments/discounts`, `/api/payments/journal-items`, `/api/tax-rates`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/billables.ts`, `lib/services/concurrency.ts`, `lib/services/currencies.ts`, `lib/services/customers.ts`, `lib/services/inventory.ts`, `lib/services/invoices.ts`, `lib/services/items.ts`, `lib/services/journalApplications.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/payments.ts`, `lib/services/salesDates.ts`, `lib/services/salesTax.ts`
 
@@ -144,7 +144,7 @@ QuickBooks: Receive Payments · Menu: Sales › Receive Payments · Guides: `got
 
 QuickBooks: Create Sales Orders · Menu: Sales › Sales Orders
 
-- **UI:** `app/sales-orders/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/PricedLinesEditor.tsx`, `components/TransactionNav.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`, `components/sales/VoidDeleteButtons.tsx`
+- **UI:** `app/sales-orders/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/PricedLinesEditor.tsx`, `components/TransactionNav.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`, `components/sales/VoidDeleteButtons.tsx`
 - **API:** `/api/attachments`, `/api/attachments/[id]`, `/api/customers`, `/api/customers/[id]`, `/api/doc-numbers`, `/api/estimates`, `/api/form-templates`, `/api/invoices/[id]/packing-slip`, `/api/items`, `/api/lists/[list]`, `/api/purchase-orders`, `/api/recurring`, `/api/sales-forms/[kind]/[id]/email`, `/api/sales-orders`, `/api/sales-orders/[id]`, `/api/tax-rates`
 - **Logic:** `lib/services/access.ts`, `lib/services/attachments.ts`, `lib/services/company.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/docNumbers.ts`, `lib/services/estimates.ts`, `lib/services/formTemplates.ts`, `lib/services/inventory.ts`, `lib/services/invoices.ts`, `lib/services/items.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/purchaseOrders.ts`, `lib/services/recurring.ts`, `lib/services/salesForms.ts`, `lib/services/salesOrders.ts`, `lib/services/salesTax.ts`
 
@@ -152,7 +152,7 @@ QuickBooks: Create Sales Orders · Menu: Sales › Sales Orders
 
 QuickBooks: Enter Sales Receipts · Menu: Sales › Sales Receipts · Guides: `got-paid`, `sales-receipt`
 
-- **UI:** `app/sales-receipts/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/ItemQuickAddModal.tsx`, `components/MemorizeButton.tsx`, `components/PrefillNotice.tsx`, `components/PriceSourceBadge.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`
+- **UI:** `app/sales-receipts/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/ItemQuickAddModal.tsx`, `components/MemorizeButton.tsx`, `components/PrefillNotice.tsx`, `components/PriceSourceBadge.tsx`, `components/ReconciledLockBanner.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/FormLists.tsx`, `components/sales/SalesExtras.tsx`
 - **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/classes`, `/api/customers`, `/api/customers/[id]`, `/api/doc-numbers`, `/api/form-templates`, `/api/inventory-sites`, `/api/inventory-sites/bins`, `/api/inventory-sites/reports`, `/api/items`, `/api/items/barcode`, `/api/jobs`, `/api/lists/[list]`, `/api/recurring`, `/api/sales-forms/[kind]/[id]/email`, `/api/sales-receipts`, `/api/sales-receipts/[id]`, `/api/tax-rates`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/docNumbers.ts`, `lib/services/formTemplates.ts`, `lib/services/inventory.ts`, `lib/services/inventorySiteReports.ts`, `lib/services/inventorySites.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/recurring.ts`, `lib/services/salesForms.ts`, `lib/services/salesReceipts.ts`, `lib/services/salesTax.ts`
 
@@ -178,23 +178,23 @@ QuickBooks: Sales Order Fulfillment Worksheet (SO Fulfillment) · Menu: Sales �
 
 QuickBooks: Enter Bills · Menu: Purchases › Enter Bills · Guides: `paying-bills`
 
-- **UI:** `app/bills/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/DocumentDropZone.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`, `components/inventory/AdvancedInventory.tsx`
-- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/bills`, `/api/bills/[id]`, `/api/classes`, `/api/customers`, `/api/inventory-sites`, `/api/inventory-sites/bins`, `/api/inventory-sites/reports`, `/api/items`, `/api/items/barcode`, `/api/lists/[list]`, `/api/recurring`, `/api/terms/compute`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/bills.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/inventory.ts`, `lib/services/inventorySiteReports.ts`, `lib/services/inventorySites.ts`, `lib/services/items.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/lists/terms.ts`, `lib/services/recurring.ts`, `lib/services/vendors.ts`
+- **UI:** `app/bills/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/DocumentDropZone.tsx`, `components/EntryDetailModal.tsx`, `components/EntryGuardrailsBanner.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/RowDropAttach.tsx`, `components/SaveAndReturnButton.tsx`, `components/SplitDocumentViewer.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`, `components/inventory/AdvancedInventory.tsx`
+- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/bill-payments/journal-items`, `/api/bills`, `/api/bills/[id]`, `/api/classes`, `/api/customers`, `/api/inventory-sites`, `/api/inventory-sites/bins`, `/api/inventory-sites/reports`, `/api/items`, `/api/items/barcode`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/lists/[list]`, `/api/payments/journal-items`, `/api/recurring`, `/api/terms/compute`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/bills.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/inventory.ts`, `lib/services/inventorySiteReports.ts`, `lib/services/inventorySites.ts`, `lib/services/items.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/lists/terms.ts`, `lib/services/recurring.ts`, `lib/services/vendors.ts`
 
 ### Write Checks · `/expenses`
 
 QuickBooks: Write Checks · Menu: Purchases › Write Checks · Guides: `paying-bills`, `write-check`, `credit-card-charges`
 
-- **UI:** `app/expenses/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/ErrorFixPanel.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`
-- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/classes`, `/api/customers`, `/api/expenses`, `/api/expenses/[id]`, `/api/items`, `/api/jobs`, `/api/lists/[list]`, `/api/recurring`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/expenses.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/recurring.ts`, `lib/services/vendors.ts`
+- **UI:** `app/expenses/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/EntryDetailModal.tsx`, `components/EntryGuardrailsBanner.tsx`, `components/ErrorFixPanel.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/RowDropAttach.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`
+- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/bill-payments/journal-items`, `/api/classes`, `/api/customers`, `/api/expenses`, `/api/expenses/[id]`, `/api/items`, `/api/jobs`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/lists/[list]`, `/api/payments/journal-items`, `/api/recurring`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/expenses.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/recurring.ts`, `lib/services/vendors.ts`
 
 ### Receive Items · `/item-receipts`
 
 QuickBooks: Receive Items · Menu: Purchases › Receive Items · Guides: `purchase-orders`
 
-- **UI:** `app/item-receipts/page.tsx` + `components/AttachmentPanel.tsx`, `components/inventory/AdvancedInventory.tsx`
+- **UI:** `app/item-receipts/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`
 - **API:** `/api/attachments`, `/api/attachments/[id]`, `/api/inventory-sites`, `/api/inventory-sites/bins`, `/api/inventory-sites/reports`, `/api/item-receipts`, `/api/item-receipts/[id]`, `/api/items`, `/api/items/barcode`, `/api/purchase-orders`, `/api/purchase-orders/[id]`, `/api/vendors`
 - **Logic:** `lib/services/access.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/inventory.ts`, `lib/services/inventorySiteReports.ts`, `lib/services/inventorySites.ts`, `lib/services/itemReceipts.ts`, `lib/services/items.ts`, `lib/services/lists/openingStock.ts`, `lib/services/purchaseOrders.ts`, `lib/services/vendors.ts`
 
@@ -202,7 +202,7 @@ QuickBooks: Receive Items · Menu: Purchases › Receive Items · Guides: `purch
 
 QuickBooks: Pay Bills · Menu: Purchases › Pay Bills · Guides: `paying-bills`, `vendor-credit`, `bills-i-owe`
 
-- **UI:** `app/pay-bills/page.tsx` + `components/ErrorFixPanel.tsx`
+- **UI:** `app/pay-bills/page.tsx` + `components/ErrorFixPanel.tsx`, `components/ReconciledLockBanner.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`
 - **API:** `/api/accounts`, `/api/bill-payments`, `/api/bill-payments/[id]`, `/api/bill-payments/journal-items`, `/api/bills/[id]`, `/api/bills/to-pay`, `/api/vendor-credits`, `/api/vendors`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/billPayments.ts`, `lib/services/bills.ts`, `lib/services/concurrency.ts`, `lib/services/journalApplications.ts`, `lib/services/vendorCredits.ts`, `lib/services/vendors.ts`
 
@@ -218,7 +218,7 @@ QuickBooks: Print Checks · Menu: Purchases › Print Checks · Guides: `write-c
 
 QuickBooks: Create Purchase Orders · Menu: Purchases › Purchase Orders · Guides: `purchase-orders`
 
-- **UI:** `app/purchase-orders/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/TransactionNav.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/VoidDeleteButtons.tsx`
+- **UI:** `app/purchase-orders/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/NameField.tsx`, `components/TransactionNav.tsx`, `components/sales/DocNumberField.tsx`, `components/sales/VoidDeleteButtons.tsx`
 - **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/classes`, `/api/customers`, `/api/doc-numbers`, `/api/estimates`, `/api/items`, `/api/jobs`, `/api/purchase-orders`, `/api/purchase-orders/[id]`, `/api/purchase-orders/[id]/email`, `/api/purchase-orders/[id]/pdf`, `/api/receiving/po/[id]`, `/api/recurring`, `/api/sales-orders`, `/api/vendors`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/docNumbers.ts`, `lib/services/estimates.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/purchaseOrderEmail.ts`, `lib/services/purchaseOrders.ts`, `lib/services/receiving.ts`, `lib/services/recurring.ts`, `lib/services/salesOrders.ts`, `lib/services/vendors.ts`
 
@@ -226,9 +226,9 @@ QuickBooks: Create Purchase Orders · Menu: Purchases › Purchase Orders · Gui
 
 QuickBooks: Doc Center (receipts) · Menu: Purchases › Receipts · Guides: `capture-receipts`
 
-- **UI:** `app/receipts/page.tsx` + `components/ReceiptDropZone.tsx`, `components/ReceiptStatus.tsx`
-- **API:** `/api/receipts`, `/api/receipts/[id]`, `/api/receipts/[id]/extract`, `/api/receipts/reread-failed`, `/api/receipts/settings`
-- **Logic:** `lib/services/receipts.ts`
+- **UI:** `app/receipts/page.tsx` + `components/ReceiptDropZone.tsx`, `components/ReceiptStatus.tsx`, `components/SplitDocumentViewer.tsx`
+- **API:** `/api/attachments`, `/api/attachments/[id]`, `/api/receipts`, `/api/receipts/[id]`, `/api/receipts/[id]/extract`, `/api/receipts/reread-failed`, `/api/receipts/settings`
+- **Logic:** `lib/services/attachments.ts`, `lib/services/receipts.ts`
 
 ### Bill for received items · `/receive-bill`
 
@@ -250,7 +250,7 @@ QuickBooks: Pay Sales Tax · Menu: Purchases › Pay Sales Tax · Guides: `sales
 
 QuickBooks: Enter Credit from Vendor · Menu: Purchases › Vendor Credits · Guides: `vendor-credit`
 
-- **UI:** `app/vendor-credits/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`
+- **UI:** `app/vendor-credits/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/inventory/AdvancedInventory.tsx`
 - **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/bills`, `/api/classes`, `/api/customers`, `/api/inventory-sites`, `/api/inventory-sites/bins`, `/api/inventory-sites/reports`, `/api/items`, `/api/items/barcode`, `/api/jobs`, `/api/recurring`, `/api/vendor-credits`, `/api/vendor-credits/[id]`, `/api/vendor-credits/[id]/pdf`, `/api/vendors`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/bills.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/inventory.ts`, `lib/services/inventorySiteReports.ts`, `lib/services/inventorySites.ts`, `lib/services/items.ts`, `lib/services/jobs.ts`, `lib/services/lists/openingStock.ts`, `lib/services/recurring.ts`, `lib/services/vendorCredits.ts`, `lib/services/vendors.ts`
 
@@ -277,14 +277,16 @@ QuickBooks: Batch Enter Transactions · Menu: Banking › Enter many transaction
 QuickBooks: Bank Feeds · Menu: Banking › Bank Feeds · Guides: `credit-card-charges`, `import-bank-statement`, `reconcile-monthly`
 
 - **UI:** `app/bank-feeds/page.tsx`
+- **API:** `/api/bank-accounts`, `/api/bank-transactions`
+- **Logic:** `lib/services/access.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`
 
 ### Review bank transactions · `/bank-review`
 
 QuickBooks: Bank Feeds Center (review) · Menu: Banking › Review bank transactions · Guides: `import-bank-statement`, `review-bank-transactions`, `bank-rules`, `try-it-on-a-copy`, `ai-auto-categorize`
 
-- **UI:** `app/bank-review/page.tsx` + `components/AccountSelect.tsx`, `components/BankRuleEditor.tsx`, `components/SampleBankLines.tsx`
-- **API:** `/api/accounts`, `/api/ai/bank-suggestions`, `/api/bank-accounts`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/offers`, `/api/bank-rules/run`, `/api/bank-rules/test`, `/api/bank-transactions`, `/api/bank-transactions/[id]/matches`, `/api/bank-transactions/bulk`, `/api/bank-transactions/bulk-accept`, `/api/bank-transactions/categorize`, `/api/bank-transactions/exclude`, `/api/bank-transactions/match`, `/api/bank-transactions/matches`, `/api/bank-transactions/suggestions`, `/api/bank-transactions/unmatch`, `/api/classes`, `/api/demo-feed`, `/api/lists/[list]`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/bankSuggest.ts`, `lib/services/concurrency.ts`, `lib/services/demoFeed.ts`, `lib/services/dimensions.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/vendors.ts`
+- **UI:** `app/bank-review/page.tsx` + `components/AccountSelect.tsx`, `components/BankRuleEditor.tsx`, `components/SampleBankLines.tsx`, `components/SplitTemplatePicker.tsx`
+- **API:** `/api/accounts`, `/api/ai/bank-suggestions`, `/api/bank-accounts`, `/api/bank-rules`, `/api/bank-rules/[id]`, `/api/bank-rules/offers`, `/api/bank-rules/run`, `/api/bank-rules/test`, `/api/bank-transactions`, `/api/bank-transactions/[id]/matches`, `/api/bank-transactions/bulk`, `/api/bank-transactions/bulk-accept`, `/api/bank-transactions/categorize`, `/api/bank-transactions/exclude`, `/api/bank-transactions/match`, `/api/bank-transactions/matches`, `/api/bank-transactions/suggestions`, `/api/bank-transactions/unmatch`, `/api/classes`, `/api/demo-feed`, `/api/lists/[list]`, `/api/split-templates`, `/api/split-templates/[id]`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/bankAccounts.ts`, `lib/services/bankCategorize.ts`, `lib/services/bankRules.ts`, `lib/services/bankSuggest.ts`, `lib/services/concurrency.ts`, `lib/services/demoFeed.ts`, `lib/services/dimensions.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/splitTemplates.ts`, `lib/services/vendors.ts`
 
 ### Bank rules · `/bank-rules`
 
@@ -306,9 +308,9 @@ QuickBooks: Banking · Menu: Banking › Bank accounts · Guides: `add-bank-acco
 
 QuickBooks: Make Deposits · Menu: Banking › Make Deposits · Guides: `got-paid`, `sales-receipt`, `make-deposit`
 
-- **UI:** `app/deposits/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/RegisterEntryRow.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`
-- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/customers`, `/api/deposits`, `/api/deposits/[id]`, `/api/deposits/undeposited`, `/api/employees`, `/api/items`, `/api/lists/[list]`, `/api/recurring`, `/api/registers/[accountId]`, `/api/tax-rates`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/deposits.ts`, `lib/services/fxLedger.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/journal.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/payroll.ts`, `lib/services/recurring.ts`, `lib/services/registerEntry.ts`, `lib/services/salesTax.ts`, `lib/services/vendors.ts`
+- **UI:** `app/deposits/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/EntryDetailModal.tsx`, `components/EntryGuardrailsBanner.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/RegisterEntryRow.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`
+- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/attachments/[id]`, `/api/bill-payments/journal-items`, `/api/customers`, `/api/deposits`, `/api/deposits/[id]`, `/api/deposits/undeposited`, `/api/employees`, `/api/items`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/lists/[list]`, `/api/payments/journal-items`, `/api/recurring`, `/api/registers/[accountId]`, `/api/tax-rates`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/deposits.ts`, `lib/services/fxLedger.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/payroll.ts`, `lib/services/recurring.ts`, `lib/services/registerEntry.ts`, `lib/services/salesTax.ts`, `lib/services/vendors.ts`
 
 ### Loans · `/loans`
 
@@ -322,9 +324,9 @@ QuickBooks: Loan Manager · Menu: Banking › Loans · Guides: `track-loan`
 
 QuickBooks: Reconcile · Menu: Banking › Reconcile · Guides: `credit-card-charges`, `reconcile-monthly`, `undo-reconciliation`
 
-- **UI:** `app/reconcile/page.tsx`
-- **API:** `/api/accounts`, `/api/bank-accounts`, `/api/reconciliations`, `/api/reconciliations/[id]`, `/api/reconciliations/[id]/clearable`, `/api/reconciliations/[id]/pay`, `/api/reconciliations/info`, `/api/reconciliations/undo`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/bankAccounts.ts`, `lib/services/concurrency.ts`, `lib/services/reconcile.ts`
+- **UI:** `app/reconcile/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/SplitDocumentViewer.tsx`
+- **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/bank-accounts`, `/api/reconciliations`, `/api/reconciliations/[id]`, `/api/reconciliations/[id]/clearable`, `/api/reconciliations/[id]/pay`, `/api/reconciliations/info`, `/api/reconciliations/undo`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/bankAccounts.ts`, `lib/services/concurrency.ts`, `lib/services/reconcile.ts`
 
 ### Registers · `/registers`
 
@@ -338,9 +340,9 @@ QuickBooks: Use Register (Check Register) · Menu: Banking › Registers · Guid
 
 QuickBooks: Transfer Funds · Menu: Banking › Transfer Funds · Guides: `transfer-funds`
 
-- **UI:** `app/transfers/page.tsx` + `components/MemorizeButton.tsx`
-- **API:** `/api/accounts`, `/api/recurring`, `/api/transfers`, `/api/transfers/[id]`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/concurrency.ts`, `lib/services/recurring.ts`, `lib/services/transfers.ts`
+- **UI:** `app/transfers/page.tsx` + `components/AttachmentPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/ReconciledLockBanner.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`
+- **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/recurring`, `/api/transfers`, `/api/transfers/[id]`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/recurring.ts`, `lib/services/transfers.ts`
 
 ## Accounting
 
@@ -388,7 +390,7 @@ QuickBooks: Fiscal Periods · Menu: Accounting › Fiscal Periods · Guides: `cl
 
 QuickBooks: Make General Journal Entries · Menu: Accounting › Journal entries · Guides: `journal-entry`
 
-- **UI:** `app/journal/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/EntryDetailModal.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`
+- **UI:** `app/journal/page.tsx` + `components/AccountSelect.tsx`, `components/AttachmentPanel.tsx`, `components/EntryDetailModal.tsx`, `components/EntryGuardrailsBanner.tsx`, `components/ErrorFixPanel.tsx`, `components/FormShortcuts.tsx`, `components/MemorizeButton.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`, `components/TypeaheadSelect.tsx`
 - **API:** `/api/accounts`, `/api/attachments`, `/api/attachments/[id]`, `/api/bill-payments/journal-items`, `/api/classes`, `/api/currencies`, `/api/customers`, `/api/employees`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/journal-entries/[id]/reverse`, `/api/lists/[list]`, `/api/payments/journal-items`, `/api/recurring`, `/api/vendors`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/currencies.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/payroll.ts`, `lib/services/recurring.ts`, `lib/services/vendors.ts`
 
@@ -429,8 +431,8 @@ QuickBooks: Process Payroll Forms · Menu: Accounting › Payroll Forms · Guide
 QuickBooks: Payroll Tax · Menu: Accounting › Payroll Tax
 
 - **UI:** `app/payroll-tax/page.tsx`
-- **API:** `/api/payroll/calc`, `/api/payroll/state-tax`
-- **Logic:** `lib/services/payrollTax.ts`, `lib/services/statePayrollTax.ts`
+- **API:** `/api/company`, `/api/payroll/calc`, `/api/payroll/state-tax`
+- **Logic:** `lib/services/company.ts`, `lib/services/payrollTax.ts`, `lib/services/statePayrollTax.ts`
 
 ### Recurring transactions · `/recurring`
 
@@ -478,9 +480,9 @@ Menu: Reports › Error Review · Guides: `error-review`, `fix-a-mistake`
 
 QuickBooks: Find · Menu: Reports › Find Transactions · Guides: `find-transaction`, `fix-a-mistake`
 
-- **UI:** `app/find/page.tsx`
-- **API:** `/api/find`
-- **Logic:** `lib/services/reportsAnalysis.ts`
+- **UI:** `app/find/page.tsx` + `components/EntryDetailModal.tsx`, `components/ReclassifyBar.tsx`, `components/TypeaheadSelect.tsx`
+- **API:** `/api/accountant/reclassify`, `/api/bill-payments/journal-items`, `/api/classes`, `/api/find`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/payments/journal-items`
+- **Logic:** `lib/services/accountant/reclassify.ts`, `lib/services/concurrency.ts`, `lib/services/dimensions.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/reportsAnalysis.ts`
 
 ### Payroll Item Reports · `/payroll-forms/reports`
 
@@ -495,6 +497,8 @@ QuickBooks: Payroll Item Detail · Menu: Reports › Payroll Item Reports
 QuickBooks: Report Center · Menu: Reports › Report Center · Guides: `find-a-report`, `report-column-widths`
 
 - **UI:** `app/reports/page.tsx`
+- **API:** `/api/memorized-reports`
+- **Logic:** `lib/services/memorizedReports.ts`
 
 ### Balance Sheet · `/reports/balance-sheet`
 
@@ -513,7 +517,7 @@ QuickBooks: Balance Sheet (cash basis) · Menu: Reports › Balance Sheet (cash 
 QuickBooks: Custom Reports · Menu: Reports › Report Builder · Guides: `find-a-report`
 
 - **UI:** `app/reports/builder/page.tsx`
-- **API:** `/api/memorized-reports`, `/api/report-builder`
+- **API:** `/api/memorized-reports`, `/api/memorized-reports/[id]`, `/api/memorized-reports/groups`, `/api/report-builder`
 - **Logic:** `lib/services/memorizedReports.ts`, `lib/services/reportBuilder.ts`
 
 ### Commented reports · `/reports/commented`
@@ -666,6 +670,14 @@ QuickBooks: Client Data Review · Menu: Admin › Client Data Review
 - **API:** `/api/accountant/client-data-review`, `/api/company/closing-date`
 - **Logic:** `lib/services/accountant/clientDataReview.ts`, `lib/services/accountant/clientDataReviewTasks.ts`, `lib/services/company.ts`
 
+### Client Questions · `/accountant/client-questions`
+
+Menu: Admin › Client Questions
+
+- **UI:** `app/accountant/client-questions/page.tsx` + `components/AccountSelect.tsx`, `components/EntryDetailModal.tsx`
+- **API:** `/api/accountant/client-questions/apply`, `/api/accountant/client-questions/export`, `/api/accountant/reclassify`, `/api/accountant/tickmarks`, `/api/accounts`, `/api/bill-payments/journal-items`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/payments/journal-items`
+- **Logic:** `lib/services/access.ts`, `lib/services/accountant/reclassify.ts`, `lib/services/accountant/tickmarks.ts`, `lib/services/accounts.ts`, `lib/services/concurrency.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`
+
 ### Fix recorded sales tax · `/accountant/fix-sales-tax`
 
 QuickBooks: Fix Incorrectly Recorded Sales Tax · Menu: Admin › Fix recorded sales tax
@@ -686,9 +698,9 @@ QuickBooks: Review List Changes · Menu: Admin › Review list changes
 
 QuickBooks: Reclassify Transactions · Menu: Admin › Reclassify transactions · Guides: `reclassify-transactions`, `fix-a-mistake`
 
-- **UI:** `app/accountant/reclassify/page.tsx` + `components/EntryDetailModal.tsx`
-- **API:** `/api/accountant/reclassify`, `/api/accounts`, `/api/bill-payments/journal-items`, `/api/classes`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/payments/journal-items`
-- **Logic:** `lib/services/access.ts`, `lib/services/accountant/reclassify.ts`, `lib/services/accounts.ts`, `lib/services/concurrency.ts`, `lib/services/dimensions.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`
+- **UI:** `app/accountant/reclassify/page.tsx` + `components/EntryDetailModal.tsx`, `components/ReclassifyBar.tsx`
+- **API:** `/api/accountant/mass-cleanup`, `/api/accountant/reclassify`, `/api/accountant/reclassify/history`, `/api/accountant/reclassify/undo`, `/api/accounts`, `/api/bill-payments/journal-items`, `/api/classes`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/payments/journal-items`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accountant/massCleanup.ts`, `lib/services/accountant/reclassify.ts`, `lib/services/accounts.ts`, `lib/services/concurrency.ts`, `lib/services/dimensions.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/vendors.ts`
 
 ### Adjust sales tax due · `/accountant/sales-tax-adjustment`
 
@@ -702,7 +714,7 @@ QuickBooks: Adjust Sales Tax Due · Menu: Admin › Adjust sales tax due
 
 QuickBooks: Working Trial Balance · Menu: Admin › Working Trial Balance
 
-- **UI:** `app/accountant/working-trial-balance/page.tsx`
+- **UI:** `app/accountant/working-trial-balance/page.tsx` + `components/AccountSelect.tsx`
 - **API:** `/api/accountant/working-trial-balance`, `/api/accounts`
 - **Logic:** `lib/services/access.ts`, `lib/services/accountant/workingTrialBalance.ts`, `lib/services/accounts.ts`
 
@@ -710,7 +722,7 @@ QuickBooks: Working Trial Balance · Menu: Admin › Working Trial Balance
 
 QuickBooks: Write Off Invoices · Menu: Admin › Write off unpaid invoices · Guides: `write-off-invoices`
 
-- **UI:** `app/accountant/write-off/page.tsx`
+- **UI:** `app/accountant/write-off/page.tsx` + `components/AccountSelect.tsx`
 - **API:** `/api/accountant/write-off`, `/api/accounts`
 - **Logic:** `lib/services/access.ts`, `lib/services/accountant/writeOff.ts`, `lib/services/accounts.ts`
 
@@ -727,8 +739,8 @@ QuickBooks: Doc Center · Menu: Admin › Attached documents · Guides: `attach-
 QuickBooks: Audit Trail · Menu: Admin › Audit Trail · Guides: `reclassify-transactions`, `audit-trail`, `fix-a-mistake`
 
 - **UI:** `app/audit-trail/page.tsx`
-- **API:** `/api/accounts`, `/api/audit-trail`, `/api/audit-trail/[id]`, `/api/bill-payments`, `/api/bills`, `/api/customers`, `/api/employees`, `/api/invoices`, `/api/journal-entries`, `/api/payments`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/auditTrail.ts`, `lib/services/billPayments.ts`, `lib/services/billables.ts`, `lib/services/bills.ts`, `lib/services/customers.ts`, `lib/services/invoices.ts`, `lib/services/journal.ts`, `lib/services/payments.ts`, `lib/services/payroll.ts`, `lib/services/vendors.ts`
+- **API:** `/api/accounts`, `/api/audit-trail`, `/api/audit-trail/[id]`, `/api/bill-payments`, `/api/bills`, `/api/credit-memos`, `/api/customers`, `/api/deposits`, `/api/employees`, `/api/expenses`, `/api/invoices`, `/api/journal-entries`, `/api/payments`, `/api/sales-receipts`, `/api/transfers`, `/api/vendor-credits`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/auditTrail.ts`, `lib/services/billPayments.ts`, `lib/services/billables.ts`, `lib/services/bills.ts`, `lib/services/creditMemos.ts`, `lib/services/customers.ts`, `lib/services/deposits.ts`, `lib/services/expenses.ts`, `lib/services/invoices.ts`, `lib/services/journal.ts`, `lib/services/payments.ts`, `lib/services/payroll.ts`, `lib/services/salesReceipts.ts`, `lib/services/transfers.ts`, `lib/services/vendorCredits.ts`, `lib/services/vendors.ts`
 
 ### Calendar · `/calendar`
 
@@ -775,16 +787,16 @@ QuickBooks: Clean Up Company Data · Menu: Admin › Clean Up Lists
 QuickBooks: Merge · Menu: Admin › Merge Records · Guides: `merge-duplicates`
 
 - **UI:** `app/merge/page.tsx`
-- **API:** `/api/accounts`, `/api/classes`, `/api/customers`, `/api/employees`, `/api/items`, `/api/lists/[list]`, `/api/merge`, `/api/vendors`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/lists/mergeLists.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/merge.ts`, `lib/services/payroll.ts`, `lib/services/vendors.ts`
+- **API:** `/api/accounts`, `/api/classes`, `/api/customers`, `/api/employees`, `/api/items`, `/api/lists/[list]`, `/api/lists/duplicates`, `/api/lists/duplicates/merge`, `/api/merge`, `/api/vendors`
+- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/customers.ts`, `lib/services/dimensions.ts`, `lib/services/inventory.ts`, `lib/services/items.ts`, `lib/services/lists/duplicateFinder.ts`, `lib/services/lists/mergeLists.ts`, `lib/services/lists/openingStock.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/merge.ts`, `lib/services/payroll.ts`, `lib/services/vendors.ts`
 
 ### Close the month · `/month-end`
 
 QuickBooks: Month-End Close / Set Closing Date · Menu: Admin › Close the month · Guides: `close-month`, `close-year`
 
 - **UI:** `app/month-end/page.tsx`
-- **API:** `/api/month-end-close`, `/api/month-end-close/close`, `/api/month-end-close/report-pack`, `/api/month-end-close/scan`, `/api/month-end-close/steps`
-- **Logic:** `lib/services/monthEndClose.ts`
+- **API:** `/api/month-end-close`, `/api/month-end-close/close`, `/api/month-end-close/report-pack`, `/api/month-end-close/scan`, `/api/month-end-close/steps`, `/api/reports/month-end-pack`
+- **Logic:** `lib/services/monthEndClose.ts`, `lib/services/monthEndPack.ts`
 
 ### Reminders · `/reminders`
 
@@ -832,7 +844,7 @@ QuickBooks: Price Levels · Menu: Operations › Customer Pricing · Guides: `cu
 
 QuickBooks: Expense Reports · Menu: Operations › Expense Reports · Guides: `expense-reports`
 
-- **UI:** `app/expense-reports/page.tsx`
+- **UI:** `app/expense-reports/page.tsx` + `components/FormShortcuts.tsx`, `components/SaveAndReturnButton.tsx`, `components/TransactionNav.tsx`
 - **API:** `/api/accounts`, `/api/employees`, `/api/expense-reports`, `/api/expense-reports/[id]`
 - **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/concurrency.ts`, `lib/services/expenseReports.ts`, `lib/services/payroll.ts`
 
@@ -969,8 +981,8 @@ QuickBooks: Change Your Password · Menu: Setup › Change My Password
 QuickBooks: Open or Restore Company · Menu: Setup › Companies
 
 - **UI:** `app/companies/page.tsx`
-- **API:** `/api/companies`, `/api/companies/[id]`, `/api/companies/select`
-- **Logic:** `lib/services/company.ts`, `lib/services/sessions.ts`
+- **API:** `/api/companies`, `/api/companies/[id]`, `/api/companies/[id]/accent`, `/api/companies/copy-template`, `/api/companies/firm-overview`, `/api/companies/select`
+- **Logic:** `lib/services/company.ts`, `lib/services/companyTemplateCopy.ts`, `lib/services/firmOverview.ts`, `lib/services/sessions.ts`
 
 ### Company File · `/company-file`
 
@@ -1215,9 +1227,9 @@ Guides: `capture-receipts`
 
 ### `/registers/[accountId]`
 
-- **UI:** `app/registers/[accountId]/page.tsx` + `components/EntryDetailModal.tsx`, `components/RegisterEntryRow.tsx`, `components/WhyChanged.tsx`
-- **API:** `/api/accounts`, `/api/ai/prefill`, `/api/auth/me`, `/api/bill-payments/journal-items`, `/api/customers`, `/api/employees`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/lists/[list]`, `/api/payments/journal-items`, `/api/registers/[accountId]`, `/api/vendors`, `/api/why-changed`
-- **Logic:** `lib/services/access.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/fxLedger.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/payroll.ts`, `lib/services/registerEntry.ts`, `lib/services/vendors.ts`, `lib/services/whyChanged.ts`
+- **UI:** `app/registers/[accountId]/page.tsx` + `components/AccountSelect.tsx`, `components/EntryDetailModal.tsx`, `components/ReclassifyBar.tsx`, `components/RegisterEntryRow.tsx`, `components/RowDropAttach.tsx`, `components/ShortcutHintBar.tsx`, `components/SplitTemplatePicker.tsx`, `components/TransactionDrawer.tsx`, `components/WhyChanged.tsx`
+- **API:** `/api/accountant/reclassify`, `/api/accounts`, `/api/ai/prefill`, `/api/attachments`, `/api/auth/me`, `/api/bill-payments/journal-items`, `/api/classes`, `/api/customers`, `/api/deposits`, `/api/employees`, `/api/expenses`, `/api/journal-entries`, `/api/journal-entries/[id]`, `/api/journal-entries/[id]/history`, `/api/lists/[list]`, `/api/payments/journal-items`, `/api/registers/[accountId]`, `/api/split-templates`, `/api/split-templates/[id]`, `/api/vendors`, `/api/why-changed`
+- **Logic:** `lib/services/access.ts`, `lib/services/accountant/reclassify.ts`, `lib/services/accounts.ts`, `lib/services/aiCategorizer.ts`, `lib/services/attachments.ts`, `lib/services/concurrency.ts`, `lib/services/customers.ts`, `lib/services/deposits.ts`, `lib/services/dimensions.ts`, `lib/services/expenses.ts`, `lib/services/fxLedger.ts`, `lib/services/journal.ts`, `lib/services/journalApplications.ts`, `lib/services/linkedTransactions.ts`, `lib/services/lists/simpleLists.ts`, `lib/services/payroll.ts`, `lib/services/registerEntry.ts`, `lib/services/splitTemplates.ts`, `lib/services/vendors.ts`, `lib/services/whyChanged.ts`
 
 ### 1099 Summary · `/reports/1099`
 

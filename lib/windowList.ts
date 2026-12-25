@@ -108,3 +108,73 @@ export function parseWindowList(raw: string | null): OpenWindow[] {
     return [];
   }
 }
+
+const MAX_TEAR_OFF_HREF_LENGTH = 2048;
+const TEAR_OFF_TRAVERSAL_RE = /(?:^|\/)(?:\.\.|%2e%2e|%2e\.|\.%2e)(?:\/|$)/i;
+
+/**
+ * Strictly validate an in-app path before tearing it off into a new Electron window or browser
+ * popup. Rejects external origins, protocol-relative (`//`), backslash escapes (`/\`), path
+ * traversal (`..`), control characters, and non-path schemes (`javascript:`, `data:`, `file:`,
+ * `https://`, ...).
+ */
+export function sanitizeTearOffHref(href: string | null | undefined): string | null {
+  if (typeof href !== 'string') return null;
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.length > MAX_TEAR_OFF_HREF_LENGTH) return null;
+  if (/[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const pathnameOnly = trimmed.split(/[?#]/)[0];
+  if (TEAR_OFF_TRAVERSAL_RE.test(pathnameOnly)) return null;
+  try {
+    if (TEAR_OFF_TRAVERSAL_RE.test(decodeURIComponent(pathnameOnly))) return null;
+    const u = new URL(trimmed, 'http://ironbooks.local');
+    if (u.origin !== 'http://ironbooks.local' || u.username || u.password) return null;
+    return `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+interface TearOffBridge {
+  tearOffWindow?: (href: string, title?: string) => Promise<boolean | { ok?: boolean }>;
+}
+
+/**
+ * Pop an in-app page out into a separate window (multi-monitor workflow).
+ * Uses Electron's `window:tearOff` IPC bridge (`window.ironbooksDesktop.tearOffWindow`) when
+ * running in the desktop shell, falling back to a same-origin `window.open(..., 'noopener')`
+ * in a regular browser. Returns false if `href` is rejected or cannot be opened.
+ */
+export async function tearOffWindow(href: string, title?: string): Promise<boolean> {
+  const safeHref = sanitizeTearOffHref(href);
+  if (!safeHref || typeof window === 'undefined') return false;
+  const cleanTitle = typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) : '';
+
+  const win = window as unknown as {
+    ironbooksDesktop?: TearOffBridge;
+    bookkeeper?: TearOffBridge;
+  };
+  const desktopTearOff = win.ironbooksDesktop?.tearOffWindow ?? win.bookkeeper?.tearOffWindow;
+  if (typeof desktopTearOff === 'function') {
+    try {
+      const res = await desktopTearOff(safeHref, cleanTitle || undefined);
+      if (typeof res === 'boolean') return res;
+      return Boolean(res && typeof res === 'object' && res.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const origin = window.location?.origin;
+    if (!origin || origin === 'null') return false;
+    const resolved = new URL(safeHref, origin);
+    if (resolved.origin !== origin) return false;
+    if (typeof window.open !== 'function') return false;
+    window.open(resolved.toString(), '_blank', 'noopener,width=1200,height=820');
+    return true;
+  } catch {
+    return false;
+  }
+}

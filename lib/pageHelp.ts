@@ -609,6 +609,11 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
     what: 'Move lines posted to the wrong account or class to the right one, many at once. Amounts never change, so the books stay balanced.',
     first: 'Choose the account and dates, click "Show transactions", tick the lines, pick where they belong, then click Reclassify.',
   },
+  '/accountant/client-questions': {
+    title: 'Ask the Client',
+    what: 'Transactions flagged as Needs Client during your review, ready to export for answers and reclassify in bulk.',
+    first: 'Click "Download CSV", "Download PDF", or "Copy Email Table", then record answers and apply changes.',
+  },
   '/accountant/working-trial-balance': {
     title: 'Working Trial Balance',
     what: "Each account's starting balance, the period's transactions, your adjusting entries and the ending balance, with a workpaper reference and notes for each account.",

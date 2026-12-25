@@ -336,6 +336,7 @@ export const RECIPIENT_FIELDS: Readonly<Record<string, readonly RecipientField[]
   ],
   'POST /api/report-schedules': [{ path: 'emailTo', many: true }],
   'PATCH /api/report-schedules/[id]': [{ path: 'emailTo', many: true }],
+  'POST /api/reports/month-end-pack': [{ path: 'emailTo', many: false }],
 });
 
 /**

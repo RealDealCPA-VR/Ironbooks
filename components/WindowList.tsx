@@ -15,7 +15,8 @@
  */
 import * as React from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Button, CLOSE_DIALOG_EVENT, Modal } from '@/components/ui';
+import { ExternalLink } from 'lucide-react';
+import { Button, CLOSE_DIALOG_EVENT, Modal, toast } from '@/components/ui';
 import { paletteDestinations, SEARCH_ONLY_DESTINATIONS } from '@/lib/nav';
 import { REPORT_CENTER_SECTIONS } from '@/app/reports/_components/reportCenterSections';
 import { reportTitleForPath, returnTargetFromSearch } from '@/lib/returnNav';
@@ -29,6 +30,7 @@ import {
   cycleWindow,
   parseWindowList,
   setWindowTitle,
+  tearOffWindow,
   visitWindow,
 } from '@/lib/windowList';
 import { useTypeAhead } from '@/lib/menuKeys';
@@ -245,6 +247,15 @@ export default function WindowList() {
     }
   }
 
+  async function popOutFromList(w: OpenWindow) {
+    const ok = await tearOffWindow(w.href, w.label);
+    if (ok) {
+      setShowList(false);
+    } else {
+      toast('Could not open a new window for that page.', 'danger');
+    }
+  }
+
   return (
     <Modal open={showList} onClose={() => setShowList(false)} title="Open Window List" confirmChanges={false}>
       <p className="mb-3 text-xs text-navy/55" data-no-leave-guard="">
@@ -308,9 +319,22 @@ export default function WindowList() {
                 {w.label}
                 {w.path === pathname && <span className="ml-2 text-xs text-navy/45">(this window)</span>}
               </button>
-              <Button size="sm" variant="ghost" tabIndex={-1} onClick={() => closeFromList(w)} aria-label={`Close ${w.label}`}>
-                Close
-              </Button>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  tabIndex={-1}
+                  onClick={() => void popOutFromList(w)}
+                  aria-label={`Pop out ${w.label} to new window`}
+                  title="Pop out to new window"
+                  className="px-2 text-navy/60 hover:text-electric"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+                <Button size="sm" variant="ghost" tabIndex={-1} onClick={() => closeFromList(w)} aria-label={`Close ${w.label}`}>
+                  Close
+                </Button>
+              </div>
             </li>
           ))}
         </ul>

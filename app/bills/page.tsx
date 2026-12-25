@@ -4,7 +4,7 @@ import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'rea
 import { useRouter } from 'next/navigation';
 import { createLatestGate } from '@/lib/latestRequest';
 import Link from 'next/link';
-import { Banknote, Eye, Pencil, Plus, Receipt, Trash2 } from 'lucide-react';
+import { Banknote, Columns2, Eye, Pencil, Plus, Receipt, Trash2, Upload } from 'lucide-react';
 import {
   AmountInput,
   Button,
@@ -20,7 +20,6 @@ import {
   Table,
   Th,
   Td,
-  Tr,
   Modal,
   PageHeader,
   toast, toastError,
@@ -70,7 +69,12 @@ import type Decimal from 'decimal.js';
 import { billItemLineAmount, sumLineAmounts, typedLineAmount } from '@/lib/purchaseLineMath';
 import { recallNote, useSmartDefaults } from '@/lib/useSmartDefaults';
 import { billRowFromRecall, lineClassOverride } from '@/lib/smartDefaults';
-import AttachmentPanel, { uploadFiles } from '@/components/AttachmentPanel';
+import AttachmentPanel, { type AttachmentInfo, uploadFiles } from '@/components/AttachmentPanel';
+import EntryDetailModal from '@/components/EntryDetailModal';
+import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { RowDropAttachTr } from '@/components/RowDropAttach';
+import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
+import SplitDocumentViewer, { detectDocumentKind } from '@/components/SplitDocumentViewer';
 // Drag a vendor's bill onto a new bill: read it (OCR + AI) and fill the form for review.
 import DocumentDropZone, { type DocumentReading } from '@/components/DocumentDropZone';
 import { matchTermsChoice } from '@/lib/documents/parse';
@@ -339,6 +343,95 @@ function BillsPageContent() {
   const [prefillNote, setPrefillNote] = useState('');
   /** A bill file dropped on a NEW bill: read to fill the form, attached to the bill once saved. */
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [docFileUrl, setDocFileUrl] = useState<string | null>(null);
+  const [billAttachments, setBillAttachments] = useState<AttachmentInfo[]>([]);
+  const [splitDocOpen, setSplitDocOpen] = useState(false);
+  const [splitAttachmentId, setSplitAttachmentId] = useState('');
+  const [uploadingSplitDoc, setUploadingSplitDoc] = useState(false);
+  const splitFileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!docFile) {
+      setDocFileUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(docFile);
+    setDocFileUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [docFile]);
+
+  const refreshBillAttachments = useCallback(async (id: string) => {
+    try {
+      const list = await api.get<AttachmentInfo[]>(
+        `/api/attachments?entityType=bill&entityId=${encodeURIComponent(id)}`,
+      );
+      const viewable = (Array.isArray(list) ? list : []).filter(
+        (a) => detectDocumentKind(a.mimeType, a.filename) !== 'unsupported',
+      );
+      setBillAttachments(viewable);
+      setSplitAttachmentId((prev) =>
+        prev && viewable.some((a) => a.id === prev) ? prev : (viewable[0]?.id ?? ''),
+      );
+    } catch {
+      setBillAttachments([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!modalOpen || !editingId) {
+      setBillAttachments([]);
+      setSplitAttachmentId('');
+      return;
+    }
+    void refreshBillAttachments(editingId);
+  }, [modalOpen, editingId, refreshBillAttachments]);
+
+  async function handleSplitFilePick(file: File | null | undefined) {
+    if (!file) return;
+    if (detectDocumentKind(file.type, file.name) === 'unsupported') {
+      toast('Choose a PDF or image (JPG, PNG, WebP) to preview side-by-side.', 'danger');
+      return;
+    }
+    if (!editingId) {
+      setDocFile(file);
+      setSplitDocOpen(true);
+      return;
+    }
+    setUploadingSplitDoc(true);
+    try {
+      const saved = await uploadFiles([file], { entityType: 'bill', entityId: editingId });
+      if (saved[0]) {
+        toast(`Attached ${saved[0].filename}`, 'success');
+        await refreshBillAttachments(editingId);
+        setSplitAttachmentId(saved[0].id);
+        setSplitDocOpen(true);
+      }
+    } finally {
+      setUploadingSplitDoc(false);
+    }
+  }
+
+  const activeBillAttachment = billAttachments.find((a) => a.id === splitAttachmentId) ?? billAttachments[0] ?? null;
+  const hasNewBillPreview = Boolean(
+    !editingId && docFile && docFileUrl && detectDocumentKind(docFile.type, docFile.name) !== 'unsupported',
+  );
+  const splitBillSrc = hasNewBillPreview
+    ? docFileUrl
+    : activeBillAttachment
+      ? `/api/attachments/${activeBillAttachment.id}?inline=1`
+      : null;
+  const splitBillDownload = hasNewBillPreview
+    ? docFileUrl
+    : activeBillAttachment
+      ? `/api/attachments/${activeBillAttachment.id}`
+      : null;
+  const splitBillFilename = hasNewBillPreview
+    ? (docFile?.name ?? 'Vendor Bill')
+    : (activeBillAttachment?.filename ?? 'Vendor Bill');
+  const splitBillMime = hasNewBillPreview
+    ? (docFile?.type ?? null)
+    : (activeBillAttachment?.mimeType ?? null);
+  const canShowSideBySide = Boolean(hasNewBillPreview || billAttachments.length > 0 || editingId);
 
   // Advanced Inventory (sites / bins / serial & lot) for item lines.
   const adv = useAdvancedInventory(modalOpen);
@@ -454,6 +547,7 @@ function BillsPageContent() {
     setLines([emptyLine()]);
     setPrefillNote('');
     setDocFile(null);
+    setSplitDocOpen(false);
     setModalOpen(true);
     setLoadCount((n) => n + 1);
   }
@@ -604,6 +698,7 @@ function BillsPageContent() {
       const detail = await api.get<Bill & { lines: BillDetailLine[] }>(`/api/bills/${bill.id}`);
       if (!isLatest()) return;
       setEditingId(bill.id);
+      setDocFile(null);
       setEditingMeta({
         status: detail.status,
         amountPaid: detail.amountPaid ?? '0',
@@ -666,7 +761,11 @@ function BillsPageContent() {
   }
 
   function closeModal() {
-    if (!submitting) setModalOpen(false);
+    if (!submitting) {
+      setModalOpen(false);
+      setSplitDocOpen(false);
+      setDocFile(null);
+    }
   }
 
   // QB Previous / Next: bills in date order (Previous from a new bill opens the latest).
@@ -739,6 +838,27 @@ function BillsPageContent() {
   // Running total for display: the sum of the lines rounded as the bill saves them.
   const runningTotal = sumLineAmounts(lines.map(lineAmountDec)).toNumber();
   const selectedVendor = vendors.find((v) => v.id === vendorId);
+
+  // Real-time non-blocking pre-save entry guardrails (duplicates, vendor coding memory, dates, signs).
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
+  const guardrailAccountIds = useMemo(
+    () => lines.filter((l) => l.mode === 'expense' && l.accountId).map((l) => l.accountId),
+    [lines],
+  );
+  const guardrails = useEntryGuardrails({
+    kind: 'bill',
+    date,
+    amount: runningTotal.toFixed(2),
+    vendorId: vendorId || null,
+    payeeName: selectedVendor?.displayName ?? null,
+    accountIds: guardrailAccountIds,
+    excludeDocId: editingId,
+    enabled: modalOpen && !isReadOnly && !loading,
+  });
+  useEffect(() => {
+    guardrails.resetDismissed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modalOpen, editingId]);
 
   // ---------------------------------------------------------------------------
   // Submit new bill
@@ -982,11 +1102,14 @@ function BillsPageContent() {
             </thead>
             <tbody>
               {bills.map((bill) => (
-                <Tr
+                <RowDropAttachTr
                   key={bill.id}
+                  entityType="bill"
+                  entityId={bill.id}
+                  attachLabel={bill.billNumber ? `Bill #${bill.billNumber}` : `Bill (${vendorName(bill.vendorId)})`}
                   data-source-ref={`bill:${bill.id}`}
                   data-row-open=""
-                  className="cursor-pointer"
+                  className="transition-colors hover:bg-electric/[.04] cursor-pointer"
                   onDoubleClick={() => void openEditModal(bill)}
                 >
                   <Td className="font-mono text-sm">{bill.billNumber ?? <span className="text-navy/30 italic">—</span>}</Td>
@@ -1042,7 +1165,7 @@ function BillsPageContent() {
                       </Button>
                     )}
                   </Td>
-                </Tr>
+                </RowDropAttachTr>
               ))}
             </tbody>
           </Table>
@@ -1054,7 +1177,7 @@ function BillsPageContent() {
         open={modalOpen}
         onClose={closeModal}
         title={isReadOnly ? 'View Bill' : editingId ? 'Edit Bill' : 'New Bill'}
-        size="lg"
+        size={splitDocOpen ? 'xl' : 'lg'}
         confirmChanges={!isReadOnly}
         footer={
           isReadOnly ? (
@@ -1102,14 +1225,37 @@ function BillsPageContent() {
           )
         }
       >
-        <div className="space-y-4" data-qb-tab-order="">
-          <TransactionNav
-            sourceRef={editingId ? `bill:${editingId}` : null}
-            onPrevious={navPrev ? () => void openEditModal(navPrev) : null}
-            onNext={navNext ? () => void openEditModal(navNext) : null}
-            onRevert={() => (editingId ? void openEditModal({ id: editingId } as Bill) : openModal())}
-            loadKey={`${loadCount}:${editingId ?? 'new'}`}
-          />
+        <div className={splitDocOpen ? 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start' : undefined}>
+        <div className={splitDocOpen ? 'space-y-4 lg:col-span-7 min-w-0' : 'space-y-4'} data-qb-tab-order="">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <TransactionNav
+                sourceRef={editingId ? `bill:${editingId}` : null}
+                onPrevious={navPrev ? () => void openEditModal(navPrev) : null}
+                onNext={navNext ? () => void openEditModal(navNext) : null}
+                onRevert={() => (editingId ? void openEditModal({ id: editingId } as Bill) : openModal())}
+                loadKey={`${loadCount}:${editingId ?? 'new'}`}
+              />
+            </div>
+            {canShowSideBySide && (
+              <Button
+                type="button"
+                size="sm"
+                variant={splitDocOpen ? 'primary' : 'secondary'}
+                aria-pressed={splitDocOpen}
+                onClick={() => {
+                  const next = !splitDocOpen;
+                  setSplitDocOpen(next);
+                  if (next && editingId) void refreshBillAttachments(editingId);
+                }}
+                data-nav-ignore=""
+              >
+                <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
+                View side-by-side
+                {billAttachments.length > 0 && ` (${billAttachments.length})`}
+              </Button>
+            )}
+          </div>
           {fixer.panel}
           {isReadOnly && editingMeta ? (
             <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950">
@@ -1453,9 +1599,97 @@ function BillsPageContent() {
               </span>
             </div>
           </div>
+          {!isReadOnly && (
+            <EntryGuardrailsBanner
+              warnings={guardrails.warnings}
+              onDismiss={guardrails.dismiss}
+              onInspectEntry={(id) => setInspectEntryId(id)}
+              onSwitchAccount={(accountId, accountLabel) => {
+                const idx = lines.findIndex((row) => row.mode === 'expense' && row.accountId && row.accountId !== accountId);
+                if (idx < 0) return;
+                setLines((prev) => prev.map((row, i) => (i === idx ? { ...row, accountId } : row)));
+                toast(`Switched account to ${accountLabel}.`, 'info');
+              }}
+            />
+          )}
           <AttachmentPanel entityType="bill" entityId={editingId} />
         </div>
+
+        {splitDocOpen && (
+          <div className="lg:col-span-5 lg:sticky lg:top-0" data-nav-ignore="">
+            <input
+              ref={splitFileInputRef}
+              type="file"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              className="sr-only"
+              aria-label="Upload vendor bill PDF or image"
+              onChange={(e) => {
+                void handleSplitFilePick(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <SplitDocumentViewer
+              src={splitBillSrc}
+              downloadUrl={splitBillDownload}
+              filename={splitBillFilename}
+              mimeType={splitBillMime}
+              onHide={() => setSplitDocOpen(false)}
+              viewportClassName="h-[60vh]"
+              toolbarExtra={
+                <div className="flex flex-wrap items-center gap-1">
+                  {billAttachments.length > 1 && (
+                    <Select
+                      aria-label="Select bill attachment"
+                      className="h-7 w-32 py-0.5 text-xs"
+                      value={activeBillAttachment?.id ?? ''}
+                      onChange={(e) => setSplitAttachmentId(e.target.value)}
+                    >
+                      {billAttachments.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.filename}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="px-2 py-1 text-xs"
+                    loading={uploadingSplitDoc}
+                    onClick={() => splitFileInputRef.current?.click()}
+                  >
+                    <Upload className="h-3 w-3" aria-hidden="true" /> Upload
+                  </Button>
+                </div>
+              }
+              emptyState={
+                <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                  <Receipt className="h-9 w-9 text-navy/25" aria-hidden="true" />
+                  <div>
+                    <p className="text-sm font-semibold text-navy">No PDF or image attached yet</p>
+                    <p className="mt-1 text-xs text-navy/55">
+                      Upload the vendor&apos;s bill PDF or photo to compare it side-by-side with your line items.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={uploadingSplitDoc}
+                    onClick={() => splitFileInputRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" /> Attach bill PDF / image
+                  </Button>
+                </div>
+              }
+            />
+          </div>
+        )}
+        </div>
       </Modal>
+
+      <EntryDetailModal entryId={inspectEntryId} back="/bills" onClose={() => setInspectEntryId(null)} />
 
       {/* Void confirm */}
       <ConfirmDialog

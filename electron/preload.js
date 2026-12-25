@@ -188,5 +188,14 @@ if (!shellPage) contextBridge.exposeInMainWorld('bookkeeper', {
       href: String((notice && notice.href) ?? ''),
       id: String((notice && notice.id) ?? ''),
     }),
+  /**
+   * Multi-monitor tear-off window (Pillar 1): spawn a secondary themed BrowserWindow at a strictly
+   * validated same-origin path.
+   */
+  tearOffWindow: (href, title) =>
+    ipcRenderer.invoke('window:tearOff', {
+      href: String(href ?? ''),
+      title: title == null ? '' : String(title),
+    }),
   isDesktop: true,
 });

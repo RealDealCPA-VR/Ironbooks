@@ -79,9 +79,13 @@ import { formatCurrency } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { sourceFormHref } from '@/lib/reports/drilldown';
 import { mergePrefills, patternOf } from '@/lib/bankRules/core';
+import { isBankAccount, isCreditCardAccount } from '@/lib/accountTypes';
+import { subledgerAccountReason } from '@/lib/registerEntryPlan';
+import { normalizeRulePayee, recordPayeeCoding } from '@/lib/ruleSuggestion';
 import { AccountSelect } from '@/components/AccountSelect';
 import { BankRuleDialog, draftFromRule, emptyDraft, type Draft as RuleDraft, type Rule as BankRule } from '@/components/BankRuleEditor';
 import { SampleBankLines } from '@/components/SampleBankLines';
+import { SplitTemplatePicker } from '@/components/SplitTemplatePicker';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -92,10 +96,12 @@ interface Account {
   code: string;
   name: string;
   type: string;
+  subtype?: string;
 }
 
 interface BankAccount {
   id: string;
+  accountId?: string;
   bankName: string;
   accountNumber: string;
   glAccountName: string;
@@ -670,6 +676,45 @@ export default function BankReviewPage() {
     return {};
   }
 
+  function resolvePayeeLabel(txn: BankTransaction, payeeRefStr: string | undefined): string {
+    if (payeeRefStr?.startsWith('vendor:')) {
+      const id = payeeRefStr.slice('vendor:'.length);
+      const found = vendorsList.find((v) => v.id === id);
+      if (found?.displayName) return found.displayName;
+    } else if (payeeRefStr?.startsWith('other:')) {
+      const id = payeeRefStr.slice('other:'.length);
+      const found = otherNamesList.find((o) => o.id === id);
+      if (found?.name) return found.name;
+    }
+    return (txn.payee || txn.description || '').trim();
+  }
+
+  function formatAcctLabel(accountId: string): string {
+    const a = allAccounts.find((x) => x.id === accountId);
+    if (!a) return '';
+    return a.code ? `${a.code} · ${a.name}` : a.name;
+  }
+
+  /** Subledger / bank / card / non-posting control accounts cannot be bank-rule targets. */
+  function isControlRuleAccount(accountId: string): boolean {
+    const a = allAccounts.find((x) => x.id === accountId);
+    if (!a) return true;
+    if (subledgerAccountReason(a)) return true;
+    if (isBankAccount(a) || isCreditCardAccount(a)) return true;
+    if (
+      a.subtype &&
+      ['accounts_receivable', 'accounts_payable', 'checking', 'savings', 'credit_card', 'inventory', 'undeposited_funds', 'non_posting'].includes(
+        a.subtype,
+      )
+    ) {
+      return true;
+    }
+    if (['1050', '1200', '1250', '1300', '2000', '2050', '2100', '2200', '2300'].includes(a.code)) {
+      return true;
+    }
+    return bankAccounts.some((b) => b.accountId === a.id || (b.glAccountCode && b.glAccountCode === a.code));
+  }
+
   const handleAdd = (txn: BankTransaction) => {
     const accountId = rowAccountId[txn.id];
     if (!accountId) {
@@ -702,6 +747,19 @@ export default function BankReviewPage() {
         toast(learnedRuleMessage(res.learnedRule), 'info');
         // The other lines from this payee in the queue take the new rule's suggestion now.
         void fetchSuggestions(selectedBankAccountId);
+      } else if (!res?.ruleOffer && !sg?.ruleId) {
+        const acctLabel = formatAcctLabel(accountId);
+        const payeeText = resolvePayeeLabel(txn, rowPayeeRef[txn.id]);
+        if (payeeText && acctLabel) {
+          recordPayeeCoding({
+            payee: payeeText,
+            accountId,
+            accountLabel: acctLabel,
+            classId,
+            direction: Number(txn.amount) > 0 ? 'in' : 'out',
+            isControlAccount: isControlRuleAccount(accountId),
+          });
+        }
       }
       if (res?.ruleOffer) {
         const offer = res.ruleOffer;
@@ -902,6 +960,10 @@ export default function BankReviewPage() {
     what: string,
     matches: { bankTransactionId: string; journalEntryId: string }[] = [],
     skipped: BulkResult['failed'] = [],
+    codingMeta?: Map<
+      string,
+      { payee: string; accountId: string; accountLabel: string; classId: string | null; direction: 'in' | 'out' }
+    >,
   ) {
     setBulkRunning(true);
     setBulkFailures([]);
@@ -944,6 +1006,31 @@ export default function BankReviewPage() {
             : `${r.learnedRules.length} rules saved: future lines from these payees will be pre-filled.`,
           'info',
         );
+      }
+      if (codingMeta && r.accepted.length > 0 && !r.learnedRules?.length) {
+        const offeredKeys = new Set(
+          (r.offers ?? []).map((o) => `${normalizeRulePayee(o.pattern).toLowerCase()}::${o.accountId}::${o.direction}`),
+        );
+        const grouped = new Map<
+          string,
+          { payee: string; accountId: string; accountLabel: string; classId: string | null; direction: 'in' | 'out'; count: number }
+        >();
+        for (const acc of r.accepted) {
+          const m = codingMeta.get(acc.bankTransactionId);
+          if (!m || !m.payee || !m.accountLabel) continue;
+          const k = `${m.payee.toLowerCase()}::${m.accountId}`;
+          const prev = grouped.get(k);
+          if (prev) prev.count += 1;
+          else grouped.set(k, { ...m, count: 1 });
+        }
+        for (const g of grouped.values()) {
+          const norm = normalizeRulePayee(g.payee).toLowerCase();
+          if (offeredKeys.has(`${norm}::${g.accountId}::${g.direction}`)) continue;
+          recordPayeeCoding({
+            ...g,
+            isControlAccount: isControlRuleAccount(g.accountId),
+          });
+        }
       }
       if (r.offers) setOffers(r.offers);
       await fetchTransactions(selectedBankAccountId);
@@ -992,6 +1079,10 @@ export default function BankReviewPage() {
         });
       }
     }
+    const codingMeta = new Map<
+      string,
+      { payee: string; accountId: string; accountLabel: string; classId: string | null; direction: 'in' | 'out' }
+    >();
     const items = addIds.map((id) => {
       const txn = transactions.find((t) => t.id === id);
       const sg = sugg[id];
@@ -1001,6 +1092,15 @@ export default function BankReviewPage() {
       const entity = parsePayeeRef(rowPayeeRef[id]);
       const typedMemo = rowMemo[id]?.trim() || null;
       const typedRef = (rowReference[id] ?? txn?.checkNumber ?? '').trim() || null;
+      if (txn && !sg?.ruleId) {
+        codingMeta.set(id, {
+          payee: resolvePayeeLabel(txn, rowPayeeRef[id]),
+          accountId,
+          accountLabel: formatAcctLabel(accountId),
+          classId,
+          direction: Number(txn.amount) > 0 ? 'in' : 'out',
+        });
+      }
       return {
         bankTransactionId: id,
         accountId,
@@ -1013,7 +1113,7 @@ export default function BankReviewPage() {
         ...(choseAdd.current.has(id) ? { addAnyway: true } : {}),
       };
     });
-    runBulkAccept(items.length ? { items } : null, 'Accept selected', matches, skipped);
+    runBulkAccept(items.length ? { items } : null, 'Accept selected', matches, skipped, codingMeta);
   }
 
   function handleAcceptHighConfidence() {
@@ -2204,12 +2304,33 @@ export default function BankReviewPage() {
             }
           >
             <div className="space-y-4">
-              <div className="text-sm text-navy/70">
-                <span className="font-semibold text-navy">{splitTxn.payee || splitTxn.description || 'Bank line'}</span>
-                {' · '}
-                {formatDate(splitTxn.date)}
-                {' · '}
-                {parseFloat(splitTxn.amount) >= 0 ? 'Money IN' : 'Money OUT'}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm text-navy/70">
+                  <span className="font-semibold text-navy">{splitTxn.payee || splitTxn.description || 'Bank line'}</span>
+                  {' · '}
+                  {formatDate(splitTxn.date)}
+                  {' · '}
+                  {parseFloat(splitTxn.amount) >= 0 ? 'Money IN' : 'Money OUT'}
+                </div>
+                <SplitTemplatePicker
+                  totalAmount={(targetCents / 100).toFixed(2)}
+                  accounts={allAccounts}
+                  classes={classList}
+                  triggerLabel="Split Template"
+                  subtitle="Apply a saved percentage or fixed split to this bank transaction."
+                  onApply={(computed, tpl) => {
+                    if (!computed.length) return;
+                    const mapped = computed.map((l) => ({
+                      accountId: l.accountId,
+                      amount: Math.abs(parseFloat(l.amount) || 0).toFixed(2),
+                      classId: l.classId ?? '',
+                      memo: l.memo ?? '',
+                    }));
+                    const nonZero = mapped.filter((l) => (parseFloat(l.amount) || 0) > 0);
+                    setSplitLinesDraft(nonZero.length >= 2 ? nonZero : mapped);
+                    toast(`Applied split template "${tpl.name}".`, 'info');
+                  }}
+                />
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

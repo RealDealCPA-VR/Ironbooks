@@ -31,6 +31,8 @@ import AttentionBadge from './AttentionBadge'; // team home: count on the "Needs
 // agent full access: count on the "Agent requests" link, shown while the company has an agent
 import AgentRequestsBadge, { AGENT_REQUESTS_HREF, useAgentRequestCount } from './AgentRequestsBadge';
 import UndoToast from './UndoToast';
+import PinnedWatchStrip from './PinnedWatchStrip';
+import RuleSuggestionToast from './RuleSuggestionToast';
 import ReceiptDropZone from './ReceiptDropZone'; // receipt capture: drop a receipt anywhere
 import { BackupIndicator, BackupWarningBanner } from './BackupStatus'; // team backups
 import FormShortcuts from './FormShortcuts';
@@ -47,6 +49,7 @@ import WindowList, {
   writeOpenWindows,
 } from './WindowList';
 import FavoritesMenu, { CUSTOMIZE_FAVORITES_EVENT } from './FavoritesMenu';
+import CompanySwitcherModal from './CompanySwitcherModal';
 import { openHelpWindow } from './ShortcutsHelp';
 import { globalShortcutFor, historyGuarded, isEditableTarget, navigateGuarded } from '@/lib/shortcuts';
 import { openDialog, selectedRow } from '@/lib/keyboardTargets';
@@ -60,6 +63,7 @@ import {
   Building2,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   Keyboard,
   Layers,
   LogOut,
@@ -73,7 +77,7 @@ import {
 } from 'lucide-react';
 import { railClasses, railKey } from '@/lib/navRail';
 import { useReturnTarget } from '@/lib/useReturnTarget';
-import { closeWindow, type OpenWindow } from '@/lib/windowList';
+import { closeWindow, tearOffWindow, type OpenWindow } from '@/lib/windowList';
 import { isFavoritePath, MAX_FAVORITES } from '@/lib/preferences';
 
 // Routes that render without the app chrome (full-screen).
@@ -87,7 +91,11 @@ export function isBarePath(pathname: string): boolean {
 interface CompanyRow {
   id: string;
   name: string;
+  accentColor?: string | null;
 }
+
+/** Custom event dispatched when the user changes a company's accent color in the Firm Hub. */
+export const COMPANY_ACCENT_EVENT = 'ironbooks:company-accent';
 
 /** Desktop bridge for the open company FILE (electron/preload.js `company`). */
 interface CompanyFileBridge {
@@ -184,9 +192,11 @@ function ReturnBackBar() {
 function CompanyChip({
   company,
   onCompany,
+  onOpenSwitcher,
 }: {
   company: CompanyRow | null;
   onCompany: (c: CompanyRow | null) => void;
+  onOpenSwitcher: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [list, setList] = React.useState<CompanyRow[] | null>(null);
@@ -206,7 +216,7 @@ function CompanyChip({
       .then((r) => (r.ok ? r.json() : null))
       .then((c) => {
         if (!cancelled && c?.id) {
-          onCompany({ id: c.id, name: c.name });
+          onCompany({ id: c.id, name: c.name, accentColor: typeof c.accentColor === 'string' ? c.accentColor : null });
           // Desktop: the file's recent-list entry shows the company's name, not its folder's.
           void companyFileBridge()?.setDisplayName?.(c.name)?.catch?.(() => {});
         }
@@ -233,12 +243,26 @@ function CompanyChip({
         setList(null);
         return;
       }
-      onCompany({ id: cur.id, name: r.name });
+      onCompany({ id: cur.id, name: r.name, accentColor: cur.accentColor ?? null });
       setList(null);
       void companyFileBridge()?.setDisplayName?.(r.name)?.catch?.(() => {});
     }
+    function onAccent(e: Event) {
+      const detail = (e as CustomEvent<{ id?: string; accentColor?: string | null }>).detail;
+      const cur = companyRef.current;
+      if (!detail || !cur || (detail.id && detail.id !== cur.id)) {
+        setList(null);
+        return;
+      }
+      onCompany({ ...cur, accentColor: detail.accentColor ?? null });
+      setList(null);
+    }
     window.addEventListener(COMPANY_RENAMED_EVENT, onRenamed);
-    return () => window.removeEventListener(COMPANY_RENAMED_EVENT, onRenamed);
+    window.addEventListener(COMPANY_ACCENT_EVENT, onAccent);
+    return () => {
+      window.removeEventListener(COMPANY_RENAMED_EVENT, onRenamed);
+      window.removeEventListener(COMPANY_ACCENT_EVENT, onAccent);
+    };
   }, [onCompany]);
 
   // Close the dropdown on outside click / Escape.
@@ -337,6 +361,13 @@ function CompanyChip({
         className="flex h-8 items-center gap-2 rounded-full bg-white border border-slate-200 pl-2.5 pr-2 text-[13px] font-medium text-navy shadow-sm hover:bg-slate-50 transition-colors outline-none focus-visible:ring-4 focus-visible:ring-electric/25"
       >
         <Building2 className="h-4 w-4 text-electric shrink-0" />
+        {company.accentColor && (
+          <span
+            className="h-2.5 w-2.5 rounded-full shrink-0 border border-black/10"
+            style={{ backgroundColor: company.accentColor }}
+            aria-hidden="true"
+          />
+        )}
         <span className="max-w-[220px] truncate">{company.name}</span>
         <ChevronDown className="h-3.5 w-3.5 text-navy/40 shrink-0" />
       </button>
@@ -374,6 +405,16 @@ function CompanyChip({
             </button>
           ))}
           <div className="border-t border-slate-200/70 mt-1 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onOpenSwitcher();
+              }}
+              className="flex w-full items-center justify-between rounded-md px-3 py-1.5 text-left text-sm text-navy/80 hover:bg-electric hover:text-white group"
+            >
+              <span>Switch company (Ctrl+Shift+C)</span>
+            </button>
             <Link
               href="/companies"
               onClick={() => setOpen(false)}
@@ -927,6 +968,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '';
   const bare = isBarePath(pathname);
   const [company, setCompany] = React.useState<CompanyRow | null>(null);
+  const [switcherOpen, setSwitcherOpen] = React.useState(false);
+  // Instant firm switcher shortcut: Ctrl+Shift+C (Cmd+Shift+C on macOS).
+  React.useEffect(() => {
+    if (bare) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        setSwitcherOpen((v) => !v);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [bare]);
   // Users & Roles: hide sidebar entries the user's roles can't use (cosmetic; server enforces).
   const { me } = useMe(!bare);
   // Preferences: features turned off (estimates, sales orders, POs, inventory, time, sales tax,
@@ -1090,6 +1145,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-offwhite">
+      {company?.accentColor && (
+        <div
+          data-company-accent-strip=""
+          aria-hidden="true"
+          className="print-hidden pointer-events-none fixed top-0 left-0 right-0 h-[3px] z-50"
+          style={{ backgroundColor: company.accentColor }}
+        />
+      )}
       <aside
         data-shell-chrome
         data-nav-rail={rail ? 'collapsed' : 'expanded'}
@@ -1227,6 +1290,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="tabular-nums font-semibold">{openWinCount}</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                const search = typeof window !== 'undefined' ? window.location.search : '';
+                const label = pageLabelFor(pathname, search) ?? (typeof document !== 'undefined' ? document.title : '');
+                void tearOffWindow(`${pathname}${search}`, label || undefined);
+              }}
+              title="Pop out window"
+              aria-label="Pop out window"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-navy/55 shadow-sm hover:border-electric/50 hover:text-electric hover:bg-slate-50 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
             {canPinCurrent && (
               <button
                 type="button"
@@ -1274,11 +1350,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             Ask AI
           </button>
           <AppearanceButton />
-          <CompanyChip company={company} onCompany={setCompany} />
+          <CompanyChip company={company} onCompany={setCompany} onOpenSwitcher={() => setSwitcherOpen(true)} />
         </header>
         <BackupWarningBanner />
         <AccountantCopyBanner pathname={pathname} />
         <ReturnBackBar />
+        <PinnedWatchStrip companyId={company?.id ?? null} />
         {/* F5 (QuickBooks' Refresh) starts the page area over in place: components/PageRefresh.tsx. */}
         <PageRefresh>{blockedGate ? <FeatureOff gate={blockedGate} /> : noAccess ? <NoAccess pathname={pathname} /> : children}</PageRefresh>
       </main>
@@ -1287,6 +1364,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <GlobalShortcuts />
       <PreferenceBehaviors />
       <UndoToast />
+      <RuleSuggestionToast />
       <ReceiptDropZone enabled={canDo(me, 'lists', 'create')} />
       <FormShortcuts />
       <SelectSearch />
@@ -1294,6 +1372,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <ProductInfo />
       <WindowList />
       <FavoritesMenu permissions={me?.permissions} hiddenPaths={hiddenPaths} />
+      <CompanySwitcherModal
+        open={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        currentCompanyId={company?.id ?? null}
+      />
       <TitleSync company={company?.name ?? null} />
     </div>
   );

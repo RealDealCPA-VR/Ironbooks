@@ -22,9 +22,12 @@ POST /api/accountant/batch-void/restore -> accountant.batch-void.restore
 GET /api/accountant/center -> accountant.center
 GET /api/accountant/client-data-review -> accountant.client-data-review
 POST /api/accountant/client-data-review -> accountant.client-data-review.run
+POST /api/accountant/client-questions/apply -> accountant.client-questions.apply
+POST /api/accountant/client-questions/export -> accountant.client-questions.export
 GET /api/accountant/closing-date-exceptions -> accountant.closing-date-exceptions
 GET /api/accountant/list-changes -> accountant.list-changes
 POST /api/accountant/list-changes -> accountant.list-changes.review
+POST /api/accountant/mass-cleanup -> accountant.mass-cleanup
 GET /api/accountant/reclassify -> accountant.reclassify
 POST /api/accountant/reclassify -> accountant.reclassify.apply
 GET /api/accountant/reclassify/history -> accountant.reclassify.history
@@ -34,6 +37,10 @@ GET /api/accountant/sales-tax/fix -> accountant.sales-tax.fix
 POST /api/accountant/sales-tax/fix -> accountant.sales-tax.fix.run
 GET /api/accountant/sales-tax/liability -> accountant.sales-tax.liability
 GET /api/accountant/sales-tax/revenue-summary -> accountant.sales-tax.revenue-summary
+GET /api/accountant/tickmarks -> accountant.tickmarks
+POST /api/accountant/tickmarks -> accountant.tickmarks.save
+DELETE /api/accountant/tickmarks -> accountant.tickmarks.delete
+POST /api/accountant/tickmarks/bulk -> accountant.tickmarks.bulk
 GET /api/accountant/voided-deleted -> accountant.voided-deleted
 GET /api/accountant/working-trial-balance -> accountant.working-trial-balance
 POST /api/accountant/working-trial-balance -> accountant.working-trial-balance.adjust
@@ -105,6 +112,7 @@ GET /api/attention -> attention
 POST /api/attention/backup -> attention.backup
 GET /api/attention/count -> attention.count
 POST /api/attention/invoice-reminder -> attention.invoice-reminder
+GET /api/attention/missing-recurring -> attention.missing-recurring
 POST /api/attention/state -> attention.state
 GET /api/audit-trail -> audit-trail
 GET /api/audit-trail/[id] -> audit-trail.get
@@ -232,6 +240,9 @@ GET /api/companies -> companies.list
 POST /api/companies -> companies.create
 PATCH /api/companies/[id] -> companies.update
 DELETE /api/companies/[id] -> companies.delete
+PATCH /api/companies/[id]/accent -> companies.accent.update
+POST /api/companies/copy-template -> companies.copy-template
+GET /api/companies/firm-overview -> companies.firm-overview
 POST /api/companies/select -> companies.select
 GET /api/company -> company
 PATCH /api/company -> company.update
@@ -487,6 +498,8 @@ GET /api/lists/[list] -> lists.get
 POST /api/lists/[list] -> lists.action
 PATCH /api/lists/[list]/[id] -> lists.update
 DELETE /api/lists/[list]/[id] -> lists.delete
+GET /api/lists/duplicates -> lists.duplicates
+POST /api/lists/duplicates/merge -> lists.duplicates.merge
 GET /api/loans -> loans.list
 POST /api/loans -> loans.create
 GET /api/loans/[id] -> loans.get
@@ -668,6 +681,7 @@ GET /api/registers -> registers
 GET /api/registers/[accountId] -> registers.get
 POST /api/registers/[accountId] -> registers.action
 DELETE /api/registers/[accountId] -> registers.delete
+POST /api/registers/[accountId]/batch-edit -> registers.batch-edit
 GET /api/reminders -> reminders
 POST /api/report-builder -> report-builder
 GET /api/report-schedules -> report-schedules.list
@@ -704,6 +718,7 @@ GET /api/reports/graphs -> reports.graphs
 GET /api/reports/inventory-valuation -> reports.inventory-valuation
 GET /api/reports/inventory-valuation/detail -> reports.inventory-valuation.detail
 GET /api/reports/missing-checks -> reports.missing-checks
+POST /api/reports/month-end-pack -> reports.month-end-pack
 GET /api/reports/open-invoices -> reports.open-invoices
 GET /api/reports/pivot -> reports.pivot
 GET /api/reports/pl-by-class -> reports.pl-by-class
@@ -722,6 +737,7 @@ GET /api/reports/std/[report] -> reports.std.get
 GET /api/reports/summary/[report] -> reports.summary.get
 GET /api/reports/transaction-detail -> reports.transaction-detail
 GET /api/reports/trial-balance -> reports.trial-balance
+GET /api/reports/variance-diff -> reports.variance-diff
 GET /api/roles -> roles.list
 POST /api/roles -> roles.create
 GET /api/roles/[id] -> roles.get
@@ -776,6 +792,10 @@ POST /api/single-user -> single-user.switch
 GET /api/smart-defaults/bills -> smart-defaults.bills
 GET /api/smart-defaults/expenses -> smart-defaults.expenses
 GET /api/smart-defaults/sales -> smart-defaults.sales
+GET /api/split-templates -> split-templates.list
+POST /api/split-templates -> split-templates.create
+PATCH /api/split-templates/[id] -> split-templates.update
+DELETE /api/split-templates/[id] -> split-templates.delete
 GET /api/tax-agencies -> tax-agencies.list
 POST /api/tax-agencies -> tax-agencies.create
 PATCH /api/tax-agencies/[id] -> tax-agencies.update
@@ -800,6 +820,7 @@ GET /api/transaction-log -> transaction-log
 GET /api/transaction-log/download -> transaction-log.download
 GET /api/transaction-log/export -> transaction-log.export
 GET /api/transaction-log/verify -> transaction-log.verify
+POST /api/transactions/guardrails -> transactions.guardrails
 GET /api/transfers -> transfers.list
 POST /api/transfers -> transfers.create
 GET /api/transfers/[id] -> transfers.get

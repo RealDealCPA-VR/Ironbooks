@@ -49,6 +49,7 @@ export default function AmountExplain({
   hint,
   onNavigate,
   label,
+  actionLabel,
 }: {
   children: React.ReactNode;
   /** QuickZoom target (the transaction list behind the number). */
@@ -69,6 +70,8 @@ export default function AmountExplain({
    * amount itself stays part of the accessible name.
    */
   label?: string;
+  /** Optional custom screen-reader action suffix (defaults to drill-down / open transaction text). */
+  actionLabel?: string;
 }) {
   const id = useId();
   const ref = useRef<HTMLElement | null>(null);
@@ -150,7 +153,7 @@ export default function AmountExplain({
     >
       {label && <span className="sr-only">{label}: </span>}
       {children}
-      <span className="sr-only">. See the transactions behind this amount</span>
+      <span className="sr-only">. {actionLabel ?? 'See the transactions behind this amount'}</span>
     </Link>
   ) : (
     <button
@@ -166,7 +169,7 @@ export default function AmountExplain({
     >
       {label && <span className="sr-only">{label}: </span>}
       {children}
-      <span className="sr-only">. Open this transaction</span>
+      <span className="sr-only">. {actionLabel ?? 'Open this transaction'}</span>
     </button>
   );
 

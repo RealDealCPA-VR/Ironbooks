@@ -16,7 +16,9 @@ import {
   CalendarCheck,
   CheckCircle2,
   Download,
+  FileText,
   Lock,
+  Mail,
   MinusCircle,
   ScanSearch,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import {
   ConfirmDialog,
   Input,
   Label,
+  Modal,
   PageHeader,
   Select,
   Spinner,
@@ -526,7 +529,19 @@ function ClosePanel({
 // "Books are closed"
 // ---------------------------------------------------------------------------
 
-function ClosedScreen({ checklist, onReview }: { checklist: MonthEndChecklist; onReview: () => void }) {
+function ClosedScreen({
+  checklist,
+  downloadingPack,
+  onDownloadExecutivePack,
+  onOpenEmailPack,
+  onReview,
+}: {
+  checklist: MonthEndChecklist;
+  downloadingPack: boolean;
+  onDownloadExecutivePack: () => void;
+  onOpenEmailPack: () => void;
+  onReview: () => void;
+}) {
   return (
     <Card className="p-8 text-center">
       <CheckCircle2 className="mx-auto h-14 w-14 text-emerald" aria-hidden="true" />
@@ -541,21 +556,29 @@ function ClosedScreen({ checklist, onReview }: { checklist: MonthEndChecklist; o
         {checklist.hasClosingPassword ? '' : ' (none is set — anyone allowed to edit closed periods can still change them)'}.
       </p>
       <div className="mt-6 flex flex-wrap justify-center gap-3">
+        <Button loading={downloadingPack} onClick={onDownloadExecutivePack}>
+          <FileText className="h-4 w-4" aria-hidden="true" />
+          Download Executive PDF Pack
+        </Button>
+        <Button variant="secondary" onClick={onOpenEmailPack}>
+          <Mail className="h-4 w-4" aria-hidden="true" />
+          Email Pack…
+        </Button>
         <a
           href={`/api/month-end-close/report-pack?periodEnd=${checklist.periodEnd}`}
           download
-          className="inline-flex items-center gap-2 rounded-lg bg-electric px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-electric/90"
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-navy hover:bg-slate-50"
         >
           <Download className="h-4 w-4" aria-hidden="true" />
           Download report pack (PDF)
         </a>
-        <Button variant="secondary" onClick={onReview}>
+        <Button variant="ghost" onClick={onReview}>
           See the checklist
         </Button>
       </div>
       <p className="mt-4 text-xs text-navy/40">
-        The pack has the Profit &amp; Loss, Balance Sheet, Trial Balance, customer and vendor aging summaries and
-        the reconciliation summaries for the month.
+        The Executive Pack includes a branded Cover Page, Executive Summary KPIs, Profit &amp; Loss, Balance Sheet,
+        Statement of Cash Flows, A/R &amp; A/P Aging Summaries, and Reconciliation Summaries with unified page numbering.
       </p>
     </Card>
   );
@@ -573,6 +596,74 @@ export default function MonthEndPage() {
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [showSteps, setShowSteps] = useState(false);
+  const [downloadingPack, setDownloadingPack] = useState(false);
+  const [emailPackOpen, setEmailPackOpen] = useState(false);
+  const [emailTo, setEmailTo] = useState('');
+  const [emailSubject, setEmailSubject] = useState('');
+  const [emailMessage, setEmailMessage] = useState('');
+  const [packBasis, setPackBasis] = useState<'default' | 'accrual' | 'cash'>('default');
+  const [emailingPack, setEmailingPack] = useState(false);
+
+  const downloadExecutivePack = useCallback(async () => {
+    setDownloadingPack(true);
+    try {
+      const body: Record<string, unknown> = { periodEnd };
+      if (packBasis !== 'default') body.basis = packBasis;
+      const res = await fetch('/api/reports/month-end-pack', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.error || `Could not build Executive PDF Pack (${res.status}).`);
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get('content-disposition') ?? '';
+      const fname = /filename="([^"]+)"/.exec(disp)?.[1] ?? `executive-month-end-pack-${periodEnd}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast(`Downloaded ${fname}.`, 'success');
+    } catch (err) {
+      toastError(err, 'Could not download the Executive PDF Pack.');
+    } finally {
+      setDownloadingPack(false);
+    }
+  }, [periodEnd, packBasis]);
+
+  const sendExecutivePackEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailTo.trim()) {
+      toast('Enter a recipient email address.', 'danger');
+      return;
+    }
+    setEmailingPack(true);
+    try {
+      const body: Record<string, unknown> = {
+        periodEnd,
+        emailTo: emailTo.trim(),
+      };
+      if (packBasis !== 'default') body.basis = packBasis;
+      if (emailSubject.trim()) body.emailSubject = emailSubject.trim();
+      if (emailMessage.trim()) body.emailMessage = emailMessage.trim();
+      const res = await api.post<{ to: string; pageCount: number }>('/api/reports/month-end-pack', body);
+      toast(`Emailed Executive PDF Pack (${res.pageCount} pages) to ${res.to}.`, 'success');
+      setEmailPackOpen(false);
+      setEmailTo('');
+      setEmailSubject('');
+      setEmailMessage('');
+    } catch (err) {
+      toastError(err, 'Could not email the Executive PDF Pack.');
+    } finally {
+      setEmailingPack(false);
+    }
+  };
 
   const monthEnds = useMemo(() => Array.from({ length: 12 }, (_, i) => monthEnd(i + 1)), []);
 
@@ -646,7 +737,22 @@ export default function MonthEndPage() {
 
   return (
     <main className="min-h-screen bg-offwhite p-8 font-sans">
-      <PageHeader title="Close the month" icon={CalendarCheck} />
+      <PageHeader
+        title="Close the month"
+        icon={CalendarCheck}
+        action={
+          <div className="flex flex-wrap items-center gap-2 print-hidden">
+            <Button size="sm" loading={downloadingPack} onClick={() => void downloadExecutivePack()}>
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              Download Executive PDF Pack
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setEmailPackOpen(true)}>
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              Email Pack…
+            </Button>
+          </div>
+        }
+      />
 
       <Card className="p-6 mb-6">
         <div className="flex flex-wrap items-end gap-4">
@@ -700,7 +806,13 @@ export default function MonthEndPage() {
           <Spinner className="h-5 w-5" /> Checking your books for {monthLabel(periodEnd)}…
         </div>
       ) : !checklist ? null : isClosed && !showSteps ? (
-        <ClosedScreen checklist={checklist} onReview={() => setShowSteps(true)} />
+        <ClosedScreen
+          checklist={checklist}
+          downloadingPack={downloadingPack}
+          onDownloadExecutivePack={() => void downloadExecutivePack()}
+          onOpenEmailPack={() => setEmailPackOpen(true)}
+          onReview={() => setShowSteps(true)}
+        />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-6">
           <nav aria-label="Month-end steps">
@@ -784,7 +896,13 @@ export default function MonthEndPage() {
             )}
             {active === CLOSE_KEY ? (
               isClosed ? (
-                <ClosedScreen checklist={checklist} onReview={() => setActive(checklist.steps[0].key)} />
+                <ClosedScreen
+                  checklist={checklist}
+                  downloadingPack={downloadingPack}
+                  onDownloadExecutivePack={() => void downloadExecutivePack()}
+                  onOpenEmailPack={() => setEmailPackOpen(true)}
+                  onReview={() => setActive(checklist.steps[0].key)}
+                />
               ) : (
                 <ClosePanel key={checklist.periodEnd} checklist={checklist} onJump={setActive} onClosed={() => void load(periodEnd)} />
               )
@@ -812,6 +930,79 @@ export default function MonthEndPage() {
           </Card>
         </div>
       )}
+
+      <Modal
+        open={emailPackOpen}
+        onClose={() => setEmailPackOpen(false)}
+        title={`Email Executive PDF Pack — ${monthLabel(periodEnd)}`}
+        confirmChanges={false}
+        showReturnLink={false}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEmailPackOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="email-exec-pack-form" loading={emailingPack}>
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              Send Executive Pack
+            </Button>
+          </>
+        }
+      >
+        <form id="email-exec-pack-form" onSubmit={sendExecutivePackEmail} className="space-y-4">
+          <p className="text-xs text-navy/65">
+            Builds the unified branded PDF (Cover Page, Executive Summary KPIs, P&amp;L, Balance Sheet, Cash Flows,
+            A/R &amp; A/P Aging, and Reconciliation Summaries) for period ending{' '}
+            <strong>{formatDate(periodEnd)}</strong> and sends it through your configured mail server.
+          </p>
+          <div>
+            <Label htmlFor="exec-pack-to" required>
+              Recipient email
+            </Label>
+            <Input
+              id="exec-pack-to"
+              type="email"
+              required
+              value={emailTo}
+              onChange={(e) => setEmailTo(e.target.value)}
+              placeholder="owner@company.com"
+            />
+          </div>
+          <div>
+            <Label htmlFor="exec-pack-basis">Accounting basis</Label>
+            <Select
+              id="exec-pack-basis"
+              value={packBasis}
+              onChange={(e) => setPackBasis(e.target.value as 'default' | 'accrual' | 'cash')}
+            >
+              <option value="default">Company default</option>
+              <option value="accrual">Accrual basis</option>
+              <option value="cash">Cash basis</option>
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="exec-pack-subject">Subject (optional)</Label>
+            <Input
+              id="exec-pack-subject"
+              value={emailSubject}
+              onChange={(e) => setEmailSubject(e.target.value)}
+              placeholder={`Executive Month-End Financial Pack (${monthLabel(periodEnd)})`}
+            />
+          </div>
+          <div>
+            <Label htmlFor="exec-pack-msg">Cover note (optional)</Label>
+            <textarea
+              id="exec-pack-msg"
+              rows={3}
+              maxLength={4000}
+              value={emailMessage}
+              onChange={(e) => setEmailMessage(e.target.value)}
+              placeholder="Optional personal note shown above the executive summary highlights…"
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-navy outline-none focus:border-electric focus:ring-2 focus:ring-electric/30"
+            />
+          </div>
+        </form>
+      </Modal>
     </main>
   );
 }

@@ -311,6 +311,19 @@ export const BANKING_CLASSES: ClassificationMap = {
       'No amountField: the answer is only { key, ok, action }. Until the dry run the amount is unknown and counts as over every amount limit. ' +
       'After it the bridge counts the entry the run voided or deleted at its total (read from the audit row when the entry itself is gone); when that total cannot be read, the amount stays unknown.',
   },
+  'POST /api/registers/[accountId]/batch-edit': {
+    class: 'bulk',
+    describe: 'Batch-edit memos, payees, references, offset accounts, or classes in the register of account {accountId}',
+    why: 'Updates up to 200 register lines and their underlying source documents in one request. Reconciled lines, split entries, and closed periods are protected by the service.',
+    countField: 'edits',
+  },
+
+  // Pre-save advisory entry guardrails (duplicates, vendor coding memory, dates, signs).
+  'POST /api/transactions/guardrails': {
+    class: 'read',
+    describe: 'Check a draft {kind} transaction for duplicate entries, coding mismatches, or date anomalies',
+    why: 'Read-only advisory check called while editing a bill or expense; nothing is saved or modified.',
+  },
 
   // Checks and expenses (Write Checks, cash expenses, credit card charges).
   'GET /api/expenses': {

@@ -18,6 +18,7 @@ export interface AccountantCopyTool {
 export const TOOLS_REFUSED_IN_ACCOUNTANT_COPY: readonly AccountantCopyTool[] = [
   { href: '/accountant/client-data-review', title: 'Client Data Review fixes', saveApi: '/api/accountant/client-data-review' },
   { href: '/accountant/reclassify', title: 'Reclassify Transactions', saveApi: '/api/accountant/reclassify' },
+  { href: '/accountant/client-questions', title: 'Ask the Client', saveApi: '/api/accountant/client-questions/apply' },
   { href: '/accountant/batch-void', title: 'Batch Delete/Void', saveApi: '/api/accountant/batch-void' },
   { href: '/accountant/write-off', title: 'Write Off Invoices', saveApi: '/api/accountant/write-off' },
   { href: '/accountant/fix-sales-tax', title: 'Fix Incorrectly Recorded Sales Tax', saveApi: '/api/accountant/sales-tax/fix' },

@@ -18,11 +18,12 @@ export const CLASS_BUCKETS = {
   banking: [
     'bank-accounts', 'bank-rules', 'bank-transactions', 'banking', 'rules', 'deposits', 'expenses',
     'check-numbers', 'checks', 'print-queue', 'registers', 'reconciliations', 'transfers', 'journal-entries',
-    'demo-feed', 'recurring', 'smart-defaults',
+    'demo-feed', 'recurring', 'smart-defaults', 'transactions',
   ],
   lists: [
     'account-roles', 'accounts', 'classes', 'locations', 'lists', 'type-lists', 'custom-fields', 'currencies',
     'notes', 'todos', 'calendar', 'billing-rate-levels', 'uom-sets', 'merge', 'cleanup', 'items', 'pricing', 'terms',
+    'split-templates',
   ],
   planning: [
     'tax-agencies', 'tax-rates', 'sales-tax', 'budgets', 'time-entries', 'mileage', 'fixed-assets', 'loans',

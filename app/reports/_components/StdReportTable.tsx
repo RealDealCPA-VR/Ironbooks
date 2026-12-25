@@ -21,7 +21,8 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ChevronDown, ChevronRight, Eye, MessageSquarePlus } from 'lucide-react';
-import EntryDetailModal from '@/components/EntryDetailModal';
+import TransactionDrawer from '@/components/TransactionDrawer';
+import { RowDropAttachTr } from '@/components/RowDropAttach';
 import { sourceFormHref } from '@/lib/reports/drilldown';
 import { withBackHref } from '@/lib/returnNav';
 import { activeListRow, useListKeys } from '@/lib/shortcuts';
@@ -32,6 +33,11 @@ import { formatCurrency } from '@/lib/money';
 import AmountExplain from './AmountExplain';
 
 const NUMERIC = new Set(['money', 'number', 'percent']);
+
+/** True when a report column key represents a comparative variance ($ Change or % Change). */
+export function isVarianceColumnKey(key: string): boolean {
+  return key === 'chg' || key === 'pctchg' || /_(chg|pctchg)$/.test(key);
+}
 
 /** Explanations for the amounts (reportexplain). */
 export interface ExplainContext {
@@ -112,6 +118,8 @@ export default function StdReportTable({
   marks,
   onComment,
   filterQuery,
+  rowPredicate,
+  onVarianceClick,
   stickyViewport = true,
   renderRowStart,
   renderHeaderStart,
@@ -136,6 +144,10 @@ export default function StdReportTable({
   onComment?: (row: StdRow, column: StdColumn) => void;
   /** Optional instant client-side filter query (keeps matching rows + their section/group headers). */
   filterQuery?: string;
+  /** Optional extra row predicate (e.g. GL review tickmark filter: Unreviewed / Needs Client / Reviewed). */
+  rowPredicate?: (row: StdRow) => boolean;
+  /** Comparative variance handler: clicking a $ Change or % Change cell opens VarianceDiffModal. */
+  onVarianceClick?: (row: StdRow, column: StdColumn) => void;
   /** Wrap in a bounded sticky-header scroll container (disable inside already-scrolled modals). */
   stickyViewport?: boolean;
   /** Extension slot before column 0 on each row (e.g. GL/TD/Find bulk-reclassify checkboxes). */
@@ -174,12 +186,17 @@ export default function StdReportTable({
     [filterQuery],
   );
   const { visibleRows, matchCount } = useMemo(() => {
-    if (filterTokens.length === 0) return { visibleRows: report.rows, matchCount: null as number | null };
+    const hasCustomPredicate = Boolean(rowPredicate);
+    if (filterTokens.length === 0 && !hasCustomPredicate) {
+      return { visibleRows: report.rows, matchCount: null as number | null };
+    }
     const keep = new Set<string>();
     let hits = 0;
     for (const r of report.rows) {
       if (r.kind === 'spacer') continue;
-      if (rowMatchesQuery(r, filterTokens)) {
+      const matchesText = filterTokens.length === 0 || rowMatchesQuery(r, filterTokens);
+      const matchesPred = !rowPredicate || (r.kind === 'data' && rowPredicate(r));
+      if (matchesText && matchesPred) {
         keep.add(r.id);
         if (r.kind === 'data') hits++;
         // Keep ancestor group/section headings so hierarchy stays readable.
@@ -194,13 +211,13 @@ export default function StdReportTable({
     }
     return {
       visibleRows: report.rows.filter((r) => r.kind !== 'spacer' && keep.has(r.id)),
-      matchCount: hits,
+      matchCount: filterTokens.length > 0 ? hits : null,
     };
-  }, [report.rows, filterTokens, byId]);
+  }, [report.rows, filterTokens, rowPredicate, byId]);
 
   const isHidden = (r: StdRow): boolean => {
     // While filtering rows, temporarily reveal matching rows even inside collapsed groups.
-    if (filterTokens.length > 0) return false;
+    if (filterTokens.length > 0 || rowPredicate) return false;
     if (r.totalOf && collapsed.has(r.totalOf)) return true;
     let p = r.parentId;
     const seen = new Set<string>();
@@ -332,7 +349,11 @@ export default function StdReportTable({
             {visibleRows.length === 0 && (
               <tr>
                 <td colSpan={totalColSpan} className="py-12 text-center text-navy/50">
-                  {filterTokens.length > 0 ? `No rows match “${filterQuery?.trim()}”.` : 'Nothing to show for these settings.'}
+                  {filterTokens.length > 0
+                    ? `No rows match “${filterQuery?.trim()}”.`
+                    : rowPredicate
+                      ? 'No rows match the selected review filter.'
+                      : 'Nothing to show for these settings.'}
                 </td>
               </tr>
             )}
@@ -349,14 +370,8 @@ export default function StdReportTable({
                     router.push(sourceFormHref(r.entryId!, effectiveBackHref));
                   }
                 : undefined;
-              return (
-                <tr
-                  key={r.id}
-                  data-row-id={r.id}
-                  className={`group border-b border-slate-100 ${rowClass(r)} ${openEntry ? 'cursor-pointer' : ''}`}
-                  onDoubleClick={onComment ? undefined : openEntry}
-                  data-journal-entry={r.entryId ?? undefined}
-                >
+              const rowCells = (
+                <>
                   {hasPrefix && (
                     <td
                       data-filter-form=""
@@ -385,7 +400,8 @@ export default function StdReportTable({
                     const cellHref = rawCellHref ? withBackHref(rawCellHref, effectiveBackHref) : null;
                     let inner: React.ReactNode = content;
                     const explainable = !onComment && !!explain && numeric && c.type !== 'number' && v !== null && v !== '';
-                    const isExplainCell = explainable && explainAll && !(!!openEntry && c.key !== 'balance');
+                    const isVarianceCell = !onComment && !!onVarianceClick && numeric && isVarianceColumnKey(c.key) && v !== null && v !== '';
+                    const isExplainCell = explainable && explainAll && !(!!openEntry && c.key !== 'balance') && !isVarianceCell;
                     if (onComment && numeric && v !== null && v !== '') {
                       inner = (
                         <button
@@ -398,6 +414,20 @@ export default function StdReportTable({
                           <MessageSquarePlus className="h-3 w-3 print-hidden opacity-50" aria-hidden="true" />
                           {content}
                         </button>
+                      );
+                    } else if (isVarianceCell) {
+                      const cellLabel = `${String(cells[columns[0].key] ?? '')}${c.header ? `, ${c.header}` : ''}`.trim();
+                      inner = (
+                        <AmountExplain
+                          apiUrl={explainAll && explain ? drilldownApiUrl(explain.reportKey, explain.params, r.id, c.key, true) : undefined}
+                          localText={explainAll ? undefined : 'Compare underlying vendors and transactions across both periods.'}
+                          onActivate={() => onVarianceClick!(r, c)}
+                          hint="Click to open Variance Diff (new vendors, missing recurring vendors & top deltas)."
+                          actionLabel="Inspect variance breakdown"
+                          label={cellLabel}
+                        >
+                          {content}
+                        </AmountExplain>
                       );
                     } else if (explainable && explainAll) {
                       // reportexplain: every amount explains itself and drills to its transactions.
@@ -473,8 +503,17 @@ export default function StdReportTable({
                           </span>
                         ) : showActionCluster ? (
                           <span className="inline-flex items-center justify-end gap-1">
+                            {numeric && !showQuickPeek && extraActions && (
+                              <span
+                                className="print-hidden inline-flex items-center gap-0.5"
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                              >
+                                {extraActions}
+                              </span>
+                            )}
                             <span>{inner}</span>
-                            {extraActions && (
+                            {(!numeric || showQuickPeek) && extraActions && (
                               <span
                                 className="print-hidden inline-flex items-center gap-0.5"
                                 onClick={(e) => e.stopPropagation()}
@@ -505,13 +544,45 @@ export default function StdReportTable({
                       </td>
                     );
                   })}
+                </>
+              );
+              if (r.entryId) {
+                const attachLabel = [
+                  r.cells.type ? String(r.cells.type) : 'Transaction',
+                  r.cells.num ? `#${String(r.cells.num).replace(/^#/, '')}` : '',
+                  r.cells.name ? String(r.cells.name) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                return (
+                  <RowDropAttachTr
+                    key={r.id}
+                    entityType="journal_entry"
+                    entityId={r.entryId}
+                    attachLabel={attachLabel || 'Transaction'}
+                    data-row-id={r.id}
+                    className={`group border-b border-slate-100 ${rowClass(r)} ${openEntry ? 'cursor-pointer' : ''}`}
+                    onDoubleClick={onComment ? undefined : openEntry}
+                    data-journal-entry={r.entryId}
+                  >
+                    {rowCells}
+                  </RowDropAttachTr>
+                );
+              }
+              return (
+                <tr
+                  key={r.id}
+                  data-row-id={r.id}
+                  className={`group border-b border-slate-100 ${rowClass(r)}`}
+                >
+                  {rowCells}
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
-      <EntryDetailModal
+      <TransactionDrawer
         entryId={peekEntryId}
         back={effectiveBackHref}
         onMutated={onRefresh}

@@ -211,6 +211,10 @@ export const PLANNING_CLASSES: ClassificationMap = {
     describe: 'Count the items that need attention',
     why: 'Reads only, for an agent: the same inbox as GET /api/attention, whose snooze housekeeping runs only for a signed-in person.',
   },
+  'GET /api/attention/missing-recurring': {
+    class: 'read',
+    describe: 'Detect overdue expected monthly bills and expenses based on historical cadence',
+  },
   'POST /api/attention/state': {
     class: 'prepare',
     availability: 'person_only',

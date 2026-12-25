@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, timestamp, boolean, decimal, integer, jsonb, pgEnum, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, timestamp, boolean, decimal, integer, jsonb, pgEnum, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 // Types only (erased at runtime): the shape of the agent tables' jsonb columns, from the shared contract.
 import type { ApprovalNeeds, GrantConstraints } from '@/lib/agent/operations/types';
@@ -74,6 +74,8 @@ export const companies = pgTable('companies', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: varchar('name', { length: 255 }).notNull(),
   ownerId: uuid('owner_id').references(() => users.id).notNull(),
+  /** 0114 ux workspace suite: optional per-company accent color (e.g. hex '#0f766e') for firm/multi-company chrome. */
+  accentColor: text('accent_color'),
   settings: jsonb('settings').$type<{
     fiscalYearEnd?: string;
     currency?: string;
@@ -3387,3 +3389,57 @@ export const agentGrants = pgTable('agent_grants', {
   uses: integer('uses').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+// ---- ux workspace suite (0114): Review Tickmarks & Split Templates ----
+
+/**
+ * 0114 ux workspace suite: accountant review tickmarks and client Q&A attached to a journal line,
+ * journal entry, or report row. At most one tickmark per (company_id, entity_type, entity_key).
+ */
+export const reviewTickmarks = pgTable('review_tickmarks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').references(() => companies.id, { onDelete: 'cascade' }).notNull(),
+  /** 'journal_line' | 'journal_entry' | 'report_row' */
+  entityType: text('entity_type').notNull(),
+  /** e.g. lineId, entryId, or 'reportKey:rowId' */
+  entityKey: text('entity_key').notNull(),
+  /** 'reviewed' | 'needs_client' | 'adjusted' */
+  status: text('status').notNull(),
+  /** Internal review note (nullable). */
+  note: text('note'),
+  clientQuestion: text('client_question'),
+  clientAnswer: text('client_answer'),
+  /** Reviewer identifier or display name (nullable, no FK to users). */
+  updatedBy: text('updated_by'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex('review_tickmarks_company_entity_uq').on(t.companyId, t.entityType, t.entityKey),
+  index('review_tickmarks_company_status_idx').on(t.companyId, t.status),
+]);
+
+export type ReviewTickmark = typeof reviewTickmarks.$inferSelect;
+export type NewReviewTickmark = typeof reviewTickmarks.$inferInsert;
+
+/**
+ * 0114 ux workspace suite: reusable multi-line split templates for fast transaction categorization
+ * and journal allocations. `linesJson` holds a JSON array of `{ accountId, classId?, percent?, amount?, memo? }`.
+ */
+export const splitTemplates = pgTable('split_templates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').references(() => companies.id, { onDelete: 'cascade' }).notNull(),
+  name: text('name').notNull(),
+  description: text('description'),
+  /** 'percent' | 'fixed' */
+  mode: text('mode').notNull().default('percent'),
+  /** JSON array of SplitTemplateLine ({ accountId, classId?, percent?, amount?, memo? }). */
+  linesJson: text('lines_json').notNull(),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('split_templates_company_active_idx').on(t.companyId, t.isActive),
+]);
+
+export type SplitTemplate = typeof splitTemplates.$inferSelect;
+export type NewSplitTemplate = typeof splitTemplates.$inferInsert;

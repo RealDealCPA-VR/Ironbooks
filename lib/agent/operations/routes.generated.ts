@@ -142,6 +142,20 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       POST: { bodySchema: '@/lib/validation/accountant#clientReviewActionSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/accountant/client-questions/apply': {
+    file: 'app/api/accountant/client-questions/apply/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxReview#applyClientQuestionsSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/accountant/client-questions/export': {
+    file: 'app/api/accountant/client-questions/export/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxReview#exportClientQuestionsSchema', querySchema: null, body: 'json', output: 'file', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/accountant/closing-date-exceptions': {
     file: 'app/api/accountant/closing-date-exceptions/route.ts',
     params: [],
@@ -155,6 +169,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
       POST: { bodySchema: '@/lib/validation/accountant#listChangesReviewSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/accountant/mass-cleanup': {
+    file: 'app/api/accountant/mass-cleanup/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxMassFirm#massCleanupSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/accountant/reclassify': {
@@ -206,6 +227,22 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/accountant/tickmarks': {
+    file: 'app/api/accountant/tickmarks/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+      POST: { bodySchema: '@/lib/validation/uxReview#upsertTickmarkSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/accountant/tickmarks/bulk': {
+    file: 'app/api/accountant/tickmarks/bulk/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxReview#bulkUpsertTickmarksSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/accountant/voided-deleted': {
@@ -565,6 +602,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       POST: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false, bodyFields: ['invoiceId', 'to'], bodyDoc: 'Body: { invoiceId: string, to?: string }' },
+    },
+  },
+  '/api/attention/missing-recurring': {
+    file: 'app/api/attention/missing-recurring/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/attention/state': {
@@ -1214,6 +1258,27 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     methods: {
       PATCH: { bodySchema: null, querySchema: null, body: 'json', output: 'json', serverContext: false, sessionGate: true, bodyFields: ['archived', 'name'] },
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: false, sessionGate: true },
+    },
+  },
+  '/api/companies/[id]/accent': {
+    file: 'app/api/companies/[id]/accent/route.ts',
+    params: ['id'],
+    methods: {
+      PATCH: { bodySchema: '@/lib/validation/uxMassFirm#companyAccentSchema', querySchema: null, body: 'json', output: 'json', serverContext: false, sessionGate: true },
+    },
+  },
+  '/api/companies/copy-template': {
+    file: 'app/api/companies/copy-template/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxMassFirm#companyCopyTemplateSchema', querySchema: null, body: 'json', output: 'json', serverContext: false, sessionGate: true },
+    },
+  },
+  '/api/companies/firm-overview': {
+    file: 'app/api/companies/firm-overview/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: false, sessionGate: true },
     },
   },
   '/api/companies/select': {
@@ -2425,6 +2490,20 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/lists/duplicates': {
+    file: 'app/api/lists/duplicates/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/lists/duplicates/merge': {
+    file: 'app/api/lists/duplicates/merge/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxMassFirm#duplicateMergeSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/loans': {
     file: 'app/api/loans/route.ts',
     params: [],
@@ -3302,6 +3381,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/registers/[accountId]/batch-edit': {
+    file: 'app/api/registers/[accountId]/batch-edit/route.ts',
+    params: ['accountId'],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxMassFirm#registerBatchEditSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/reminders': {
     file: 'app/api/reminders/route.ts',
     params: [],
@@ -3536,6 +3622,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/reports/month-end-pack': {
+    file: 'app/api/reports/month-end-pack/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxReview#monthEndPackSchema', querySchema: null, body: 'json', output: 'pdf', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/reports/open-invoices': {
     file: 'app/api/reports/open-invoices/route.ts',
     params: [],
@@ -3657,6 +3750,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
   },
   '/api/reports/trial-balance': {
     file: 'app/api/reports/trial-balance/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/reports/variance-diff': {
+    file: 'app/api/reports/variance-diff/route.ts',
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
@@ -3902,6 +4002,22 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
     },
   },
+  '/api/split-templates': {
+    file: 'app/api/split-templates/route.ts',
+    params: [],
+    methods: {
+      GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+      POST: { bodySchema: '@/lib/validation/uxMassFirm#createSplitTemplateSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/split-templates/[id]': {
+    file: 'app/api/split-templates/[id]/route.ts',
+    params: ['id'],
+    methods: {
+      PATCH: { bodySchema: '@/lib/validation/uxMassFirm#updateSplitTemplateSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+      DELETE: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/tax-agencies': {
     file: 'app/api/tax-agencies/route.ts',
     params: [],
@@ -4014,6 +4130,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
     params: [],
     methods: {
       GET: { bodySchema: null, querySchema: null, body: 'none', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
+  '/api/transactions/guardrails': {
+    file: 'app/api/transactions/guardrails/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxGuardrails#entryGuardrailCheckSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
     },
   },
   '/api/transfers': {

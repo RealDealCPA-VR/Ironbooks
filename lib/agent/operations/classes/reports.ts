@@ -134,6 +134,17 @@ export const REPORTS_CLASSES: ClassificationMap = {
   'GET /api/reports/trial-balance': { class: 'read', describe: 'Show the trial balance' },
   'GET /api/reports/general-ledger': { class: 'read', describe: 'Show the general ledger' },
   'GET /api/reports/transaction-detail': { class: 'read', describe: 'Show transaction detail' },
+  'GET /api/reports/variance-diff': {
+    class: 'read',
+    describe: 'Compare two periods of a profit and loss line to show vendor and transaction deltas',
+  },
+  'POST /api/reports/month-end-pack': {
+    class: 'outside',
+    describe: 'Build an executive month-end PDF report pack (email to: {emailTo})',
+    why: 'Builds a multi-section executive PDF pack (cover page, commentary, P&L, Balance Sheet, Cash Flow, AR/AP Aging) and, when emailTo is provided, emails the PDF through the company mail server. Classed by its worst case because one route covers both download and email. Emails go through the effects outbox, so a dry run sends nothing and previews the email.',
+    effects: ['email'],
+    output: 'pdf',
+  },
   'GET /api/reports/consolidated': {
     class: 'read',
     describe: 'Show the combined report of every company you may report on',

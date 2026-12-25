@@ -23,6 +23,7 @@ import { AccountSelect } from '@/components/AccountSelect';
 import { api } from '@/lib/client';
 import { Money, formatCurrency } from '@/lib/money';
 import { usePreferences } from '@/lib/usePreferences';
+import { recordPayeeCoding } from '@/lib/ruleSuggestion';
 import type { Account } from '@/components/accounts/AccountForm';
 
 export interface ReclassifyBarAccount {
@@ -47,6 +48,10 @@ export interface ReclassifyBarLine {
   credit?: string | null;
   canAccount?: boolean;
   canClass?: boolean;
+  /** Optional payee / vendor / customer name used to suggest a reusable bank rule. */
+  payee?: string | null;
+  /** Alias matching ReclassifyLineRow.name from /api/accountant/reclassify. */
+  name?: string | null;
 }
 
 export interface ReclassifyBarSkipped {
@@ -216,6 +221,43 @@ export function ReclassifyBar({
       setConfirmOpen(false);
 
       if (res.linesChanged > 0) {
+        // "Turn This Fix Into a Rule" loop: record payee -> non-control account coding counts.
+        if (acctId && !controlSet.has(acctId)) {
+          const movedAcct = accounts.find((a) => a.id === acctId);
+          if (movedAcct) {
+            const skippedSet = new Set((res.skipped ?? []).map((s) => s.lineId));
+            const sentSet = new Set(lineIds);
+            const countsByPayee = new Map<string, { payee: string; count: number; debitCount: number; creditCount: number }>();
+            for (const l of selectedLines) {
+              if (!sentSet.has(l.lineId) || skippedSet.has(l.lineId)) continue;
+              const rawPayee = (l.payee ?? l.name ?? '').trim();
+              if (!rawPayee) continue;
+              const key = rawPayee.toLowerCase();
+              const cur = countsByPayee.get(key) ?? { payee: rawPayee, count: 0, debitCount: 0, creditCount: 0 };
+              cur.count += 1;
+              if (l.debit && Number(l.debit) > 0) cur.debitCount += 1;
+              else if (l.credit && Number(l.credit) > 0) cur.creditCount += 1;
+              countsByPayee.set(key, cur);
+            }
+            for (const group of countsByPayee.values()) {
+              const direction =
+                group.debitCount > 0 && group.creditCount === 0
+                  ? 'out'
+                  : group.creditCount > 0 && group.debitCount === 0
+                    ? 'in'
+                    : 'any';
+              recordPayeeCoding({
+                payee: group.payee,
+                accountId: acctId,
+                accountLabel: acctLabel(movedAcct),
+                classId: typeof clsId === 'string' ? clsId : null,
+                count: group.count,
+                direction,
+              });
+            }
+          }
+        }
+
         const docs = res.documentsUpdated ?? 0;
         const skippedNote = res.skipped?.length ? ` (${res.skipped.length} skipped — see below)` : '';
         toast(

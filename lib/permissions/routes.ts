@@ -103,6 +103,9 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // ---- Company files / company settings ----
   '/api/companies': kind('self', 'GET POST'),
   '/api/companies/[id]': kind('self', 'PATCH DELETE'),
+  '/api/companies/[id]/accent': kind('self', 'PATCH'),
+  '/api/companies/copy-template': kind('self', 'POST'),
+  '/api/companies/firm-overview': kind('self', 'GET'),
   '/api/companies/select': kind('self', 'POST'),
   '/api/company': { GET: 'member', ...r('company', 'PATCH') },
   '/api/company/closing-date': r('closing', 'GET PATCH'),
@@ -376,6 +379,10 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // tools. Notes are 'member' — the handler checks the area of the record the note is on.
   '/api/lists/[list]': r('lists', 'GET POST'),
   '/api/lists/[list]/[id]': r('lists', 'PATCH DELETE'),
+  '/api/lists/duplicates': kind('member', 'GET'), // per-area visibility filtered in the route
+  '/api/lists/duplicates/merge': r('lists', 'POST:delete'),
+  '/api/split-templates': r('lists', 'GET POST'),
+  '/api/split-templates/[id]': r('lists', 'PATCH DELETE'),
   '/api/terms/compute': r('lists', 'GET'),
   '/api/todos': kind('member', 'GET POST'), // p1 ux: the one To Do list (see /api/calendar/todos)
   '/api/todos/[id]': kind('member', 'GET PATCH DELETE'),
@@ -554,6 +561,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/banking/account-currency': r('accounting', 'POST:modify'),
   '/api/registers': r('banking', 'GET'),
   '/api/registers/[accountId]': r('banking', 'GET POST DELETE'),
+  '/api/registers/[accountId]/batch-edit': r('banking', 'POST:modify'),
+  '/api/transactions/guardrails': kind('member', 'POST'), // read-only pre-save advisory check; service scopes per kind/area
 
   // ---- Sensitive accounting ----
   '/api/journal-entries': r('accounting', 'GET POST'),
@@ -597,6 +606,11 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/accountant/reclassify': r('accounting', 'GET POST:modify'),
   '/api/accountant/reclassify/undo': r('accounting', 'POST:modify'),
   '/api/accountant/reclassify/history': r('accounting', 'GET'),
+  '/api/accountant/mass-cleanup': r('accounting', 'POST:modify'),
+  '/api/accountant/tickmarks': r('accounting', 'GET POST:modify DELETE:modify'),
+  '/api/accountant/tickmarks/bulk': r('accounting', 'POST:modify'),
+  '/api/accountant/client-questions/export': r('accounting', 'POST:view'),
+  '/api/accountant/client-questions/apply': r('accounting', 'POST:modify'),
   '/api/accountant/write-off': r('customers', 'GET POST'),
   '/api/accountant/batch-enter': r('accounting', 'POST'),
   '/api/accountant/batch-enter/lookups': r('accounting', 'GET:create'), // team keyboard: grid matching (same right as the POST)
@@ -726,6 +740,8 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/reports/profit-loss-cash': r('reports_financial', 'GET'),
   '/api/reports/transaction-detail': r('reports_financial', 'GET'),
   '/api/reports/trial-balance': r('reports_financial', 'GET'),
+  '/api/reports/variance-diff': r('reports_financial', 'GET'),
+  '/api/reports/month-end-pack': r('reports_financial', 'POST:print'),
   // wave2 reports: one route serves every standard report; runStandardReport checks the
   // report's own area (financial / sales / purchases / time). Graphs check per graph kind.
   '/api/reports/std/[report]': kind('member', 'GET'),
@@ -760,6 +776,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   // returns items the member's roles can act on); the actions keep their own areas.
   '/api/attention': kind('member', 'GET'),
   '/api/attention/count': kind('member', 'GET'),
+  '/api/attention/missing-recurring': kind('member', 'GET'),
   '/api/attention/state': kind('member', 'POST'),
   '/api/attention/invoice-reminder': r('customers', 'POST:print'), // like /api/invoices/[id]/email
   '/api/attention/backup': r('file_utilities', 'POST:create'), // + file Admin (service), like /api/backup
@@ -875,6 +892,7 @@ export const PAGE_AREAS: Record<string, Area | Area[]> = {
   '/audit-trail': 'reports_financial',
   // wave2 accountant
   '/accountant': 'accounting',
+  '/accountant/client-questions': 'accounting',
   '/accountant/write-off': 'customers',
   '/accountant/working-trial-balance': 'reports_financial',
   '/accountant/fix-sales-tax': 'sales_tax',

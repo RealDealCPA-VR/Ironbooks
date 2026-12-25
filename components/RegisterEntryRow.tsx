@@ -21,6 +21,7 @@ import { Typeahead } from '@/components/Typeahead';
 import { NewNameModal, type CreatedName, type NameType } from '@/components/NewNameModal';
 import { AddAccountModal, type Account } from '@/components/accounts/AccountForm';
 import { api, ApiError } from '@/lib/client';
+import { emitCrossWindowDataChange } from '@/lib/crossWindowSync';
 import { todayISO } from '@/lib/dates';
 import { SUBTYPE_LABELS } from '@/lib/accountTypes';
 import { saveWithDuplicateCheck } from '@/lib/purchasesClient';
@@ -300,6 +301,7 @@ export function RegisterEntryRow({
         }),
       );
       if (!res) return;
+      emitCrossWindowDataChange('register:entry');
       toast(`Saved as ${REGISTER_ENTRY_LABELS[res.entry.kind].toLowerCase()}.`, 'success');
       onSaved(res.entry);
       reset();

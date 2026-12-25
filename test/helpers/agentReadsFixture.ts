@@ -854,6 +854,12 @@ export const QUERY_OF: Record<string, (s: CaseSources) => Record<string, string>
   'reports.pl-comparative': () => ({ from: '2026-01-01', to: '2026-12-31', priorFrom: '2025-01-01', priorTo: '2025-12-31' }),
   'reports.pl-monthly': () => ({ year: YEAR }),
   'reports.pivot': () => ({ rows: 'account', ...WIDE_RANGE }),
+  'reports.variance-diff': (s) => ({
+    report: 'profit-loss-prev-year',
+    accountId: s.fx.acct['6300'],
+    from: '2026-01-01',
+    to: '2026-12-31',
+  }),
   'smart-defaults.bills': (s) => ({ form: 'bill', vendorId: idOf(s, 'vendorWithNumber') }),
   'smart-defaults.expenses': (s) => ({ form: 'check', vendorId: idOf(s, 'vendorWithNumber') }),
   'smart-defaults.sales': (s) => ({ form: 'invoice', customerId: s.fx.rich.customerId }),
@@ -880,6 +886,7 @@ export const VARIANTS_OF: Record<string, (s: CaseSources) => Array<{ label: stri
   'inventory.worksheet': () => [{ label: 'format=csv', query: { format: 'csv' } }],
   'export.statements.batch': () => [{ label: 'format=open_item', query: { format: 'open_item' } }],
   'memorized-reports.process': (s) => [{ label: 'format=xlsx', body: { ids: [idOf(s, 'memorizedReport')], format: 'xlsx' } }],
+  'accountant.client-questions.export': () => [{ label: 'format=pdf', body: { format: 'pdf' } }],
   'transaction-log': () => [{ label: 'everything', query: { limit: '5000' } }],
   // Every kind of the inventory-by-site report (the case itself is report=qoh): each reaches other
   // code, and all but transactions make the default site on first use.
@@ -902,6 +909,7 @@ export const VARIANTS_OF: Record<string, (s: CaseSources) => Array<{ label: stri
 
 /** Bodies of the reads that are POSTs. */
 export const BODY_OF: Record<string, (s: CaseSources) => unknown> = {
+  'accountant.client-questions.export': () => ({ format: 'csv' }),
   'bank-rules.test': () => ({ name: 'Paper', matchField: 'description', matchOperator: 'contains', matchValue: 'PAPER' }),
   'checks.pdf': (s) => ({ source: 'expense', id: idOf(s, 'queuedCheck') }),
   'export.reports': () => ({
@@ -933,6 +941,7 @@ export const BODY_OF: Record<string, (s: CaseSources) => unknown> = {
   'pricing.quote': (s) => ({ customerId: s.fx.rich.customerId, date: '2026-03-01', lines: [{ itemId: s.table.items ?? '', quantity: '2' }] }),
   'print-queue.run': (s) => ({ items: [{ source: 'expense', id: idOf(s, 'queuedCheck'), checkNumber: '5001' }] }),
   'report-builder': () => ({ groupBy: 'account', ...WIDE_RANGE }),
+  'transactions.guardrails': () => ({ kind: 'expense', date: '2026-05-06', amount: '48.00', payeeName: 'Ledger Paper Mill' }),
 };
 
 /**

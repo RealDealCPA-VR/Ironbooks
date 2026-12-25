@@ -10,8 +10,21 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Receipt, Upload, Smartphone, Trash2, Settings2, RefreshCw } from 'lucide-react';
 import {
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  ExternalLink,
+  Eye,
+  Receipt,
+  RefreshCw,
+  Settings2,
+  Smartphone,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  Badge,
   Button,
   Card,
   ConfirmDialog,
@@ -28,6 +41,7 @@ import {
   toastError,
 } from '@/components/ui';
 import { RECEIPTS_UPLOADED_EVENT, uploadReceiptFiles } from '@/components/ReceiptDropZone';
+import SplitDocumentViewer from '@/components/SplitDocumentViewer';
 import { api } from '@/lib/client';
 import { canDo, useMe } from '@/lib/usePermissions';
 import { formatCurrency } from '@/lib/money';
@@ -53,6 +67,8 @@ export default function ReceiptsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [rereadingId, setRereadingId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const reading = useRef(new Set<string>());
 
@@ -125,10 +141,24 @@ export default function ReceiptsPage() {
     try {
       await api.del(`/api/receipts/${deleting.id}`);
       toast('Receipt removed.', 'success');
+      if (previewId === deleting.id) setPreviewId(null);
       setDeleting(null);
       load();
     } catch (err) {
       toastError(err, 'Could not remove the receipt.');
+    }
+  }
+
+  async function rereadReceipt(r: ReceiptRow) {
+    setRereadingId(r.id);
+    try {
+      await api.post(`/api/receipts/${r.id}/extract`, { force: true, version: r.version });
+      toast('Receipt re-read.', 'info');
+      await load();
+    } catch (err) {
+      toastError(err, 'Could not re-read the receipt.');
+    } finally {
+      setRereadingId(null);
     }
   }
 
@@ -153,6 +183,8 @@ export default function ReceiptsPage() {
   const canAdd = canDo(me, 'lists', 'create');
   const canSettings = canDo(me, 'company', 'modify');
   const failedCount = (rows ?? []).filter((r) => r.status === 'failed').length;
+  const previewIndex = rows && previewId ? rows.findIndex((r) => r.id === previewId) : -1;
+  const previewReceipt = previewIndex >= 0 && rows ? rows[previewIndex] : null;
 
   async function handleRereadFailed() {
     setRereadingFailed(true);
@@ -214,22 +246,190 @@ export default function ReceiptsPage() {
         recorded. The receipt is kept with the transaction it becomes.
       </p>
 
-      <div role="tablist" aria-label="Receipts" className="mb-4 flex gap-1 rounded-xl bg-white p-1 shadow-sm border border-slate-100 w-fit">
-        {(['open', 'saved'] as const).map((t) => (
-          <button
-            key={t}
-            role="tab"
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Receipts" className="flex gap-1 rounded-xl bg-white p-1 shadow-sm border border-slate-100 w-fit">
+          {(['open', 'saved'] as const).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              type="button"
+              aria-selected={tab === t}
+              onClick={() => {
+                setTab(t);
+                setPreviewId(null);
+              }}
+              className={`rounded-lg px-4 py-1.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-electric/50 ${
+                tab === t ? 'bg-electric text-white' : 'text-navy/70 hover:bg-navy/5'
+              }`}
+            >
+              {t === 'open' ? 'To review' : 'Saved'}
+            </button>
+          ))}
+        </div>
+        {rows && rows.length > 0 && (
+          <Button
             type="button"
-            aria-selected={tab === t}
-            onClick={() => setTab(t)}
-            className={`rounded-lg px-4 py-1.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-electric/50 ${
-              tab === t ? 'bg-electric text-white' : 'text-navy/70 hover:bg-navy/5'
-            }`}
+            size="sm"
+            variant={previewReceipt ? 'primary' : 'secondary'}
+            aria-pressed={Boolean(previewReceipt)}
+            onClick={() => setPreviewId(previewReceipt ? null : rows[0].id)}
           >
-            {t === 'open' ? 'To review' : 'Saved'}
-          </button>
-        ))}
+            <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
+            {previewReceipt ? 'Close side-by-side preview' : 'Side-by-side review'}
+          </Button>
+        )}
       </div>
+
+      {previewReceipt && (
+        <div className="mb-6 grid grid-cols-1 gap-5 lg:grid-cols-12 items-start" data-receipt-split-review="">
+          <div className="lg:col-span-7">
+            <SplitDocumentViewer
+              src={`/api/attachments/${previewReceipt.attachmentId}?inline=1`}
+              downloadUrl={`/api/attachments/${previewReceipt.attachmentId}`}
+              filename={previewReceipt.filename}
+              mimeType={previewReceipt.mimeType}
+              onHide={() => setPreviewId(null)}
+              viewportClassName="h-[58vh]"
+              toolbarExtra={
+                rows && rows.length > 1 ? (
+                  <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5">
+                    <button
+                      type="button"
+                      aria-label="Previous receipt"
+                      title="Previous receipt"
+                      disabled={previewIndex <= 0}
+                      onClick={() => previewIndex > 0 && setPreviewId(rows[previewIndex - 1].id)}
+                      className="rounded p-1 text-navy/70 hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <span className="px-1.5 text-[11px] font-semibold tabular-nums text-navy/65">
+                      {previewIndex + 1}/{rows.length}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Next receipt"
+                      title="Next receipt"
+                      disabled={previewIndex < 0 || previewIndex >= rows.length - 1}
+                      onClick={() => previewIndex < rows.length - 1 && setPreviewId(rows[previewIndex + 1].id)}
+                      className="rounded p-1 text-navy/70 hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : undefined
+              }
+            />
+          </div>
+          <Card className="lg:col-span-5 p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-semibold text-navy" title={previewReceipt.filename}>
+                  {previewReceipt.filename}
+                </h2>
+                <p className="text-xs text-navy/50">
+                  {previewReceipt.source === 'phone' ? 'From a phone' : 'From this computer'} · {formatDate(previewReceipt.createdAt)}
+                </p>
+              </div>
+              <ReceiptStatusBadge status={previewReceipt.status} txnType={previewReceipt.txnType} />
+            </div>
+
+            {previewReceipt.message && (
+              <p role="status" className="rounded-lg bg-gold/15 px-3 py-2 text-xs text-yellow-900">
+                {previewReceipt.message}
+              </p>
+            )}
+
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+              <div className="col-span-2">
+                <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">
+                  Paid to
+                  {previewReceipt.confidence?.vendorName !== undefined && previewReceipt.confidence.vendorName < 0.75 && (
+                    <Badge tone="warning" className="ml-2">Please check</Badge>
+                  )}
+                </dt>
+                <dd className="mt-0.5 font-medium text-navy">{previewReceipt.vendorName ?? 'Not read yet'}</dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">
+                  Date
+                  {previewReceipt.confidence?.date !== undefined && previewReceipt.confidence.date < 0.75 && (
+                    <Badge tone="warning" className="ml-1.5">Check</Badge>
+                  )}
+                </dt>
+                <dd className="mt-0.5 text-navy">
+                  {previewReceipt.date ? formatDate(`${previewReceipt.date}T12:00:00`) : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">
+                  Total
+                  {previewReceipt.confidence?.total !== undefined && previewReceipt.confidence.total < 0.75 && (
+                    <Badge tone="warning" className="ml-1.5">Check</Badge>
+                  )}
+                </dt>
+                <dd className="mt-0.5 font-semibold tabular-nums text-navy">
+                  {previewReceipt.total ? formatCurrency(previewReceipt.total) : '—'}
+                </dd>
+              </div>
+              {previewReceipt.subtotal && (
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Subtotal</dt>
+                  <dd className="mt-0.5 tabular-nums text-navy">{formatCurrency(previewReceipt.subtotal)}</dd>
+                </div>
+              )}
+              {previewReceipt.tax && (
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Sales tax</dt>
+                  <dd className="mt-0.5 tabular-nums text-navy">{formatCurrency(previewReceipt.tax)}</dd>
+                </div>
+              )}
+              {previewReceipt.tip && (
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Tip</dt>
+                  <dd className="mt-0.5 tabular-nums text-navy">{formatCurrency(previewReceipt.tip)}</dd>
+                </div>
+              )}
+              {previewReceipt.reference && (
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Reference</dt>
+                  <dd className="mt-0.5 text-navy">{previewReceipt.reference}</dd>
+                </div>
+              )}
+              {previewReceipt.cardLast4 && (
+                <div className="col-span-2">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Payment card</dt>
+                  <dd className="mt-0.5 text-navy">
+                    {previewReceipt.cardBrand ?? 'Card'} ending {previewReceipt.cardLast4}
+                  </dd>
+                </div>
+              )}
+            </dl>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href={`/receipts/${previewReceipt.id}`}>
+                  <Button size="sm">
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    {previewReceipt.status === 'saved' ? 'Open Saved Receipt' : 'Review & Save Transaction'}
+                  </Button>
+                </Link>
+                {previewReceipt.status !== 'saved' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={rereadingId === previewReceipt.id}
+                    onClick={() => void rereadReceipt(previewReceipt)}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Re-read
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
 
       {!rows ? (
         <PageSkeleton rows={4} />
@@ -274,6 +474,20 @@ export default function ReceiptsPage() {
                   <Td numeric>{r.total ? formatCurrency(r.total) : <span className="text-navy/40">—</span>}</Td>
                   <Td><ReceiptStatusBadge status={r.status} txnType={r.txnType} /></Td>
                   <Td className="text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewId((cur) => (cur === r.id ? null : r.id))}
+                      aria-label={`Preview ${r.filename}`}
+                      title="Side-by-side preview"
+                      className={`mr-2 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-electric/50 ${
+                        previewId === r.id
+                          ? 'bg-electric/15 text-electric'
+                          : 'text-navy/60 hover:bg-slate-100 hover:text-navy'
+                      }`}
+                    >
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      Preview
+                    </button>
                     <Link
                       href={`/receipts/${r.id}`}
                       className="mr-2 font-semibold text-electric hover:underline outline-none focus-visible:ring-2 focus-visible:ring-electric/50 rounded"

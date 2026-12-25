@@ -154,7 +154,7 @@ describe('P0-1 / P0-3 / P1 wiring invariants across report components & bespoke 
     expect(src).toContain('apiUrl={single ? undefined : drilldownApiUrl(');
     expect(src).toContain('localText={single ? singleText(r) : undefined}');
     expect(src).toContain('data-row-id={r.id}');
-    expect(src).toContain('<EntryDetailModal');
+    expect(src).toContain('<TransactionDrawer');
   });
 
   it('StdReportView passes backHref to ReportWhyChanged, marks filter form for LeaveGuard, and avoids double print title', () => {

@@ -724,6 +724,24 @@ export const ADMIN_CLASSES: ClassificationMap = {
     availability: 'person_only',
     why: "Sets the person's own active-company cookie for their window. An agent is tied to one company and has no cookie.",
   },
+  'GET /api/companies/firm-overview': {
+    class: 'read',
+    describe: 'Show the cross-company firm hub overview across companies the user belongs to',
+    availability: 'person_only',
+    why: "A person's own route ('self' in lib/permissions/routes.ts): it aggregates status across every company the signed-in user belongs to from their session (getSessionGate), and refuses a caller without one. An agent is tied to one company.",
+  },
+  'PATCH /api/companies/[id]/accent': {
+    class: 'settings',
+    describe: 'Set or clear the visual accent color of company {id}',
+    availability: 'person_only',
+    why: "A person's own route ('self' in lib/permissions/routes.ts): it checks the signed-in user's session (getSessionGate) and per-company modify access for company [id], and refuses a caller without a user session.",
+  },
+  'POST /api/companies/copy-template': {
+    class: 'file',
+    describe: 'Copy setup templates from company {sourceCompanyId} into company {targetCompanyId}',
+    availability: 'person_only',
+    why: "A person's own route ('self' in lib/permissions/routes.ts): it checks the signed-in user's session (getSessionGate), read access on the source company, and admin/modify access on the target company before copying Chart of Accounts, Bank Rules, or Memorized Reports between companies, and refuses a caller without a user session.",
+  },
   'PATCH /api/companies/[id]': {
     class: 'file',
     describe: 'Rename company {id} to {name}, or bring it back from the archive',

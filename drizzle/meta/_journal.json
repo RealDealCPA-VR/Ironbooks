@@ -659,6 +659,13 @@
       "when": 1781400113000,
       "tag": "0113_paycheck_work_state_and_tax_lines",
       "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1781400114000,
+      "tag": "0114_ux_workspace_suite",
+      "breakpoints": true
     }
   ]
 }

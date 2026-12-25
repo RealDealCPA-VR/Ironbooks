@@ -99,6 +99,35 @@ export const LISTS_CLASSES: ClassificationMap = {
     class: 'remove',
     describe: 'Delete entry {id} of the {list} list (made inactive when in use)',
   },
+  'GET /api/lists/duplicates': {
+    class: 'read',
+    describe: 'Scan active vendors, customers, and accounts for near-duplicate clusters',
+  },
+  'POST /api/lists/duplicates/merge': {
+    class: 'remove',
+    describe: 'Merge selected duplicate vendors, customers, or accounts in a batch',
+    why: "Merges up to 50 duplicate list pairs in one request using the standard merge engine. Every transaction of each merged entry moves to the kept record and there is no unmerge, so it is treated as a delete. Like POST /api/merge, journal lines are re-pointed on every date under allowLedgerRewrite('merge').",
+    countField: 'merges',
+  },
+
+  // Reusable saved split allocation templates (percentage or fixed-amount).
+  'GET /api/split-templates': {
+    class: 'read',
+    describe: 'List saved split allocation templates',
+  },
+  'POST /api/split-templates': {
+    class: 'enter',
+    describe: 'Create split template {name} ({mode})',
+  },
+  'PATCH /api/split-templates/[id]': {
+    class: 'change',
+    describe: 'Change split template {id}',
+  },
+  'DELETE /api/split-templates/[id]': {
+    class: 'change',
+    describe: 'Deactivate split template {id}',
+    why: 'Only marks the split template inactive (soft delete); existing posted transactions are untouched.',
+  },
 
   // Customer Type and Vendor Type lists, and setting a vendor's type.
   'GET /api/type-lists/[kind]': { class: 'read', describe: 'List {kind} types' },
