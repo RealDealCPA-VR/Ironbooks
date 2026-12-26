@@ -11,13 +11,13 @@
  *  - File > Create Portable Company File / Export Shareable Ledger -> fetch + native Save
  *  - File > View Transaction Log -> /transaction-log
  *  - File / Help > Try It on a Copy -> make the sandbox copy (lib/sandboxClient.ts)
- *  - app updates (electron/main.js) -> "Update available" banner: Download & install, progress,
- *    then "Restart & install now"
+ *  - app updates (electron/main.js) -> small bottom-left update pill that expands into a popover
+ *    with Download & install, progress, and Restart & install now
  *
  * Renders nothing in the browser (window.bookkeeper is absent outside Electron) and
  * nothing in the desktop shell until a newer version has been published.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Download, RefreshCw, X } from 'lucide-react';
 import { Button, toast, toastError } from '@/components/ui';
@@ -84,13 +84,79 @@ function replayKey(combo: string) {
 
 type Unsubscribe = (() => void) | void;
 /** Mirrors updateState in electron/main.js. */
-interface UpdateState {
+export interface UpdateState {
   state: 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'error';
   version?: string;
   percent?: number;
   message?: string;
   /** Set when the user asked again (Help > Check for Updates). */
   reshow?: boolean;
+}
+
+export type UpdatePillTone = 'info' | 'ready' | 'error';
+
+export interface UpdatePillMeta {
+  visible: boolean;
+  label: string;
+  title: string;
+  body: string;
+  tone: UpdatePillTone;
+}
+
+function clampPercent(percent?: number): number {
+  if (typeof percent !== 'number' || !Number.isFinite(percent)) return 0;
+  return Math.max(0, Math.min(100, Math.round(percent)));
+}
+
+/**
+ * Pure display metadata for the bottom-left update pill and its expandable popover.
+ */
+export function updatePillMeta(
+  update: UpdateState,
+  currentVersion: string | undefined = process.env.NEXT_PUBLIC_APP_VERSION,
+): UpdatePillMeta {
+  const visible = ['available', 'downloading', 'ready', 'error'].includes(update.state);
+  if (!visible) {
+    return { visible: false, label: '', title: '', body: '', tone: 'info' };
+  }
+  const version = update.version?.trim();
+  const newVersion = version ? `Ironbooks ${version}` : 'A new version of Ironbooks';
+  const current = currentVersion?.trim();
+  if (update.state === 'available') {
+    return {
+      visible: true,
+      label: version ? `Update v${version}` : 'Update available',
+      title: 'Update available',
+      body: `${newVersion} is available${current ? ` (you have ${current})` : ''}. Download and install it now?`,
+      tone: 'info',
+    };
+  }
+  if (update.state === 'downloading') {
+    const pct = clampPercent(update.percent);
+    return {
+      visible: true,
+      label: `Updating… ${pct}%`,
+      title: 'Downloading update…',
+      body: `${newVersion} is downloading. You can keep working.`,
+      tone: 'info',
+    };
+  }
+  if (update.state === 'ready') {
+    return {
+      visible: true,
+      label: 'Restart to update',
+      title: 'Update ready',
+      body: `${newVersion} has been downloaded. Restart now, or it installs the next time you close the app.`,
+      tone: 'ready',
+    };
+  }
+  return {
+    visible: true,
+    label: 'Update failed',
+    title: 'Update failed',
+    body: `${newVersion} could not be downloaded${update.message ? `: ${update.message}` : '.'}`,
+    tone: 'error',
+  };
 }
 interface DesktopBridgeApi {
   isDesktop?: boolean;
@@ -148,14 +214,21 @@ const MENU_EXPORTS: Record<string, { run: () => Promise<string | null>; done: st
   'shareable-pdf': { run: () => saveShareableLedger('pdf'), done: 'Shareable ledger (PDF) saved' },
 };
 
+/** While the bottom-left update pill is visible, push the sidebar footer above it on screen. */
+const SIDEBAR_CLEARANCE_CSS =
+  '@media screen { aside[data-shell-chrome] { padding-bottom: 3.25rem !important; } }';
+
 export default function DesktopBridge() {
   const router = useRouter();
   const [update, setUpdate] = useState<UpdateState>({ state: 'idle' });
-  // The banner state the user dismissed with "Later" (shown again only when something changes).
-  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [startingDownload, setStartingDownload] = useState(false);
   const [installing, setInstalling] = useState(false);
   const pathname = usePathname();
   const myPrefsApplied = useRef(false);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const pillRef = useRef<HTMLButtonElement | null>(null);
+  const popoverId = useId();
 
   // My Preferences in the desktop shell: spell checking on/off, and "Show the Reminders list
   // when I open the company" (once per app session). Raw fetch on purpose: before sign-in it
@@ -190,13 +263,22 @@ export default function DesktopBridge() {
     const b = bridge();
     if (!b?.isDesktop) return;
 
-    // Updates found before this page loaded (e.g. on the sign-in screen) are picked up here.
-    b.updates?.status?.().then((s) => s && setUpdate(s)).catch(() => {});
+    let alive = true;
+    let receivedChange = false;
     const offUpdate = b.updates?.onChange?.((s) => {
+      receivedChange = true;
       setUpdate(s);
-      // Help > Check for Updates re-sends the current state: show the banner again.
-      if (s.reshow) setDismissed(null);
+      // Help > Check for Updates re-sends the current state: expand the popover.
+      if (s.reshow) setExpanded(true);
     });
+    // Updates found before this page loaded (e.g. on the sign-in screen) are picked up here.
+    b.updates?.status?.()
+      .then((s) => {
+        if (!alive || receivedChange || !s) return;
+        setUpdate(s);
+        if (s.reshow) setExpanded(true);
+      })
+      .catch(() => {});
 
     const offMenu = b.onMenu?.((action) => {
       // New/Open Company open native folder dialogs (the company-file model lives in the shell).
@@ -250,23 +332,85 @@ export default function DesktopBridge() {
     });
 
     return () => {
+      alive = false;
       if (typeof offUpdate === 'function') offUpdate();
       if (typeof offMenu === 'function') offMenu();
       if (typeof offNavigate === 'function') offNavigate();
     };
   }, [router]);
 
-  const visible = ['available', 'downloading', 'ready', 'error'].includes(update.state);
-  const key = `${update.state}:${update.version ?? ''}`;
+  const meta = updatePillMeta(update);
+  const percent = clampPercent(update.percent);
+
+  useEffect(() => {
+    if (!meta.visible || typeof document === 'undefined') return;
+    const style = document.createElement('style');
+    style.setAttribute('data-update-pill-clearance', '');
+    style.textContent = SIDEBAR_CLEARANCE_CSS;
+    document.head.appendChild(style);
+    return () => {
+      style.remove();
+    };
+  }, [meta.visible]);
+
+  useEffect(() => {
+    if (!meta.visible) {
+      setExpanded(false);
+      setInstalling(false);
+      setStartingDownload(false);
+      return;
+    }
+    if (update.state !== 'ready') setInstalling(false);
+    if (update.state !== 'available' && update.state !== 'error') setStartingDownload(false);
+  }, [meta.visible, update.state]);
+
+  const collapse = useCallback(() => {
+    if (installing) return;
+    const focusInside = wrapperRef.current?.contains(document.activeElement);
+    setExpanded(false);
+    if (focusInside) {
+      requestAnimationFrame(() => pillRef.current?.focus());
+    }
+  }, [installing]);
+
+  useEffect(() => {
+    if (!expanded || !meta.visible) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || e.defaultPrevented || installing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const focusInside = wrapperRef.current?.contains(document.activeElement);
+      setExpanded(false);
+      if (focusInside) {
+        requestAnimationFrame(() => pillRef.current?.focus());
+      }
+    }
+    function onMouseDown(e: MouseEvent) {
+      if (installing) return;
+      const target = e.target as Node | null;
+      if (target && wrapperRef.current?.contains(target)) return;
+      setExpanded(false);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onMouseDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [expanded, meta.visible, installing]);
+
   // The Set Closing Date dialog host renders nothing until a menu (or the Accountant Center) opens it.
-  if (!visible || dismissed === key) return <SetClosingDateHost />;
+  if (!meta.visible) return <SetClosingDateHost />;
 
   async function download() {
+    setStartingDownload(true);
     try {
       const started = await bridge()?.updates?.download?.();
       if (started === false) toast('Could not start the download. Try Help > Check for Updates.', 'danger');
     } catch {
       toast('Could not start the download. Try Help > Check for Updates.', 'danger');
+    } finally {
+      setStartingDownload(false);
     }
   }
 
@@ -290,79 +434,125 @@ export default function DesktopBridge() {
     }
   }
 
-  const current = process.env.NEXT_PUBLIC_APP_VERSION;
-  const newVersion = update.version ? `Ironbooks ${update.version}` : 'A new version of Ironbooks';
-  const later = () => setDismissed(key);
-
-  let title: string;
-  let body: string;
-  if (update.state === 'available') {
-    title = 'Update available';
-    body = `${newVersion} is available${current ? ` (you have ${current})` : ''}. Download and install it now?`;
-  } else if (update.state === 'downloading') {
-    title = 'Downloading update…';
-    body = `${newVersion} is downloading. You can keep working.`;
-  } else if (update.state === 'ready') {
-    title = 'Update ready';
-    body = `${newVersion} has been downloaded. Restart now, or it installs the next time you close the app.`;
-  } else {
-    title = 'Update failed';
-    body = `${newVersion} could not be downloaded${update.message ? `: ${update.message}` : '.'}`;
-  }
+  const pillToneClass =
+    meta.tone === 'ready'
+      ? 'border border-electric bg-electric text-white hover:brightness-110 active:brightness-95'
+      : meta.tone === 'error'
+        ? 'border border-red-300 bg-red-50 text-red-700 hover:bg-red-100'
+        : 'border border-electric/35 bg-white text-navy hover:bg-slate-50 hover:border-electric/60';
 
   return (
     <>
-    <SetClosingDateHost />
-    <div className="fixed bottom-4 left-4 z-[200] max-w-sm" role="status" aria-live="polite">
-      <div className="flex items-start gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-2xl">
-        <div className="mt-0.5 rounded-lg bg-electric/10 p-2">
-          {update.state === 'ready' ? (
-            <RefreshCw className="h-5 w-5 text-electric" />
-          ) : (
-            <Download className="h-5 w-5 text-electric" />
-          )}
-        </div>
-        <div className="flex-1">
-          <p className="text-sm font-semibold text-navy">{title}</p>
-          <p className="mt-0.5 text-sm text-navy/60">{body}</p>
-          {update.state === 'downloading' && (
-            <div
-              className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={update.percent ?? 0}
-            >
-              <div className="h-full bg-electric transition-all" style={{ width: `${update.percent ?? 0}%` }} />
+      <SetClosingDateHost />
+      <div
+        ref={wrapperRef}
+        data-no-leave-guard=""
+        data-shell-chrome=""
+        className="fixed bottom-3 left-3 z-[200] print-hidden print:hidden"
+      >
+        <span className="sr-only" role="status" aria-live="polite">
+          {meta.title}
+        </span>
+        {expanded && (
+          <div
+            id={popoverId}
+            role="dialog"
+            aria-label={meta.title}
+            className="mb-2 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`mt-0.5 shrink-0 rounded-lg p-2 ${
+                  meta.tone === 'error' ? 'bg-red-100 text-red-700' : 'bg-electric/10 text-electric'
+                }`}
+              >
+                {update.state === 'ready' ? (
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Download
+                    className={`h-4 w-4${update.state === 'downloading' ? ' animate-pulse' : ''}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-sm font-semibold text-navy">{meta.title}</p>
+                  <button
+                    type="button"
+                    aria-label="Close update details"
+                    onClick={collapse}
+                    disabled={installing}
+                    className="-mr-1 -mt-1 rounded-md p-1 text-navy/40 transition-colors hover:bg-slate-100 hover:text-navy disabled:pointer-events-none disabled:opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-electric/50"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+                <p className="mt-0.5 text-xs leading-relaxed text-navy/65">{meta.body}</p>
+                {update.state === 'downloading' && (
+                  <div className="mt-3">
+                    <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-navy/60">
+                      <span>Downloading…</span>
+                      <span className="tabular-nums">{percent}%</span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100"
+                      role="progressbar"
+                      aria-label="Update download progress"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={percent}
+                    >
+                      <div className="h-full bg-electric transition-all" style={{ width: `${percent}%` }} />
+                    </div>
+                  </div>
+                )}
+                {update.state !== 'downloading' && (
+                  <div className="mt-3 flex items-center gap-2">
+                    {update.state === 'ready' ? (
+                      <Button type="button" size="sm" onClick={applyUpdate} loading={installing}>
+                        Restart &amp; install now
+                      </Button>
+                    ) : (
+                      <Button type="button" size="sm" onClick={download} loading={startingDownload}>
+                        {update.state === 'error' ? 'Try again' : 'Download & install'}
+                      </Button>
+                    )}
+                    <Button type="button" size="sm" variant="secondary" onClick={collapse} disabled={installing}>
+                      Later
+                    </Button>
+                  </div>
+                )}
+              </div>
             </div>
-          )}
-          {update.state !== 'downloading' && (
-            <div className="mt-3 flex items-center gap-2">
-              {update.state === 'ready' ? (
-                <Button size="sm" onClick={applyUpdate} loading={installing}>
-                  Restart &amp; install now
-                </Button>
-              ) : (
-                <Button size="sm" onClick={download}>
-                  {update.state === 'error' ? 'Try again' : 'Download & install'}
-                </Button>
-              )}
-              <Button size="sm" variant="secondary" onClick={later} disabled={installing}>
-                Later
-              </Button>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
         <button
-          aria-label="Dismiss"
-          onClick={later}
-          disabled={installing}
-          className="text-navy/30 hover:text-navy disabled:pointer-events-none"
+          ref={pillRef}
+          type="button"
+          aria-expanded={expanded}
+          aria-haspopup="dialog"
+          aria-controls={expanded ? popoverId : undefined}
+          onClick={() => {
+            if (installing) return;
+            setExpanded((v) => !v);
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium shadow-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-electric/50 ${pillToneClass}`}
         >
-          <X className="h-4 w-4" />
+          {update.state === 'available' && (
+            <>
+              <span className="h-2 w-2 rounded-full bg-electric" aria-hidden="true" />
+              <Download className="h-3.5 w-3.5 text-electric" aria-hidden="true" />
+            </>
+          )}
+          {update.state === 'downloading' && (
+            <Download className="h-3.5 w-3.5 animate-pulse text-electric" aria-hidden="true" />
+          )}
+          {update.state === 'ready' && <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          {update.state === 'error' && <Download className="h-3.5 w-3.5" aria-hidden="true" />}
+          <span className={update.state === 'downloading' ? 'tabular-nums' : undefined}>{meta.label}</span>
         </button>
       </div>
-    </div>
     </>
   );
 }
