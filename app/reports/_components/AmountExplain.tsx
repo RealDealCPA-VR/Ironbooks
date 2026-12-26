@@ -9,13 +9,17 @@
  *  - Click / Enter follows `href` (the QuickZoom transaction list) or calls `onActivate` (open a
  *    single transaction). Escape closes the tooltip.
  *
- * The tooltip is position: fixed so the report table's horizontal scroller never clips it, and
- * the trigger points at it with aria-describedby while it is open.
+ * The tooltip is portaled to `document.body` (position: fixed, z-[250]) with viewport clamping
+ * and explicit `whitespace-normal break-words` so report table scroll containers, transforms, and
+ * numeric `whitespace-nowrap` cells never clip it or make words spill outside the card. The
+ * trigger points at it with aria-describedby while it is open.
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { api, ApiError } from '@/lib/client';
 import { explainNote, type CellDrilldown } from '@/lib/reports/drilldown';
+import { computeTooltipPosition, type TooltipPosition } from '@/lib/tooltipPosition';
 
 const cache = new Map<string, Promise<CellDrilldown>>();
 
@@ -75,14 +79,42 @@ export default function AmountExplain({
 }) {
   const id = useId();
   const ref = useRef<HTMLElement | null>(null);
+  const bubbleRef = useRef<HTMLSpanElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top: number; above: boolean } | null>(null);
+  const [pos, setPos] = useState<TooltipPosition | null>(null);
   const [tip, setTip] = useState<Tip | null>(null);
+
+  const updatePosition = useCallback(() => {
+    const el = ref.current;
+    if (!el || typeof window === 'undefined') return;
+    const r = el.getBoundingClientRect();
+    const bubbleRect = bubbleRef.current?.getBoundingClientRect();
+    const next = computeTooltipPosition(
+      r,
+      { width: window.innerWidth, height: window.innerHeight },
+      {
+        preferredSide: 'top',
+        align: 'end',
+        tooltipWidth: bubbleRect && bubbleRect.width > 0 ? bubbleRect.width : 288,
+        tooltipHeight: bubbleRect && bubbleRect.height > 0 ? bubbleRect.height : 120,
+      },
+    );
+    setPos((prev) =>
+      prev && prev.left === next.left && prev.top === next.top && prev.side === next.side && prev.maxWidth === next.maxWidth
+        ? prev
+        : next,
+    );
+  }, []);
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
   }, []);
+
+  useLayoutEffect(() => {
+    if (!open || !tip) return;
+    updatePosition();
+  }, [open, tip, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -112,11 +144,7 @@ export default function AmountExplain({
     timer.current = setTimeout(() => {
       const el = ref.current;
       if (!el) return;
-      const r = el.getBoundingClientRect();
-      const width = 288;
-      const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
-      const above = r.top > 150;
-      setPos({ left, top: above ? r.top - 8 : r.bottom + 8, above });
+      updatePosition();
       setOpen(true);
       load();
     }, delay);
@@ -173,23 +201,26 @@ export default function AmountExplain({
     </button>
   );
 
+  const bubble = open && pos && tip ? (
+    <span
+      ref={bubbleRef}
+      id={id}
+      role="tooltip"
+      style={{ position: 'fixed', left: pos.left, top: pos.top }}
+      className="fixed z-[250] w-72 max-w-[calc(100vw-16px)] whitespace-normal break-words rounded-xl border border-white/10 bg-contrast px-4 py-3 text-left text-xs font-normal normal-case tracking-normal leading-relaxed text-white shadow-xl print-hidden pointer-events-none"
+    >
+      <span className={`block ${tip.status === 'error' ? 'text-[#fecaca]' : 'text-white'}`}>{tip.text}</span>
+      {tip.note && <span className="mt-1 block text-gold">{tip.note}</span>}
+      {tip.status !== 'error' && (
+        <span className="mt-1 block text-white/75">{hint ?? (href ? 'Click or press Enter to see them.' : 'Click or press Enter to open it.')}</span>
+      )}
+    </span>
+  ) : null;
+
   return (
     <>
       {trigger}
-      {open && pos && tip && (
-        <span
-          id={id}
-          role="tooltip"
-          style={{ position: 'fixed', left: pos.left, top: pos.top, transform: pos.above ? 'translateY(-100%)' : undefined }}
-          className="z-[60] w-72 rounded-xl bg-contrast px-4 py-3 text-left text-xs font-normal normal-case tracking-normal leading-relaxed text-white shadow-xl print-hidden pointer-events-none"
-        >
-          <span className={`block ${tip.status === 'error' ? 'text-red-200' : 'text-white'}`}>{tip.text}</span>
-          {tip.note && <span className="mt-1 block text-gold">{tip.note}</span>}
-          {tip.status !== 'error' && (
-            <span className="mt-1 block text-white/60">{hint ?? (href ? 'Click or press Enter to see them.' : 'Click or press Enter to open it.')}</span>
-          )}
-        </span>
-      )}
+      {bubble && (typeof document !== 'undefined' ? createPortal(bubble, document.body) : bubble)}
     </>
   );
 }

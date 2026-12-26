@@ -6,7 +6,7 @@
  * QuickZooming any bar or breakdown link and returning restores the exact graph and dates.
  * Includes keyboard-accessible bar drilldown, `?back=` return links, and shared ReportToolbar export.
  */
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { ChevronRight, PieChart } from 'lucide-react';
@@ -14,6 +14,7 @@ import { Button, Card, Input, Label, PageHeader, Select, Spinner, toast, useList
 import { api, ApiError } from '@/lib/client';
 import { todayISO } from '@/lib/dates';
 import { withBackHref } from '@/lib/returnNav';
+import { clampInsideContainer } from '@/lib/tooltipPosition';
 import ReportToolbar, { type ExportTable } from '../_components/ReportToolbar';
 import { recordRecentReport, useReportWindowTitle } from '../_components/useReportViewState';
 
@@ -48,6 +49,9 @@ function niceMax(v: number): number {
 
 function BarChart({ data, onZoom }: { data: GraphData; onZoom: (i: number) => void }) {
   const [hover, setHover] = useState<{ i: number; s: number } | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [tipLeft, setTipLeft] = useState<number | null>(null);
   const W = 760;
   const H = 300;
   const pad = { l: 64, r: 16, t: 16, b: 40 };
@@ -62,8 +66,29 @@ function BarChart({ data, onZoom }: { data: GraphData; onZoom: (i: number) => vo
   const barW = Math.max(4, Math.min(28, (groupW - 8) / Math.max(1, barSeries.length) - 2));
   const ticks = Array.from({ length: 5 }, (_, i) => minV + ((maxV - minV) * i) / 4);
   const cx = (i: number) => pad.l + groupW * i + groupW / 2;
+
+  useLayoutEffect(() => {
+    if (!hover) {
+      setTipLeft(null);
+      return;
+    }
+    const update = () => {
+      const container = containerRef.current;
+      const tip = tipRef.current;
+      if (!container || !tip) return;
+      const cw = container.clientWidth;
+      const tw = tip.offsetWidth;
+      const anchorX = (cx(hover.i) / W) * cw;
+      setTipLeft(clampInsideContainer(anchorX, tw, cw, 8));
+    };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hover, n]);
+
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label={`${data.title}: ${data.subtitle}`}>
         {ticks.map((t) => (
           <g key={t}>
@@ -96,7 +121,7 @@ function BarChart({ data, onZoom }: { data: GraphData; onZoom: (i: number) => vo
                     height={h}
                     rx={Math.min(4, barW / 2)}
                     fill={`var(--viz-s${si + 1})`}
-                    opacity={hover && (hover.i !== i || hover.s !== si) ? 0.55 : 1}
+                    opacity={hover && (hover.i !== i || (hover.s !== -1 && hover.s !== si)) ? 0.55 : 1}
                   />
                 );
               })}
@@ -144,15 +169,17 @@ function BarChart({ data, onZoom }: { data: GraphData; onZoom: (i: number) => vo
       </svg>
       {hover && (
         <div
-          className="pointer-events-none absolute top-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg text-navy"
-          style={{ left: `${Math.min(70, (cx(hover.i) / W) * 100)}%` }}
+          ref={tipRef}
+          role="tooltip"
+          className="pointer-events-none absolute top-2 z-20 max-w-[calc(100%-16px)] whitespace-normal break-words rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg text-navy"
+          style={tipLeft !== null ? { left: tipLeft } : cx(hover.i) > W / 2 ? { right: 8 } : { left: 8 }}
         >
           <div className="font-semibold mb-1">{data.labels[hover.i]}</div>
           {data.series.map((s, si) => (
             <div key={s.name} className="flex items-center gap-2">
-              <span className="inline-block h-2 w-2 rounded-sm" style={{ background: `var(--viz-s${si + 1})` }} />
-              <span>{s.name}</span>
-              <span className="ml-auto tabular-nums">{fmtFull(s.values[hover.i] ?? 0)}</span>
+              <span className="inline-block h-2 w-2 shrink-0 rounded-sm" style={{ background: `var(--viz-s${si + 1})` }} />
+              <span className="min-w-0">{s.name}</span>
+              <span className="ml-auto shrink-0 tabular-nums">{fmtFull(s.values[hover.i] ?? 0)}</span>
             </div>
           ))}
         </div>
