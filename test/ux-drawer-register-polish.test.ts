@@ -18,7 +18,7 @@ import { collectVisibleReportEntryIds } from '@/app/reports/_components/StdRepor
 import type { StdRow } from '@/lib/reports/types';
 
 const ROOT = path.resolve(__dirname, '..');
-const read = (...parts: string[]) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
+const read = (...parts: string[]) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8').replace(/\r\n/g, '\n');
 
 // ---------------------------------------------------------------------------
 // 1. TransactionDrawer Entry Stepper logic & boundaries
