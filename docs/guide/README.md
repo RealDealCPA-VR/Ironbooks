@@ -83,6 +83,7 @@ Accounts, journal entries, closing, your accountant.
 - [How do I add or change an account (category)?](./accounting-and-closing.md#chart-of-accounts)
 - [How do I make a journal entry?](./accounting-and-closing.md#journal-entry)
 - [How do I move many transactions to the right account or class?](./accounting-and-closing.md#reclassify-transactions)
+- [How do I flag transactions for my client and apply their answers?](./accounting-and-closing.md#client-questions)
 - [How do I close the month?](./accounting-and-closing.md#close-month)
 - [How do I close the year?](./accounting-and-closing.md#close-year)
 - [How do I send my books to my accountant?](./accounting-and-closing.md#accountants-copy)

@@ -72,7 +72,8 @@ export const KB_ARTICLES: KbArticle[] = [
     ],
     go: L('Company File', '/company-file'),
     asks: ['open my company file', 'where is my company file', 'where are my books saved', 'where is my data', 'open a company', 'ironbooks file'],
-    keywords: 'qbw location folder saved documents',
+    keywords: 'qbw location folder saved documents switch firm',
+    notes: ['Managing several companies? Press Ctrl+Shift+C from anywhere to switch companies with live bank and attention badges, or open Companies for the Firm Hub.'],
   },
   {
     id: 'find-a-screen',
@@ -751,6 +752,7 @@ export const KB_ARTICLES: KbArticle[] = [
     asks: ['reconcile my bank account', 'reconcile', 'balance my checkbook', 'match my bank statement', 'does my bank match', 'reconcile a credit card', 'bank reconciliation'],
     keywords: 'statement cleared difference ending balance',
     notes: [
+      'Click "Statement PDF" during a reconciliation to view your bank statement PDF or image side-by-side with zoom and rotate controls while clearing transactions.',
       'A small difference you cannot find can be closed with "Finish with Adjustment".',
       'Past reconciliations and their reports are under Reconciliation History on the same screen.',
     ],
@@ -824,7 +826,11 @@ export const KB_ARTICLES: KbArticle[] = [
     ],
     go: L('Registers', '/registers'),
     asks: ['open a register', 'check register', 'see all transactions in an account', 'type transactions quickly', 'running balance'],
-    keywords: 'checkbook ledger register',
+    keywords: 'checkbook ledger register inline edit split template attach',
+    notes: [
+      'Inside an account register, turn on Edit inline (or press E) to update numbers, payees, offset accounts, classes and memos across open rows at once.',
+      'Use Split Template for saved percentage or fixed splits, or drag a PDF or image onto any row to attach it directly.',
+    ],
   },
   {
     id: 'batch-enter',
@@ -905,9 +911,26 @@ export const KB_ARTICLES: KbArticle[] = [
     asks: ['reclassify', 'reclassify transactions', 'wrong account on many transactions', 'move transactions to another account', 'change the class on many transactions', 'recode expenses'],
     keywords: 'reclass recode miscoded wrong category bulk account class',
     notes: [
+      'Use "Bulk Memo & Payee Cleanup" to standardize payees and memos across selected lines, and undo any reclassification batch in one click from "Recent batches" or Ctrl+Z.',
+      'You can also turn on Reclassify mode directly inside the General Ledger or Transaction Detail by Account report to recode lines without leaving the report.',
       'Lines that come from an item keep the item’s account (you can still change their class): change the item’s account instead.',
       'Accounts linked to bank, customer, vendor, inventory, sales tax or payroll records cannot be reclassified here. Edit the original transaction instead.',
     ],
+  },
+  {
+    id: 'client-questions',
+    area: 'accounting',
+    title: 'How do I flag transactions for my client and apply their answers?',
+    summary: 'Stamp unclear transactions with "Needs Client ?" on detail reports, export a question packet from Ask the Client, and bulk-reclassify once your client replies.',
+    steps: [
+      { text: 'Open General Ledger (or Transaction Detail or P&L Detail) and click the review tickmark on any line to stamp "Reviewed ✓", "Needs Client ?", or "Adjusted" with a question or workpaper note.', link: L('General Ledger', '/reports/general-ledger') },
+      { text: 'Open Ask the Client to review every flagged charge, refine your questions, and click "Download CSV", "Download PDF", or "Copy Email Table" to send the packet.', link: L('Ask the Client', '/accountant/client-questions') },
+      { text: 'When answers come back, type each reply, pick the destination Target Account, tick the rows, and click "Apply & Reclassify Selected" to recode lines and mark them resolved.' },
+    ],
+    go: L('Ask the Client', '/accountant/client-questions'),
+    asks: ['ask the client', 'client questions', 'flag transaction for client', 'review tickmarks', 'stamp reviewed on general ledger', 'export client question packet'],
+    keywords: 'tickmark tickmarks reviewed needs client adjusted workpaper packet uncategorized',
+    notes: ['Tickmarks are hidden automatically when you print or export a report.'],
   },
   {
     id: 'close-month',
@@ -918,12 +941,15 @@ export const KB_ARTICLES: KbArticle[] = [
       { text: 'Open Close the month and pick the "Month to close".', link: L('Close the month', '/month-end') },
       { text: 'Work through each step. Use "Mark as reviewed", or "Skip this step…" with a reason.' },
       { text: 'Click "Close the books" and set the closing date password. Transactions dated on or before the closing date can then be changed only with that password.' },
-      { text: 'Click "Download report pack (PDF)".' },
+      { text: 'Click "Download Executive PDF Pack" for a branded cover page, executive summary and financial statements (or "Email Pack…" to send it), or click "Download report pack (PDF)".' },
     ],
     go: L('Close the month', '/month-end'),
     asks: ['close the month', 'month end close', 'lock the books', 'set a closing date', 'month end checklist', 'close the books'],
-    keywords: 'closing date password report pack',
-    notes: ['The closing date can also be set on its own in Preferences ("Set Closing Date").'],
+    keywords: 'closing date password report pack executive pdf',
+    notes: [
+      'The closing date can also be set on its own in Preferences ("Set Closing Date").',
+      'Open items also highlight regular monthly vendors that appear missing for the period.',
+    ],
   },
   {
     id: 'close-year',
@@ -1374,7 +1400,11 @@ export const KB_ARTICLES: KbArticle[] = [
     ],
     go: L('Profit & Loss', '/reports/profit-loss'),
     asks: ['what is this number made of', 'drill down', 'why did this number change', 'see the transactions behind a total', 'quickzoom'],
-    keywords: 'drilldown quickzoom detail',
+    keywords: 'drilldown quickzoom detail variance diff pinned watch strip',
+    notes: [
+      'On a comparative Profit & Loss, click any $ Change or % Change cell to open Variance Diff and see new vendors, missing recurring vendors and top vendor deltas.',
+      'Pin up to 4 report totals to the Pinned Watch Strip so live KPIs stay visible and refresh as you post or reclassify entries.',
+    ],
   },
 
   // -------------------------------------------------------------------------
@@ -1838,12 +1868,12 @@ export const KB_ARTICLES: KbArticle[] = [
     title: 'How do I merge duplicate customers, vendors or accounts?',
     summary: 'Merge Duplicates moves everything from one record to another and deactivates the one you no longer want.',
     steps: [
-      { text: 'Open Merge Records and choose the Record Type.', link: L('Merge Records', '/merge') },
-      { text: 'Pick "From (will be deactivated)" and "To (master record)", then confirm with "Yes, Merge".' },
+      { text: 'Open Merge Records and review suggested clusters in "Smart Duplicate Finder", or switch to "Manual Merge" and choose the Record Type.', link: L('Merge Records', '/merge') },
+      { text: 'In "Manual Merge", pick "From (will be deactivated)" and "To (master record)", then confirm with "Yes, Merge".' },
     ],
     go: L('Merge Records', '/merge'),
     asks: ['merge duplicate customers', 'combine two vendors', 'merge accounts', 'duplicate customer', 'i have the same vendor twice'],
-    keywords: 'merge duplicate combine',
+    keywords: 'merge duplicate combine smart duplicate finder',
     notes: ['A merge cannot be undone. Back up first.'],
   },
 ];

@@ -13,6 +13,7 @@
  * account guard holds identically to Batch Reclassify.
  */
 import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import Papa from 'papaparse';
 import {
   accounts,
   classes,
@@ -34,7 +35,7 @@ import {
   type UpsertReviewTickmarkInput,
 } from '@/lib/types/uxSuite';
 import { Money, toAmountString } from '@/lib/money';
-import { csvFile, csvQuoted } from '@/lib/csv';
+import { csvFile, csvQuoted, csvUnsafeText } from '@/lib/csv';
 import { buildReportPdf, type PdfCell } from '@/lib/export/reportPdf';
 import {
   type ServiceContext,
@@ -900,8 +901,10 @@ export async function exportClientQuestionsCsv(
     'Current Account',
     'Amount',
     'Status',
-    'Question for Client',
-    'Client Response',
+    'Question',
+    'Client Answer',
+    'Suggested Account',
+    'Tickmark ID',
   ];
 
   const lines = [
@@ -918,6 +921,8 @@ export async function exportClientQuestionsCsv(
         it.status,
         it.clientQuestion ?? '',
         it.clientAnswer ?? '',
+        '',
+        it.id,
       ]
         .map(csvQuoted)
         .join(','),
@@ -929,6 +934,487 @@ export async function exportClientQuestionsCsv(
     csv: csvFile(lines),
     filename: `client-questions-${stamp}.csv`,
     count: items.length,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1-Click CSV Re-Import Round-Trip for "Ask the Client"
+// ---------------------------------------------------------------------------
+
+const MAX_IMPORT_CSV_ROWS = 2000;
+
+export interface ImportClientQuestionsCsvInput {
+  csvText: string;
+}
+
+export interface ImportClientQuestionsSkippedRow {
+  rowNumber: number;
+  reason: string;
+}
+
+export interface ImportClientQuestionsMatchedItem {
+  tickmarkId: string;
+  lineId: string | null;
+  clientAnswer: string;
+  suggestedAccountId: string | null;
+  suggestedAccountLabel: string | null;
+}
+
+export interface ImportClientQuestionsCsvResult {
+  matched: number;
+  updated: number;
+  skipped: ImportClientQuestionsSkippedRow[];
+  items: ImportClientQuestionsMatchedItem[];
+}
+
+function normalizeCsvHeader(header: string): string {
+  return header
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9#]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findHeaderKey(fields: string[], aliases: readonly string[]): string | null {
+  const aliasSet = new Set(aliases);
+  for (const field of fields) {
+    if (aliasSet.has(normalizeCsvHeader(field))) return field;
+  }
+  return null;
+}
+
+function normalizeDocNum(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^entry\s*#?/i, '')
+    .replace(/^#/, '')
+    .trim()
+    .toLowerCase();
+}
+
+function parseFlexibleIsoDay(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+
+  let year: number;
+  let month: number;
+  let day: number;
+
+  const isoMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s);
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else {
+    const usMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})$/.exec(s);
+    if (!usMatch) return null;
+    month = Number(usMatch[1]);
+    day = Number(usMatch[2]);
+    const yRaw = Number(usMatch[3]);
+    year = usMatch[3].length === 2 ? 2000 + yRaw : yRaw;
+  }
+
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function parseCsvAmountString(raw: string): string | null {
+  let s = raw.trim();
+  if (!s) return null;
+  let negative = false;
+  if (s.startsWith('(') && s.endsWith(')')) {
+    negative = true;
+    s = s.slice(1, -1).trim();
+  }
+  s = s.replace(/[$,\s]/g, '');
+  if (s.startsWith('-')) {
+    negative = !negative;
+    s = s.slice(1);
+  } else if (s.startsWith('+')) {
+    s = s.slice(1);
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  return toAmountString(negative ? `-${s}` : s);
+}
+
+function normalizeAccountText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface CompanyAccountCandidate {
+  id: string;
+  code: string;
+  name: string;
+  label: string;
+  isBlocked: boolean;
+  normCode: string;
+  normName: string;
+  normLabel: string;
+}
+
+function matchSuggestedAccount(
+  raw: string,
+  candidates: CompanyAccountCandidate[],
+): { id: string; label: string } | null {
+  const cleaned = csvUnsafeText(raw).trim();
+  if (!cleaned || cleaned.length > 300) return null;
+
+  // 1. Exact UUID match.
+  if (UUID_RE.test(cleaned)) {
+    const byId = candidates.find((a) => a.id.toLowerCase() === cleaned.toLowerCase());
+    if (!byId || byId.isBlocked) return null;
+    return { id: byId.id, label: byId.label };
+  }
+
+  const lower = cleaned.toLowerCase();
+  const norm = normalizeAccountText(cleaned);
+
+  // 2. Exact code match across ALL company accounts first (so control or inactive codes never fuzzy-match another account).
+  const byExactCode = candidates.find((a) => a.normCode && a.normCode === lower);
+  if (byExactCode) {
+    return byExactCode.isBlocked ? null : { id: byExactCode.id, label: byExactCode.label };
+  }
+
+  // 3. Leading code prefix match: "6450 · Software Subscriptions", "6450 - Software", "6450 Software".
+  const prefixMatch = /^([a-z0-9.-]+)(?:\s*[·•—–\-:]\s*|\s+)(.+)$/i.exec(cleaned);
+  if (prefixMatch) {
+    const codePart = prefixMatch[1].trim().toLowerCase();
+    const byPrefixCode = candidates.find((a) => a.normCode && a.normCode === codePart);
+    if (byPrefixCode) {
+      return byPrefixCode.isBlocked ? null : { id: byPrefixCode.id, label: byPrefixCode.label };
+    }
+  }
+
+  // 4. Exact account name or formatted label match across ALL company accounts (rejects inactive/control verbatim names before fuzzy matching).
+  const exactNameMatches = candidates.filter((a) => a.normName === norm || a.normLabel === norm);
+  if (exactNameMatches.length === 1) {
+    return exactNameMatches[0].isBlocked
+      ? null
+      : { id: exactNameMatches[0].id, label: exactNameMatches[0].label };
+  }
+  if (exactNameMatches.length > 1) {
+    const eligibleExact = exactNameMatches.filter((a) => !a.isBlocked);
+    return eligibleExact.length === 1
+      ? { id: eligibleExact[0].id, label: eligibleExact[0].label }
+      : null;
+  }
+
+  // 5. Unambiguous fuzzy substring / token match across active non-control accounts only.
+  if (norm.length < 3) return null;
+  const eligible = candidates.filter((a) => !a.isBlocked);
+
+  const subMatches = eligible.filter((a) => a.normName.includes(norm) || a.normLabel.includes(norm));
+  if (subMatches.length === 1) {
+    return { id: subMatches[0].id, label: subMatches[0].label };
+  }
+
+  const tokens = norm.split(' ').filter((t) => t.length >= 2);
+  if (tokens.length > 0) {
+    const tokenMatches = eligible.filter((a) => tokens.every((tok) => a.normLabel.includes(tok)));
+    if (tokenMatches.length === 1) {
+      return { id: tokenMatches[0].id, label: tokenMatches[0].label };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Import client answers (and optional suggested accounts) from a client-edited CSV packet.
+ *
+ * Matching is strictly company-scoped via `ctx.companyId`:
+ *  1. Primary: `Tickmark ID` (UUID) within this company.
+ *  2. Fallback: `Line ID` (UUID) among open `needs_client` tickmarks.
+ *  3. Fallback: `(Num / Entry # + Date + exact Amount)` among open `needs_client` tickmarks.
+ *
+ * Preserves each tickmark's status (keeping `'needs_client'` open so the accountant reviews
+ * imported answers & pre-filled accounts before clicking Apply & Reclassify) and logs an
+ * `'review_tickmark'` audit entry for every updated tickmark.
+ */
+export async function importClientQuestionsCsv(
+  ctx: ServiceContext,
+  input: ImportClientQuestionsCsvInput,
+): Promise<ImportClientQuestionsCsvResult> {
+  assertWrite(ctx);
+  requirePermission(ctx, 'accounting.accountant_tools', 'modify');
+
+  const rawText = typeof input.csvText === 'string' ? input.csvText.replace(/^\uFEFF/, '') : '';
+  if (!rawText.trim()) {
+    throw validation('CSV text cannot be empty.');
+  }
+
+  const parsed = Papa.parse<Record<string, unknown>>(rawText, {
+    header: true,
+    skipEmptyLines: 'greedy',
+    transformHeader: (h) => h.replace(/^\uFEFF/, '').trim(),
+  });
+
+  const quoteErr = parsed.errors.find((e) => e.type === 'Quotes');
+  if (quoteErr) {
+    throw validation(`Malformed CSV near row ${(quoteErr.row ?? 0) + 2}: ${quoteErr.message}`);
+  }
+
+  const fields = (parsed.meta.fields ?? []).filter((f) => f.trim().length > 0);
+  if (fields.length === 0) {
+    throw validation('CSV is missing a header row.');
+  }
+
+  const tickmarkCol = findHeaderKey(fields, ['tickmark id', 'tickmarkid', 'id']);
+  const lineIdCol = findHeaderKey(fields, ['line id', 'lineid', 'journal line id']);
+  const answerCol = findHeaderKey(fields, [
+    'client answer',
+    'clientanswer',
+    'client response',
+    'clientresponse',
+    'answer',
+    'response',
+    'reply',
+    'your reply',
+  ]);
+  const suggestedAcctCol = findHeaderKey(fields, [
+    'suggested account',
+    'suggestedaccount',
+    'target account',
+    'targetaccount',
+    'new account',
+    'newaccount',
+    'destination account',
+    'reclassify to',
+  ]);
+  const numCol = findHeaderKey(fields, ['num', 'entry #', 'entry#', 'entry number', 'ref', 'reference', 'doc #', 'number', 'txn #']);
+  const dateCol = findHeaderKey(fields, ['date', 'txn date', 'transaction date']);
+  const amountCol = findHeaderKey(fields, ['amount', 'total', 'amt']);
+
+  const hasMatcher = Boolean(tickmarkCol || lineIdCol || (numCol && dateCol && amountCol));
+  if (!answerCol || !hasMatcher) {
+    throw validation(
+      'CSV header must include a "Client Answer" (or "Client Response") column and either "Tickmark ID", "Line ID", or "Num" + "Date" + "Amount" columns.',
+    );
+  }
+
+  const rows = parsed.data ?? [];
+  if (rows.length > MAX_IMPORT_CSV_ROWS) {
+    throw validation(`CSV import supports at most ${MAX_IMPORT_CSV_ROWS.toLocaleString()} rows per upload.`);
+  }
+
+  if (rows.length === 0) {
+    return { matched: 0, updated: 0, skipped: [], items: [] };
+  }
+
+  // Load company tickmarks, enriched open client questions (for fallback matching), all company accounts
+  // (including inactive so verbatim inactive account names are rejected instead of fuzzy-matching siblings),
+  // and control accounts.
+  const [companyTickmarks, openQuestions, companyAccounts, controlIds, actor] = await Promise.all([
+    ctx.db.select().from(reviewTickmarks).where(eq(reviewTickmarks.companyId, ctx.companyId)),
+    listClientQuestions(ctx, { status: 'needs_client' }),
+    ctx.db
+      .select({ id: accounts.id, code: accounts.code, name: accounts.name, isActive: accounts.isActive })
+      .from(accounts)
+      .where(eq(accounts.companyId, ctx.companyId)),
+    controlAccountIds(ctx),
+    resolveActorLabel(ctx),
+  ]);
+
+  const tickmarkById = new Map<string, ReviewTickmark>(companyTickmarks.map((t) => [t.id.toLowerCase(), t]));
+  const openByLineId = new Map<string, ReviewTickmark>();
+  for (const t of companyTickmarks) {
+    if (t.status === 'needs_client' && t.entityType === 'journal_line' && UUID_RE.test(t.entityKey)) {
+      openByLineId.set(t.entityKey.toLowerCase(), t);
+    }
+  }
+
+  const accountCandidates: CompanyAccountCandidate[] = companyAccounts.map((a) => {
+    const label = a.code ? `${a.code} · ${a.name}` : a.name;
+    return {
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      label,
+      isBlocked: !a.isActive || controlIds.has(a.id),
+      normCode: a.code.trim().toLowerCase(),
+      normName: normalizeAccountText(a.name),
+      normLabel: normalizeAccountText(label),
+    };
+  });
+
+  const cellText = (row: Record<string, unknown>, col: string | null): string => {
+    if (!col) return '';
+    const v = row[col];
+    return v === null || v === undefined ? '' : String(v).trim();
+  };
+
+  const skipped: ImportClientQuestionsSkippedRow[] = [];
+  const planned: Array<{
+    existing: ReviewTickmark;
+    lineId: string | null;
+    clientAnswer: string;
+    suggestedAccountId: string | null;
+    suggestedAccountLabel: string | null;
+  }> = [];
+  const seenTickmarkIds = new Set<string>();
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const rowNumber = i + 2; // 1-based line number including header row
+
+    const rawAnswer = cellText(row, answerCol);
+    const clientAnswer = csvUnsafeText(rawAnswer).trim();
+    if (!clientAnswer) {
+      skipped.push({ rowNumber, reason: 'Blank Client Answer.' });
+      continue;
+    }
+    if (clientAnswer.length > 4000) {
+      skipped.push({ rowNumber, reason: 'Client Answer exceeds 4,000 characters.' });
+      continue;
+    }
+
+    let matchedTm: ReviewTickmark | null = null;
+    const rawTickmarkId = cellText(row, tickmarkCol);
+    const rawLineId = cellText(row, lineIdCol);
+
+    if (rawTickmarkId) {
+      if (!UUID_RE.test(rawTickmarkId)) {
+        skipped.push({ rowNumber, reason: `Invalid Tickmark ID "${rawTickmarkId}".` });
+        continue;
+      }
+      matchedTm = tickmarkById.get(rawTickmarkId.toLowerCase()) ?? null;
+      if (!matchedTm) {
+        skipped.push({ rowNumber, reason: 'Tickmark ID not found in this company.' });
+        continue;
+      }
+    } else if (rawLineId) {
+      if (!UUID_RE.test(rawLineId)) {
+        skipped.push({ rowNumber, reason: `Invalid Line ID "${rawLineId}".` });
+        continue;
+      }
+      matchedTm = openByLineId.get(rawLineId.toLowerCase()) ?? null;
+      if (!matchedTm) {
+        skipped.push({ rowNumber, reason: 'No open client question found for this Line ID.' });
+        continue;
+      }
+    } else {
+      const normNum = normalizeDocNum(csvUnsafeText(cellText(row, numCol)));
+      const isoDay = parseFlexibleIsoDay(cellText(row, dateCol));
+      const amtStr = parseCsvAmountString(cellText(row, amountCol));
+      if (!normNum || !isoDay || !amtStr) {
+        skipped.push({
+          rowNumber,
+          reason: 'Missing Tickmark ID, Line ID, or valid (Num + Date + Amount) to match an open client question.',
+        });
+        continue;
+      }
+
+      const rowMoney = Money.of(amtStr);
+      const hits = openQuestions.items.filter((q) => {
+        if (q.date !== isoDay) return false;
+        if (!Money.of(q.amount).equals(rowMoney)) return false;
+        const qNum = normalizeDocNum(q.num);
+        const qEntryNum = q.entryNumber !== null ? String(q.entryNumber) : '';
+        return (qNum !== '' && qNum === normNum) || (qEntryNum !== '' && qEntryNum === normNum);
+      });
+
+      if (hits.length === 0) {
+        skipped.push({
+          rowNumber,
+          reason: `No open client question matched Num "${cellText(row, numCol)}", Date ${isoDay}, Amount ${amtStr}.`,
+        });
+        continue;
+      }
+      if (hits.length > 1) {
+        skipped.push({
+          rowNumber,
+          reason: 'Multiple open client questions match this Num, Date, and Amount; include Tickmark ID to disambiguate.',
+        });
+        continue;
+      }
+      matchedTm = tickmarkById.get(hits[0].id.toLowerCase()) ?? null;
+      if (!matchedTm) {
+        skipped.push({ rowNumber, reason: 'Matched tickmark could not be loaded.' });
+        continue;
+      }
+    }
+
+    if (seenTickmarkIds.has(matchedTm.id)) {
+      skipped.push({ rowNumber, reason: 'Duplicate row for the same tickmark in this CSV.' });
+      continue;
+    }
+    seenTickmarkIds.add(matchedTm.id);
+
+    const rawSuggested = cellText(row, suggestedAcctCol);
+    const suggested = rawSuggested ? matchSuggestedAccount(rawSuggested, accountCandidates) : null;
+    const lineId =
+      matchedTm.entityType === 'journal_line' && UUID_RE.test(matchedTm.entityKey)
+        ? matchedTm.entityKey
+        : null;
+
+    planned.push({
+      existing: matchedTm,
+      lineId,
+      clientAnswer,
+      suggestedAccountId: suggested?.id ?? null,
+      suggestedAccountLabel: suggested?.label ?? null,
+    });
+  }
+
+  let updated = 0;
+  if (planned.length > 0) {
+    await inTransaction(ctx, async (tx) => {
+      const now = new Date();
+      for (const p of planned) {
+        if ((p.existing.clientAnswer ?? '') === p.clientAnswer) continue;
+        await tx.db
+          .update(reviewTickmarks)
+          .set({
+            clientAnswer: p.clientAnswer,
+            updatedBy: actor,
+            updatedAt: now,
+          })
+          .where(and(eq(reviewTickmarks.id, p.existing.id), eq(reviewTickmarks.companyId, tx.companyId)));
+
+        await writeAudit(tx, {
+          action: 'update',
+          entityType: 'review_tickmark',
+          entityId: p.existing.id,
+          oldValues: {
+            status: p.existing.status,
+            clientAnswer: p.existing.clientAnswer,
+          },
+          newValues: {
+            status: p.existing.status,
+            clientAnswer: p.clientAnswer,
+            source: 'csv_import',
+          },
+        });
+        updated += 1;
+      }
+    });
+  }
+
+  return {
+    matched: planned.length,
+    updated,
+    skipped,
+    items: planned.map((p) => ({
+      tickmarkId: p.existing.id,
+      lineId: p.lineId,
+      clientAnswer: p.clientAnswer,
+      suggestedAccountId: p.suggestedAccountId,
+      suggestedAccountLabel: p.suggestedAccountLabel,
+    })),
   };
 }
 

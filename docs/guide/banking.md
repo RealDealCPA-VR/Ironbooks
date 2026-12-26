@@ -100,6 +100,8 @@ Reconciling checks your books against the statement, so you know every transacti
 3. When Difference is 0.00, click "Finish Reconciliation".
 4. Something missing? Add it, or import the statement, then come back: an unfinished reconciliation can be resumed. → **Banking › Bank Feeds** (`/bank-feeds`)
 
+> Good to know: Click "Statement PDF" during a reconciliation to view your bank statement PDF or image side-by-side with zoom and rotate controls while clearing transactions.
+>
 > Good to know: A small difference you cannot find can be closed with "Finish with Adjustment".
 >
 > Good to know: Past reconciliations and their reports are under Reconciliation History on the same screen.
@@ -175,6 +177,10 @@ A register shows every transaction in one account, like a checkbook, with a runn
 1. Open Registers and pick an account (Ctrl+R). → **Banking › Registers** (`/registers`)
 2. Type a row and press Enter. It saves as the right check, deposit, transfer, card charge or journal entry.
 3. A new payee asks whether it is a Customer, Vendor, Employee or Other, right there.
+
+> Good to know: Inside an account register, turn on Edit inline (or press E) to update numbers, payees, offset accounts, classes and memos across open rows at once.
+>
+> Good to know: Use Split Template for saved percentage or fixed splits, or drag a PDF or image onto any row to attach it directly.
 
 *In the app: Help & Glossary → "How do I see or type transactions in a register?", or ask Ask AI.*
 

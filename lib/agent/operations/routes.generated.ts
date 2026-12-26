@@ -156,6 +156,13 @@ export const GENERATED_ROUTES: Record<string, GeneratedRoute> = {
       POST: { bodySchema: '@/lib/validation/uxReview#exportClientQuestionsSchema', querySchema: null, body: 'json', output: 'file', serverContext: true, sessionGate: false },
     },
   },
+  '/api/accountant/client-questions/import': {
+    file: 'app/api/accountant/client-questions/import/route.ts',
+    params: [],
+    methods: {
+      POST: { bodySchema: '@/lib/validation/uxReview#importClientQuestionsCsvSchema', querySchema: null, body: 'json', output: 'json', serverContext: true, sessionGate: false },
+    },
+  },
   '/api/accountant/closing-date-exceptions': {
     file: 'app/api/accountant/closing-date-exceptions/route.ts',
     params: [],

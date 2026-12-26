@@ -24,6 +24,7 @@ GET /api/accountant/client-data-review -> accountant.client-data-review
 POST /api/accountant/client-data-review -> accountant.client-data-review.run
 POST /api/accountant/client-questions/apply -> accountant.client-questions.apply
 POST /api/accountant/client-questions/export -> accountant.client-questions.export
+POST /api/accountant/client-questions/import -> accountant.client-questions.import
 GET /api/accountant/closing-date-exceptions -> accountant.closing-date-exceptions
 GET /api/accountant/list-changes -> accountant.list-changes
 POST /api/accountant/list-changes -> accountant.list-changes.review

@@ -12,16 +12,29 @@ import { parseDateInput } from './helpers';
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^-?\d+(\.\d{1,2})?$/;
 
-export const ENTRY_GUARDRAIL_KINDS = ['expense', 'bill', 'deposit', 'journal'] as const;
+export const ENTRY_GUARDRAIL_KINDS = [
+  'expense',
+  'bill',
+  'deposit',
+  'journal',
+  'invoice',
+  'sales_receipt',
+  'credit_memo',
+] as const;
 export type EntryGuardrailKind = (typeof ENTRY_GUARDRAIL_KINDS)[number];
 
 /** POST /api/transactions/guardrails — real-time non-blocking pre-save guardrail checks. */
 export const entryGuardrailCheckSchema = z.object({
   kind: z
     .enum(ENTRY_GUARDRAIL_KINDS, {
-      errorMap: () => ({ message: "kind must be 'expense', 'bill', 'deposit', or 'journal'" }),
+      errorMap: () => ({
+        message:
+          "kind must be 'expense', 'bill', 'deposit', 'journal', 'invoice', 'sales_receipt', or 'credit_memo'",
+      }),
     })
-    .describe('Kind of transaction form being checked: expense, bill, deposit, or journal.'),
+    .describe(
+      'Kind of transaction form being checked: expense, bill, deposit, journal, invoice, sales_receipt, or credit_memo.',
+    ),
   date: z
     .string({
       required_error: 'date is required (YYYY-MM-DD)',
@@ -53,7 +66,7 @@ export const entryGuardrailCheckSchema = z.object({
     .string({ invalid_type_error: 'customerId must be a uuid' })
     .uuid('customerId must be a valid uuid')
     .nullish()
-    .describe('Id of the selected customer on a deposit or journal line; leave out when no customer is selected.'),
+    .describe('Id of the selected customer on an invoice, sales receipt, credit memo, deposit, or journal line; leave out when no customer is selected.'),
   accountIds: z
     .array(
       z
@@ -73,7 +86,7 @@ export const entryGuardrailCheckSchema = z.object({
     .string({ invalid_type_error: 'excludeDocId must be a uuid' })
     .uuid('excludeDocId must be a valid uuid')
     .nullish()
-    .describe('Source document id (expense, bill, or deposit) currently being edited so duplicate detection ignores itself; leave out on a new entry.'),
+    .describe('Source document id (expense, bill, deposit, invoice, sales receipt, or credit memo) currently being edited so duplicate detection ignores itself; leave out on a new entry.'),
   isRefund: z
     .boolean({ invalid_type_error: 'isRefund must be true or false' })
     .optional()

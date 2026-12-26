@@ -10,8 +10,9 @@
  *                         picks a different non-control account B).
  *  3. `year_boundary`   — classic Jan–Feb prior-year date typo, >90 days in the future,
  *                         or >2 years in the past.
- *  4. `unusual_sign`    — negative amount on expense/bill/deposit (unless refund), expense/bill
- *                         coded to an income account, or deposit coded to an expense account.
+ *  4. `unusual_sign`    — negative amount on expense/bill/deposit/invoice/sales_receipt/credit_memo
+ *                         (unless refund), expense/bill coded to an income account, deposit coded
+ *                         to an expense account, or A/R sales form coded to an expense account.
  *
  * Security & performance invariants:
  *  - Every query is company-scoped (`ctx.companyId`) and bounded by narrow date ranges / limits.
@@ -24,14 +25,17 @@ import {
   accounts,
   billLines,
   bills,
+  creditMemos,
   customers,
   depositLines,
   deposits,
   expenseLines,
   expenses,
+  invoices,
   journalEntries,
   journalEntryLines,
   otherNames,
+  salesReceipts,
   vendors,
 } from '@/lib/db/schema';
 import { Money, formatCurrency, toAmountString } from '@/lib/money';
@@ -136,7 +140,8 @@ async function checkDuplicates(
 
   interface DupHit {
     dateDiff: number;
-    entryId: string;
+    docId: string;
+    entryId: string | null;
     href: string;
     label: string;
     dateIso: string;
@@ -191,6 +196,7 @@ async function checkDuplicates(
         const dateIso = isoDayOf(r.date);
         hits.push({
           dateDiff: Math.abs(daysBetweenIso(input.date, dateIso)),
+          docId: r.id,
           entryId: r.postedEntryId,
           href: `/expenses?focus=${r.id}`,
           label: expenseDocLabel(r.method, r.reference),
@@ -238,6 +244,7 @@ async function checkDuplicates(
         const ref = r.billNumber?.trim();
         hits.push({
           dateDiff: Math.abs(daysBetweenIso(input.date, dateIso)),
+          docId: r.id,
           entryId: r.postedEntryId,
           href: `/bills?open=${r.id}`,
           label: ref ? `Bill #${ref}` : 'Bill',
@@ -306,6 +313,7 @@ async function checkDuplicates(
         if (!matchesParty) continue;
         hits.push({
           dateDiff,
+          docId: r.id,
           entryId: r.postedEntryId,
           href: `/deposits?open=${r.id}`,
           label: 'Deposit',
@@ -371,11 +379,160 @@ async function checkDuplicates(
         const dateIso = isoDayOf(r.date);
         hits.push({
           dateDiff: Math.abs(daysBetweenIso(input.date, dateIso)),
+          docId: r.id,
           entryId: r.id,
           href: `/journal?focus=${r.id}`,
           label: `Journal Entry #${r.entryNumber}`,
           dateIso,
           amountStr: toAmountString(Money.abs(r.totalDebit)),
+        });
+      }
+    }
+  } else if (input.kind === 'invoice') {
+    const hasIdentity = Boolean(input.customerId || targetPayee);
+    if (hasIdentity && canView(ctx, 'customers')) {
+      const invRows = await ctx.db
+        .select({
+          id: invoices.id,
+          customerId: invoices.customerId,
+          customerName: customers.displayName,
+          invoiceNumber: invoices.invoiceNumber,
+          refNumber: invoices.refNumber,
+          date: invoices.date,
+          total: invoices.total,
+          postedEntryId: invoices.postedEntryId,
+        })
+        .from(invoices)
+        .innerJoin(customers, eq(invoices.customerId, customers.id))
+        .where(
+          and(
+            eq(invoices.companyId, ctx.companyId),
+            ne(invoices.status, 'void'),
+            gte(invoices.date, winStart),
+            lte(invoices.date, winEnd),
+            sql`ABS(${invoices.total}) = ${absStr}::numeric`,
+          ),
+        )
+        .limit(50);
+
+      for (const r of invRows) {
+        if (input.excludeDocId && r.id === input.excludeDocId) continue;
+        if (input.excludeEntryId && r.postedEntryId && r.postedEntryId === input.excludeEntryId) continue;
+        const matchesParty = input.customerId
+          ? r.customerId === input.customerId
+          : namesMatch(targetPayee, r.customerName);
+        if (!matchesParty) continue;
+        const dateIso = isoDayOf(r.date);
+        const num = r.refNumber?.trim() || String(r.invoiceNumber);
+        hits.push({
+          dateDiff: Math.abs(daysBetweenIso(input.date, dateIso)),
+          docId: r.id,
+          entryId: r.postedEntryId ?? null,
+          href: `/invoices?open=${r.id}`,
+          label: `Invoice #${num}`,
+          dateIso,
+          amountStr: toAmountString(Money.abs(r.total)),
+        });
+      }
+    }
+  } else if (input.kind === 'sales_receipt') {
+    if (canView(ctx, 'customers')) {
+      const srRows = await ctx.db
+        .select({
+          id: salesReceipts.id,
+          customerId: salesReceipts.customerId,
+          customerName: customers.displayName,
+          receiptNumber: salesReceipts.receiptNumber,
+          refNumber: salesReceipts.refNumber,
+          date: salesReceipts.date,
+          total: salesReceipts.total,
+          memo: salesReceipts.memo,
+          postedEntryId: salesReceipts.postedEntryId,
+        })
+        .from(salesReceipts)
+        .leftJoin(customers, eq(salesReceipts.customerId, customers.id))
+        .where(
+          and(
+            eq(salesReceipts.companyId, ctx.companyId),
+            ne(salesReceipts.status, 'void'),
+            gte(salesReceipts.date, winStart),
+            lte(salesReceipts.date, winEnd),
+            sql`ABS(${salesReceipts.total}) = ${absStr}::numeric`,
+          ),
+        )
+        .limit(50);
+
+      for (const r of srRows) {
+        if (input.excludeDocId && r.id === input.excludeDocId) continue;
+        if (input.excludeEntryId && r.postedEntryId && r.postedEntryId === input.excludeEntryId) continue;
+        const dateIso = isoDayOf(r.date);
+        const dateDiff = Math.abs(daysBetweenIso(input.date, dateIso));
+        let matchesParty = false;
+        if (input.customerId) {
+          matchesParty = r.customerId === input.customerId;
+        } else if (targetPayee) {
+          matchesParty = namesMatch(targetPayee, r.customerName) || namesMatch(targetPayee, r.memo);
+        } else {
+          // Walk-in sales receipts without a customer: only flag exact-day walk-in duplicates.
+          matchesParty = dateDiff === 0 && r.customerId === null;
+        }
+        if (!matchesParty) continue;
+        const num = r.refNumber?.trim() || String(r.receiptNumber);
+        hits.push({
+          dateDiff,
+          docId: r.id,
+          entryId: r.postedEntryId ?? null,
+          href: `/sales-receipts?open=${r.id}`,
+          label: `Sales Receipt #${num}`,
+          dateIso,
+          amountStr: toAmountString(Money.abs(r.total)),
+        });
+      }
+    }
+  } else if (input.kind === 'credit_memo') {
+    const hasIdentity = Boolean(input.customerId || targetPayee);
+    if (hasIdentity && canView(ctx, 'customers')) {
+      const cmRows = await ctx.db
+        .select({
+          id: creditMemos.id,
+          customerId: creditMemos.customerId,
+          customerName: customers.displayName,
+          memoNumber: creditMemos.memoNumber,
+          refNumber: creditMemos.refNumber,
+          date: creditMemos.date,
+          total: creditMemos.total,
+          postedEntryId: creditMemos.postedEntryId,
+        })
+        .from(creditMemos)
+        .innerJoin(customers, eq(creditMemos.customerId, customers.id))
+        .where(
+          and(
+            eq(creditMemos.companyId, ctx.companyId),
+            ne(creditMemos.status, 'void'),
+            gte(creditMemos.date, winStart),
+            lte(creditMemos.date, winEnd),
+            sql`ABS(${creditMemos.total}) = ${absStr}::numeric`,
+          ),
+        )
+        .limit(50);
+
+      for (const r of cmRows) {
+        if (input.excludeDocId && r.id === input.excludeDocId) continue;
+        if (input.excludeEntryId && r.postedEntryId && r.postedEntryId === input.excludeEntryId) continue;
+        const matchesParty = input.customerId
+          ? r.customerId === input.customerId
+          : namesMatch(targetPayee, r.customerName);
+        if (!matchesParty) continue;
+        const dateIso = isoDayOf(r.date);
+        const num = r.refNumber?.trim() || String(r.memoNumber);
+        hits.push({
+          dateDiff: Math.abs(daysBetweenIso(input.date, dateIso)),
+          docId: r.id,
+          entryId: r.postedEntryId ?? null,
+          href: `/credit-memos?open=${r.id}`,
+          label: `Credit Memo #${num}`,
+          dateIso,
+          amountStr: toAmountString(Money.abs(r.total)),
         });
       }
     }
@@ -385,21 +542,22 @@ async function checkDuplicates(
   hits.sort((a, b) => a.dateDiff - b.dateDiff || b.dateIso.localeCompare(a.dateIso));
   const best = hits[0];
   const msg = `Looks identical to ${best.label} on ${formatShortMmDd(best.dateIso, inputYear)} for ${formatCurrency(best.amountStr, currency)}`;
+  const relatedKey = best.entryId ?? best.docId;
 
   return {
-    id: `duplicate:${best.entryId}`,
+    id: `duplicate:${relatedKey}`,
     code: 'duplicate',
     severity: 'warning',
     title: 'Possible duplicate transaction',
     message: msg,
     field: 'amount',
     href: best.href,
-    relatedId: best.entryId,
-    relatedEntryId: best.entryId,
+    ...(best.entryId ? { relatedId: best.entryId, relatedEntryId: best.entryId } : {}),
     relatedHref: best.href,
     canOverride: true,
     metadata: {
-      relatedEntryId: best.entryId,
+      relatedDocId: best.docId,
+      ...(best.entryId ? { relatedEntryId: best.entryId } : {}),
       relatedHref: best.href,
       date: best.dateIso,
       amount: best.amountStr,
@@ -646,7 +804,12 @@ function checkSignAndDirection(
   const out: GuardrailWarning[] = [];
 
   if (
-    (input.kind === 'expense' || input.kind === 'bill' || input.kind === 'deposit') &&
+    (input.kind === 'expense' ||
+      input.kind === 'bill' ||
+      input.kind === 'deposit' ||
+      input.kind === 'invoice' ||
+      input.kind === 'sales_receipt' ||
+      input.kind === 'credit_memo') &&
     !input.isRefund &&
     Money.isNegative(input.amount)
   ) {
@@ -656,7 +819,13 @@ function checkSignAndDirection(
         ? `Amount is negative (${formatted}). For a refund or card credit, switch to CC Credit or enter a Vendor Credit instead.`
         : input.kind === 'bill'
           ? `Bill amount is negative (${formatted}). Use a Vendor Credit instead of a negative bill.`
-          : `Net deposit is negative (${formatted}). Deposits are normally positive — check cash back or fee deductions.`;
+          : input.kind === 'deposit'
+            ? `Net deposit is negative (${formatted}). Deposits are normally positive — check cash back or fee deductions.`
+            : input.kind === 'invoice'
+              ? `Invoice total is negative (${formatted}). Use a Credit Memo instead of a negative invoice.`
+              : input.kind === 'sales_receipt'
+                ? `Sales receipt total is negative (${formatted}). Use a Credit Memo or customer refund instead of a negative sales receipt.`
+                : `Credit memo total is negative (${formatted}). Enter credit memo line amounts as positive numbers — the credit memo automatically reduces A/R.`;
     out.push({
       id: `unusual_sign:negative:${input.kind}`,
       code: 'unusual_sign',
@@ -697,6 +866,42 @@ function checkSignAndDirection(
         field: 'accountIds',
         canOverride: true,
         metadata: { reason: 'deposit_coded_to_expense', accountId: expenseAcct.id, accountLabel: label },
+      });
+    }
+  } else if (
+    input.kind === 'invoice' ||
+    input.kind === 'sales_receipt' ||
+    input.kind === 'credit_memo'
+  ) {
+    const expenseAcct = selectedAccounts.find((a) => a.type === 'expense');
+    if (expenseAcct) {
+      const label = formatAccountLabel(expenseAcct);
+      const kindNoun =
+        input.kind === 'invoice'
+          ? 'Invoices'
+          : input.kind === 'sales_receipt'
+            ? 'Sales receipts'
+            : 'Credit memos';
+      const kindSingular =
+        input.kind === 'invoice'
+          ? 'an invoice'
+          : input.kind === 'sales_receipt'
+            ? 'a sales receipt'
+            : 'a credit memo';
+      out.push({
+        id: `unusual_sign:account_direction:${expenseAcct.id}`,
+        code: 'unusual_sign',
+        severity: 'info',
+        title: `Expense account selected on ${kindSingular}`,
+        message: `${label} is an Expense account. ${kindNoun} are normally coded to an Income / Revenue account (unless offsetting a reimbursable cost).`,
+        field: 'accountIds',
+        canOverride: true,
+        metadata: {
+          reason: 'ar_coded_to_expense',
+          kind: input.kind,
+          accountId: expenseAcct.id,
+          accountLabel: label,
+        },
       });
     }
   }

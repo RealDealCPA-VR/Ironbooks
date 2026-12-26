@@ -71,7 +71,7 @@ import { canDoActivity, useMe } from '@/lib/usePermissions';
 import { usePreferences } from '@/lib/usePreferences';
 import { featureHiddenPaths } from '@/lib/preferences';
 import ReportToolbar, { type ExportTable, type ReportHeader } from './ReportToolbar';
-import StdReportTable, { matchesReportRowFilter, useCollapse } from './StdReportTable';
+import StdReportTable, { collectVisibleReportEntryIds, matchesReportRowFilter, useCollapse } from './StdReportTable';
 import ReportFilters, {
   DATE_CHOICES,
   countActiveAdvancedFilters,
@@ -249,7 +249,7 @@ export default function StdReportView({
   const [reclassClasses, setReclassClasses] = useState<ReclassifyBarClass[]>([]);
   const [reclassMetaLoaded, setReclassMetaLoaded] = useState(false);
   const [quickRow, setQuickRow] = useState<StdRow | null>(null);
-  const [reclassPeekEntryId, setReclassPeekEntryId] = useState<string | null>(null);
+  const [peekEntryId, setPeekEntryId] = useState<string | null>(null);
 
   // Accountant Review Tickmarks (Pillar 2A)
   const [tickmarksByKey, setTickmarksByKey] = useState<Map<string, ReviewTickmarkDTO>>(new Map());
@@ -445,6 +445,19 @@ export default function StdReportView({
   const reclassSelection = useRangeSelection(reclassIndex.orderedVisibleLineIds, {
     disabledIds: reclassIndex.disabledVisibleLineIds,
   });
+
+  // Ordered unique journal entry IDs currently visible in the report (for TransactionDrawer Prev/Next stepping).
+  const visibleEntryIds = useMemo(
+    () =>
+      report
+        ? collectVisibleReportEntryIds(report.rows, {
+            filterQuery: rowFilter,
+            rowPredicate: tickmarkRowPredicate,
+            collapsed,
+          })
+        : [],
+    [report, rowFilter, tickmarkRowPredicate, collapsed],
+  );
 
   const selectedReclassLines = useMemo<ReclassifyBarLine[]>(() => {
     const out: ReclassifyBarLine[] = [];
@@ -1498,7 +1511,7 @@ export default function StdReportView({
               await refreshInPlace();
             }}
             onClearSelection={reclassSelection.clear}
-            onInspectEntry={setReclassPeekEntryId}
+            onInspectEntry={setPeekEntryId}
           />
         </div>
       )}
@@ -1636,10 +1649,12 @@ export default function StdReportView({
       />
 
       <TransactionDrawer
-        entryId={reclassPeekEntryId}
+        entryId={peekEntryId}
+        entryIds={visibleEntryIds}
+        onSelectEntry={(id) => setPeekEntryId(id)}
         back={backHref}
         onMutated={() => void refreshInPlace()}
-        onClose={() => setReclassPeekEntryId(null)}
+        onClose={() => setPeekEntryId(null)}
       />
     </main>
   );

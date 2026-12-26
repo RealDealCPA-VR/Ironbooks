@@ -154,7 +154,7 @@ export function CompanySwitcherModal({
       aria-modal="true"
       aria-label="Switch company"
       data-company-switcher-modal=""
-      className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-[70] flex items-start justify-center bg-navy/40 px-4 pt-[12vh] backdrop-blur-[2px]"
+      className="print-hidden fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-[70] flex items-start justify-center bg-black/40 px-4 pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -220,8 +220,8 @@ export function CompanySwitcherModal({
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <span
-                          className="h-3 w-3 rounded-full shrink-0 border border-black/10"
-                          style={{ backgroundColor: c.accentColor || '#cbd5e1' }}
+                          className="h-3 w-3 rounded-full shrink-0 border border-navy/15"
+                          style={{ backgroundColor: c.accentColor || 'rgb(var(--slate-300))' }}
                           aria-hidden="true"
                         />
                         <div className="min-w-0">
@@ -268,7 +268,7 @@ export function CompanySwitcherModal({
                         {(c.openAttentionCount ?? 0) > 0 && (
                           <span
                             title={`${c.openAttentionCount} open attention items`}
-                            className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700 tabular-nums"
+                            className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700 tabular-nums"
                           >
                             <AlertCircle className="h-3 w-3" aria-hidden="true" />
                             {c.openAttentionCount}

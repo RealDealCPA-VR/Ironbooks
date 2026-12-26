@@ -9,6 +9,7 @@ Paths such as `/invoices` are in-app addresses: press **Ctrl+K** in Ironbooks an
 - [How do I add or change an account (category)?](#chart-of-accounts)
 - [How do I make a journal entry?](#journal-entry)
 - [How do I move many transactions to the right account or class?](#reclassify-transactions)
+- [How do I flag transactions for my client and apply their answers?](#client-questions)
 - [How do I close the month?](#close-month)
 - [How do I close the year?](#close-year)
 - [How do I send my books to my accountant?](#accountants-copy)
@@ -69,11 +70,31 @@ Reclassify Transactions moves lines that were posted to the wrong account or cla
 2. Tick the lines that belong elsewhere. Choose "Change account to", and "Change class to" if you use classes, then click "Reclassify".
 3. The original invoice, bill, check or deposit is updated too, and each change is recorded in the Audit Trail. → **Admin › Audit Trail** (`/audit-trail`)
 
+> Good to know: Use "Bulk Memo & Payee Cleanup" to standardize payees and memos across selected lines, and undo any reclassification batch in one click from "Recent batches" or Ctrl+Z.
+>
+> Good to know: You can also turn on Reclassify mode directly inside the General Ledger or Transaction Detail by Account report to recode lines without leaving the report.
+>
 > Good to know: Lines that come from an item keep the item’s account (you can still change their class): change the item’s account instead.
 >
 > Good to know: Accounts linked to bank, customer, vendor, inventory, sales tax or payroll records cannot be reclassified here. Edit the original transaction instead.
 
 *In the app: Help & Glossary → "How do I move many transactions to the right account or class?", or ask Ask AI.*
+
+## How do I flag transactions for my client and apply their answers?
+
+<a id="client-questions"></a>
+
+Stamp unclear transactions with "Needs Client ?" on detail reports, export a question packet from Ask the Client, and bulk-reclassify once your client replies.
+
+**Where:** **Admin › Client Questions** (`/accountant/client-questions`)
+
+1. Open General Ledger (or Transaction Detail or P&L Detail) and click the review tickmark on any line to stamp "Reviewed ✓", "Needs Client ?", or "Adjusted" with a question or workpaper note. → **Reports › Report Center › General Ledger** (`/reports/general-ledger`)
+2. Open Ask the Client to review every flagged charge, refine your questions, and click "Download CSV", "Download PDF", or "Copy Email Table" to send the packet. → **Admin › Client Questions** (`/accountant/client-questions`)
+3. When answers come back, type each reply, pick the destination Target Account, tick the rows, and click "Apply & Reclassify Selected" to recode lines and mark them resolved.
+
+> Good to know: Tickmarks are hidden automatically when you print or export a report.
+
+*In the app: Help & Glossary → "How do I flag transactions for my client and apply their answers?", or ask Ask AI.*
 
 ## How do I close the month?
 
@@ -86,9 +107,11 @@ Close the month is a guided checklist: reconcile, tidy up, review balances, then
 1. Open Close the month and pick the "Month to close". → **Admin › Close the month** (`/month-end`)
 2. Work through each step. Use "Mark as reviewed", or "Skip this step…" with a reason.
 3. Click "Close the books" and set the closing date password. Transactions dated on or before the closing date can then be changed only with that password.
-4. Click "Download report pack (PDF)".
+4. Click "Download Executive PDF Pack" for a branded cover page, executive summary and financial statements (or "Email Pack…" to send it), or click "Download report pack (PDF)".
 
 > Good to know: The closing date can also be set on its own in Preferences ("Set Closing Date").
+>
+> Good to know: Open items also highlight regular monthly vendors that appear missing for the period.
 
 *In the app: Help & Glossary → "How do I close the month?", or ask Ask AI.*
 

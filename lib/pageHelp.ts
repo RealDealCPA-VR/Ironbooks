@@ -334,6 +334,10 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
     what: 'Every transaction in one account, like a checkbook, with a running balance.',
     first: 'Pick an account to open its register.',
     qb: 'Use Register',
+    more: [
+      'Inside a register, turn on Edit inline (or press E) to batch-edit numbers, payees, offset accounts, classes and memos across open rows.',
+      'Use Split Template to apply saved percentage or fixed-amount splits with penny-exact rounding, or drag a PDF or image onto any row to attach it directly.',
+    ],
   },
   '/bank-feeds': {
     title: 'Bank Feeds / Import',
@@ -364,12 +368,19 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
     what: 'A guided checklist for the end of each month: reconcile, tidy up, review balances, then lock the books.',
     first: 'Pick the month, work through each step, then close the books and download the report pack.',
     qb: 'Month-End Close / Set Closing Date',
+    more: [
+      'Click "Download Executive PDF Pack" for a branded cover page, executive KPI summary, P&L, Balance Sheet, Cash Flows, A/R & A/P Aging, and Reconciliation Summary in one file, or "Email Pack…" to send it.',
+      'The checklist also flags regular monthly vendors that appear missing for the period so nothing is left unaccrued before you close.',
+    ],
   },
   '/reconcile': {
     title: 'Reconcile',
     what: 'Check your books against your bank statement so you know every transaction is right.',
     first: 'Pick the account, enter the statement date and ending balance, then tick what cleared.',
     qb: 'Reconcile',
+    more: [
+      'Click "Statement PDF" while reconciling to view your bank statement PDF or image side-by-side with zoom and rotate controls as you clear transactions.',
+    ],
   },
   '/transfers': {
     title: 'Transfer Funds',
@@ -420,6 +431,11 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
     what: 'Every report in one place: profit, what you own and owe, sales, spending, taxes and more.',
     first: 'Start with Profit & Loss and Balance Sheet; click any report to open it. In a report, drag a column heading’s edge to resize it.',
     qb: 'Report Center',
+    more: [
+      'On General Ledger and Transaction Detail reports, turn on Reclassify mode to select and recode lines inline with 1-click Undo, or stamp rows with review tickmarks (Reviewed, Needs Client, Adjusted).',
+      'Click any $ Change or % Change cell on a comparative Profit & Loss to open Variance Diff and see new vendors, missing recurring vendors, and top vendor deltas.',
+      'Pin up to 4 report totals to the Pinned Watch Strip so live KPIs stay visible and update automatically as you post or reclassify entries.',
+    ],
   },
   '/reports/profit-loss': {
     title: 'Profit & Loss',
@@ -608,11 +624,20 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
     title: 'Reclassify Transactions',
     what: 'Move lines posted to the wrong account or class to the right one, many at once. Amounts never change, so the books stay balanced.',
     first: 'Choose the account and dates, click "Show transactions", tick the lines, pick where they belong, then click Reclassify.',
+    more: [
+      'Pick an account from the left sidebar or search across all non-control accounts, then use "Bulk Memo & Payee Cleanup" to standardize payees and memos in bulk.',
+      'Reconciled, item-based and closed-period lines are cleanly skipped with reasons, and every batch can be reversed from "Recent batches" or with Ctrl+Z.',
+    ],
   },
   '/accountant/client-questions': {
     title: 'Ask the Client',
-    what: 'Transactions flagged as Needs Client during your review, ready to export for answers and reclassify in bulk.',
+    what: 'Transactions flagged "Needs Client ?" during your review, ready to export for client answers and bulk-reclassify.',
     first: 'Click "Download CSV", "Download PDF", or "Copy Email Table", then record answers and apply changes.',
+    more: [
+      'Stamp transactions with "Needs Client ?" on General Ledger, Transaction Detail, or P&L Detail reports to queue them here.',
+      'Enter client replies, pick a Target Account for each line, tick the rows, and click "Apply & Reclassify Selected" to recode lines and mark them "Adjusted" or "Reviewed ✓".',
+      'Tick specific rows and click "Export Selected PDF" to send a focused packet for just those items.',
+    ],
   },
   '/accountant/working-trial-balance': {
     title: 'Working Trial Balance',
@@ -662,6 +687,20 @@ export const PAGE_HELP: Record<string, PageHelpEntry> = {
     what: 'The companies you keep books for here. Open one to switch to it, rename it with the pencil, or archive one you no longer use: its books are kept and it can be restored.',
     first: 'Click Open on a company to switch to it, or "New Company" to start another. "Show archived" lists archived ones to restore.',
     qb: 'Open or Restore Company',
+    more: [
+      'Press Ctrl+Shift+C from anywhere in Ironbooks to open the quick company switcher with live unreviewed bank and attention counts.',
+      'Set a per-company accent color strip to tell open clients apart at a glance, or click "Copy Setup from Template…" to copy Chart of Accounts, bank rules and memorized reports into another company.',
+    ],
+  },
+  '/merge': {
+    title: 'Merge Records',
+    what: 'Combine duplicate customers, vendors, accounts, items, classes, employees or other names so all history moves to one record.',
+    first: 'Review clusters in "Smart Duplicate Finder", or switch to "Manual Merge" to pick two records and click "Yes, Merge".',
+    qb: 'Merge',
+    more: [
+      '"Smart Duplicate Finder" groups near-duplicate vendors, customers and accounts by normalized name and suggests the master record with the most activity.',
+      'A merge cannot be undone; back up your company file first.',
+    ],
   },
   // One rate per currency, no dated history: a transaction saved without a rate takes the list's
   // current rate (lib/services/exchangeRates.ts currencyRate, currencies.ts resolveDocumentCurrency).

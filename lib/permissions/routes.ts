@@ -610,6 +610,7 @@ export const API_ROUTE_PERMISSIONS: Record<string, MethodRules> = {
   '/api/accountant/tickmarks': r('accounting', 'GET POST:modify DELETE:modify'),
   '/api/accountant/tickmarks/bulk': r('accounting', 'POST:modify'),
   '/api/accountant/client-questions/export': r('accounting', 'POST:view'),
+  '/api/accountant/client-questions/import': r('accounting', 'POST:modify'),
   '/api/accountant/client-questions/apply': r('accounting', 'POST:modify'),
   '/api/accountant/write-off': r('customers', 'GET POST'),
   '/api/accountant/batch-enter': r('accounting', 'POST'),

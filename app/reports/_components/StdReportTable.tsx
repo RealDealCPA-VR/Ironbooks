@@ -86,6 +86,56 @@ export function matchesReportRowFilter(r: StdRow, filterQuery?: string): boolean
   return rowMatchesQuery(r, tokens);
 }
 
+/**
+ * Ordered unique journal entry IDs for rows currently visible in a report
+ * (respecting client-side quick filter, optional rowPredicate, and collapsed groups).
+ */
+export function collectVisibleReportEntryIds(
+  rows: readonly StdRow[],
+  opts?: {
+    filterQuery?: string;
+    rowPredicate?: (row: StdRow) => boolean;
+    collapsed?: ReadonlySet<string>;
+  },
+): string[] {
+  const tokens = (opts?.filterQuery ?? '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const pred = opts?.rowPredicate;
+  const collapsed = opts?.collapsed;
+  const bypassCollapse = tokens.length > 0 || Boolean(pred);
+  const byId = collapsed && collapsed.size > 0 && !bypassCollapse ? new Map(rows.map((r) => [r.id, r])) : null;
+
+  const isCollapsedHidden = (r: StdRow): boolean => {
+    if (!byId || !collapsed || collapsed.size === 0) return false;
+    if (r.totalOf && collapsed.has(r.totalOf)) return true;
+    let p = r.parentId;
+    const seenParents = new Set<string>();
+    while (p && !seenParents.has(p)) {
+      seenParents.add(p);
+      if (collapsed.has(p)) return true;
+      p = byId.get(p)?.parentId ?? null;
+    }
+    return false;
+  };
+
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const r of rows) {
+    if (r.kind === 'spacer' || !r.entryId) continue;
+    if (tokens.length > 0 && !rowMatchesQuery(r, tokens)) continue;
+    if (pred && (r.kind !== 'data' || !pred(r))) continue;
+    if (isCollapsedHidden(r)) continue;
+    if (!seen.has(r.entryId)) {
+      seen.add(r.entryId);
+      ids.push(r.entryId);
+    }
+  }
+  return ids;
+}
+
 export function useCollapse(report: StdReport | null) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggle = (id: string) =>
@@ -215,6 +265,11 @@ export default function StdReportTable({
     };
   }, [report.rows, filterTokens, rowPredicate, byId]);
 
+  const visibleEntryIds = useMemo(
+    () => collectVisibleReportEntryIds(report.rows, { filterQuery, rowPredicate, collapsed }),
+    [report.rows, filterQuery, rowPredicate, collapsed],
+  );
+
   const isHidden = (r: StdRow): boolean => {
     // While filtering rows, temporarily reveal matching rows even inside collapsed groups.
     if (filterTokens.length > 0 || rowPredicate) return false;
@@ -262,7 +317,7 @@ export default function StdReportTable({
       case 'grand':
         return 'bg-slate-100';
       default:
-        return 'bg-white group-hover:bg-blue-50/60';
+        return 'bg-white group-hover:bg-slate-50';
     }
   };
 
@@ -584,6 +639,8 @@ export default function StdReportTable({
       </div>
       <TransactionDrawer
         entryId={peekEntryId}
+        entryIds={visibleEntryIds}
+        onSelectEntry={(id) => setPeekEntryId(id)}
         back={effectiveBackHref}
         onMutated={onRefresh}
         onClose={() => setPeekEntryId(null)}

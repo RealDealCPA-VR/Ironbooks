@@ -23,6 +23,7 @@ export const ROUTE_LOADERS: Record<string, () => Promise<object>> = {
   '/api/accountant/client-data-review': () => import('@/app/api/accountant/client-data-review/route'),
   '/api/accountant/client-questions/apply': () => import('@/app/api/accountant/client-questions/apply/route'),
   '/api/accountant/client-questions/export': () => import('@/app/api/accountant/client-questions/export/route'),
+  '/api/accountant/client-questions/import': () => import('@/app/api/accountant/client-questions/import/route'),
   '/api/accountant/closing-date-exceptions': () => import('@/app/api/accountant/closing-date-exceptions/route'),
   '/api/accountant/list-changes': () => import('@/app/api/accountant/list-changes/route'),
   '/api/accountant/mass-cleanup': () => import('@/app/api/accountant/mass-cleanup/route'),

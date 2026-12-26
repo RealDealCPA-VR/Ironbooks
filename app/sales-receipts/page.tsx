@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, Suspense, useEffect, useRef, useState, useCallback } from 'react';
+import { Fragment, Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Receipt, Plus, Trash2, PlusCircle, MinusCircle, Pencil } from 'lucide-react';
 import { ItemQuickAddModal, NEW_ITEM_OPTION, NewItemLink, NoItemsPrompt, type QuickAddedItem } from '@/components/ItemQuickAddModal';
@@ -109,6 +109,9 @@ import {
   ReconciledLockBanner,
   reconciledAllocationDelta,
 } from '@/components/ReconciledLockBanner';
+import EntryDetailModal from '@/components/EntryDetailModal';
+import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -131,6 +134,7 @@ interface Item {
   name: string;
   type: string;
   salesPrice: string | null;
+  incomeAccountId?: string | null;
   taxable?: boolean;
   /** salesar (B9): the item's Sales Tax Code (a picked item defaults the line to it). */
   salesTaxCodeId?: string | null;
@@ -726,6 +730,37 @@ function NewReceiptModal({
     : null;
   const reconciledMismatch = Boolean(reconciledDelta?.mismatch);
 
+  // Real-time non-blocking pre-save guardrails (duplicate sales receipt, date typos, negative total, expense account).
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
+  const guardrailAccountIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const l of lines) {
+      const item = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
+      if (item && (item.type === 'subtotal' || item.type === 'payment' || item.type === 'sales_tax')) continue;
+      const acctId = l.accountId || item?.incomeAccountId || null;
+      if (acctId) ids.push(acctId);
+    }
+    return ids;
+  }, [lines, items]);
+  const guardrailPayeeName = useMemo(
+    () => customers.find((c) => c.id === customerId)?.displayName ?? (memo.trim() || null),
+    [customers, customerId, memo],
+  );
+  const guardrails = useEntryGuardrails({
+    kind: 'sales_receipt',
+    date,
+    amount: total.toFixed(2),
+    customerId: customerId || null,
+    payeeName: guardrailPayeeName,
+    accountIds: guardrailAccountIds,
+    excludeDocId: editing?.id ?? null,
+    enabled: open && !isReconciled,
+  });
+  useEffect(() => {
+    if (open) guardrails.resetDismissed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing?.id]);
+
   return (
     <Modal
       size="lg"
@@ -1069,6 +1104,14 @@ function NewReceiptModal({
         <ShippingSection value={ship} onChange={setShip} shipTos={custDefaults?.shipTos} idPrefix="sr-ship" />
         {dupConfirm.dialog}
 
+        {!isReconciled && (
+          <EntryGuardrailsBanner
+            warnings={guardrails.warnings}
+            onDismiss={guardrails.dismiss}
+            onInspectEntry={(id) => setInspectEntryId(id)}
+          />
+        )}
+
         {/* Live totals */}
         <div className="rounded-lg bg-navy/5 px-4 py-3 space-y-1">
           <div className="flex items-center justify-between text-sm text-navy/70">
@@ -1096,6 +1139,7 @@ function NewReceiptModal({
         </div>
       </div>
       <AttachmentPanel className="mt-4" entityType="sales_receipt" entityId={editing?.id} />
+      <EntryDetailModal entryId={inspectEntryId} back="/sales-receipts" onClose={() => setInspectEntryId(null)} />
     </Modal>
   );
 }

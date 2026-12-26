@@ -68,6 +68,7 @@ export const HUB_SCREENS: readonly { path: string; label: string; what: string; 
   // app/accountant/page.tsx TOOLS
   { via: '/accountant', path: '/accountant/client-data-review', label: 'Client Data Review', what: 'Step through clean-up tasks: unapplied payments, undeposited funds, item setup, changed balances.' },
   { via: '/accountant', path: '/accountant/reclassify', label: 'Reclassify Transactions', what: 'Move lines to the right account or class in bulk. Totals never change.' },
+  { via: '/accountant', path: '/accountant/client-questions', label: 'Ask the Client', what: 'Review flagged charges, export a CSV/PDF question packet, capture answers, and bulk-reclassify responses.' },
   { via: '/accountant', path: '/accountant/working-trial-balance', label: 'Working Trial Balance', what: 'Beginning, activity, adjustments and ending balances with your workpaper notes.' },
   { via: '/accountant', path: '/accountant/batch-enter', label: 'Batch Enter Transactions', what: 'Type or paste many checks, deposits, bills, invoices or journal entries at once.' },
   { via: '/accountant', path: '/accountant/batch-void', label: 'Batch Delete/Void', what: 'Void many transactions in one go; linked transactions are protected.' },

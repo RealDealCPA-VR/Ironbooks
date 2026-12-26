@@ -8,11 +8,12 @@
  * destination account with searchable <AccountSelect>, and bulk-reclassify & mark resolved in
  * one click via POST /api/accountant/client-questions/apply.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ClipboardCopy,
+  ClipboardPaste,
   Download,
   Eye,
   FileSpreadsheet,
@@ -23,6 +24,8 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   Badge,
@@ -30,6 +33,7 @@ import {
   Card,
   EmptyState,
   Input,
+  Modal,
   PageHeader,
   Spinner,
   Table,
@@ -46,7 +50,11 @@ import { formatCurrency } from '@/lib/money';
 import { broadcastDataChanged } from '@/lib/pinnedWatch';
 import { useRangeSelection } from '@/lib/useRangeSelection';
 import type { TickmarkStatus, TickmarkSummaryCounts } from '@/lib/types/uxSuite';
-import type { ClientQuestionItem } from '@/lib/services/accountant/tickmarks';
+import type {
+  ClientQuestionItem,
+  ImportClientQuestionsCsvResult,
+  ImportClientQuestionsMatchedItem,
+} from '@/lib/services/accountant/tickmarks';
 import { BackToCenter, type AccountOpt } from '../_shared';
 
 interface ClientQuestionsPayload {
@@ -96,46 +104,75 @@ export default function ClientQuestionsPage() {
   const [accounts, setAccounts] = useState<AccountOpt[]>([]);
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
   const [exporting, setExporting] = useState<'csv' | 'pdf' | null>(null);
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
+  const [pasteCsvText, setPasteCsvText] = useState('');
+  const [lastImportResult, setLastImportResult] = useState<ImportClientQuestionsCsvResult | null>(null);
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [lastSkipped, setLastSkipped] = useState<ApplyResponse['skipped']>([]);
   const [peekEntryId, setPeekEntryId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const qs = new URLSearchParams({ view: 'client-questions', status: statusTab });
-    if (search.trim()) qs.set('search', search.trim());
-    const res = await api
-      .get<ClientQuestionsPayload>(`/api/accountant/tickmarks?${qs.toString()}`)
-      .catch((err) => {
-        toastError(err, 'Could not load client questions.');
-        return null;
-      });
-    if (res) {
-      setItems(res.items ?? []);
-      setCounts(res.counts ?? { reviewed: 0, needsClient: 0, adjusted: 0, total: 0 });
-      setControlIds(res.controlAccountIds ?? []);
-      setTotalAmount(res.totalAmount ?? '0.00');
-      setDrafts((prev) => {
-        const next: Record<string, RowDraft> = {};
-        for (const it of res.items ?? []) {
-          const existing = prev[it.id];
-          next[it.id] = existing?.dirty
-            ? existing
-            : {
-                clientQuestion: it.clientQuestion ?? '',
-                clientAnswer: it.clientAnswer ?? '',
-                targetAccountId: existing?.targetAccountId ?? '',
-                dirty: false,
+  const load = useCallback(
+    async (
+      importedPrefills?: Map<string, ImportClientQuestionsMatchedItem>,
+    ): Promise<ClientQuestionItem[]> => {
+      setLoading(true);
+      const qs = new URLSearchParams({ view: 'client-questions', status: statusTab });
+      if (search.trim()) qs.set('search', search.trim());
+      const res = await api
+        .get<ClientQuestionsPayload>(`/api/accountant/tickmarks?${qs.toString()}`)
+        .catch((err) => {
+          toastError(err, 'Could not load client questions.');
+          return null;
+        });
+      const loadedItems = res?.items ?? [];
+      if (res) {
+        setItems(loadedItems);
+        setCounts(res.counts ?? { reviewed: 0, needsClient: 0, adjusted: 0, total: 0 });
+        setControlIds(res.controlAccountIds ?? []);
+        setTotalAmount(res.totalAmount ?? '0.00');
+        setDrafts((prev) => {
+          const next: Record<string, RowDraft> = {};
+          for (const it of loadedItems) {
+            const existing = prev[it.id];
+            const imported = importedPrefills?.get(it.id);
+            if (imported) {
+              const canUseSuggested =
+                Boolean(imported.suggestedAccountId) &&
+                it.canReclassifyAccount &&
+                imported.suggestedAccountId !== it.accountId;
+              const nextQuestion = existing?.dirty ? existing.clientQuestion : (it.clientQuestion ?? '');
+              next[it.id] = {
+                clientQuestion: nextQuestion,
+                clientAnswer: imported.clientAnswer,
+                targetAccountId: canUseSuggested
+                  ? imported.suggestedAccountId!
+                  : (existing?.targetAccountId ?? ''),
+                dirty: Boolean(existing?.dirty && existing.clientQuestion !== (it.clientQuestion ?? '')),
               };
-        }
-        return next;
-      });
-    } else {
-      setItems([]);
-    }
-    setLoading(false);
-  }, [statusTab, search]);
+            } else {
+              next[it.id] = existing?.dirty
+                ? existing
+                : {
+                    clientQuestion: it.clientQuestion ?? '',
+                    clientAnswer: it.clientAnswer ?? '',
+                    targetAccountId: existing?.targetAccountId ?? '',
+                    dirty: false,
+                  };
+            }
+          }
+          return next;
+        });
+      } else {
+        setItems([]);
+      }
+      setLoading(false);
+      return loadedItems;
+    },
+    [statusTab, search],
+  );
 
   useEffect(() => {
     void load();
@@ -229,6 +266,65 @@ export default function ClientQuestionsPage() {
       toastError(err, 'Could not remove tickmark.');
     } finally {
       setSavingId(null);
+    }
+  }
+
+  async function importCsvText(csvText: string) {
+    if (!csvText.trim()) {
+      toast('Choose a CSV file or paste CSV text first.', 'info');
+      return;
+    }
+    setImportingCsv(true);
+    try {
+      const res = await api.post<ImportClientQuestionsCsvResult>(
+        '/api/accountant/client-questions/import',
+        { csvText },
+      );
+      setLastImportResult(res);
+      const importedById = new Map(res.items.map((x) => [x.tickmarkId, x]));
+      const freshItems = await load(importedById);
+      const matchedVisibleIds = freshItems
+        .filter((it) => importedById.has(it.id))
+        .map((it) => it.id);
+      if (matchedVisibleIds.length > 0) {
+        selection.selectOnly(matchedVisibleIds);
+      }
+      broadcastDataChanged();
+
+      const suggestedCount = res.items.filter((x) => Boolean(x.suggestedAccountId)).length;
+      if (res.matched === 0) {
+        toast(
+          res.skipped.length > 0
+            ? `No rows matched (${res.skipped.length} skipped — see details below).`
+            : 'No client answers found in this CSV.',
+          'info',
+        );
+      } else {
+        const parts = [`matched ${res.matched} row(s)`];
+        if (res.updated > 0) parts.push(`saved ${res.updated} answer(s)`);
+        if (suggestedCount > 0) parts.push(`pre-filled ${suggestedCount} target account(s)`);
+        if (res.skipped.length > 0) parts.push(`${res.skipped.length} skipped`);
+        toast(
+          `CSV imported: ${parts.join(', ')}. Review and click Apply & Reclassify Selected.`,
+          res.skipped.length > 0 ? 'info' : 'success',
+        );
+      }
+      setPasteModalOpen(false);
+      setPasteCsvText('');
+    } catch (err) {
+      toastError(err, 'Could not import client CSV.');
+    } finally {
+      setImportingCsv(false);
+    }
+  }
+
+  async function handleCsvFileSelected(file: File | undefined) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await importCsvText(text);
+    } catch (err) {
+      toastError(err, 'Could not read the selected CSV file.');
     }
   }
 
@@ -371,6 +467,37 @@ export default function ClientQuestionsPage() {
         iconNode={<HelpCircle className="h-8 w-8 text-electric" />}
         action={
           <div className="flex flex-wrap items-center gap-2 print-hidden">
+            <input
+              ref={csvFileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              aria-label="Upload completed client questions CSV"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void handleCsvFileSelected(file);
+              }}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={importingCsv}
+              onClick={() => csvFileInputRef.current?.click()}
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Import Client CSV…
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={importingCsv}
+              onClick={() => setPasteModalOpen(true)}
+              title="Paste client-completed CSV text directly"
+            >
+              <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
+              Paste CSV
+            </Button>
             <Button
               variant="secondary"
               size="sm"
@@ -470,6 +597,55 @@ export default function ClientQuestionsPage() {
           </div>
         </div>
       </Card>
+
+      {/* CSV import summary & skipped rows notice */}
+      {lastImportResult && (
+        <div
+          role="status"
+          className={`mb-4 rounded-xl border p-4 text-xs ${
+            lastImportResult.skipped.length > 0
+              ? 'border-amber-200 bg-amber-50 text-amber-950'
+              : 'border-emerald/30 bg-emerald/10 text-navy'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold">
+              {lastImportResult.skipped.length > 0 ? (
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 text-emerald shrink-0" />
+              )}
+              <span>
+                CSV Import: matched {lastImportResult.matched} row(s), saved {lastImportResult.updated} answer(s)
+                {lastImportResult.items.some((i) => i.suggestedAccountId)
+                  ? `, pre-filled ${lastImportResult.items.filter((i) => i.suggestedAccountId).length} suggested account(s)`
+                  : ''}
+                {lastImportResult.skipped.length > 0 ? `, ${lastImportResult.skipped.length} skipped` : ''}.
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss CSV import summary"
+              onClick={() => setLastImportResult(null)}
+              className="rounded p-0.5 opacity-60 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+          {lastImportResult.skipped.length > 0 && (
+            <ul className="mt-2 list-disc pl-6 space-y-0.5 max-h-36 overflow-y-auto">
+              {lastImportResult.skipped.slice(0, 25).map((s) => (
+                <li key={`${s.rowNumber}-${s.reason}`}>
+                  <strong>Row {s.rowNumber}:</strong> {s.reason}
+                </li>
+              ))}
+              {lastImportResult.skipped.length > 25 && (
+                <li>…and {lastImportResult.skipped.length - 25} more skipped row(s).</li>
+              )}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Skipped notice if any lines were ineligible during Apply */}
       {lastSkipped.length > 0 && (
@@ -719,6 +895,56 @@ export default function ClientQuestionsPage() {
           </div>
         </div>
       )}
+
+      <Modal
+        open={pasteModalOpen}
+        onClose={() => !importingCsv && setPasteModalOpen(false)}
+        title="Import Client Answers from CSV"
+        size="lg"
+        confirmChanges={false}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => csvFileInputRef.current?.click()}
+              disabled={importingCsv}
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Choose .csv File…
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setPasteModalOpen(false)}
+              disabled={importingCsv}
+            >
+              Cancel
+            </Button>
+            <Button
+              loading={importingCsv}
+              disabled={!pasteCsvText.trim()}
+              onClick={() => void importCsvText(pasteCsvText)}
+            >
+              Import Answers
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-navy/70">
+            Paste the CSV returned by your client (with <strong>Client Answer</strong> and optional{' '}
+            <strong>Suggested Account</strong> filled in) or pick the <code>.csv</code> file. Matched
+            questions stay open for your review and auto-select so you can apply &amp; reclassify in one click.
+          </p>
+          <textarea
+            rows={10}
+            value={pasteCsvText}
+            onChange={(e) => setPasteCsvText(e.target.value)}
+            placeholder="Date,Type,Num,Payee,Memo,Current Account,Amount,Status,Question,Client Answer,Suggested Account,Tickmark ID"
+            aria-label="Paste client questions CSV text"
+            className="w-full rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-navy placeholder:text-navy/40 outline-none focus:border-electric focus:ring-2 focus:ring-electric/20"
+          />
+        </div>
+      </Modal>
 
       <EntryDetailModal
         entryId={peekEntryId}

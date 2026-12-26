@@ -66,6 +66,8 @@ Each company is one file, for example "Acme Plumbing.ironbooks", like a QuickBoo
 3. Everyone signs in with their own user name and password every time the file is opened. They are stored in the file, so they go wherever it goes.
 4. Copy it, back it up or send it to your accountant like any other file, or use "Save a copy…". → **Setup › Company File** (`/company-file`)
 
+> Good to know: Managing several companies? Press Ctrl+Shift+C from anywhere to switch companies with live bank and attention badges, or open Companies for the Firm Hub.
+
 *In the app: Help & Glossary → "What is the company file, and how do I open it?", or ask Ask AI.*
 
 ## How do I find a screen or a task quickly?

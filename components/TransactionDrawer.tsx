@@ -4,19 +4,26 @@
  *
  * Inspects full transaction details, balanced journal lines, reconciled badges, applied payments,
  * and linked transaction history (`GET /api/journal-entries/:id` + `/history`), PLUS:
- *  - Inline quick **Reclassify Account / Class** per eligible line (`POST /api/accountant/reclassify`)
+ *  - **↑ Prev / ↓ Next Entry Stepper** when given `entryIds` + `onSelectEntry` (`Alt+P` / `Alt+N`,
+ *    plus `ArrowUp` / `ArrowDown` when focus is inside `[data-side-drawer]`) to step through
+ *    consecutive report/register transactions without closing the drawer;
+ *  - Inline quick **Memo** editing (entry-wide or per-line via `POST /api/accountant/mass-cleanup`)
+ *    and inline quick **Reclassify Account / Class** per eligible line (`POST /api/accountant/reclassify`)
  *    without closing the drawer or losing scroll position on the report/register underneath;
  *  - **Open Full Source Form** (`sourceRefLink`) and **Pop out** to a new window (`tearOffWindow`);
  *  - **Dock Mode toggle** ("Side panel" vs "Modal") persisted via `useInspectMode()` (`ib-inspect-mode`
  *    cookie + `localStorage` fallback);
- *  - Emits `emitCrossWindowDataChange()` and invokes `onMutated?.()` on any mutation (reclassify or
- *    unapply) so live reports and registers recalculate in-place across all open windows.
+ *  - Emits `emitCrossWindowDataChange()` and invokes `onMutated?.()` on any mutation (reclassify,
+ *    inline memo edit, or unapply) so live reports and registers recalculate in-place across all open windows.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeftRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
   CornerDownRight,
   ExternalLink,
   History,
@@ -24,6 +31,7 @@ import {
   Maximize2,
   PanelRight,
   Pencil,
+  X,
 } from 'lucide-react';
 import { Badge, Button, Modal, Select, Table, Td, Th, Tr, toast, toastError } from '@/components/ui';
 import { SideDrawer } from '@/components/SideDrawer';
@@ -201,6 +209,107 @@ interface ReclassifyResponse {
   skipped?: Array<{ lineId: string; entryNumber: number; reason: string; code: string }>;
 }
 
+interface MassCleanupResponse {
+  batchId: string | null;
+  linesUpdated: number;
+  entriesUpdated: number;
+  documentsUpdated: number;
+  skipped?: Array<{ lineId: string; entryId: string; entryNumber: number; reason: string; code: string }>;
+}
+
+// ---------------------------------------------------------------------------
+// Pure stepper & inline-memo helpers (exported for deterministic unit tests)
+// ---------------------------------------------------------------------------
+
+export interface EntryStepperState {
+  ids: string[];
+  index: number;
+  total: number;
+  prevId: string | null;
+  nextId: string | null;
+  canStep: boolean;
+}
+
+/** Deduplicate `entryIds` in display order and compute Prev/Next boundaries for `currentEntryId`. */
+export function computeEntryStepper(
+  entryIds: readonly string[] | undefined,
+  currentEntryId: string | null | undefined,
+): EntryStepperState {
+  if (!entryIds || !currentEntryId) {
+    return { ids: [], index: -1, total: 0, prevId: null, nextId: null, canStep: false };
+  }
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const raw of entryIds) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  const index = ids.indexOf(currentEntryId);
+  if (ids.length < 2 || index < 0) {
+    return { ids, index, total: ids.length, prevId: null, nextId: null, canStep: false };
+  }
+  return {
+    ids,
+    index,
+    total: ids.length,
+    prevId: index > 0 ? ids[index - 1] : null,
+    nextId: index < ids.length - 1 ? ids[index + 1] : null,
+    canStep: true,
+  };
+}
+
+/** True when keyboard focus is inside a text field, select, textarea, or popup picker. */
+export function isStepperEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return true;
+  if (el.isContentEditable) return true;
+  if (
+    typeof el.closest === 'function' &&
+    el.closest('input, select, textarea, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="menu"]')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** True when an entry is eligible for safe inline memo quick-edit in the drawer. */
+export function canEditEntryMemo(
+  entry: Pick<EntryDetail, 'status' | 'reconciled'> | null | undefined,
+  canModify: boolean,
+): boolean {
+  return Boolean(canModify && entry && entry.status === 'posted' && !entry.reconciled?.isReconciled);
+}
+
+/** Build the request body for `POST /api/accountant/mass-cleanup` inline memo updates. */
+export function buildMemoCleanupPayload(
+  lineIds: readonly string[],
+  rawMemo: string,
+): { lineIds: string[]; memoMode: 'replace'; memo: string | null; mode: 'skip_ineligible' } {
+  const uniqueIds = [...new Set(lineIds.filter((id) => typeof id === 'string' && id.trim().length > 0))];
+  const trimmed = rawMemo.trim().slice(0, 500);
+  return {
+    lineIds: uniqueIds,
+    memoMode: 'replace',
+    memo: trimmed ? trimmed : null,
+    mode: 'skip_ineligible',
+  };
+}
+
+/** Summarize line memos for the entry header card. */
+export function summarizeEntryMemo(lines: ReadonlyArray<{ memo: string | null }>): { text: string; mixed: boolean } {
+  const trimmed = lines.map((l) => (l.memo ?? '').trim());
+  const nonEmpty = trimmed.filter(Boolean);
+  if (nonEmpty.length === 0) return { text: '', mixed: false };
+  const first = nonEmpty[0];
+  const mixed = trimmed.some((m) => m !== first);
+  return { text: first, mixed };
+}
+
 const APPLICATION_ROUTES = {
   ar: '/api/payments/journal-items',
   ap: '/api/bill-payments/journal-items',
@@ -260,11 +369,15 @@ export interface TransactionDrawerProps {
   /** Journal entry ID to inspect; null hides the drawer/modal. */
   entryId: string | null;
   onClose: () => void;
+  /** Optional ordered visible entry IDs to step through with Prev / Next without closing. */
+  entryIds?: string[];
+  /** Called when the user steps to another entry in `entryIds`. */
+  onSelectEntry?: (entryId: string) => void;
   /** Optional focus section ('journal' default, or 'history' to scroll to linked history). */
   focus?: 'journal' | 'history';
   /** Return URL carried onto "Open <source>" links (e.g. the report or register). */
   back?: string | null;
-  /** Called after any in-place mutation (reclassify / unapply) so callers refresh live totals. */
+  /** Called after any in-place mutation (reclassify / memo edit / unapply) so callers refresh live totals. */
   onMutated?: () => void;
   /** Optional explicit override of the persisted dock mode. */
   mode?: InspectMode;
@@ -284,10 +397,10 @@ function HistoryRow({
   return (
     <>
       <div
-        className="flex items-center gap-3 border-b border-navy/5 py-1.5 text-sm last:border-b-0"
+        className="flex items-center gap-3 border-b border-navy/10 py-1.5 text-sm last:border-b-0"
         style={{ paddingLeft: `${depth * 18}px` }}
       >
-        {depth > 0 && <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-navy/30" aria-hidden="true" />}
+        {depth > 0 && <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-navy/45" aria-hidden="true" />}
         <Link
           href={withBackHref(node.route, back)}
           onClick={onNavigate}
@@ -296,8 +409,8 @@ function HistoryRow({
         >
           {node.label}
         </Link>
-        <span className="whitespace-nowrap text-xs text-navy/45">{formatDate(node.date)}</span>
-        <span className="ml-auto tabular-nums text-navy/75">{formatCurrency(node.amount)}</span>
+        <span className="whitespace-nowrap text-xs text-navy/55">{formatDate(node.date)}</span>
+        <span className="ml-auto tabular-nums text-navy/80">{formatCurrency(node.amount)}</span>
       </div>
       {(node.children ?? []).map((c) => (
         <HistoryRow key={`${c.kind}:${c.id}`} node={c} depth={depth + 1} back={back} onNavigate={onNavigate} />
@@ -309,6 +422,8 @@ function HistoryRow({
 export function TransactionDrawer({
   entryId,
   onClose,
+  entryIds,
+  onSelectEntry,
   focus = 'journal',
   back,
   onMutated,
@@ -341,6 +456,13 @@ export function TransactionDrawer({
   const [targetClassMode, setTargetClassMode] = useState<'keep' | 'clear' | string>('keep');
   const [reclassifying, setReclassifying] = useState(false);
 
+  // Inline Memo quick-edit state ('entry' = all lines, or a specific line.id)
+  const [editingMemoTarget, setEditingMemoTarget] = useState<'entry' | string | null>(null);
+  const [memoDraft, setMemoDraft] = useState('');
+  const [savingMemo, setSavingMemo] = useState(false);
+  const activeEntryIdRef = useRef<string | null>(entryId);
+  activeEntryIdRef.current = entryId;
+
   const loadEntry = useCallback(async (id: string): Promise<EntryDetail> => {
     const data = await api.get<{ entry: EntryDetail }>(`/api/journal-entries/${id}`);
     return data.entry;
@@ -363,11 +485,14 @@ export function TransactionDrawer({
     return lists.flat();
   }, []);
 
-  // Load entry + linked history whenever entryId changes.
+  // Load entry + linked history whenever entryId changes (resetting any inline edit state).
   useEffect(() => {
     setEditingLineId(null);
     setTargetAccountId('');
     setTargetClassMode('keep');
+    setEditingMemoTarget(null);
+    setMemoDraft('');
+    setSavingMemo(false);
     if (!entryId) {
       setEntry(null);
       setError(null);
@@ -470,17 +595,73 @@ export function TransactionDrawer({
   const showClassPicker = prefs.company.classTrackingEnabled || activeClasses.length > 0;
 
   const showReclassifyCol = canReclassify && entry?.status === 'posted';
+  const canEditMemo = canEditEntryMemo(entry, canReclassify);
+  const entryMemoSummary = useMemo(
+    () => summarizeEntryMemo(entry?.lines ?? []),
+    [entry?.lines],
+  );
+  const stepper = useMemo(
+    () => computeEntryStepper(entryIds, entryId),
+    [entryIds, entryId],
+  );
+  const showStepper = stepper.canStep && Boolean(onSelectEntry);
 
-  // Enter jumps to full source form when not editing a line inline.
+  // Prev / Next entry stepping via Alt+P / Alt+N (and ArrowUp / ArrowDown when focus is
+  // inside [data-side-drawer] and not in an input/select/textarea/combobox).
+  // Registered in capture phase so Alt+P / Alt+N run before WindowTitleBar (Alt+N menu)
+  // and FormShortcuts.
+  useEffect(() => {
+    if (!entryId || !showStepper || !onSelectEntry) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing) return;
+      const t = e.target as HTMLElement | null;
+      const modalCount = document.querySelectorAll('[data-modal]').length;
+      if (mode === 'drawer' ? modalCount > 0 : modalCount > 1) return;
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (isStepperEditableTarget(t)) return;
+        const k = e.key.toLowerCase();
+        if (k === 'p') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (stepper.prevId) onSelectEntry!(stepper.prevId);
+          return;
+        }
+        if (k === 'n') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (stepper.nextId) onSelectEntry!(stepper.nextId);
+          return;
+        }
+        return;
+      }
+
+      if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (mode !== 'drawer') return;
+        const inSideDrawer = typeof t?.closest === 'function' && Boolean(t?.closest('[data-side-drawer]'));
+        if (!inSideDrawer) return;
+        if (isStepperEditableTarget(t)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'ArrowUp' && stepper.prevId) onSelectEntry!(stepper.prevId);
+        else if (e.key === 'ArrowDown' && stepper.nextId) onSelectEntry!(stepper.nextId);
+      }
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [entryId, showStepper, onSelectEntry, mode, stepper.prevId, stepper.nextId]);
+
+  // Enter jumps to full source form when not editing a line or memo inline.
   // In non-blocking drawer mode, only act when focus is inside the drawer and no Modal is stacked
   // above it — never hijack Enter on an underlying report/register row.
   useEffect(() => {
-    if (!entryId || !source || editingLineId) return;
+    if (!entryId || !source || editingLineId || editingMemoTarget) return;
     function onKey(e: KeyboardEvent) {
       if (e.key !== 'Enter' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       const t = e.target as HTMLElement | null;
       if (mode === 'drawer') {
-        if (document.querySelector('[data-modal]') || !t?.closest('[data-side-drawer]')) return;
+        const inSideDrawer = typeof t?.closest === 'function' && Boolean(t?.closest('[data-side-drawer]'));
+        if (document.querySelector('[data-modal]') || !inSideDrawer) return;
       }
       if (t && ['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName)) return;
       e.preventDefault();
@@ -489,9 +670,11 @@ export function TransactionDrawer({
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [entryId, source, editingLineId, mode, onClose, router]);
+  }, [entryId, source, editingLineId, editingMemoTarget, mode, onClose, router]);
 
   function openReclassifyLine(line: EntryLine) {
+    setEditingMemoTarget(null);
+    setMemoDraft('');
     if (editingLineId === line.id) {
       setEditingLineId(null);
       return;
@@ -501,8 +684,73 @@ export function TransactionDrawer({
     setTargetClassMode('keep');
   }
 
+  function openEntryMemoEdit() {
+    if (!entry || !canEditMemo || entry.lines.length === 0) return;
+    if (editingMemoTarget === 'entry') {
+      setEditingMemoTarget(null);
+      setMemoDraft('');
+      return;
+    }
+    setEditingLineId(null);
+    setEditingMemoTarget('entry');
+    setMemoDraft(entryMemoSummary.text);
+  }
+
+  function openLineMemoEdit(line: EntryLine) {
+    if (!entry || !canEditMemo || reconciledLineIds.has(line.id)) return;
+    if (editingMemoTarget === line.id) {
+      setEditingMemoTarget(null);
+      setMemoDraft('');
+      return;
+    }
+    setEditingLineId(null);
+    setEditingMemoTarget(line.id);
+    setMemoDraft(line.memo ?? '');
+  }
+
+  async function saveInlineMemo(target: 'entry' | EntryLine) {
+    if (!entry || savingMemo) return;
+    const savedEntryId = entry.id;
+    const targetLineIds = target === 'entry' ? entry.lines.map((l) => l.id) : [target.id];
+    if (targetLineIds.length === 0) return;
+    const payload = buildMemoCleanupPayload(targetLineIds, memoDraft);
+    setSavingMemo(true);
+    try {
+      const res = await api.post<MassCleanupResponse>('/api/accountant/mass-cleanup', payload);
+      if (res.linesUpdated > 0) {
+        const skippedNote =
+          res.skipped && res.skipped.length > 0
+            ? ` (${res.skipped.length} line${res.skipped.length === 1 ? '' : 's'} skipped)`
+            : '';
+        toast(
+          payload.memo === null
+            ? `Memo cleared${skippedNote}.`
+            : `${target === 'entry' ? 'Entry memo' : 'Line memo'} updated${skippedNote}.`,
+          'success',
+        );
+        if (activeEntryIdRef.current === savedEntryId) {
+          setEditingMemoTarget(null);
+          setMemoDraft('');
+          const refreshed = await loadEntry(savedEntryId).catch(() => null);
+          if (refreshed && activeEntryIdRef.current === savedEntryId) setEntry(refreshed);
+        }
+        emitCrossWindowDataChange('transaction-drawer:memo');
+        onMutated?.();
+      } else if (res.skipped?.length) {
+        toast(res.skipped[0].reason || 'Memo could not be updated on this line.', 'danger');
+      } else {
+        toast('No lines were updated.', 'info');
+      }
+    } catch (err) {
+      toastError(err, 'Could not update memo.');
+    } finally {
+      if (activeEntryIdRef.current === savedEntryId) setSavingMemo(false);
+    }
+  }
+
   async function applyReclassify(line: EntryLine) {
     if (!entry) return;
+    const savedEntryId = entry.id;
     const acctId = targetAccountId || undefined;
     const clsId =
       targetClassMode === 'clear' ? null : targetClassMode !== 'keep' ? targetClassMode : undefined;
@@ -519,12 +767,14 @@ export function TransactionDrawer({
       const res = await api.post<ReclassifyResponse>('/api/accountant/reclassify', body);
       if (res.linesChanged > 0) {
         toast('Line reclassified. Press Ctrl+Z to undo.', 'success');
-        setEditingLineId(null);
-        setTargetAccountId('');
-        setTargetClassMode('keep');
-        // Refresh the entry in-place so the drawer stays open with updated accounts/classes.
-        const refreshed = await loadEntry(entry.id).catch(() => null);
-        if (refreshed) setEntry(refreshed);
+        if (activeEntryIdRef.current === savedEntryId) {
+          setEditingLineId(null);
+          setTargetAccountId('');
+          setTargetClassMode('keep');
+          // Refresh the entry in-place so the drawer stays open with updated accounts/classes.
+          const refreshed = await loadEntry(savedEntryId).catch(() => null);
+          if (refreshed && activeEntryIdRef.current === savedEntryId) setEntry(refreshed);
+        }
         emitCrossWindowDataChange('transaction-drawer:reclassify');
         onMutated?.();
       } else if (res.skipped?.length) {
@@ -533,27 +783,72 @@ export function TransactionDrawer({
     } catch (err) {
       toastError(err, 'Could not reclassify this line.');
     } finally {
-      setReclassifying(false);
+      if (activeEntryIdRef.current === savedEntryId) setReclassifying(false);
     }
   }
 
   async function unapply(a: EntryApplication) {
     if (!entry) return;
+    const savedEntryId = entry.id;
     setUnapplying(a.id);
     try {
       await api.post(APPLICATION_ROUTES[a.side], { action: 'unapply', applicationId: a.id });
       toast(`${formatCurrency(a.amount)} unapplied from ${a.label}.`, 'success');
-      setApplications(await loadApplications(entry));
+      if (activeEntryIdRef.current === savedEntryId) {
+        const apps = await loadApplications(entry);
+        if (activeEntryIdRef.current === savedEntryId) setApplications(apps);
+      }
       emitCrossWindowDataChange('transaction-drawer:unapply');
       onMutated?.();
     } catch (err) {
       toastError(err, 'Could not unapply it.');
     } finally {
-      setUnapplying(null);
+      if (activeEntryIdRef.current === savedEntryId) setUnapplying(null);
     }
   }
 
   const titleText = entry ? `Journal Entry #${entry.entryNumber}` : 'Transaction Details';
+
+  const stepperControls =
+    showStepper && onSelectEntry ? (
+      <div
+        data-entry-stepper=""
+        role="group"
+        aria-label="Step through transactions"
+        className="inline-flex items-center rounded-lg border border-slate-200 bg-white text-xs text-navy shadow-sm"
+      >
+        <button
+          type="button"
+          data-shortcut="drawer-prev"
+          disabled={!stepper.prevId}
+          onClick={() => stepper.prevId && onSelectEntry(stepper.prevId)}
+          aria-label="Previous transaction (Alt+P)"
+          title="Prev (Alt+P)"
+          className="inline-flex items-center gap-0.5 rounded-l-lg px-1.5 py-1 text-xs font-medium text-navy/80 transition-colors hover:bg-slate-100 hover:text-navy disabled:cursor-not-allowed disabled:opacity-35 outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+        >
+          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Prev</span>
+        </button>
+        <span
+          data-entry-stepper-count=""
+          className="border-x border-slate-200 px-2 py-1 text-[11px] font-medium tabular-nums text-navy/70 select-none"
+        >
+          {stepper.index + 1} / {stepper.total}
+        </span>
+        <button
+          type="button"
+          data-shortcut="drawer-next"
+          disabled={!stepper.nextId}
+          onClick={() => stepper.nextId && onSelectEntry(stepper.nextId)}
+          aria-label="Next transaction (Alt+N)"
+          title="Next (Alt+N)"
+          className="inline-flex items-center gap-0.5 rounded-r-lg px-1.5 py-1 text-xs font-medium text-navy/80 transition-colors hover:bg-slate-100 hover:text-navy disabled:cursor-not-allowed disabled:opacity-35 outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+        >
+          <span>Next</span>
+          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    ) : null;
 
   const modeToggleButton = !modeOverride ? (
     <Button
@@ -563,7 +858,7 @@ export function TransactionDrawer({
       onClick={() => setPersistedMode(mode === 'drawer' ? 'modal' : 'drawer')}
       aria-label={mode === 'drawer' ? 'Switch to modal view' : 'Switch to side panel view'}
       title={mode === 'drawer' ? 'Switch to centered modal' : 'Dock as right-hand side panel'}
-      className="px-2 py-1 text-xs text-navy/70"
+      className="px-2 py-1 text-xs text-navy/75"
     >
       {mode === 'drawer' ? (
         <>
@@ -578,6 +873,14 @@ export function TransactionDrawer({
       )}
     </Button>
   ) : null;
+
+  const drawerHeaderActions =
+    stepperControls || modeToggleButton ? (
+      <>
+        {stepperControls}
+        {modeToggleButton}
+      </>
+    ) : null;
 
   const footerContent = (
     <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -614,20 +917,27 @@ export function TransactionDrawer({
 
   const bodyContent = (
     <>
-      {loading && <div className="py-10 text-center text-sm text-navy/45">Loading transaction…</div>}
+      {mode === 'modal' && stepperControls && (
+        <div className="mb-4 flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
+          <span className="text-xs text-navy/60">Step through visible entries (Alt+P / Alt+N)</span>
+          {stepperControls}
+        </div>
+      )}
 
-      {error && !loading && <div className="py-10 text-center text-sm text-red-500">{error}</div>}
+      {loading && <div className="py-10 text-center text-sm text-navy/55">Loading transaction…</div>}
+
+      {error && !loading && <div className="py-10 text-center text-sm text-red-600">{error}</div>}
 
       {entry && !loading && (
         <div className="space-y-5">
           {/* Header metadata */}
-          <div className="grid grid-cols-2 gap-x-5 gap-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 text-sm">
+          <div className="grid grid-cols-2 gap-x-5 gap-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-sm">
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Date</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/60">Date</div>
               <div className="font-medium text-navy">{formatDate(entry.date)}</div>
             </div>
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Status</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/60">Status</div>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                 <Badge tone={statusTone(entry.status)}>
                   {entry.status === 'void'
@@ -641,16 +951,16 @@ export function TransactionDrawer({
                   </Badge>
                 )}
                 {entry.voidedAt && (
-                  <span className="text-xs text-navy/45">on {formatDate(entry.voidedAt)}</span>
+                  <span className="text-xs text-navy/55">on {formatDate(entry.voidedAt)}</span>
                 )}
               </div>
             </div>
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Reference</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/60">Reference</div>
               <div className="text-navy">{entry.reference ?? '—'}</div>
             </div>
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Source</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/60">Source</div>
               {source ? (
                 <Link
                   href={source.href}
@@ -661,25 +971,104 @@ export function TransactionDrawer({
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 </Link>
               ) : (
-                <span className="text-navy/60">
+                <span className="text-navy/65">
                   {entry.sourceRef === 'manual' || !entry.sourceRef ? 'Manual entry' : entry.sourceRef}
                 </span>
               )}
             </div>
             <div className="col-span-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/50">Description</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/60">Description</div>
               <div className="text-navy">{entry.description}</div>
+            </div>
+            <div className="col-span-2 border-t border-slate-200/80 pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-navy/60">Memo</div>
+                {canEditMemo && entry.lines.length > 0 && editingMemoTarget !== 'entry' && (
+                  <button
+                    type="button"
+                    onClick={openEntryMemoEdit}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-electric hover:bg-electric/10 outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+                    title="Quickly update memo on all lines of this entry"
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                    {entryMemoSummary.text ? 'Edit memo' : 'Add memo'}
+                  </button>
+                )}
+              </div>
+              {editingMemoTarget === 'entry' ? (
+                <div className="mt-1.5 flex items-center gap-1.5" data-inline-memo-editor="entry">
+                  <input
+                    type="text"
+                    maxLength={500}
+                    autoFocus
+                    aria-label="Entry memo"
+                    placeholder="Set memo for all lines (blank to clear)…"
+                    value={memoDraft}
+                    disabled={savingMemo}
+                    onChange={(e) => setMemoDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setEditingMemoTarget(null);
+                        setMemoDraft('');
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void saveInlineMemo('entry');
+                      }
+                    }}
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy placeholder:text-navy/45 outline-none focus:border-electric focus:ring-2 focus:ring-electric/25"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    loading={savingMemo}
+                    onClick={() => void saveInlineMemo('entry')}
+                    className="px-2 py-1 text-xs"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    Save
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={savingMemo}
+                    onClick={() => {
+                      setEditingMemoTarget(null);
+                      setMemoDraft('');
+                    }}
+                    aria-label="Cancel memo edit"
+                    className="px-1.5 py-1 text-xs"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              ) : (
+                <div className="mt-0.5 text-navy">
+                  {entryMemoSummary.text ? (
+                    <>
+                      <span>{entryMemoSummary.text}</span>
+                      {entryMemoSummary.mixed && (
+                        <span className="ml-1.5 text-xs text-navy/55">(varies by line)</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-navy/50">—</span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Balanced journal lines + quick inline Reclassify */}
+          {/* Balanced journal lines + quick inline Reclassify & Memo edit */}
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold uppercase tracking-wide text-navy/50">Journal Lines</div>
+              <div className="text-xs font-semibold uppercase tracking-wide text-navy/60">Journal Lines</div>
               {showReclassifyCol && (
-                <span className="inline-flex items-center gap-1 text-[11px] text-navy/45">
+                <span className="inline-flex items-center gap-1 text-[11px] text-navy/55">
                   <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
-                  Click Reclassify on an eligible line to move in-place
+                  Click Reclassify or Edit memo to update in-place
                 </span>
               )}
             </div>
@@ -707,7 +1096,9 @@ export function TransactionDrawer({
                     const canAccountReclassify = showReclassifyCol && !isLineReconciled && !isLineControl;
                     const canClassReclassify = showReclassifyCol && !isLineControl && (showClassPicker || Boolean(l.classId));
                     const canEditLine = canAccountReclassify || canClassReclassify;
+                    const canEditLineMemo = canEditMemo && !isLineReconciled;
                     const isEditing = showReclassifyCol && editingLineId === l.id;
+                    const isEditingLineMemo = canEditLineMemo && editingMemoTarget === l.id;
 
                     const targetChoices = accounts
                       .filter((a) => a.isActive !== false && !isControlAccount(a) && a.id !== l.accountId)
@@ -721,10 +1112,10 @@ export function TransactionDrawer({
 
                     return (
                       <Fragment key={l.id}>
-                        <Tr className={isEditing ? 'bg-electric/[.05]' : undefined}>
+                        <Tr className={isEditing || isEditingLineMemo ? 'bg-electric/[.06]' : undefined}>
                           <Td className="px-3 py-2 text-xs">
                             <div className="font-medium text-navy">
-                              <span className="mr-1.5 font-mono text-[11px] text-navy/50">{l.accountCode}</span>
+                              <span className="mr-1.5 font-mono text-[11px] text-navy/60">{l.accountCode}</span>
                               {l.accountName}
                               {isLineReconciled && (
                                 <span
@@ -735,15 +1126,76 @@ export function TransactionDrawer({
                                 </span>
                               )}
                             </div>
-                            {(l.memo || l.className) && (
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-navy/55">
-                                {l.memo && <span className="truncate max-w-[220px]" title={l.memo}>{l.memo}</span>}
-                                {l.className && <Badge tone="neutral">{l.className}</Badge>}
+                            {isEditingLineMemo ? (
+                              <div className="mt-1.5 flex items-center gap-1" data-inline-memo-editor={l.id}>
+                                <input
+                                  type="text"
+                                  maxLength={500}
+                                  autoFocus
+                                  aria-label={`Line memo for ${l.accountName}`}
+                                  placeholder="Line memo (blank to clear)…"
+                                  value={memoDraft}
+                                  disabled={savingMemo}
+                                  onChange={(e) => setMemoDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setEditingMemoTarget(null);
+                                      setMemoDraft('');
+                                    } else if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void saveInlineMemo(l);
+                                    }
+                                  }}
+                                  className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-navy placeholder:text-navy/45 outline-none focus:border-electric focus:ring-2 focus:ring-electric/25"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingMemo}
+                                  onClick={() => void saveInlineMemo(l)}
+                                  aria-label="Save line memo"
+                                  className="inline-flex items-center rounded bg-electric px-1.5 py-0.5 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingMemo}
+                                  onClick={() => {
+                                    setEditingMemoTarget(null);
+                                    setMemoDraft('');
+                                  }}
+                                  aria-label="Cancel line memo edit"
+                                  className="inline-flex items-center rounded px-1 py-0.5 text-[11px] text-navy/65 hover:bg-slate-100 hover:text-navy outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+                                >
+                                  Cancel
+                                </button>
                               </div>
-                            )}
+                            ) : (l.memo || l.className || canEditLineMemo) ? (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-navy/60">
+                                {l.memo && (
+                                  <span className="truncate max-w-[200px]" title={l.memo}>
+                                    {l.memo}
+                                  </span>
+                                )}
+                                {l.className && <Badge tone="neutral">{l.className}</Badge>}
+                                {canEditLineMemo && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openLineMemoEdit(l)}
+                                    className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-electric/85 hover:bg-electric/10 hover:text-electric outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
+                                    title={l.memo ? 'Edit line memo' : 'Add line memo'}
+                                  >
+                                    <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
+                                    <span>{l.memo ? 'Edit memo' : 'Add memo'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            ) : null}
                           </Td>
                           {showNameColumn && (
-                            <Td className="px-2 py-2 text-xs text-navy/70">{l.entityName ?? l.entityType ?? ''}</Td>
+                            <Td className="px-2 py-2 text-xs text-navy/75">{l.entityName ?? l.entityType ?? ''}</Td>
                           )}
                           <Td numeric className="px-2 py-2 text-xs">
                             {l.debit ? formatCurrency(l.debit) : ''}
@@ -757,7 +1209,7 @@ export function TransactionDrawer({
                                 <button
                                   type="button"
                                   onClick={() => openReclassifyLine(l)}
-                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-electric hover:bg-electric/10"
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-electric hover:bg-electric/10 outline-none focus-visible:ring-2 focus-visible:ring-electric/40"
                                   aria-expanded={isEditing}
                                   title="Quickly reclassify account or class in-place"
                                 >
@@ -766,7 +1218,7 @@ export function TransactionDrawer({
                                 </button>
                               ) : (
                                 <span
-                                  className="text-[11px] text-navy/35"
+                                  className="text-[11px] text-navy/50"
                                   title={
                                     isLineReconciled
                                       ? 'Reconciled line cannot change account'
@@ -885,7 +1337,7 @@ export function TransactionDrawer({
           {/* Applied payments / credits */}
           {applications.length > 0 && (
             <div data-entry-applications="">
-              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-navy/50">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-navy/60">
                 Payments and credits applied
               </div>
               <div className="rounded-xl border border-slate-200 px-3 py-1">
@@ -893,11 +1345,11 @@ export function TransactionDrawer({
                   <div
                     key={a.id}
                     data-application={a.id}
-                    className="flex items-center gap-3 border-b border-navy/5 py-1.5 text-sm last:border-b-0"
+                    className="flex items-center gap-3 border-b border-navy/10 py-1.5 text-sm last:border-b-0"
                   >
                     <span className="truncate text-navy">{a.label}</span>
-                    <span className="whitespace-nowrap text-xs text-navy/45">{formatDate(a.date)}</span>
-                    <span className="ml-auto tabular-nums text-navy/75">{formatCurrency(a.amount)}</span>
+                    <span className="whitespace-nowrap text-xs text-navy/55">{formatDate(a.date)}</span>
+                    <span className="ml-auto tabular-nums text-navy/80">{formatCurrency(a.amount)}</span>
                     {!a.withPayment && (
                       <Button
                         variant="ghost"
@@ -917,17 +1369,17 @@ export function TransactionDrawer({
 
           {/* Linked transaction history */}
           <div ref={historyRef}>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-navy/50">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-navy/60">
               <History className="h-3.5 w-3.5" aria-hidden="true" />
               Linked History
             </div>
-            {historyLoading && <div className="py-2 text-sm text-navy/45">Loading transaction history…</div>}
-            {historyError && !historyLoading && <div className="py-2 text-sm text-red-500">{historyError}</div>}
+            {historyLoading && <div className="py-2 text-sm text-navy/55">Loading transaction history…</div>}
+            {historyError && !historyLoading && <div className="py-2 text-sm text-red-600">{historyError}</div>}
             {history && !historyLoading && !historyError && (
               <div className="rounded-xl border border-slate-200 px-3 py-1">
                 <HistoryRow node={history} depth={0} back={back} onNavigate={onClose} />
                 {(history.children ?? []).length === 0 && (
-                  <div className="py-1.5 text-xs text-navy/45">No linked transactions.</div>
+                  <div className="py-1.5 text-xs text-navy/55">No linked transactions.</div>
                 )}
               </div>
             )}
@@ -959,7 +1411,7 @@ export function TransactionDrawer({
       onClose={onClose}
       title={titleText}
       subtitle={entry ? `${formatDate(entry.date)} · ${entry.description}` : undefined}
-      headerActions={modeToggleButton}
+      headerActions={drawerHeaderActions}
       footer={footerContent}
       width="lg"
     >

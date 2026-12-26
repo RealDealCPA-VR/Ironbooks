@@ -202,6 +202,39 @@ transactions · reminders · calendar · Lead Center · Doc Center · letters & 
 - **Backups you can see.** "Last backup 2 hours ago ✓", scheduled versions, a preview before
   restoring, and a nudge after 7 days without one.
 
+### ⚡ v1.10 Accountant & Daily Bookkeeping UX Suite
+
+Built for high-volume bookkeepers and accounting firms closing multiple client files every month:
+
+- **Docked split workspaces & multi-monitor tear-off windows.** Inspect and recode transactions
+  in a resizable side drawer without leaving your report or register, view bank statement PDFs
+  and vendor bills side-by-side with zoom and rotate controls while reconciling or entering bills,
+  and pop any screen into its own live-synced desktop window.
+- **GL inline & bulk mass reclassification with 1-click undo.** Reclassify directly inside General
+  Ledger and Transaction Detail reports or in the two-pane Reclassify workspace—with live
+  Debit/Credit/Net previews, **Bulk Memo & Payee Cleanup**, clean skipping of locked/reconciled
+  rows, and 1-click batch undo (`Ctrl+Z`).
+- **GL review tickmarks & Ask the Client round-trip.** Stamp report lines `Reviewed ✓`,
+  `Needs Client ?`, or `Adjusted` (hidden automatically on print), export a branded CSV/PDF
+  question packet or email table from **Ask the Client**, capture client answers, and
+  bulk-reclassify resolved lines in one click.
+- **Comparative Variance Diff & Pinned Watch Strip.** Click any `$ Change` or `% Change` cell on
+  comparative Profit & Loss reports to see new vendors, missing recurring vendors, and top vendor
+  deltas; pin up to 4 live report KPIs to the **Watch Strip** so totals refresh as you post or
+  reclassify entries.
+- **Real-time Entry Guardrails, Fix-to-Rule & Missing-Recurring Radar.** Non-blocking pre-save
+  warnings catch duplicates (±3 days), unusual vendor accounts, date/year typos, and
+  wrong-direction postings; repeated manual codings offer a 1-click bank rule; and regular monthly
+  vendors missing for the current period surface in Needs Attention and Month-End Close.
+- **Inline Register Edit, Split Templates & row drag-drop.** Batch-edit open register rows
+  spreadsheet-style (**Edit inline**), apply saved percentage or fixed **Split Templates** with
+  penny-exact rounding, and drag PDFs or images straight onto any transaction row to attach them.
+- **Firm Multi-Company Hub, Smart Duplicate Finder & Executive Month-End PDF Pack.** Jump across
+  client files with `Ctrl+Shift+C` (with live bank/attention badges and per-company accent
+  strips), copy Chart of Accounts, bank rules, and memorized reports between companies, cluster
+  near-duplicate vendors/customers/accounts automatically in **Merge Records**, and generate or
+  email a branded **Executive Month-End PDF Pack** in one click.
+
 ## 📁 A company file that works like a .QBW
 
 Everything is in one file, and that file behaves the way an office expects.

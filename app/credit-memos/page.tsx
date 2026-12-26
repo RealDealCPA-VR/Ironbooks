@@ -86,6 +86,9 @@ import { SaveAndNewButton } from '@/components/FormShortcuts';
 import { useReturnTarget } from '@/lib/useReturnTarget';
 import SaveAndReturnButton from '@/components/SaveAndReturnButton';
 import { isCustomerRefundSourceAccount } from '@/lib/accountTypes';
+import EntryDetailModal from '@/components/EntryDetailModal';
+import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -182,6 +185,7 @@ interface Item {
   /** service | inventory | non_inventory | bundle | other_charge | discount | subtotal | sales_tax | … */
   type: string;
   salesPrice: string | null;
+  incomeAccountId?: string | null;
   taxable: boolean;
   /** salesar (B9): the item's Sales Tax Code (a picked item defaults the line to it). */
   salesTaxCodeId?: string | null;
@@ -520,6 +524,37 @@ function NewMemoModal({
   const liveSubtotal = live.subtotal;
   const liveTax = live.tax;
   const liveTotal = live.total;
+
+  // Real-time non-blocking pre-save guardrails (duplicate credit memo, date typos, negative total, expense account).
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
+  const guardrailAccountIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const l of lines) {
+      const item = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
+      if (item && (item.type === 'subtotal' || item.type === 'payment' || item.type === 'sales_tax')) continue;
+      const acctId = l.accountId || item?.incomeAccountId || null;
+      if (acctId) ids.push(acctId);
+    }
+    return ids;
+  }, [lines, items]);
+  const guardrailCustomerName = useMemo(
+    () => customers.find((c) => c.id === customerId)?.displayName ?? null,
+    [customers, customerId],
+  );
+  const guardrails = useEntryGuardrails({
+    kind: 'credit_memo',
+    date,
+    amount: liveTotal.toFixed(2),
+    customerId: customerId || null,
+    payeeName: guardrailCustomerName,
+    accountIds: guardrailAccountIds,
+    excludeDocId: editing?.id ?? null,
+    enabled: open,
+  });
+  useEffect(() => {
+    if (open) guardrails.resetDismissed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing?.id]);
 
   function addLine() {
     setLines((prev) => [...prev, { ...EMPTY_LINE }]);
@@ -966,6 +1001,12 @@ function NewMemoModal({
         <ShippingSection value={flags} onChange={setFlags} showShipping={false} idPrefix="cm" />
         {dupConfirm.dialog}
 
+        <EntryGuardrailsBanner
+          warnings={guardrails.warnings}
+          onDismiss={guardrails.dismiss}
+          onInspectEntry={(id) => setInspectEntryId(id)}
+        />
+
         {/* Live totals */}
         <div className="rounded-lg bg-navy/5 px-4 py-3 space-y-1">
           <div className="flex items-center justify-between text-sm text-navy/60">
@@ -985,6 +1026,7 @@ function NewMemoModal({
         </div>
       </div>
       <AttachmentPanel className="mt-4" entityType="credit_memo" entityId={editing?.id} />
+      <EntryDetailModal entryId={inspectEntryId} back="/credit-memos" onClose={() => setInspectEntryId(null)} />
     </Modal>
   );
 }

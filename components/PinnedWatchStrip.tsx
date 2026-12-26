@@ -126,10 +126,10 @@ export function PinnedWatchStrip({ companyId, className }: PinnedWatchStripProps
                   </span>
                   {showDelta && (
                     <span
-                      className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.25 text-[10px] font-semibold tabular-nums ${
+                      className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                         delta.direction === 'up'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-rose-50 text-rose-700'
+                          ? 'bg-emerald/15 text-emerald'
+                          : 'bg-red-100 text-red-600'
                       }`}
                       title={`Changed since pinned (${formatCurrency(item.pinnedValue ?? '0')})`}
                     >

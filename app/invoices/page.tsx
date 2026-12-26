@@ -104,6 +104,10 @@ import {
   withShownTaxable,
 } from '@/lib/salesFormListsClient';
 import { SaveAndNewButton } from '@/components/FormShortcuts';
+import EntryDetailModal from '@/components/EntryDetailModal';
+import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { RowDropAttachTr } from '@/components/RowDropAttach';
+import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -125,6 +129,7 @@ interface Item {
   type: ItemType;
   description: string | null;
   salesPrice: string | null;
+  incomeAccountId?: string | null;
   taxable: boolean;
   /** salesar (B9): the item's Sales Tax Code (a picked item defaults the line to it). */
   salesTaxCodeId?: string | null;
@@ -1212,6 +1217,36 @@ function InvoiceModal({
   // Held-back retainage shown on the form (the server computes the same: round2(total × %)).
   const retainageHeld = totals.retainage;
 
+  // Real-time non-blocking pre-save guardrails (duplicate invoice, date typos, negative total, expense account).
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
+  const guardrailAccountIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const l of lines) {
+      if (lineKind(l) !== 'income') continue;
+      const acctId = l.accountId || (l.itemId ? items.find((it) => it.id === l.itemId)?.incomeAccountId : null);
+      if (acctId) ids.push(acctId);
+    }
+    return ids;
+  }, [lines, items]);
+  const guardrailCustomerName = useMemo(
+    () => customers.find((c) => c.id === customerId)?.displayName ?? null,
+    [customers, customerId],
+  );
+  const guardrails = useEntryGuardrails({
+    kind: 'invoice',
+    date,
+    amount: totals.total.toFixed(2),
+    customerId: customerId || null,
+    payeeName: guardrailCustomerName,
+    accountIds: guardrailAccountIds,
+    excludeDocId: editing?.id ?? null,
+    enabled: open && !isVoidReadOnly,
+  });
+  useEffect(() => {
+    if (open) guardrails.resetDismissed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing?.id]);
+
   /** Inline field messages (lib/fieldValidation.ts), keyed by field / form line index. */
   function validateForm(): FieldErrors {
     const entries: Record<string, string | null> = {
@@ -2145,6 +2180,14 @@ function InvoiceModal({
           messages={customerMessages}
         />
 
+        {!isVoidReadOnly && (
+          <EntryGuardrailsBanner
+            warnings={guardrails.warnings}
+            onDismiss={guardrails.dismiss}
+            onInspectEntry={(id) => setInspectEntryId(id)}
+          />
+        )}
+
         {/* Live totals (incl. tax) */}
         <div className="rounded-lg bg-navy/5 px-4 py-3 space-y-1">
           <div className="flex items-center justify-between text-sm text-navy/60">
@@ -2206,6 +2249,7 @@ function InvoiceModal({
       {open && (
         <AttachmentPanel className="mt-4" entityType="invoice" entityId={editing?.id} />
       )}
+      <EntryDetailModal entryId={inspectEntryId} back="/invoices" onClose={() => setInspectEntryId(null)} />
     </Modal>
     <ItemQuickAddModal
       open={itemAsk !== null}
@@ -2546,13 +2590,16 @@ function InvoicesPageContent() {
                   // Calendar days (the due date is UTC midnight): overdue only after the due day.
                   inv.dueDate.slice(0, 10) < todayISO();
                 return (
-                <Tr
+                <RowDropAttachTr
                   key={inv.id}
                   id={`invoice-row-${inv.id}`}
+                  entityType="invoice"
+                  entityId={inv.id}
+                  attachLabel={`Invoice #${inv.refNumber ?? inv.invoiceNumber}`}
                   data-source-ref={`invoice:${inv.id}`}
                   data-row-open=""
                   onDoubleClick={() => void handleEdit(inv)}
-                  className={`cursor-pointer${inv.id === focusedId ? ' bg-electric/10' : ''}`}
+                  className={`transition-colors hover:bg-electric/[.04] cursor-pointer${inv.id === focusedId ? ' bg-electric/10' : ''}`}
                 >
                   <Td className="font-semibold text-navy">
                     #{inv.refNumber ?? inv.invoiceNumber}
@@ -2660,7 +2707,7 @@ function InvoicesPageContent() {
                       )}
                     </span>
                   </Td>
-                </Tr>
+                </RowDropAttachTr>
                 );
               })}
             </tbody>

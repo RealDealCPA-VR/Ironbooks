@@ -283,6 +283,7 @@ export const SCHEMA_LOADERS: Record<string, () => Promise<unknown>> = {
   '@/lib/validation/uxReview#bulkUpsertTickmarksSchema': () => import('@/lib/validation/uxReview').then((m) => m.bulkUpsertTickmarksSchema),
   '@/lib/validation/uxReview#deleteTickmarkSchema': () => import('@/lib/validation/uxReview').then((m) => m.deleteTickmarkSchema),
   '@/lib/validation/uxReview#exportClientQuestionsSchema': () => import('@/lib/validation/uxReview').then((m) => m.exportClientQuestionsSchema),
+  '@/lib/validation/uxReview#importClientQuestionsCsvSchema': () => import('@/lib/validation/uxReview').then((m) => m.importClientQuestionsCsvSchema),
   '@/lib/validation/uxReview#monthEndPackSchema': () => import('@/lib/validation/uxReview').then((m) => m.monthEndPackSchema),
   '@/lib/validation/uxReview#upsertTickmarkSchema': () => import('@/lib/validation/uxReview').then((m) => m.upsertTickmarkSchema),
   '@/lib/validation/vendorCredits#createVendorCreditSchema': () => import('@/lib/validation/vendorCredits').then((m) => m.createVendorCreditSchema),

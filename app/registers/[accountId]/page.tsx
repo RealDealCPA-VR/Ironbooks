@@ -742,6 +742,28 @@ function RegisterPageInner() {
   }, [regSelection.someSelected]);
 
   const extraCols = bulkReclassify ? 1 : 0;
+  const compactMode = bulkReclassify || inlineEditMode;
+  const cellPad = compactMode ? 'px-2 py-1.5 text-xs' : undefined;
+  const stickyBalanceThClass = compactMode
+    ? 'sticky right-0 z-20 !bg-white border-l border-slate-200/80 shadow-[-4px_0_8px_-4px_rgb(var(--shadow-color)/0.16)] px-2 py-1.5 text-xs whitespace-nowrap'
+    : 'whitespace-nowrap';
+  const stickyBalanceCellClass = (surfaceBg: string) =>
+    compactMode
+      ? `sticky right-0 z-[5] ${surfaceBg} border-l border-slate-200/70 shadow-[-4px_0_8px_-4px_rgb(var(--shadow-color)/0.14)] px-2 py-1.5 text-xs whitespace-nowrap`
+      : 'whitespace-nowrap';
+
+  // Ordered unique journal entry IDs currently shown in the register (for TransactionDrawer Prev/Next stepping).
+  const visibleEntryIds = useMemo(() => {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const r of displayRows) {
+      if (r.journalEntryId && !seen.has(r.journalEntryId)) {
+        seen.add(r.journalEntryId);
+        ids.push(r.journalEntryId);
+      }
+    }
+    return ids;
+  }, [displayRows]);
 
   // Non-control active destination accounts for inline offset picker & split templates.
   const inlineOffsetAccounts = useMemo(
@@ -1368,12 +1390,16 @@ function RegisterPageInner() {
 
         {result && (
           <>
-            <div {...listKeys} className="max-h-[60vh] overflow-y-auto">
+            <div
+              {...listKeys}
+              data-register-compact={compactMode ? 'true' : undefined}
+              className="max-h-[60vh] overflow-auto"
+            >
               <table className="w-full border-collapse">
                 <thead className="sticky top-0 bg-white z-10">
                   <tr>
                     {bulkReclassify && (
-                      <Th className="w-9 px-2 print-hidden" data-filter-form="">
+                      <Th className="w-8 px-1.5 py-1.5 print-hidden" data-filter-form="">
                         <input
                           ref={regSelectAllRef}
                           type="checkbox"
@@ -1385,14 +1411,14 @@ function RegisterPageInner() {
                         />
                       </Th>
                     )}
-                    <Th>Date</Th>
-                    <Th>Number</Th>
-                    <Th>Type</Th>
-                    <Th>Payee / Description</Th>
-                    <Th>Account</Th>
-                    <Th>Memo</Th>
+                    <Th className={cellPad}>Date</Th>
+                    <Th className={cellPad}>Number</Th>
+                    <Th className={cellPad}>Type</Th>
+                    <Th className={cellPad}>Payee / Description</Th>
+                    <Th className={cellPad}>Account</Th>
+                    <Th className={cellPad}>Memo</Th>
                     {config.columns.map((col) => (
-                      <Th key={col.key} numeric>
+                      <Th key={col.key} numeric className={cellPad}>
                         {col.label}
                         {fxCur ? ` (${fxCur})` : ''}
                         <span className="block text-[10px] font-normal normal-case tracking-normal text-navy/40">
@@ -1400,10 +1426,21 @@ function RegisterPageInner() {
                         </span>
                       </Th>
                     ))}
-                    <Th className="text-center" title="Cleared: ✔ reconciled, * cleared in a reconciliation in progress">{'✓'}</Th>
-                    <Th numeric>Balance{fxCur ? ` (${fxCur})` : ''}</Th>
-                    {fxCur && <Th numeric>Balance ({result.homeCurrency ?? 'home'})</Th>}
-                    <Th className="w-24">
+                    <Th
+                      className={compactMode ? 'px-1.5 py-1.5 text-xs text-center' : 'text-center'}
+                      title="Cleared: ✔ reconciled, * cleared in a reconciliation in progress"
+                    >
+                      {'✓'}
+                    </Th>
+                    <Th numeric className={stickyBalanceThClass} data-sticky-balance="">
+                      Balance{fxCur ? ` (${fxCur})` : ''}
+                    </Th>
+                    {fxCur && (
+                      <Th numeric className={cellPad}>
+                        Balance ({result.homeCurrency ?? 'home'})
+                      </Th>
+                    )}
+                    <Th className={compactMode ? 'w-20 px-1.5 py-1.5' : 'w-24'}>
                       <span className="sr-only">Quick peek, void or delete</span>
                     </Th>
                   </tr>
@@ -1411,26 +1448,35 @@ function RegisterPageInner() {
                 <tbody>
                   {resultFrom && (
                     <tr className="bg-slate-50">
-                      {bulkReclassify && <Td className="print-hidden" />}
-                      <Td className="whitespace-nowrap text-navy/60">{formatDate(resultFrom)}</Td>
-                      <Td />
-                      <Td />
-                      <Td className="italic text-navy/60">Opening Balance</Td>
-                      <Td />
-                      <Td />
-                      <Td />
-                      <Td />
-                      <Td />
+                      {bulkReclassify && <Td className="px-1.5 py-1.5 print-hidden" />}
+                      <Td className={compactMode ? 'px-2 py-1.5 text-xs whitespace-nowrap text-navy/60' : 'whitespace-nowrap text-navy/60'}>
+                        {formatDate(resultFrom)}
+                      </Td>
+                      <Td className={cellPad} />
+                      <Td className={cellPad} />
+                      <Td className={compactMode ? 'px-2 py-1.5 text-xs italic text-navy/60' : 'italic text-navy/60'}>
+                        Opening Balance
+                      </Td>
+                      <Td className={cellPad} />
+                      <Td className={cellPad} />
+                      <Td className={cellPad} />
+                      <Td className={cellPad} />
+                      <Td className={compactMode ? 'px-1.5 py-1.5 text-xs' : undefined} />
                       <Td
                         numeric
-                        className={`font-semibold ${
+                        data-sticky-balance=""
+                        className={`font-semibold ${stickyBalanceCellClass('!bg-slate-50')} ${
                           Number(fxCur ? result.foreignOpeningBalance : result.openingBalance) < 0 ? 'text-red-600' : 'text-navy'
                         }`}
                       >
                         {fxCur ? bal(result.foreignOpeningBalance, fxCur) : bal(result.openingBalance)}
                       </Td>
-                      {fxCur && <Td numeric className="text-navy/60">{bal(result.openingBalance)}</Td>}
-                      <Td />
+                      {fxCur && (
+                        <Td numeric className={compactMode ? 'px-2 py-1.5 text-xs text-navy/60' : 'text-navy/60'}>
+                          {bal(result.openingBalance)}
+                        </Td>
+                      )}
+                      <Td className={compactMode ? 'px-1.5 py-1.5' : undefined} />
                     </tr>
                   )}
 
@@ -1521,7 +1567,7 @@ function RegisterPageInner() {
                         {bulkReclassify && (
                           <Td
                             data-filter-form=""
-                            className="w-9 px-2 print-hidden"
+                            className="w-8 px-1.5 py-1.5 print-hidden"
                             onClick={(e) => e.stopPropagation()}
                             onDoubleClick={(e) => e.stopPropagation()}
                           >
@@ -1549,13 +1595,19 @@ function RegisterPageInner() {
                             )}
                           </Td>
                         )}
-                        <Td className="whitespace-nowrap">
+                        <Td className={compactMode ? 'px-2 py-1.5 text-xs whitespace-nowrap' : 'whitespace-nowrap'}>
                           {inlineEditMode && !rowEditable && (
                             <Lock className="inline h-3 w-3 mr-1 text-navy/35" aria-label="Locked" />
                           )}
                           {formatDate(row.date)}
                         </Td>
-                        <Td className="text-navy/60 text-xs font-mono whitespace-nowrap">
+                        <Td
+                          className={
+                            compactMode
+                              ? 'px-2 py-1.5 text-navy/60 text-xs font-mono whitespace-nowrap'
+                              : 'text-navy/60 text-xs font-mono whitespace-nowrap'
+                          }
+                        >
                           {rowEditable && draft && isInlineRefEditable(row) ? (
                             <input
                               type="text"
@@ -1566,14 +1618,22 @@ function RegisterPageInner() {
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) => updateInlineField(row, 'ref', e.target.value)}
                               onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'ref')}
-                              className="w-20 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs font-mono text-navy focus:border-electric focus:outline-none"
+                              className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs font-mono text-navy focus:border-electric focus:outline-none"
                             />
                           ) : (
                             row.reference ?? `#${row.entryNumber}`
                           )}
                         </Td>
-                        <Td className="text-navy/60 text-xs font-mono whitespace-nowrap">{registerTypeCode(row.sourceRef)}</Td>
-                        <Td className="max-w-xs">
+                        <Td
+                          className={
+                            compactMode
+                              ? 'px-2 py-1.5 text-navy/60 text-xs font-mono whitespace-nowrap'
+                              : 'text-navy/60 text-xs font-mono whitespace-nowrap'
+                          }
+                        >
+                          {registerTypeCode(row.sourceRef)}
+                        </Td>
+                        <Td className={compactMode ? 'px-2 py-1.5 text-xs max-w-[160px]' : 'max-w-xs'}>
                           {rowEditable && draft && isInlinePayeeEditable(row) ? (
                             <input
                               type="text"
@@ -1584,7 +1644,7 @@ function RegisterPageInner() {
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) => updateInlineField(row, 'payeeName', e.target.value)}
                               onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'payee')}
-                              className="w-full min-w-[130px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
+                              className="w-full min-w-[100px] max-w-[155px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
                             />
                           ) : (
                             <span className="block truncate" title={row.description}>
@@ -1592,7 +1652,14 @@ function RegisterPageInner() {
                             </span>
                           )}
                         </Td>
-                        <Td className="text-navy/70 text-xs max-w-[220px]" title={row.otherAccount?.label ?? ''}>
+                        <Td
+                          className={
+                            compactMode
+                              ? 'px-2 py-1.5 text-navy/70 text-xs max-w-[165px]'
+                              : 'text-navy/70 text-xs max-w-[220px]'
+                          }
+                          title={row.otherAccount?.label ?? ''}
+                        >
                           {rowEditable && draft && (!controlIdSet.has(row.otherAccount?.id ?? '') || (!isControlAccount && classOn && reclassClasses.length > 0)) ? (
                             <div className="flex flex-col gap-1">
                               {!controlIdSet.has(row.otherAccount?.id ?? '') ? (
@@ -1604,7 +1671,7 @@ function RegisterPageInner() {
                                   onClick={(e) => e.stopPropagation()}
                                   onChange={(e) => updateInlineField(row, 'offsetAccountId', e.target.value)}
                                   onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'account')}
-                                  className="w-full min-w-[150px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
+                                  className="w-full min-w-[120px] max-w-[160px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
                                 >
                                   {row.otherAccount?.id && !inlineOffsetAccounts.some((a) => a.id === row.otherAccount?.id) && (
                                     <option value={row.otherAccount.id}>{row.otherAccount.label}</option>
@@ -1627,7 +1694,7 @@ function RegisterPageInner() {
                                   onClick={(e) => e.stopPropagation()}
                                   onChange={(e) => updateInlineField(row, 'classId', e.target.value)}
                                   onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'class')}
-                                  className="w-full min-w-[150px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-navy/80 focus:border-electric focus:outline-none"
+                                  className="w-full min-w-[120px] max-w-[160px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-navy/80 focus:border-electric focus:outline-none"
                                 >
                                   <option value="">No class</option>
                                   {reclassClasses
@@ -1682,7 +1749,14 @@ function RegisterPageInner() {
                           )}
                         </Td>
                         {/* A line memo that only repeats the description (checks write "Check — payee") adds nothing. */}
-                        <Td className="text-navy/50 text-xs max-w-[180px] truncate" title={row.memo ?? ''}>
+                        <Td
+                          className={
+                            compactMode
+                              ? 'px-2 py-1.5 text-navy/50 text-xs max-w-[135px] truncate'
+                              : 'text-navy/50 text-xs max-w-[180px] truncate'
+                          }
+                          title={row.memo ?? ''}
+                        >
                           {rowEditable && draft ? (
                             <input
                               type="text"
@@ -1694,7 +1768,7 @@ function RegisterPageInner() {
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) => updateInlineField(row, 'memo', e.target.value)}
                               onKeyDown={(e) => handleInlineCellKeyDown(e, row.lineId, 'memo')}
-                              className="w-full min-w-[120px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
+                              className="w-full min-w-[95px] max-w-[135px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-navy focus:border-electric focus:outline-none"
                             />
                           ) : (
                             row.memo && row.memo !== row.description ? row.memo : ''
@@ -1703,7 +1777,11 @@ function RegisterPageInner() {
                         {config.columns.map((col) => {
                           const amount = amountFor(row, result.account.type, col.key, !!fxCur);
                           return (
-                            <Td key={col.key} numeric>
+                            <Td
+                              key={col.key}
+                              numeric
+                              className={compactMode ? 'px-2 py-1.5 text-xs whitespace-nowrap' : 'whitespace-nowrap'}
+                            >
                               {amount ? formatCurrency(amount, fxCur ?? undefined) : ''}
                               {fxCur && row.homeOnly && col.key === 'increase' && (
                                 <span className="block text-[10px] text-navy/40">Home currency adjustment</span>
@@ -1711,21 +1789,34 @@ function RegisterPageInner() {
                             </Td>
                           );
                         })}
-                        <Td className="text-center text-navy/70">{clearedMark(row.cleared)}</Td>
+                        <Td
+                          className={
+                            compactMode
+                              ? 'px-1.5 py-1.5 text-xs text-center text-navy/70'
+                              : 'text-center text-navy/70'
+                          }
+                        >
+                          {clearedMark(row.cleared)}
+                        </Td>
                         <Td
                           numeric
-                          className={`font-semibold ${
+                          data-sticky-balance=""
+                          className={`font-semibold ${stickyBalanceCellClass(isDirty ? '!bg-amber-50' : '!bg-white')} ${
                             Number(fxCur ? row.foreignRunningBalance : row.runningBalance) < 0 ? 'text-red-600' : 'text-navy'
                           }`}
                         >
                           {fxCur ? bal(row.foreignRunningBalance, fxCur) : bal(row.runningBalance)}
                         </Td>
                         {fxCur && (
-                          <Td numeric className="text-navy/60" title={row.exchangeRate ? `Rate ${Number(row.exchangeRate)}` : undefined}>
+                          <Td
+                            numeric
+                            className={compactMode ? 'px-2 py-1.5 text-xs text-navy/60 whitespace-nowrap' : 'text-navy/60'}
+                            title={row.exchangeRate ? `Rate ${Number(row.exchangeRate)}` : undefined}
+                          >
                             {bal(row.runningBalance)}
                           </Td>
                         )}
-                        <Td className="whitespace-nowrap">
+                        <Td className={compactMode ? 'px-1.5 py-1.5 whitespace-nowrap' : 'whitespace-nowrap'}>
                           <span className="inline-flex gap-0.5">
                             <button
                               type="button"
@@ -1907,6 +1998,8 @@ function RegisterPageInner() {
 
       <TransactionDrawer
         entryId={detailId}
+        entryIds={visibleEntryIds}
+        onSelectEntry={(id) => setDetailId(id)}
         onClose={() => setDetailId(null)}
         back={
           detailId

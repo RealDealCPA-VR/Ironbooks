@@ -227,9 +227,9 @@ export function VarianceDiffModal({ request, backHref, onClose }: VarianceDiffMo
                 <div
                   className={`mt-1 flex items-center gap-1 text-lg font-bold tabular-nums ${
                     Number(data.dollarChange) > 0
-                      ? 'text-emerald-700'
+                      ? 'text-emerald'
                       : Number(data.dollarChange) < 0
-                        ? 'text-rose-700'
+                        ? 'text-red-600'
                         : 'text-navy'
                   }`}
                 >
@@ -287,11 +287,11 @@ export function VarianceDiffModal({ request, backHref, onClose }: VarianceDiffMo
                 Top Vendor Deltas ({data.topDeltas.length})
               </TabBtn>
               <TabBtn active={tab === 'new'} onClick={() => setTab('new')}>
-                <Sparkles className="h-3.5 w-3.5 text-electric" aria-hidden="true" />
+                <Sparkles className={`h-3.5 w-3.5 ${tab === 'new' ? 'text-current' : 'text-electric'}`} aria-hidden="true" />
                 New Vendors ({data.newVendors.length})
               </TabBtn>
               <TabBtn active={tab === 'missing'} onClick={() => setTab('missing')}>
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
+                <AlertTriangle className={`h-3.5 w-3.5 ${tab === 'missing' ? 'text-current' : 'text-amber-600'}`} aria-hidden="true" />
                 Missing Recurring ({data.missingRecurringVendors.length})
               </TabBtn>
               <TabBtn active={tab === 'transactions'} onClick={() => setTab('transactions')}>
@@ -414,7 +414,7 @@ function TabBtn({
       onClick={onClick}
       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
         active
-          ? 'bg-electric text-white shadow-xs'
+          ? 'bg-electric text-white shadow-sm'
           : 'bg-slate-100 text-navy/75 hover:bg-slate-200/80 hover:text-navy'
       }`}
     >
@@ -464,7 +464,7 @@ function FragmentVendorRow({
         <Td
           numeric
           className={`text-xs font-bold tabular-nums ${
-            chgNum > 0 ? 'text-emerald-700' : chgNum < 0 ? 'text-rose-700' : 'text-navy'
+            chgNum > 0 ? 'text-emerald' : chgNum < 0 ? 'text-red-600' : 'text-navy'
           }`}
         >
           {fmtSignedMoney(vendor.dollarChange)}

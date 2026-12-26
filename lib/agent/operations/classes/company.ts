@@ -296,6 +296,14 @@ export const COMPANY_CLASSES: ClassificationMap = {
     why: 'A POST only because the selected tickmark ids and export options are a body; it builds a CSV or PDF packet and writes nothing.',
     output: 'file',
   },
+  'POST /api/accountant/client-questions/import': {
+    class: 'bulk',
+    id: 'accountant.client-questions.import',
+    describe: 'Import client answers and optional suggested accounts from a CSV packet',
+    why:
+      'Parses up to 2,000 CSV rows and updates matching review_tickmarks.clientAnswer in this company while ' +
+      'preserving tickmark status; touches no ledger amounts.',
+  },
   'POST /api/accountant/client-questions/apply': {
     class: 'bulk',
     id: 'accountant.client-questions.apply',

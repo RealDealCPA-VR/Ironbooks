@@ -92,8 +92,8 @@ Merge Duplicates moves everything from one record to another and deactivates the
 
 **Where:** **Admin › Merge Records** (`/merge`)
 
-1. Open Merge Records and choose the Record Type. → **Admin › Merge Records** (`/merge`)
-2. Pick "From (will be deactivated)" and "To (master record)", then confirm with "Yes, Merge".
+1. Open Merge Records and review suggested clusters in "Smart Duplicate Finder", or switch to "Manual Merge" and choose the Record Type. → **Admin › Merge Records** (`/merge`)
+2. In "Manual Merge", pick "From (will be deactivated)" and "To (master record)", then confirm with "Yes, Merge".
 
 > Good to know: A merge cannot be undone. Back up first.
 

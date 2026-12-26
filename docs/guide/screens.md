@@ -74,6 +74,15 @@ All 173 screens the menus and the help know about, grouped as in the **Advanced*
 | Loans | `/loans` | Loan Manager | Track loans you owe, their payments and how much is interest. The balance owed is read from the loan account; "What if" compares another rate, payment or term, a lump sum or extra principal. | Add a loan with its amount, rate and term (tick "already being paid" if you have been paying it). Then set up each payment. |
 | Enter many transactions | `/accountant/batch-enter` | Batch Enter Transactions | Type or paste lots of checks, deposits, card charges, bills, invoices or journal entries in one spreadsheet-style grid. Each row is checked as you go and saved as its own transaction. | Pick the transaction type, then type rows or paste them from Excel or Google Sheets. Fix rows marked red, then save. |
 
+### More about Registers
+
+- Inside a register, turn on Edit inline (or press E) to batch-edit numbers, payees, offset accounts, classes and memos across open rows.
+- Use Split Template to apply saved percentage or fixed-amount splits with penny-exact rounding, or drag a PDF or image onto any row to attach it directly.
+
+### More about Reconcile
+
+- Click "Statement PDF" while reconciling to view your bank statement PDF or image side-by-side with zoom and rotate controls as you clear transactions.
+
 ## Accounting
 
 | Screen | Path | QuickBooks name | What it is for | First step |
@@ -131,6 +140,12 @@ All 173 screens the menus and the help know about, grouped as in the **Advanced*
 | Find Transactions | `/find` | Find |  |  |
 | Error Review | `/errors` |  | Checks your journal for unbalanced entries, duplicates, missing fields and unusual amounts, and suggests a correction for each issue it finds. | Click "Run Checks", then Analyze an issue: approve or reject the suggestion, or click "Not a problem". |
 
+### More about Report Center
+
+- On General Ledger and Transaction Detail reports, turn on Reclassify mode to select and recode lines inline with 1-click Undo, or stamp rows with review tickmarks (Reviewed, Needs Client, Adjusted).
+- Click any $ Change or % Change cell on a comparative Profit & Loss to open Variance Diff and see new vendors, missing recurring vendors, and top vendor deltas.
+- Pin up to 4 report totals to the Pinned Watch Strip so live KPIs stay visible and update automatically as you post or reclassify entries.
+
 ## Admin
 
 | Screen | Path | QuickBooks name | What it is for | First step |
@@ -138,7 +153,7 @@ All 173 screens the menus and the help know about, grouped as in the **Advanced*
 | Audit Trail | `/audit-trail` | Audit Trail |  |  |
 | Accountant Center | `/accountant` | Accountant Center | An accountant's starting point: the closing date, sales tax owed, list changes to review and the last data review, then every accountant tool, reconciliation status and accountant reports. | Check the four figures at the top, then pick a tool under Tools, such as Client Data Review or Working Trial Balance. |
 | Client Data Review | `/accountant/client-data-review` | Client Data Review | An accountant's clean-up checklist. Each task lists what it found, such as unapplied payments, old undeposited funds or balances changed since the last review, and how to fix it. | Work down the tasks and set each one's status. When done, pick the review end date and click "Save review balances". |
-| Client Questions | `/accountant/client-questions` |  | Transactions flagged as Needs Client during your review, ready to export for answers and reclassify in bulk. | Click "Download CSV", "Download PDF", or "Copy Email Table", then record answers and apply changes. |
+| Client Questions | `/accountant/client-questions` |  | Transactions flagged "Needs Client ?" during your review, ready to export for client answers and bulk-reclassify. | Click "Download CSV", "Download PDF", or "Copy Email Table", then record answers and apply changes. |
 | Reclassify transactions | `/accountant/reclassify` | Reclassify Transactions | Move lines posted to the wrong account or class to the right one, many at once. Amounts never change, so the books stay balanced. | Choose the account and dates, click "Show transactions", tick the lines, pick where they belong, then click Reclassify. |
 | Working Trial Balance | `/accountant/working-trial-balance` | Working Trial Balance | Each account's starting balance, the period's transactions, your adjusting entries and the ending balance, with a workpaper reference and notes for each account. | Pick the period and click Refresh. Add an adjusting entry or a note where an account needs one. |
 | Void or delete many | `/accountant/batch-void` | Batch Delete/Void Transactions | Void or delete many transactions in one step. Transactions others depend on, reconciled lines and closed periods are protected. | Pick the dates and type, click "Show transactions", tick the ones to remove, choose Void or Delete, then confirm. |
@@ -154,10 +169,31 @@ All 173 screens the menus and the help know about, grouped as in the **Advanced*
 | Calendar | `/calendar` | Calendar | A day, week or month view of entries, due dates (invoices, bills) and to-dos, with an Upcoming & Past Due list. | Click a day to see or add what is on it. Preferences > Calendar sets the starting view and how far the list looks. |
 | Letters & Labels | `/letters` | Prepare Letters with Envelopes | Print letters, mailing labels and envelopes for customers, vendors, employees or leads, such as a collection letter to customers who are overdue. | Tick who to write to, pick a letter and click Preview, then "Print letters" (or print labels or envelopes). |
 | Data Integrity | `/integrity` | Verify Data |  |  |
-| Merge Records | `/merge` | Merge |  |  |
+| Merge Records | `/merge` | Merge | Combine duplicate customers, vendors, accounts, items, classes, employees or other names so all history moves to one record. | Review clusters in "Smart Duplicate Finder", or switch to "Manual Merge" to pick two records and click "Yes, Merge". |
 | Clean Up Lists | `/lists/cleanup` | Clean Up Company Data | Inactive list entries that nothing in the company file uses. Removing them only tidies your lists: your books and reports do not change. | Untick any entry you want to keep, then click Remove and confirm. Only a backup brings removed entries back. |
 | 1099 Data File | `/reports/1099-efile` | 1099 Wizard | The 1099-NEC figures as an XML file, to check or to give your accountant or filing service. It does not file your 1099s, and the IRS does not accept it as it is. | Pick the calendar year, check the vendors found, then click "Download XML data file". |
 | Estimate Follow-up | `/estimates-followup` | Estimates follow-up | Estimates that expire within 7 or 30 days, and the other quotes still waiting for an answer, so you can chase them in time. | Click an estimate number to open it. "Expire Overdue Now" marks quotes past their expiration date as expired. |
+
+### More about Client Questions
+
+- Stamp transactions with "Needs Client ?" on General Ledger, Transaction Detail, or P&L Detail reports to queue them here.
+- Enter client replies, pick a Target Account for each line, tick the rows, and click "Apply & Reclassify Selected" to recode lines and mark them "Adjusted" or "Reviewed ✓".
+- Tick specific rows and click "Export Selected PDF" to send a focused packet for just those items.
+
+### More about Reclassify transactions
+
+- Pick an account from the left sidebar or search across all non-control accounts, then use "Bulk Memo & Payee Cleanup" to standardize payees and memos in bulk.
+- Reconciled, item-based and closed-period lines are cleanly skipped with reasons, and every batch can be reversed from "Recent batches" or with Ctrl+Z.
+
+### More about Close the month
+
+- Click "Download Executive PDF Pack" for a branded cover page, executive KPI summary, P&L, Balance Sheet, Cash Flows, A/R & A/P Aging, and Reconciliation Summary in one file, or "Email Pack…" to send it.
+- The checklist also flags regular monthly vendors that appear missing for the period so nothing is left unaccrued before you close.
+
+### More about Merge Records
+
+- "Smart Duplicate Finder" groups near-duplicate vendors, customers and accounts by normalized name and suggests the master record with the most activity.
+- A merge cannot be undone; back up your company file first.
 
 ## Operations
 
@@ -202,6 +238,11 @@ All 173 screens the menus and the help know about, grouped as in the **Advanced*
 | Document Numbers | `/doc-numbers` | Document numbering | The number each new invoice, estimate, order or other document gets next: the last one used plus one. Numbers may have letters, like INV-1001; the digits at the end count up. | To start a new series, type the next number in "Start the next one at" and click Save. |
 | Form Templates | `/templates` | Templates / Layout Designer |  |  |
 | AI & Automation | `/ai-settings` | AI settings |  |  |
+
+### More about Companies
+
+- Press Ctrl+Shift+C from anywhere in Ironbooks to open the quick company switcher with live unreviewed bank and attention counts.
+- Set a per-company accent color strip to tell open clients apart at a glance, or click "Copy Setup from Template…" to copy Chart of Accounts, bank rules and memorized reports into another company.
 
 ### Users & Roles: the Agents tab
 

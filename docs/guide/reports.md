@@ -126,6 +126,10 @@ Click any amount on a report to see every transaction that adds up to it, with t
 2. Click the amount. Then click a date to open that transaction and its original document.
 3. Use Back to return to the report where you left it.
 
+> Good to know: On a comparative Profit & Loss, click any $ Change or % Change cell to open Variance Diff and see new vendors, missing recurring vendors and top vendor deltas.
+>
+> Good to know: Pin up to 4 report totals to the Pinned Watch Strip so live KPIs stay visible and refresh as you post or reclassify entries.
+
 *In the app: Help & Glossary → "How do I see what a number on a report is made of?", or ask Ask AI.*
 
 [← All guides](./README.md)

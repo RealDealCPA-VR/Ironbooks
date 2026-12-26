@@ -1,7 +1,7 @@
 /**
  * Zod schemas for the Accountant Review & Executive Month-End Pack suite:
  *  - GL / Report Review Tickmarks (POST/DELETE /api/accountant/tickmarks, POST /api/accountant/tickmarks/bulk)
- *  - Ask the Client packet export & answer application (/api/accountant/client-questions/export, /apply)
+ *  - Ask the Client packet export, CSV re-import & answer application (/api/accountant/client-questions/export, /import, /apply)
  *  - One-Click Executive Month-End PDF Pack (POST /api/reports/month-end-pack)
  *
  * Every top-level and nested field carries its own domain-specific .describe() text so
@@ -137,6 +137,18 @@ const applyClientQuestionItemSchema = z.object({
     .describe('Target tickmark status after applying: adjusted (default when reclassified) or reviewed.'),
 });
 
+/** POST /api/accountant/client-questions/import — re-import client answers & optional suggested accounts from a CSV packet. */
+export const importClientQuestionsCsvSchema = z.object({
+  csvText: z
+    .string({
+      required_error: 'csvText is required',
+      invalid_type_error: 'csvText must be CSV text',
+    })
+    .min(1, 'csvText cannot be empty')
+    .max(5_000_000, 'csvText must be at most 5 MB')
+    .describe('Raw UTF-8 CSV text exported from Ask the Client and completed with Client Answer and optional Suggested Account values.'),
+});
+
 /** POST /api/accountant/client-questions/apply — bulk-reclassify answered lines & stamp tickmarks. */
 export const applyClientQuestionsSchema = z.object({
   items: z
@@ -186,5 +198,6 @@ export type UpsertTickmarkBody = z.infer<typeof upsertTickmarkSchema>;
 export type DeleteTickmarkBody = z.infer<typeof deleteTickmarkSchema>;
 export type BulkUpsertTickmarksBody = z.infer<typeof bulkUpsertTickmarksSchema>;
 export type ExportClientQuestionsBody = z.infer<typeof exportClientQuestionsSchema>;
+export type ImportClientQuestionsCsvBody = z.infer<typeof importClientQuestionsCsvSchema>;
 export type ApplyClientQuestionsBody = z.infer<typeof applyClientQuestionsSchema>;
 export type MonthEndPackBody = z.infer<typeof monthEndPackSchema>;

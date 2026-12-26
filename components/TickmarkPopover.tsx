@@ -37,20 +37,20 @@ const STATUS_META: Record<
   reviewed: {
     label: 'Reviewed ✓',
     short: '✓',
-    pillClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100',
-    activeBtnClass: 'bg-emerald-600 text-white border-emerald-600',
+    pillClass: 'bg-emerald/15 text-emerald border-emerald/30 hover:bg-emerald/25',
+    activeBtnClass: 'bg-emerald/20 text-emerald border-emerald ring-1 ring-emerald/40',
   },
   needs_client: {
     label: 'Needs Client ?',
     short: '?',
     pillClass: 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100',
-    activeBtnClass: 'bg-amber-500 text-white border-amber-500',
+    activeBtnClass: 'bg-amber-100 text-amber-900 border-amber-400 ring-1 ring-amber-400/40',
   },
   adjusted: {
     label: 'Adjusted',
     short: 'Adj',
-    pillClass: 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100',
-    activeBtnClass: 'bg-indigo-600 text-white border-indigo-600',
+    pillClass: 'bg-electric/10 text-electric border-electric/30 hover:bg-electric/20',
+    activeBtnClass: 'bg-electric/15 text-electric border-electric ring-1 ring-electric/40',
   },
 };
 
@@ -269,7 +269,7 @@ export function TickmarkPopover({
                   value={clientQuestion}
                   onChange={(e) => setClientQuestion(e.target.value)}
                   placeholder="e.g. What was this charge for? Please confirm account or receipt."
-                  className="mt-0.5 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-navy outline-none focus:border-electric focus:ring-2 focus:ring-electric/20"
+                  className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-navy placeholder:text-navy/40 outline-none focus:border-electric focus:ring-2 focus:ring-electric/20"
                 />
               </div>
 
@@ -284,13 +284,13 @@ export function TickmarkPopover({
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder="Internal review note (not exported to client)…"
-                  className="mt-0.5 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-navy outline-none focus:border-electric focus:ring-2 focus:ring-electric/20"
+                  className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-navy placeholder:text-navy/40 outline-none focus:border-electric focus:ring-2 focus:ring-electric/20"
                 />
               </div>
 
               {tickmark?.clientAnswer && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-950">
-                  <span className="font-semibold">Client answer:</span> {tickmark.clientAnswer}
+                <div className="rounded-lg border border-emerald/30 bg-emerald/10 px-2.5 py-1.5 text-[11px] text-navy">
+                  <span className="font-semibold text-emerald">Client answer:</span> {tickmark.clientAnswer}
                 </div>
               )}
             </div>
@@ -303,7 +303,7 @@ export function TickmarkPopover({
                   variant="ghost"
                   disabled={saving}
                   onClick={() => void clear()}
-                  className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                  className="text-red-600 hover:bg-red-50 hover:text-red-700"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   Clear

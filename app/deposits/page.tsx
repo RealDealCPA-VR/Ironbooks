@@ -70,6 +70,7 @@ import { depositMethodLabel, depositMethodViews, matchesDepositMethodView } from
 import { SaveAndNewButton } from '@/components/FormShortcuts';
 import EntryDetailModal from '@/components/EntryDetailModal';
 import { EntryGuardrailsBanner } from '@/components/EntryGuardrailsBanner';
+import { RowDropAttachTr } from '@/components/RowDropAttach';
 import { useEntryGuardrails } from '@/lib/useEntryGuardrails';
 
 /** Nothing entered on an additional line (Enter on the last line adds one): not validated or saved. */
@@ -1126,14 +1127,21 @@ function DepositsPageContent() {
             </thead>
             <tbody>
               {deposits.map((dep) => (
-                <Tr
+                <RowDropAttachTr
                   key={dep.id}
+                  entityType="deposit"
+                  entityId={dep.id}
+                  attachLabel={
+                    dep.memo?.trim()
+                      ? `Deposit (${dep.memo.trim().slice(0, 32)})`
+                      : `Deposit (${formatDate(dep.date)})`
+                  }
                   data-source-ref={`deposit:${dep.id}`}
                   data-row-open={!dep.voidedAt ? '' : undefined}
                   onDoubleClick={() => {
                     if (!dep.voidedAt) void openEdit(dep.id);
                   }}
-                  className={dep.voidedAt ? 'opacity-60' : 'cursor-pointer'}
+                  className={`transition-colors hover:bg-electric/[.04] ${dep.voidedAt ? 'opacity-60' : 'cursor-pointer'}`}
                 >
                   <Td className="text-navy/70">{formatDate(dep.date)}</Td>
                   <Td className="font-medium text-navy">
@@ -1180,7 +1188,7 @@ function DepositsPageContent() {
                       </Button>
                     )}
                   </Td>
-                </Tr>
+                </RowDropAttachTr>
               ))}
             </tbody>
           </Table>
