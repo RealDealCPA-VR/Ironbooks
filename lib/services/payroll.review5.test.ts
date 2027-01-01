@@ -445,6 +445,9 @@ describe('review5 payroll / time / mileage / expense reports', { timeout: 300_00
     const y2026 = await logMiles(ctx, { date: d('2026-06-01'), miles: 10 });
     expect(y2026.ratePerMile).toBe('0.7250');
     expect(y2026.amount).toBe('7.25');
+    const y2027 = await logMiles(ctx, { date: d('2027-01-04'), miles: 10 });
+    expect(y2027.ratePerMile).toBe('0.7650');
+    expect(y2027.amount).toBe('7.65');
 
     // Deleting a trip keeps what was deleted in the audit trail (not just its id).
     await deleteMileage(ctx, y2026.id);

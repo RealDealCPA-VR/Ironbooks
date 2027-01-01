@@ -217,8 +217,8 @@ function SummaryCard({ summary }: { summary: MileageSummary | null }) {
 // ---------------------------------------------------------------------------
 
 /**
- * What a blank rate means for the trip's date. Past the newest IRS rate Ironbooks has (a 2027 trip
- * before the 2027 rate is added) it says so, rather than calling the newest rate the trip year's.
+ * What a blank rate means for the trip's date. Past the newest IRS rate Ironbooks has (a 2028 trip
+ * before the 2028 rate is added) it says so, rather than calling the newest rate the trip year's.
  */
 function rateHint(date: string): string {
   const info = irsMileageRateInfo(date || undefined);
